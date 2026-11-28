@@ -19,9 +19,8 @@ Call `join(name="alice", role="orchestrator")` with the operator's name. If join
 references the guide or is truncated, call
 `get_role_guide(role="orchestrator", page=1)` and read every page, including the
 forge appendix, before acting. Call `get_state`. If no run is live and work is
-queued, call `start_workflow()` with no statement. End the turn when the workflow
-is done or the guide's Operator abandonment procedure calls for exit, unless a
-required hub tool is unavailable. Keep `guide_sha256` for
+queued, call `start_workflow()` with no statement. Follow the guide's
+terminal and abandonment instructions. Keep `guide_sha256` for
 `unchanged (<hash>)` on rejoin. On resume, call `join` with your name,
 `role="orchestrator"` and `takeover=true` before `get_state` (no workflow
 authority; require operator request to replace another orchestrator) and follow

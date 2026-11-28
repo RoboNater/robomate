@@ -442,7 +442,7 @@ def test_her_last_call_survives_a_hub_restart_without_moving_silence(
     restarted.note_orchestrator_heartbeat(SESSION)
     state = alice(restarted)
     assert state["bridge"] == "connected" and state["last_call_restored"] is True
-    restarted.set_workflow_status(WorkflowStatus.ACTIVE, "Reopen", actor="operator", session=None)
+    restarted.start_workflow("A new run")
     assert alice(restarted)["state"] == "idle"
 
     # A call in this process replaces the persisted one.
