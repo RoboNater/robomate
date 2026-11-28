@@ -30,6 +30,9 @@ def task_key(task_id: str) -> str:
 EVENT_KEY = "events"
 """Wakeup key for Alice's inbox."""
 
+TIMELINE_KEY = "timeline"
+"""Wakeup key for read-only operator timeline followers."""
+
 
 @dataclass(frozen=True, slots=True)
 class _Waiter:
@@ -84,8 +87,9 @@ class Signals:
     def notify(self, key: str) -> None:
         """Wake every waiter registered for `key`. No-op when there are none."""
 
+        keys = (key,) if key == TIMELINE_KEY else (key, TIMELINE_KEY)
         with self._lock:
-            waiters = list(self._waiters.get(key, ()))
+            waiters = [w for k in keys for w in self._waiters.get(k, ())]
         for waiter in waiters:
             waiter.wake()
 

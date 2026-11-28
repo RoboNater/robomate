@@ -2196,6 +2196,111 @@ def _report(run_id: str | None, selector: str | None) -> None:
     print(markdown, end="")
 
 
+_TIMELINE_FOLLOW_WAIT_S = 15.0
+
+
+def _log(
+    *,
+    run_id: str | None,
+    notes: bool,
+    as_json: bool,
+    follow: bool,
+    limit: int | None,
+    cursor: str | None,
+    selector: str | None,
+) -> None:
+    """Read the selected hub's payload-free operator timeline (M4 Step 6b, #724)."""
+    from agent_hub.timeline import format_timeline_record
+
+    escape_unencodable_output()
+    operator_token = read_token_file(operator_token_path(), "operator token")
+    endpoint, _ = _connect(selector)
+
+    def fetch(
+        *,
+        page_cursor: str | None = None,
+        watermarks: dict[str, int] | None = None,
+        wait_s: float = 0.0,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"notes": notes}
+        if run_id is not None:
+            params["run_id"] = run_id
+        if limit is not None:
+            params["limit"] = limit
+        if page_cursor is not None:
+            params["cursor"] = page_cursor
+        if watermarks is not None:
+            params["after_watermarks"] = watermarks
+            if wait_s > 0:
+                params["wait_s"] = wait_s
+        return _rpc(
+            endpoint.url,
+            endpoint.token,
+            "hub.timeline",
+            operator_token=operator_token,
+            params=params,
+            timeout=_RPC_TIMEOUT_S if wait_s <= 0 else wait_s + _RPC_TIMEOUT_S,
+        )
+
+    if not follow:
+        page = fetch(page_cursor=cursor)
+        if as_json:
+            print(json.dumps(page))
+            return
+        for record in page.get("items", []):
+            print(format_timeline_record(record, scoped_to_run=run_id is not None))
+        excluded = int(page.get("excluded_legacy_unscoped", 0) or 0)
+        if run_id is not None and excluded > 0:
+            print(
+                f"Note: {excluded} legacy unscoped record(s) excluded"
+                " (historical attribution unavailable)."
+            )
+        if page.get("has_more") and isinstance(page.get("next_cursor"), str):
+            print(f"... more records available (--cursor {page['next_cursor']})")
+        return
+
+    try:
+        page_cursor = cursor
+        while True:
+            page = fetch(page_cursor=page_cursor)
+            for record in page.get("items", []):
+                if as_json:
+                    print(json.dumps(record), flush=True)
+                else:
+                    print(
+                        format_timeline_record(record, scoped_to_run=run_id is not None),
+                        flush=True,
+                    )
+            if not page.get("has_more"):
+                excluded = int(page.get("excluded_legacy_unscoped", 0) or 0)
+                if not as_json and run_id is not None and excluded > 0:
+                    print(
+                        f"Note: {excluded} legacy unscoped record(s) excluded"
+                        " (historical attribution unavailable).",
+                        flush=True,
+                    )
+                watermarks = dict(page["watermarks"])
+                break
+            page_cursor = page.get("next_cursor")
+
+        catching_up = False
+        while True:
+            wait_s = 0.0 if catching_up else _TIMELINE_FOLLOW_WAIT_S
+            page = fetch(watermarks=watermarks, wait_s=wait_s)
+            watermarks = dict(page["watermarks"])
+            for record in page.get("items", []):
+                if as_json:
+                    print(json.dumps(record), flush=True)
+                else:
+                    print(
+                        format_timeline_record(record, scoped_to_run=run_id is not None),
+                        flush=True,
+                    )
+            catching_up = bool(page.get("has_more"))
+    except KeyboardInterrupt:
+        return
+
+
 def _inbox(as_json: bool, selector: str | None) -> None:
     """List the questions the orchestrator is waiting on the operator to answer."""
 
@@ -2676,6 +2781,63 @@ def main() -> None:
     report.add_argument(
         "run_id", nargs="?", metavar="run", help="run ID (default: current or latest done)"
     )
+    log_cmd = commands.add_parser(
+        "log",
+        help="show the selected hub's payload-free operator timeline",
+        description=(
+            "Show the selected hub's read-only, payload-free operator timeline "
+            "(interleaved runs, events, tasks, decisions, messages, gate readings, "
+            "operator questions and closeout reports). Bare `robomate log` uses the "
+            "same safe view as `--timeline`. By default, no untrusted prose is "
+            "printed. Opt-in `--notes` adds only escaped, single-line, 160-column "
+            "capped task_progress notes and task titles labelled `untrusted agent "
+            "text`; question/answer/decision/result/withdrawal/report prose and raw "
+            "payloads stay excluded even with `--notes`."
+        ),
+    )
+    log_cmd.add_argument(
+        "--timeline",
+        action="store_true",
+        help="show the interleaved timeline view (default for bare `robomate log`)",
+    )
+    log_cmd.add_argument(
+        "--follow",
+        action="store_true",
+        help="follow new records using per-source ID watermarks (read-only bounded hold)",
+    )
+    log_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="print JSON (one object per page, or one JSON record per line with --follow)",
+    )
+    log_cmd.add_argument(
+        "--run",
+        dest="run_id",
+        metavar="RUN",
+        help="scope timeline to one run ID and report excluded legacy unscoped records",
+    )
+    log_cmd.add_argument(
+        "--notes",
+        action="store_true",
+        help=(
+            "opt in to show escaped, single-line, 160-col capped task_progress notes "
+            "and task titles labelled `untrusted agent text` (operator reading only; "
+            "never feeds summaries, reports, decisions or agent context)"
+        ),
+    )
+    log_cmd.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        metavar="N",
+        help="maximum records per page (1-500, default 100)",
+    )
+    log_cmd.add_argument(
+        "--cursor",
+        default=None,
+        metavar="CURSOR",
+        help="continue paginated history after a previous next_cursor",
+    )
     inbox = commands.add_parser("inbox", help="list the questions waiting for you")
     inbox.add_argument("--json", action="store_true")
     answer = commands.add_parser("answer", help="answer a question from robomate inbox")
@@ -2726,7 +2888,18 @@ def main() -> None:
             "remote-tracking refs to check for unpushed work."
         ),
     )
-    for command in (down, status, report, inbox, answer, submit, relocate, workspace, clean):
+    for command in (
+        down,
+        status,
+        report,
+        log_cmd,
+        inbox,
+        answer,
+        submit,
+        relocate,
+        workspace,
+        clean,
+    ):
         command.add_argument(
             "--hub",
             metavar="NAME|HUB_ID|CHECKOUT",
@@ -2802,6 +2975,16 @@ def main() -> None:
                 )
         elif args.command == "report":
             _report(args.run_id, args.hub)
+        elif args.command == "log":
+            _log(
+                run_id=args.run_id,
+                notes=args.notes,
+                as_json=args.json,
+                follow=args.follow,
+                limit=args.limit,
+                cursor=args.cursor,
+                selector=args.hub,
+            )
         elif args.command == "inbox":
             _inbox(args.json, args.hub)
         elif args.command == "answer":

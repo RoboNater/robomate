@@ -80,7 +80,7 @@ from .activity import (
 )
 from .database import database
 from .merge_gate import CiStatus, GateReport, Mergeable, PrState
-from .signals import EVENT_KEY, Signals, context_key, task_key
+from .signals import EVENT_KEY, TIMELINE_KEY, Signals, context_key, task_key
 from .stored_results import read_result, task_history
 
 logger = logging.getLogger(__name__)
@@ -1217,6 +1217,8 @@ class HubStore:
         self._write_manifest(row)
         if emit_work_submitted:
             self.signals.notify(EVENT_KEY)
+        else:
+            self.signals.notify(TIMELINE_KEY)
         return workflow_id
 
     def _require_workflow(self, connection: Connection, operation: str) -> str:
@@ -1556,6 +1558,70 @@ class HubStore:
                     raise NotFoundError(f"unknown run {run_id}")
             report = snapshot(self, connection, workflow)
         return render(report)
+
+    def timeline_page(
+        self,
+        *,
+        run_id: str | None = None,
+        cursor: str | None = None,
+        after_watermarks: dict[str, int] | None = None,
+        limit: int | None = None,
+        notes: bool = False,
+    ) -> dict[str, Any]:
+        """Read one bounded, read-only timeline page inside a stable snapshot."""
+        from .timeline import DEFAULT_TIMELINE_LIMIT, read_timeline_page
+
+        with database(self.path) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute("BEGIN")
+            return read_timeline_page(
+                connection,
+                run_id=run_id,
+                cursor=cursor,
+                after_watermarks=after_watermarks,
+                limit=DEFAULT_TIMELINE_LIMIT if limit is None else limit,
+                notes=notes,
+            )
+
+    async def wait_for_timeline(
+        self,
+        *,
+        run_id: str | None = None,
+        after_watermarks: dict[str, int],
+        limit: int | None = None,
+        notes: bool = False,
+        wait_s: float = 0.0,
+    ) -> dict[str, Any]:
+        """Bounded read-only hold for timeline follow; never mutates hub state."""
+        from .timeline import validate_wait_s
+
+        checked_wait = validate_wait_s(wait_s)
+        if checked_wait <= 0:
+            return self.timeline_page(
+                run_id=run_id,
+                after_watermarks=after_watermarks,
+                limit=limit,
+                notes=notes,
+            )
+
+        last_page: dict[str, Any] | None = None
+
+        def poll() -> dict[str, Any] | None:
+            nonlocal last_page
+            page = self.timeline_page(
+                run_id=run_id,
+                after_watermarks=after_watermarks,
+                limit=limit,
+                notes=notes,
+            )
+            last_page = page
+            return page if page["items"] else None
+
+        found = await self._wait_for(TIMELINE_KEY, poll, checked_wait)
+        if found is not None:
+            return found
+        assert last_page is not None
+        return last_page
 
     def status_summary(self) -> dict[str, Any]:
         """Return the small operator view without instructions or result bodies.
@@ -2389,7 +2455,9 @@ class HubStore:
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (self._now_iso(), summary, rationale, key, actor, session, workflow_id),
             )
-            return int(cursor.lastrowid or 0)
+            decision_id = int(cursor.lastrowid or 0)
+        self.signals.notify(TIMELINE_KEY)
+        return decision_id
 
     # -- operator questions (#129) -------------------------------------------
 
@@ -2424,7 +2492,7 @@ class HubStore:
                 task = self._require_open_task(connection, waiting_on_task_id)
                 if task.workflow_id != workflow_id:
                     raise ConflictError("task belongs to another workflow")
-            return self._ask_operator_question(
+            question_id = self._ask_operator_question(
                 connection,
                 workflow_id,
                 question,
@@ -2433,6 +2501,8 @@ class HubStore:
                 session=session,
                 waiting_on_task_id=waiting_on_task_id,
             )
+        self.signals.notify(TIMELINE_KEY)
+        return question_id
 
     def _ask_operator_question(
         self,
@@ -2547,6 +2617,7 @@ class HubStore:
                     str(question["workflow_id"]),
                 ),
             )
+        self.signals.notify(TIMELINE_KEY)
         return {"question_id": question_id, "withdrawn": now, "event_id": event_id}
 
     def open_operator_questions(self) -> list[dict[str, Any]]:
@@ -2704,6 +2775,8 @@ class HubStore:
                     )
         if event_queued:
             self.signals.notify(EVENT_KEY)
+        else:
+            self.signals.notify(TIMELINE_KEY)
         return reading_id
 
     def active_ci_watches(self) -> list[CiWatch]:

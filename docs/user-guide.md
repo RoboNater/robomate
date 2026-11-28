@@ -690,6 +690,39 @@ these are the additive `closeout.state`, `deadline`, `submitted_count`,
 export failure, so failures stay visible when a queued or newly started run
 becomes current. Each successful retry removes its run from that list.
 
+### Reading the operator timeline
+
+Run `robomate log` or `robomate log --timeline` to view the selected hub's
+read-only, payload-free operator timeline (both forms use the same safe view).
+The command requires the operator credential and accepts `--run RUN`,
+`--follow`, `--json`, `--notes`, `--limit N`, `--cursor CURSOR` and `--hub HUB`.
+
+By default, the timeline prints only closed-set labels (event kinds/states,
+task roles/states, outcomes/verdicts, gate statuses, question states) and
+validated identifiers, SHAs and PR/MR references. It never prints decision keys,
+summaries or rationales, task titles or instructions, question/answer/withdrawal
+text, worker progress notes, closeout report prose, or raw event payloads.
+Records are paginated with a stable cursor in deterministic
+`(timestamp, source, row_id)` order from a single read snapshot. `--run RUN`
+scopes to one run and reports the count of any excluded legacy unscoped records
+(where historical attribution is unavailable); the unfiltered view labels
+`[hub]` and `[legacy-unscoped]` records explicitly. Agents that joined before a
+run existed are stored as hub-scoped records, so pre-run joins appear only in
+the unfiltered view (without `--run`). `--follow` holds for new
+records using per-source ID watermarks so backward clock steps never skip rows.
+
+Opt-in `--notes` adds only `task_progress` notes at their event records and
+task titles at their task records. Both are rendered inert: control characters
+escaped, line breaks flattened to one line, capped at 160 columns with `...`,
+and preceded by the fixed label `untrusted agent text`. In `--json`, they
+appear only inside a per-record `untrusted` object
+(`{kind, label, text}`) in that same escaped, single-line, truncated form —
+never raw and never in typed fields. Question and answer text, decision keys
+and summaries/rationales, result bodies, withdrawal text, report prose and raw
+event payloads stay excluded even with `--notes`. Treat `--notes` output as
+untrusted operator-reading text only; it confers no approval or authority and
+never feeds summaries, reports, decisions or agent context.
+
 ### Reading a run report
 
 Run `robomate report` for the current run or, when there is none, the most recent
@@ -729,7 +762,7 @@ their contents before sharing. To exercise collection in an isolated scripted ru
 `dev/fakes/mock-alice.py --mcp --closeout` with the usual hub and worker options;
 without `--closeout` the script retains its original task/release flow.
 
-Closing Alice's session stops only her bridge; it does not stop the HTTP hub. `down`, `status`, `report`, `inbox` and `answer` act on the hub of the checkout they run in, or the one `--hub <name | hub_id | checkout path>` selects; anywhere else they refuse and list the live hubs rather than pick one, so `down` never stops a hub you did not select. `robomate ls` lists every hub on the machine, live or stopped, with its name, owning checkout, repository and URL; `robomate status` shows one hub's name, checkout, repository, state directory and hub log path (`Log:`, normally `<state_dir>/logs/hub.log`, which holds no token values). If the hub is unreachable, inspect its `hub.json` PID and listener before taking action.
+Closing Alice's session stops only her bridge; it does not stop the HTTP hub. `down`, `status`, `report`, `log`, `inbox` and `answer` act on the hub of the checkout they run in, or the one `--hub <name | hub_id | checkout path>` selects; anywhere else they refuse and list the live hubs rather than pick one, so `down` never stops a hub you did not select. `robomate ls` lists every hub on the machine, live or stopped, with its name, owning checkout, repository and URL; `robomate status` shows one hub's name, checkout, repository, state directory and hub log path (`Log:`, normally `<state_dir>/logs/hub.log`, which holds no token values). If the hub is unreachable, inspect its `hub.json` PID and listener before taking action.
 
 A stopped hub keeps its registry entry, so its name stays taken and its port stays
 reserved for its next `up`. When you no longer need a stopped hub in the list, remove
