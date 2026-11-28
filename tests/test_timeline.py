@@ -461,9 +461,7 @@ def test_readable_lifecycle_rows_and_unknown_labels(fresh_store: HubStore) -> No
             "summary": "Done",
         },
     )
-    rev = store.assign_task(
-        "charlie", "reviewer", "Review #699", "Review it", pr_head_sha=HEAD_SHA
-    )
+    rev = store.assign_task("charlie", "reviewer", "Review #699", "Review it", pr_head_sha=HEAD_SHA)
     store.submit_result(
         rev.id,
         "charlie",
@@ -546,9 +544,7 @@ async def test_follow_watermarks_backward_clock_reconnect_and_readonly(
     watermarks = initial["watermarks"]
 
     # Bounded hold with no new rows returns empty cleanly and mutates nothing.
-    empty = await store.wait_for_timeline(
-        run_id=run_id, after_watermarks=watermarks, wait_s=0.05
-    )
+    empty = await store.wait_for_timeline(run_id=run_id, after_watermarks=watermarks, wait_s=0.05)
     assert empty["items"] == []
     assert empty["watermarks"] == watermarks
     assert event_states() == before_events
