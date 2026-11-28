@@ -2995,13 +2995,13 @@ def test_writer_attribution_covers_every_insertion_path(store: HubStore) -> None
         store.ack_event(pending.delivery_id)
     with database(store.path) as connection:
         run_id = connection.execute(
-            "SELECT run_id FROM workflow WHERE id = ?", (workflow_id,)
+            "SELECT run_id FROM workflow WHERE id = ?", (queued_id,)
         ).fetchone()["run_id"]
-    probe = store.append_event(EventKind.TASK_PROGRESS, {"note": "probe"}, workflow_id=workflow_id)
+    probe = store.append_event(EventKind.TASK_PROGRESS, {"note": "probe"}, workflow_id=queued_id)
     leased = store.lease_next_event()
     assert leased is not None
     assert leased.id == probe.id
-    assert leased.workflow_id == workflow_id
+    assert leased.workflow_id == queued_id
     assert leased.run_id == run_id
 
 

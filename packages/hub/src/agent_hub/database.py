@@ -24,6 +24,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v34 is #453's abandonment audit and workflow/event CHECK changes.
 # v33 is #723's run attribution (workflow_id on event/decision/message),
 # `agent_released` event kind and `recorded` event state for hub-only records.
 # v32 is #621's (PR #727) schema.
@@ -58,7 +59,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 
 class DatabaseVersionError(RuntimeError):
@@ -151,6 +152,9 @@ CREATE TABLE IF NOT EXISTS workflow (
     delivery_verified_at TEXT,
     activated_at TEXT,
     ci_watch_expired_at TEXT,
+    abandoned_at TEXT,
+    abandoned_by TEXT,
+    abandonment_reason TEXT,
     FOREIGN KEY (statement_sha256) REFERENCES statement(sha256)
 );
 
@@ -513,6 +517,9 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
             "delivery_verified_at",
             "activated_at",
             "ci_watch_expired_at",
+            "abandoned_at",
+            "abandoned_by",
+            "abandonment_reason",
         ):
             if column not in workflow_columns:
                 connection.execute(f"ALTER TABLE workflow ADD COLUMN {column} TEXT")

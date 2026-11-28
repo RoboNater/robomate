@@ -104,6 +104,20 @@ OPEN_STATES = (TaskState.SUBMITTED, TaskState.WORKING, TaskState.INPUT_REQUIRED)
 # A hub runs one live workflow at a time; `queued` waits behind it (M2 Step 3).
 LIVE_STATUSES = (WorkflowStatus.ACTIVE, WorkflowStatus.PAUSED, WorkflowStatus.ESCALATED)
 LIVE_STATUS_VALUES = tuple(status.value for status in LIVE_STATUSES)
+TERMINAL_WORKFLOW_STATUSES = (WorkflowStatus.DONE, WorkflowStatus.ABANDONED)
+_LIVE_STATUS_SQL = ", ".join(f"'{status}'" for status in LIVE_STATUSES)
+_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in TERMINAL_WORKFLOW_STATUSES)
+_ACTIONABLE_EVENT = f"""(
+    event.workflow_id IS NULL
+    OR workflow.status IN ({_LIVE_STATUS_SQL})
+    OR (workflow.status = 'queued' AND event.kind = 'work_submitted')
+    OR (workflow.status = 'abandoned' AND event.kind = 'workflow_abandoned')
+)"""
+_EVENT_WORKFLOW_JOIN = " FROM event LEFT JOIN workflow ON workflow.id = event.workflow_id"
+_OPEN_OPERATOR_QUESTION = (
+    " FROM operator_question JOIN workflow ON workflow.id = operator_question.workflow_id"
+    f" WHERE answered IS NULL AND withdrawn IS NULL AND workflow.status IN ({_LIVE_STATUS_SQL})"
+)
 # Diagnostic recency is deliberately independent of the workflow's stall
 # thresholds: tuning when to report a stall should not erase recent bad IDs.
 FAILED_TASK_CALL_WINDOW = timedelta(minutes=20)
@@ -916,7 +930,8 @@ class HubStore:
 
         with database(self.path) as connection:
             runs = connection.execute(
-                "SELECT run_id FROM workflow WHERE status = 'done' AND exported_at IS NULL"
+                f"SELECT run_id FROM workflow WHERE status IN ({_TERMINAL_STATUS_SQL})"
+                " AND exported_at IS NULL"
             ).fetchall()
         for run in runs:
             export_run(self, str(run["run_id"]))
@@ -982,11 +997,11 @@ class HubStore:
         ).fetchone()
         return row
 
-    def _most_recent_done_row(self, connection: Connection) -> Row | None:
+    def _most_recent_terminal_row(self, connection: Connection) -> Row | None:
         # Durable insertion order (#209): see _live_row.
         row: Row | None = connection.execute(
-            "SELECT * FROM workflow WHERE status = ? ORDER BY rowid DESC LIMIT 1",
-            (WorkflowStatus.DONE.value,),
+            f"SELECT * FROM workflow WHERE status IN ({_TERMINAL_STATUS_SQL})"
+            " ORDER BY rowid DESC LIMIT 1",
         ).fetchone()
         return row
 
@@ -1282,14 +1297,11 @@ class HubStore:
     ) -> dict[str, Any] | None:
         """The previous run's summary (run ID, PR/MR, merged SHA), nothing else."""
 
-        if exclude_id is None:
-            row = self._most_recent_done_row(connection)
-        else:
-            # Durable insertion order (#209): wall-clock `created` can step backwards.
-            row = connection.execute(
-                "SELECT * FROM workflow WHERE status = ? AND id != ? ORDER BY rowid DESC LIMIT 1",
-                (WorkflowStatus.DONE.value, exclude_id),
-            ).fetchone()
+        row = connection.execute(
+            f"SELECT * FROM workflow WHERE status IN ({_TERMINAL_STATUS_SQL})"
+            " AND id != ? ORDER BY rowid DESC LIMIT 1",
+            (exclude_id or "",),
+        ).fetchone()
         if row is None:
             return None
         summary: dict[str, Any] = {
@@ -1300,6 +1312,21 @@ class HubStore:
         }
         summary.update(self._workflow_pr_summary(connection, str(row["id"])))
         return summary
+
+    def _latest_abandoned_run(self, connection: Connection) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT id, run_id, status, policy_json FROM workflow WHERE status = 'abandoned'"
+            " ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        policy = _json_object(row["policy_json"]) or {}
+        return {
+            "workflow_id": row["id"],
+            "run_id": row["run_id"],
+            "status": row["status"],
+            "on_done": policy.get("on_done", "release"),
+        }
 
     def _queued_summaries(self, connection: Connection) -> list[dict[str, Any]]:
         """Queued workflows, oldest first, for `get_state` and `status`."""
@@ -1315,7 +1342,9 @@ class HubStore:
             for row in self._queued_rows(connection)
         ]
 
-    def _write_manifest(self, workflow_row: Row) -> Path:
+    def _write_manifest(
+        self, workflow_row: Row, *, terminal_evidence: Mapping[str, Any] | None = None
+    ) -> Path:
         """Write `runs/<run_id>/manifest.json` atomically for a workflow row.
 
         The manifest is written at start (active or queued) and rewritten at
@@ -1409,6 +1438,8 @@ class HubStore:
             "approved_sha": pr_summary["approved_sha"],
             "merged_sha": pr_summary["merged_sha"],
         }
+        if terminal_evidence is not None:
+            manifest.update(terminal_evidence)
         # Atomic: write beside the target, then replace, so a crash never
         # leaves a half-written manifest behind.
         descriptor, temporary = tempfile.mkstemp(prefix=".manifest-", dir=runs_dir, text=True)
@@ -1461,16 +1492,17 @@ class HubStore:
                 tasks = []
                 previous_run = self._previous_run_summary(connection)
             else:
-                # No live and nothing queued: show the most recent done run as
+                # No live and nothing queued: show the most recent terminal run as
                 # the workflow, so a completed run still reports its status;
                 # the previous summary is the one before it.
-                recent = self._most_recent_done_row(connection)
+                recent = self._most_recent_terminal_row(connection)
                 if recent is None:
                     workflow = None
                     tasks = []
                     previous_run = None
                 else:
                     recent_dict = dict(recent)
+                    recent_dict.pop("abandonment_reason")
                     recent_dict["policy"] = json.loads(recent_dict.pop("policy_json"))
                     workflow = recent_dict
                     tasks = []
@@ -1515,17 +1547,14 @@ class HubStore:
                 summary["heartbeat_age_s"] = _age_seconds(summary["last_heartbeat"], now)
                 summary["progress_age_s"] = _age_seconds(summary["last_progress_at"], now)
                 agents.append(summary)
-            queued_count = int(
-                connection.execute(
-                    "SELECT COUNT(*) AS n FROM event WHERE state = 'queued'"
-                ).fetchone()["n"]
-            )
+            queued_count = self._pending_events(connection)
             unacked_rows = connection.execute(
-                "SELECT event.*, workflow.run_id FROM event"
-                " LEFT JOIN workflow ON workflow.id = event.workflow_id"
-                " WHERE event.state = 'delivered' ORDER BY event.id ASC"
+                "SELECT event.*, workflow.run_id"
+                + _EVENT_WORKFLOW_JOIN
+                + f" WHERE event.state = 'delivered' AND {_ACTIONABLE_EVENT} ORDER BY event.id"
             ).fetchall()
             unacked_delivered = [asdict(_event(r)) for r in unacked_rows]
+            latest_abandoned_run = self._latest_abandoned_run(connection)
         result: dict[str, Any] = {
             "workflow": workflow,
             "agents": agents,
@@ -1534,6 +1563,7 @@ class HubStore:
             "unacked_delivered": unacked_delivered,
             "queue": queue,
             "previous_run": previous_run,
+            "latest_abandoned_run": latest_abandoned_run,
         }
         # The run identity is what operators, file names and evidence use; the
         # workflow ID stays what tasks and events reference.
@@ -1547,7 +1577,7 @@ class HubStore:
         with database(self.path) as connection:
             connection.execute("BEGIN")
             if run_id is None:
-                workflow = self._live_row(connection) or self._most_recent_done_row(connection)
+                workflow = self._live_row(connection) or self._most_recent_terminal_row(connection)
                 if workflow is None:
                     raise NotFoundError("no current or completed run")
             else:
@@ -1645,6 +1675,7 @@ class HubStore:
 
             closeout = status_projection(self, connection, workflow, now)
             queue = self._queued_summaries(connection)
+            latest_abandoned_run = self._latest_abandoned_run(connection)
             assessment = self._assess(connection, now)
             agents = []
             for row in connection.execute(
@@ -1734,10 +1765,7 @@ class HubStore:
                 task["state"] == TaskState.INPUT_REQUIRED.value for task in tasks
             )
             operator_questions = int(
-                connection.execute(
-                    "SELECT COUNT(*) AS n FROM operator_question"
-                    " WHERE answered IS NULL AND withdrawn IS NULL"
-                ).fetchone()["n"]
+                connection.execute("SELECT COUNT(*) AS n" + _OPEN_OPERATOR_QUESTION).fetchone()["n"]
             )
             run = None
             gate = None
@@ -1829,6 +1857,7 @@ class HubStore:
             ],
             "queue_length": len(queue),
             "queue": queue,
+            "latest_abandoned_run": latest_abandoned_run,
             "agents": agents,
             "tasks": tasks,
             "pending_questions": pending_questions,
@@ -2064,14 +2093,11 @@ class HubStore:
                     "delivery_expires": row["delivery_expires"],
                 }
                 for row in connection.execute(
-                    "SELECT * FROM event WHERE state = 'delivered' ORDER BY id"
+                    f"SELECT event.*{_EVENT_WORKFLOW_JOIN}"
+                    f" WHERE event.state = 'delivered' AND {_ACTIONABLE_EVENT} ORDER BY event.id"
                 )
             ]
-            queued = int(
-                connection.execute(
-                    "SELECT COUNT(*) AS n FROM event WHERE state = 'queued'"
-                ).fetchone()["n"]
-            )
+            queued = self._pending_events(connection)
         return {
             "taken_at": to_iso(now),
             "workflow": None
@@ -2209,6 +2235,8 @@ class HubStore:
                 "set_workflow_status cannot escalate; call ask_user, which escalates "
                 "with the question the operator answers"
             )
+        if status == WorkflowStatus.ABANDONED:
+            raise ValueError("only the operator can abandon a run with robomate abandon")
         if status == WorkflowStatus.QUEUED:
             raise ValueError("set_workflow_status cannot queue; call start_workflow instead")
         done_row: Row | None = None
@@ -2228,7 +2256,7 @@ class HubStore:
                 workflow_id = done.workflow_id
                 self._verify_delivery(connection, done, report)
             else:
-                row = self._require_live_or_recent(connection)
+                row = self._live_row(connection)
                 if row is None:
                     raise ConflictError(
                         "workflow is not initialized; call start_workflow "
@@ -2281,13 +2309,6 @@ class HubStore:
             if status == WorkflowStatus.DONE:
                 finalize(connection, workflow_id, self._now_iso())
                 connection.execute("DELETE FROM ci_watch WHERE workflow_id = ?", (workflow_id,))
-                # Nothing waits to ack after done, so settle deliveries now:
-                # a finished run must not redeliver its last event into a
-                # fresh wait (#610).
-                connection.execute(
-                    "UPDATE event SET state = 'acked', acked_at = ? WHERE state = 'delivered'",
-                    (self._now_iso(),),
-                )
             if row["status"] == "paused":
                 collection = connection.execute(
                     "SELECT paused_at FROM closeout_collection WHERE workflow_id = ?",
@@ -2346,40 +2367,7 @@ class HubStore:
                         "SELECT * FROM workflow WHERE id = ?", (oldest["id"],)
                     ).fetchone()
                 else:
-                    policy = _json_object(str(done_row["policy_json"])) or {}
-                    on_done = policy.get("on_done", "release")
-                    if on_done != "standby":
-                        to_release = connection.execute(
-                            "SELECT name FROM agent WHERE status IN (?, ?)"
-                            " AND standing_role != 'orchestrator'",
-                            (AgentStatus.IDLE.value, AgentStatus.BUSY.value),
-                        ).fetchall()
-                        connection.execute(
-                            "UPDATE agent SET status = ?"
-                            " WHERE status IN (?, ?)"
-                            " AND standing_role != 'orchestrator'",
-                            (
-                                AgentStatus.RELEASED.value,
-                                AgentStatus.IDLE.value,
-                                AgentStatus.BUSY.value,
-                            ),
-                        )
-                        for agent_row in to_release:
-                            self._add_recorded_event(
-                                connection,
-                                EventKind.AGENT_RELEASED,
-                                {
-                                    "agent": str(agent_row["name"]),
-                                    "released_by": "done policy",
-                                },
-                                workflow_id,
-                            )
-                        # No closeout_expected write here: finalize() above has
-                        # already set every unreported row to run_finalized, so
-                        # a missing_reason IS NULL update would match nothing.
-                        # Early release_agent (before finalize) still records
-                        # agent_released via its own update; the sweep's agents
-                        # keep run_finalized.
+                    self._retain_or_release_workers(connection, done_row, "done policy")
         # Manifests are files, not rows: write them after the transaction
         # commits, so a crash between the two cannot leave a half-written
         # database row behind a completed manifest.
@@ -2397,6 +2385,117 @@ class HubStore:
             for agent_row in self.agents():
                 if agent_row.status == AgentStatus.RELEASED:
                     self.signals.notify(context_key(agent_row.context_id))
+
+    def _retain_or_release_workers(
+        self, connection: Connection, workflow: Row, released_by: str
+    ) -> list[str]:
+        """Apply empty-queue retention after finalizing the collection."""
+        policy = _json_object(workflow["policy_json"]) or {}
+        if policy.get("on_done") == "standby":
+            return []
+        rows = connection.execute(
+            "UPDATE agent SET status = 'released' WHERE status IN ('idle', 'busy')"
+            " AND standing_role != 'orchestrator' RETURNING name, context_id"
+        ).fetchall()
+        for row in sorted(rows, key=lambda worker: worker["name"]):
+            self._add_recorded_event(
+                connection,
+                EventKind.AGENT_RELEASED,
+                {"agent": row["name"], "released_by": released_by},
+                workflow["id"],
+            )
+        return [row["context_id"] for row in rows if row["context_id"] is not None]
+
+    def abandon(self, run_id: str, reason: str | None = None) -> dict[str, Any]:
+        """Commit the operator's terminal action against a specific run."""
+        from .closeout import finalize
+        from .closeout_export import export_run
+        from .run_report import validate_run_id
+
+        run_id = validate_run_id(run_id)
+        reason = "not supplied" if reason is None else reason
+        if not reason.strip():
+            raise ValueError("abandonment reason must not be empty")
+        if _json_size_bytes(reason) > MAX_MESSAGE_PART_BYTES:
+            raise PayloadTooLargeError(f"reason exceeds maximum {MAX_MESSAGE_PART_BYTES} bytes")
+        if any(secret and secret in reason for secret in self.known_credentials):
+            raise ValueError("abandonment reason contains a known credential")
+
+        canceled: list[tuple[str, str | None, str | None]] = []
+        released: list[str] = []
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            run = connection.execute(
+                "SELECT * FROM workflow WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if run is None:
+                raise NotFoundError(f"unknown run {run_id}")
+            workflow_id = str(run["id"])
+            if run["status"] == WorkflowStatus.ABANDONED:
+                abandoned_at = run["abandoned_at"]
+            else:
+                if run["status"] not in LIVE_STATUS_VALUES:
+                    raise ConflictError(f"cannot abandon run {run_id} while it is {run['status']}")
+                abandoned_at = self._now_iso()
+                note = f"Canceled when the operator abandoned run {run_id}."
+                tasks = connection.execute(
+                    "SELECT task.id, task.assignee, agent.context_id FROM task"
+                    " LEFT JOIN agent ON task.assignee = agent.name"
+                    f" WHERE task.workflow_id = ? AND task.state IN ({_placeholders(OPEN_STATES)})"
+                    " ORDER BY task.rowid",
+                    (workflow_id, *OPEN_STATES),
+                ).fetchall()
+                for task in tasks:
+                    task_id, assignee, context_id = task["id"], task["assignee"], task["context_id"]
+                    self._finish(
+                        connection,
+                        task_id,
+                        TaskState.CANCELED,
+                        {"status": TaskState.CANCELED.value, "summary": note},
+                    )
+                    self._add_recorded_event(
+                        connection,
+                        EventKind.TASK_CANCELED,
+                        {"task_id": task_id, "agent": assignee, "actor": "operator"},
+                        workflow_id,
+                    )
+                    canceled.append((task_id, assignee, context_id))
+                finalize(connection, workflow_id, abandoned_at)
+                connection.execute("DELETE FROM ci_watch WHERE workflow_id = ?", (workflow_id,))
+                connection.execute(
+                    "UPDATE workflow SET status = 'abandoned', abandoned_at = ?,"
+                    " abandoned_by = 'operator', abandonment_reason = ? WHERE id = ?",
+                    (abandoned_at, reason, workflow_id),
+                )
+                connection.execute(
+                    "INSERT INTO decision (ts, summary, rationale, actor, workflow_id)"
+                    " VALUES (?, ?, ?, 'operator', ?)",
+                    (abandoned_at, "Operator abandoned the run", reason, workflow_id),
+                )
+                if not self._queued_rows(connection):
+                    released = self._retain_or_release_workers(connection, run, "abandon policy")
+                self._add_event(
+                    connection,
+                    EventKind.WORKFLOW_ABANDONED,
+                    {"workflow_id": workflow_id, "run_id": run_id, "status": "abandoned"},
+                    workflow_id,
+                )
+        for task_id, assignee, context_id in canceled:
+            self._clear_worker_diagnostics(assignee)
+            self.signals.notify(task_key(task_id))
+            if context_id is not None:
+                self.signals.notify(context_key(context_id))
+        for context_id in released:
+            self.signals.notify(context_key(context_id))
+        self.signals.notify(EVENT_KEY)
+        export_run(self, run_id)
+        return {
+            "workflow_id": workflow_id,
+            "run_id": run_id,
+            "status": "abandoned",
+            "abandoned_at": abandoned_at,
+            "abandoned_by": "operator",
+        }
 
     def refuse_while_escalated(self, operation: str) -> str | None:
         """Check operator questions and return the run for gate attribution."""
@@ -2577,6 +2676,8 @@ class HubStore:
             ).fetchone()
             if question is None:
                 raise NotFoundError(f"unknown operator question: {question_id}")
+            if question["workflow_id"] != self._require_workflow(connection, "withdraw_question"):
+                raise ConflictError("cannot withdraw a question from another run")
             if question["actor"] != actor or question["session"] != session:
                 raise ConflictError("only the asking actor and session may withdraw a question")
             if question["answered"] is not None or question["withdrawn"] is not None:
@@ -2625,8 +2726,9 @@ class HubStore:
 
         with database(self.path) as connection:
             rows = connection.execute(
-                "SELECT id, asked, actor, question, options_json FROM operator_question"
-                " WHERE answered IS NULL AND withdrawn IS NULL ORDER BY id"
+                "SELECT operator_question.id, asked, actor, question, options_json"
+                + _OPEN_OPERATOR_QUESTION
+                + " ORDER BY operator_question.id"
             ).fetchall()
         return [
             {
@@ -2644,8 +2746,11 @@ class HubStore:
 
         with database(self.path) as connection:
             row = connection.execute(
-                "SELECT id, question, answer, answered, withdrawn, withdrawal_reason,"
-                " settling_event_id FROM operator_question WHERE id = ?",
+                "SELECT operator_question.id, question, answer, answered, withdrawn,"
+                " withdrawal_reason, settling_event_id, workflow_id, run_id,"
+                " workflow.status AS workflow_status FROM operator_question"
+                " JOIN workflow ON workflow.id = operator_question.workflow_id"
+                " WHERE operator_question.id = ?",
                 (question_id,),
             ).fetchone()
         if row is None:
@@ -2658,6 +2763,10 @@ class HubStore:
             else ("unanswered" if row["answered"] is None else "answered"),
             "answer": row["answer"],
             "answered": row["answered"],
+            "workflow_id": row["workflow_id"],
+            "run_id": row["run_id"],
+            "workflow_status": row["workflow_status"],
+            "terminal": row["workflow_status"] in TERMINAL_WORKFLOW_STATUSES,
         }
         if row["withdrawn"] is not None:
             result.update(
@@ -2686,11 +2795,19 @@ class HubStore:
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT answered, withdrawn, workflow_id FROM operator_question WHERE id = ?",
+                "SELECT answered, withdrawn, workflow_id, workflow.status AS workflow_status"
+                " FROM operator_question"
+                " JOIN workflow ON workflow.id = operator_question.workflow_id"
+                " WHERE operator_question.id = ?",
                 (question_id,),
             ).fetchone()
             if row is None:
                 raise NotFoundError(f"unknown operator question: {question_id}")
+            if row["workflow_status"] not in LIVE_STATUS_VALUES:
+                raise ConflictError(
+                    f"operator question {question_id} belongs to a non-live run"
+                    f" ({row['workflow_status']})"
+                )
             if row["answered"] is not None:
                 raise ConflictError(f"operator question {question_id} is already answered")
             if row["withdrawn"] is not None:
@@ -2749,6 +2866,13 @@ class HubStore:
                 workflow = self._require_live_or_recent(connection)
                 workflow_id = workflow["id"] if workflow else None
             assert workflow_id is None or isinstance(workflow_id, str)
+            if (
+                workflow_id is not None
+                and connection.execute(
+                    "SELECT 1 FROM workflow WHERE id = ? AND status = 'abandoned'", (workflow_id,)
+                ).fetchone()
+            ):
+                raise ConflictError("run was abandoned before the gate reading could be recorded")
             reading_id = self._insert_gate_reading(
                 connection,
                 workflow_id,
@@ -2958,6 +3082,7 @@ class HubStore:
         if state not in (TaskState.CANCELED, TaskState.FAILED):
             raise ConflictError("manual overrides accept only canceled or failed")
         with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             task = self._require_open_task(connection, task_id)
             context_id = self._task_context_id(connection, task)
             self._add_message(
@@ -3532,12 +3657,17 @@ class HubStore:
                         f"source event {source_event_id} is hub-only ({source['kind']})"
                         " and cannot source new work"
                     )
-                if source["kind"] == EventKind.AGENT_RELEASED.value:
+                if source["kind"] in (EventKind.AGENT_RELEASED, EventKind.WORKFLOW_ABANDONED):
                     raise ConflictError(
-                        f"source event {source_event_id} is hub-only (agent_released)"
+                        f"source event {source_event_id} is a control event ({source['kind']})"
                         " and cannot source new work"
                     )
                 source_workflow_id = source["workflow_id"]
+                if source_workflow_id is None and source["kind"] != EventKind.AGENT_CHECKED_IN:
+                    raise ConflictError(
+                        f"source event {source_event_id} has no run attribution"
+                        " and cannot source new work"
+                    )
                 if source_workflow_id is not None and str(source_workflow_id) != workflow_id:
                     raise ConflictError(
                         f"source event {source_event_id} belongs to another run and"
@@ -3551,6 +3681,10 @@ class HubStore:
                 ).fetchone()
                 if existing is not None:
                     task = _task(existing)
+                    if task.workflow_id != workflow_id:
+                        raise ConflictError(
+                            f"source event {source_event_id} already sourced work in another run"
+                        )
                     requested = (
                         workflow_id,
                         agent,
@@ -3801,6 +3935,7 @@ class HubStore:
         """
 
         with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             task = self._require_open_task_for_worker(connection, task_id, agent)
             record = self._require_agent(connection, agent)
             asked = self._asked_question(connection, task.id, sent_as)
@@ -3868,6 +4003,7 @@ class HubStore:
         """
 
         with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             task = self._require_task(connection, task_id)
             if task.state != TaskState.INPUT_REQUIRED:
                 return False
@@ -4156,6 +4292,7 @@ class HubStore:
         """Cancel an open task and release whoever was holding it."""
 
         with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT * FROM task WHERE id = ?", (task_id,)).fetchone()
             if row is None:
                 raise NotFoundError(f"unknown task: {task_id}")
@@ -4400,12 +4537,15 @@ class HubStore:
         expires = to_iso(now_moment + timedelta(seconds=effective_lease_s))
         delivery_id = uuid4().hex
         with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                """
+                f"""
                 SELECT event.*, workflow.run_id FROM event
                 LEFT JOIN workflow ON workflow.id = event.workflow_id
-                WHERE event.state = 'queued'
-                   OR (event.state = 'delivered' AND event.delivery_expires <= ? AND ? = 0)
+                WHERE {_ACTIONABLE_EVENT} AND (
+                    event.state = 'queued'
+                    OR (event.state = 'delivered' AND event.delivery_expires <= ? AND ? = 0)
+                )
                 ORDER BY event.id ASC
                 LIMIT 1
                 """,
@@ -4445,7 +4585,8 @@ class HubStore:
         with database(self.path) as connection:
             cursor = connection.execute(
                 "UPDATE event SET delivery_expires = MAX(delivery_expires, ?)"
-                " WHERE state = 'delivered' AND delivery_expires > ?",
+                " WHERE state = 'delivered' AND delivery_expires > ?"
+                f" AND id IN (SELECT event.id{_EVENT_WORKFLOW_JOIN} WHERE {_ACTIONABLE_EVENT})",
                 (expires, to_iso(now)),
             )
             return cursor.rowcount > 0
@@ -4461,7 +4602,8 @@ class HubStore:
         with database(self.path) as connection:
             if delivery_id is None:
                 cursor = connection.execute(
-                    "UPDATE event SET delivery_expires = ? WHERE state = 'delivered'",
+                    "UPDATE event SET delivery_expires = ? WHERE state = 'delivered'"
+                    f" AND id IN (SELECT event.id{_EVENT_WORKFLOW_JOIN} WHERE {_ACTIONABLE_EVENT})",
                     (expired_at,),
                 )
             else:
@@ -4482,9 +4624,13 @@ class HubStore:
 
     def pending_events(self) -> int:
         with database(self.path) as connection:
-            row = connection.execute(
-                "SELECT COUNT(*) AS n FROM event WHERE state = 'queued'"
-            ).fetchone()
+            return self._pending_events(connection)
+
+    def _pending_events(self, connection: Connection) -> int:
+        row = connection.execute(
+            f"SELECT COUNT(*) AS n{_EVENT_WORKFLOW_JOIN}"
+            f" WHERE event.state = 'queued' AND {_ACTIONABLE_EVENT}"
+        ).fetchone()
         return int(row["n"])
 
     # -- waits --------------------------------------------------------------
@@ -4494,7 +4640,8 @@ class HubStore:
         self._detect_pause(now_moment, self.monotonic_clock())
         with database(self.path) as connection:
             row = connection.execute(
-                "SELECT MIN(delivery_expires) AS min_exp FROM event WHERE state = 'delivered'"
+                f"SELECT MIN(delivery_expires) AS min_exp{_EVENT_WORKFLOW_JOIN}"
+                f" WHERE event.state = 'delivered' AND {_ACTIONABLE_EVENT}"
             ).fetchone()
             if row is None or row["min_exp"] is None:
                 return None
@@ -5186,6 +5333,7 @@ class HubStore:
         # resumes, when every silence and progress clock restarts.
         suppressed = {
             WorkflowStatus.DONE: "workflow_done",
+            WorkflowStatus.ABANDONED: "workflow_abandoned",
             WorkflowStatus.PAUSED: "workflow_paused",
         }.get(status)
         if suppressed is None and self._resume_grace_remaining() > 0:
@@ -5251,8 +5399,9 @@ class HubStore:
             default=now,
         )
         rows = connection.execute(
-            "SELECT id, kind, ts FROM event WHERE state = 'queued' AND delivery_attempts = 0"
-            " ORDER BY id"
+            f"SELECT event.id, kind, ts{_EVENT_WORKFLOW_JOIN}"
+            f" WHERE event.state = 'queued' AND delivery_attempts = 0 AND {_ACTIONABLE_EVENT}"
+            " ORDER BY event.id"
         ).fetchall()
         backlog = [
             row for row in rows if now - max(_parse_timestamp(row["ts"]), floor) >= threshold
@@ -5290,7 +5439,7 @@ class HubStore:
         else:
             bridge = DISCONNECTED
         call_age = fields["last_call_age_s"]
-        if status == WorkflowStatus.DONE:
+        if status in TERMINAL_WORKFLOW_STATUSES:
             state = FINISHED
         elif status == WorkflowStatus.PAUSED:
             state = PAUSED
@@ -5578,10 +5727,14 @@ class HubStore:
         """
 
         now_iso = to_iso(now)
+        if report["workflow_status"] not in LIVE_STATUS_VALUES:
+            return
         rows = connection.execute(
-            "SELECT * FROM stall_episode WHERE role = 'worker' AND (cleared IS NULL OR"
+            "SELECT * FROM stall_episode WHERE workflow_id = ? AND role = 'worker'"
+            " AND (cleared IS NULL OR"
             " escalation_question_id IN (SELECT id FROM operator_question"
-            " WHERE answered IS NULL AND withdrawn IS NULL))"
+            " WHERE answered IS NULL AND withdrawn IS NULL))",
+            (report["workflow_id"],),
         ).fetchall()
         for row in rows:
             question_id = row["escalation_question_id"]
@@ -5790,6 +5943,8 @@ def _cleared_reason(row: Row, report: Mapping[str, Any], first_sweep: bool) -> s
     status = report["workflow_status"]
     if status == WorkflowStatus.DONE.value:
         return "workflow_done"
+    if status == WorkflowStatus.ABANDONED.value:
+        return "workflow_abandoned"
     if status == WorkflowStatus.PAUSED.value:
         return "workflow_paused"
     if row["role"] == "worker":

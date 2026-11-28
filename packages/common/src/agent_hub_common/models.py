@@ -15,6 +15,7 @@ class WorkflowStatus(StrEnum):
     ACTIVE = "active"
     PAUSED = "paused"
     DONE = "done"
+    ABANDONED = "abandoned"
     ESCALATED = "escalated"
 
 
@@ -93,6 +94,7 @@ class EventKind(StrEnum):
     TASK_PROGRESS = "task_progress"
     TASK_COMPLETED = "task_completed"
     TASK_FAILED = "task_failed"
+    TASK_CANCELED = "task_canceled"
     WORKER_QUESTION = "worker_question"
     LEASE_EXPIRED = "lease_expired"
     AGENT_LOST = "agent_lost"
@@ -106,6 +108,7 @@ class EventKind(StrEnum):
     HOST_PAUSED = "host_paused"
     # The operator submitted a statement of work; the hub queued a workflow (#241).
     WORK_SUBMITTED = "work_submitted"
+    WORKFLOW_ABANDONED = "workflow_abandoned"
     CLOSEOUT_REPORT_SUBMITTED = "closeout_report_submitted"
     CI_SETTLED = "ci_settled"
     CI_WATCH_EXPIRED = "ci_watch_expired"

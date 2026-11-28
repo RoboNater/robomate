@@ -450,11 +450,14 @@ async def test_log_decision_warns_on_unkeyed_event_prefix(
     assert "no key was passed" not in caplog.text
 
 
-def test_done_settles_an_unacknowledged_delivery(store: HubStore) -> None:
-    """#610: done acks a leased event; nothing redelivers into a finished run."""
+def test_done_preserves_and_excludes_an_unacknowledged_delivery(store: HubStore) -> None:
+    """#453 keeps the historical delivery while preserving #610's no-redelivery rule."""
     while (event := store.lease_next_event()) is not None:
         store.ack_event(event.delivery_id)
-    queued = store.append_event(EventKind.TASK_PROGRESS, {"agent": "bob", "task_id": "t1"})
+    workflow_id = store.get_state()["workflow"]["id"]
+    queued = store.append_event(
+        EventKind.TASK_PROGRESS, {"agent": "bob", "task_id": "t1"}, workflow_id
+    )
     leased = store.lease_next_event()
     assert leased is not None and leased.id == queued.id
     assert leased.delivery_id is not None
@@ -465,5 +468,7 @@ def test_done_settles_an_unacknowledged_delivery(store: HubStore) -> None:
     assert store.get_state()["unacked_delivered"] == []
     assert store.lease_next_event() is None
     with sqlite3.connect(store.path) as connection:
-        state = connection.execute("SELECT state FROM event WHERE id = ?", (queued.id,)).fetchone()
-    assert state is not None and state[0] == "acked"
+        state = connection.execute(
+            "SELECT state, acked_at FROM event WHERE id = ?", (queued.id,)
+        ).fetchone()
+    assert state == ("delivered", None)

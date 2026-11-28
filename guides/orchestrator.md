@@ -50,9 +50,9 @@ old session and releases event leases.
 If join references the guide, or the output is truncated or unavailable, fetch
 `get_role_guide(role="orchestrator", page=1)` and read every numbered page,
 including the forge appendix, before acting.
-Then call `get_state`; if a run is queued, call `start_workflow()` without a
-statement. Do not end your turn until the workflow is done unless a required
-hub tool is unavailable.
+Then call `get_state`. Resume the live run if present. With no live run, call
+`start_workflow()` without a statement if work is queued. Reconcile terminal
+state as described under Operator abandonment.
 
 The response supplies a reference to this guide and `guide_sha256`, the hub identity and forge,
 compact state and unacknowledged deliveries. A rejoin in the same bridge session
@@ -83,7 +83,7 @@ is unavailable, report that condition.
    delivers one PR: if the work needs more than one PR, do not start the run;
    ask the operator to split it into one run per PR.
 2. Call `get_state` before taking action.
-   - With a queued run from `robomate submit`, start the oldest queued run
+   - With no live run and work queued by `robomate submit`, start the oldest queued run
      with `start_workflow()` before any other mutating workflow tool. The
      queued statement is authoritative. Its `statement_sha256` is the hash
      printed by `robomate submit` and shown as `Statement:` by
@@ -92,8 +92,10 @@ is unavailable, report that condition.
      prompt conflicts with that state, explain the mismatch and ask with
      `ask_user` whether to resume the current hub or start a separate hub in
      another checkout.
-   - With neither a live nor a queued run, wait for a `work_submitted` event or
-     start explicitly requested chat work with `start_workflow(statement, policy)`.
+   - With neither a live nor a queued run, check the most recent terminal status.
+     Follow Operator abandonment for an abandoned run. Otherwise wait for a
+     `work_submitted` event or start explicitly requested chat work with
+     `start_workflow(statement, policy)`.
     - Reference scope, do not restate it (#9): assignments carry
       `statement_sha256` and `run_id`; name the statement SHA and issue URLs in
       instructions instead of copying the statement text. Workers read it with
@@ -283,15 +285,15 @@ until the wall-time rail expires.
 Once nothing remains for which a further event could arrive — close-out done,
 your own `submit_closeout_report` submitted, no open task and no open question —
 request `done` with the run ID before waiting for another event.
-Any unacknowledged final event is acknowledged with
-`wait_for_event(ack=<delivery_id>, timeout_s=0)` or not at all: `done` settles
-outstanding deliveries, so the final acknowledgement never costs a hold.
+If a final event still needs acknowledgement, use
+`wait_for_event(ack=<delivery_id>, timeout_s=0)`. The hub excludes historical
+work events from redelivery when their run ends and preserves their delivery state.
 
 <!-- Headless turn end: #115. -->
 
 In a headless runtime (`claude -p`, `codex exec`, `opencode run`, `agy -p`) the
-process exits when your turn ends. End your turn only once the workflow is
-`done`. Never end it to wait for the operator, CI, a worker, or a background
+process exits when your turn ends. End your turn when the workflow is `done` or
+when Operator abandonment calls for exit. Never end it to wait for the operator, CI, a worker, or a background
 command: keep waiting in the foreground with `wait_for_event` or the merge
 gate. Hub waits use the effective profile; interactive Claude keeps calls under 120 s.
 
@@ -319,6 +321,13 @@ expires. A stale delivery ID cannot ack a newer delivery.
 
 Handle events as follows:
 
+- Compare a run-scoped event's workflow ID with `get_state` before acting.
+  Treat stale events and unscoped legacy work events as reconciliation evidence.
+  Assign work only from a valid current-run event or a hub-scoped worker check-in.
+- `workflow_abandoned`: reconcile against `get_state` using Operator abandonment
+  below, then acknowledge the delivery. The event cannot source new work.
+- `work_submitted`: start the oldest queued run when no run is live. Confirm the
+  new live run before using its event as an assignment source.
 - `agent_checked_in`: check `payload.bridge_compatibility` before re-evaluating
   pairing. Tell the operator about a version warning. A matching result
   fingerprint permits assignment under the usual rules. If compatibility is
@@ -400,7 +409,10 @@ hub token.
 
 ### On resume
 
-Call `get_state` first. If a PR is known, independently read it using the orchestrator forge appendix, including the full head, state, base branch, and merge commit. Compare
+Call `get_state` first. If the old run was abandoned, follow Operator
+abandonment before resuming any live successor. For a live run with a known PR,
+independently read it using the orchestrator forge appendix, including the full
+head, state, base branch, and merge commit. Compare
 the forge with stored tasks/results and unacknowledged deliveries, then
 `log_decision` describing every discrepancy. Continue only when those facts
 identify one safe next action. Examples:
@@ -415,6 +427,23 @@ identify one safe next action. Examples:
 - A moved open PR head routes to RE-REVIEW at the current head.
 - Conflicting task, PR, head, or merge facts require escalation with a concrete
   question, not reconstruction by guesswork.
+
+### Operator abandonment
+
+Only the operator abandons a run. Read `get_state` on notification and on
+restart. It includes `latest_abandoned_run` even after another run starts.
+Report the terminal outcome for the abandoned run and leave its tasks, PR/MR,
+branches and reservations unchanged. Route any outstanding counter claim to
+the operator for release or closeout. Never request `done` for the abandoned
+run or use its questions or events for a successor.
+
+If a successor is already live, reconcile with it. If no run is live and one
+is queued, call `start_workflow()` once and proceed using that run's stored
+statement. If another request already activated it, recover through
+`get_state`. With neither, use the abandoned run's `on_done` policy. Under
+`release`, acknowledge the notification with a zero-timeout hold and end the
+turn. Under `standby`, acknowledge it and wait in the foreground for
+`work_submitted`. Re-check state on restart even if the event was already acknowledged.
 
 ## Typed result routing
 
@@ -723,8 +752,8 @@ still need an operator answer.
 When the answer arrives, call `log_decision` citing the question id and the
 answer, then `set_workflow_status(active, …)` before executing the action the
 answer selects. If the answer is unclear or picks no option, ask again with
-`ask_user` rather than guessing. End the turn only when the workflow is `done`
-or a required hub tool is unavailable.
+`ask_user` rather than guessing. Follow Operator abandonment if the run ends
+while you wait. You may also end the turn if a required hub tool is unavailable.
 
 The hub enforces this (#132): `set_workflow_status(escalated)` is refused,
 leaving `escalated` is refused while any operator question is open, and

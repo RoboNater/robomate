@@ -110,6 +110,7 @@ _CLEARED_REASONS = frozenset(
         "hub_restarted",
         "workflow_changed",
         "workflow_done",
+        "workflow_abandoned",
         "workflow_paused",
         "agent_removed",
         "released",
@@ -249,7 +250,7 @@ def _optional_closed(value: object, allowed: frozenset[str]) -> str | None:
 def _identifier(value: object, *, allow_done_policy: bool = False) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    if allow_done_policy and value == "done policy":
+    if allow_done_policy and value in ("done policy", "abandon policy"):
         return value
     return value if _IDENTIFIER_RE.fullmatch(value) else UNKNOWN_LABEL
 
@@ -436,7 +437,7 @@ def _project_event(
         released_by = _identifier(payload.get("released_by"), allow_done_policy=True)
         if released_by is not None:
             record["released_by"] = released_by
-    elif kind in (EventKind.TASK_COMPLETED.value, EventKind.TASK_FAILED.value):
+    elif kind in (EventKind.TASK_COMPLETED, EventKind.TASK_FAILED, EventKind.TASK_CANCELED):
         task_id = _id_token(payload.get("task_id"))
         if task_id is not None:
             record["task_id"] = task_id
@@ -447,6 +448,8 @@ def _project_event(
         role = _optional_closed(raw_role, _TASK_ROLES)
         if role is not None:
             record["role"] = role
+        if kind == EventKind.TASK_CANCELED and payload.get("actor") == "operator":
+            record["actor"] = "operator"
         result_obj = payload.get("result")
         result_map = result_obj if isinstance(result_obj, dict) else payload
         outcome = _optional_closed(result_map.get("outcome"), _IMPLEMENTER_OUTCOMES)
@@ -1155,13 +1158,15 @@ def format_timeline_record(record: Mapping[str, Any], *, scoped_to_run: bool = F
             if snap_parts:
                 parts.append(f"[snapshot: {' '.join(snap_parts)}]")
     elif source == "event":
-        if kind in (EventKind.TASK_COMPLETED.value, EventKind.TASK_FAILED.value):
+        if kind in (EventKind.TASK_COMPLETED, EventKind.TASK_FAILED, EventKind.TASK_CANCELED):
             if record.get("role"):
                 parts.append(str(record["role"]))
             if record.get("agent"):
                 parts.append(str(record["agent"]))
             parts.append("task")
-            parts.append("completed" if kind == EventKind.TASK_COMPLETED.value else "failed")
+            parts.append(kind.removeprefix("task_"))
+            if record.get("actor"):
+                parts.append(f"by={record['actor']}")
             if record.get("verdict"):
                 parts.append(f"verdict={record['verdict']}")
             elif record.get("outcome"):

@@ -2434,6 +2434,45 @@ def test_report_cli_matches_the_terminal_file_and_headline(
         stop(root, env, process)
 
 
+@pytest.mark.parametrize("reason", [None, "Switching schedules"])
+def test_abandon_cli_addresses_only_the_live_run(
+    repository: tuple[Path, dict[str, str]], tmp_path: Path, reason: str | None
+) -> None:
+    root, env = repository
+    process = start(root, env)
+    try:
+        info = await_hub(root, process)
+        store = HubStore(hub_state(root) / "hub.db")
+        current = store.start_workflow("End this run")
+        run_id = store.get_workflow(current)["run_id"]
+        queued = store.start_workflow("Leave this queued")
+        hub_id = str(info["hub_id"])
+
+        def command(*args: str, environ: dict[str, str] = env) -> subprocess.CompletedProcess[str]:
+            return _run_cli(
+                [CLI, *args, "--hub", hub_id], cwd=tmp_path, env=environ, capture_output=True
+            )
+
+        without_credential = {**env, "ROBOMATE_OPERATOR_TOKEN_FILE": str(tmp_path / "absent")}
+        denied = command("abandon", environ=without_credential)
+        assert denied.returncode == 1 and "operator token" in denied.stderr
+        blank = command("abandon", "--reason", " ")
+        assert blank.returncode == 1 and "reason must not be empty" in blank.stderr
+        result = command("abandon", *(("--reason", reason) if reason is not None else ()))
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == f"Abandoned run {run_id}.\n"
+        assert store.get_workflow(current)["status"] == "abandoned"
+        assert store.get_workflow(queued)["status"] == "queued"
+        report = command("report")
+        assert report.returncode == 0, report.stderr
+        assert (reason or "not supplied") in report.stdout
+        assert "Delivery · no delivery asserted" in report.stdout
+        no_run = command("abandon")
+        assert no_run.returncode == 1 and "no live run" in no_run.stderr
+    finally:
+        stop(root, env, process)
+
+
 def test_inbox_answer_and_status_serve_the_operator(
     repository: tuple[Path, dict[str, str]],
     tmp_path: Path,

@@ -293,6 +293,18 @@ class RpcDispatcher:
 
             run_id = validate_run_id(params["run_id"]) if "run_id" in params else None
             return {"markdown": self.ops.store.read_run_report(run_id)}
+        if method == "hub.abandon":
+            require_operator(headers, self.operator_token)
+            audit.actor, audit.session = "operator", None
+            params = payload.get("params", {})
+            if (
+                not isinstance(params, dict)
+                or params.keys() - {"run_id", "reason"}
+                or not isinstance(params.get("run_id"), str)
+                or ("reason" in params and not isinstance(params["reason"], str))
+            ):
+                raise RpcError(INVALID_PARAMS, "hub.abandon takes a run_id and optional reason")
+            return self.ops.store.abandon(params["run_id"], params.get("reason"))
         if method == "hub.timeline":
             require_operator(headers, self.operator_token)
             params = payload.get("params", {})
@@ -603,7 +615,11 @@ class RpcDispatcher:
             self._guide_hashes[caller[1]] = digest
             state = self.ops.store.get_state()
             workflow = state.get("workflow")
-            active = workflow is not None and workflow["status"] != "done"
+            active = workflow is not None and workflow["status"] in (
+                "active",
+                "paused",
+                "escalated",
+            )
             return {
                 "status": "registered",
                 "agent": name,
