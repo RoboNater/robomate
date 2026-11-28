@@ -70,7 +70,7 @@ Key findings that directly shape both early `scripts/prepare-run.py` support and
 | 2 | Empirical CLI probing of `opencode` and `agy` on Windows and Linux | Done |
 | 3 | Create and maintain status report in `docs/harness-investigation-opencode-antigravity.md` | Done |
 | 4 | Add `runtimes/opencode.json` and `runtimes/antigravity.mcp.json` templates and document in `runtimes/README.md` | Done |
-| 5 | Add `opencode` and `antigravity` (`agy`) support to `scripts/run_common.py` and `scripts/prepare-run.py` | Done |
+| 5 | Add `opencode` and `antigravity` (`agy`) support to `internal/run_common.py` and `scripts/prepare-run.py` | Done |
 | 6 | Add unit and integration tests in `tests/test_prepare_run.py` and run full CI validation | Done |
 | 7 | Run `scripts/prepare-run.py` end-to-end with `opencode` and `antigravity` topologies and update status report | Done |
 | 8 | Open PR [#52](https://github.com/RoboNater/robomate/pull/52) referencing `Closes #49` and address review feedback | Done |

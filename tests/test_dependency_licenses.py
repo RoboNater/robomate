@@ -23,7 +23,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "dependency_licenses", ROOT / "scripts/dependency-licenses.py"
+    "dependency_licenses", ROOT / "dev/dependency-licenses.py"
 )
 assert SPEC and SPEC.loader
 AUDIT = importlib.util.module_from_spec(SPEC)
@@ -249,7 +249,7 @@ def test_current_evidence_and_cli_modes(fixture: Fixture) -> None:
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "scripts/dependency-licenses.py"),
+                str(ROOT / "dev/dependency-licenses.py"),
                 mode,
                 "--root",
                 str(fixture.root),
@@ -590,7 +590,7 @@ def test_review_required_output_provides_copyable_fingerprints(fixture: Fixture)
     result = subprocess.run(
         [
             sys.executable,
-            str(ROOT / "scripts/dependency-licenses.py"),
+            str(ROOT / "dev/dependency-licenses.py"),
             "--check",
             "--root",
             str(fixture.root),

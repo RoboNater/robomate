@@ -150,7 +150,7 @@ current test on `main`, and the **failure it catches**.
   `CODEX_HOME` (falling back to `HOME/.codex`), and `XDG_CONFIG_HOME` (falling
   back to `HOME/.config`), and test both the override and the fallback — plus,
   for Codex TOML, require `command` or `url` on `[mcp_servers.robomate]` — as
-  `check` in [`scripts/mcp_preflight.py`](../../scripts/mcp_preflight.py) and
+  `check` in [`internal/mcp_preflight.py`](../../internal/mcp_preflight.py) and
   `test_user_level_mcp_presence`,
   `test_claude_config_dir_overrides_home`, and
   `test_codex_nested_settings_alone_are_not_a_server` in

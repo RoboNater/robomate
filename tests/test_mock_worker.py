@@ -25,7 +25,7 @@ from delivery_support import finish_run
 from timing import LIVENESS_S, wait_until
 from worker_mcp.config import WorkerSettings
 
-script_path = Path(__file__).resolve().parents[1] / "scripts" / "mock-worker.py"
+script_path = Path(__file__).resolve().parents[1] / "dev/fakes" / "mock-worker.py"
 spec = importlib.util.spec_from_file_location("mock_worker", script_path)
 assert spec is not None and spec.loader is not None
 mock_worker = importlib.util.module_from_spec(spec)

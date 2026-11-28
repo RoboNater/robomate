@@ -4,7 +4,7 @@
 Install shims named like the harness CLIs, put them first on ``PATH`` and start
 a run; no model, forge or real harness is involved::
 
-    python scripts/mock-harness.py --install DIR
+    python dev/fakes/mock-harness.py --install DIR
     PATH="DIR:$PATH" uv run --project <robomate> python scripts/start-run.py ...
     $env:PATH = "DIR;$env:PATH"   # PowerShell
 

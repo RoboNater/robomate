@@ -6,7 +6,7 @@ only the operator's credential can answer, and every change names its actor.
 
 Two runs follow these steps unchanged:
 
-- **Scripted** (#133): [`scripts/operator-channel-driver.py`](../../scripts/operator-channel-driver.py)
+- **Scripted** (#133): [`dev/operator-channel-driver.py`](../../dev/operator-channel-driver.py)
   plays the orchestrator, both workers and the operator. Its evidence states in
   its first line that the script performed every action.
 - **Agents** (#134): real harnesses as the orchestrator and workers, a person as
@@ -58,7 +58,7 @@ is the orchestrator's escalation procedure: answer, `log_decision`,
 ## The scripted run
 
 ```sh
-uv run --locked python scripts/operator-channel-driver.py
+uv run --locked python dev/operator-channel-driver.py
 ```
 
 It needs `gh` signed in with write access to the sandbox, and writes

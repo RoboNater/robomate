@@ -55,10 +55,10 @@ In the current PoC, GitHub integration is embedded across code, configuration, s
 │                                                                             │
 │  [Run Lifecycle & Tooling Scripts]                                          │
 │    • scripts/prepare-run.py: gh auth status, gh repo view, gh api workflows │
-│    • scripts/run_common.py: parse_github_slug, gh config git_protocol       │
+│    • internal/run_common.py: parse_github_slug, gh config git_protocol       │
 │    • scripts/step6.py: hard-coded github.com URLs & .github workflows       │
 │    • scripts/hub-report.py: internal PR_URL_RE parser                       │
-│    • scripts/mock-alice.py & mock-worker.py                                 │
+│    • dev/fakes/mock-alice.py & mock-worker.py                                 │
 │                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -86,7 +86,7 @@ In the current PoC, GitHub integration is embedded across code, configuration, s
    - `store.py:54`: `DEFAULT_GOAL = "Drive the assigned GitHub issue to a merged pull request."`.
    - `protocol.py:242,606` and `store.py:1191,1258,1416`: Payload-cap error messages tell agents to "Store work product in GitHub".
 7. **Run Tooling & Automation**:
-   - `scripts/prepare-run.py`, `scripts/run_common.py`, `scripts/step6.py`, `scripts/hub-report.py`, `scripts/mock-alice.py`, and `scripts/mock-worker.py` make explicit assumptions about 2-part `owner/repo` slugs, GitHub Actions paths, and `gh` authentication.
+   - `scripts/prepare-run.py`, `internal/run_common.py`, `scripts/step6.py`, `scripts/hub-report.py`, `dev/fakes/mock-alice.py`, and `dev/fakes/mock-worker.py` make explicit assumptions about 2-part `owner/repo` slugs, GitHub Actions paths, and `gh` authentication.
 
 ---
 
@@ -389,7 +389,7 @@ In GitLab, `detailed_merge_status` evaluates 24 authoritative states:
 - Update `prompts/alice.md` comment identity account placeholders to support GitLab usernames.
 
 ### 6.6 Run Scripts & Automation
-- `scripts/run_common.py`: Update `parse_github_slug` to a generalized `parse_forge_slug` supporting nested paths.
+- `internal/run_common.py`: Update `parse_github_slug` to a generalized `parse_forge_slug` supporting nested paths.
 - `scripts/prepare-run.py`: Add `--forge [github|gitlab]` flag, inject `forge` into Alice's rendered policy, and implement GitLab preflight checks (token validity, project permissions, CI config discovery, and rejecting merge trains / automatic rebase).
 - `scripts/step6.py`, `scripts/hub-report.py`, `mock-alice.py`, `mock-worker.py`: Parameterize repository URLs and workflow paths for multi-forge testing.
 
@@ -429,7 +429,7 @@ Phase 1: Spec Revision, Model Update & String Generalization
   ├── Add typed forge: Literal["github", "gitlab"] = "github" to WorkflowPolicy
   ├── Propose amendments to docs/poc-spec.md §4.2, §8 (forge-neutral gate rules,
   │   merge tool consideration, declaring policy "rebase" and merge trains unsupported)
-  ├── Generalize URL parsing in scripts/run_common.py for nested paths (group/subgroup/project)
+  ├── Generalize URL parsing in internal/run_common.py for nested paths (group/subgroup/project)
   ├── Generalize user-facing remediation strings in store.py and protocol.py
   └── Add unit tests for parse_gitlab_mr_url, base-URL allowlist matching, and ReDoS resistance
 

@@ -52,27 +52,27 @@ results/<id>/ logs, forge state, summary.json, score.json (agents never see)
 
 ```sh
 # once, and to refresh
-uv run --locked python scripts/rbm-bench/cases.py mirror
-uv run --locked python scripts/rbm-bench/cases.py fetch
-uv run --locked python scripts/rbm-bench/cases.py survey
-uv run --locked python scripts/rbm-bench/cases.py refix 312        # PR number
-uv run --locked python scripts/rbm-bench/cases.py review 307 1     # PR, review round
+uv run --locked python dev/rbm-bench/cases.py mirror
+uv run --locked python dev/rbm-bench/cases.py fetch
+uv run --locked python dev/rbm-bench/cases.py survey
+uv run --locked python dev/rbm-bench/cases.py refix 312        # PR number
+uv run --locked python dev/rbm-bench/cases.py review 307 1     # PR, review round
 #   only findings a later fix resolved are reference; when the parser cannot tell a
 #   resolved finding's severity, read the review and classify it:
-uv run --locked python scripts/rbm-bench/cases.py review 143 1 \
+uv run --locked python dev/rbm-bench/cases.py review 143 1 \
     --severity r1-1=blocking --severity r1-2=blocking
 rsync -a --delete --exclude .git --exclude .venv ./ ~/robomate-eval/tooling/
 (cd ~/robomate-eval/tooling && uv sync --locked --all-packages --dev)
 
 # a run, from the tooling copy
 cd ~/robomate-eval/tooling
-uv run --locked python scripts/rbm-bench/run_case.py ~/robomate-eval/cases/refix-310.json \
+uv run --locked python dev/rbm-bench/run_case.py ~/robomate-eval/cases/refix-310.json \
     --label glm53 --alice-model claude-opus-5-5 \
     --bob-harness opencode --bob-model opencode-go/glm-5.3
-uv run --locked python scripts/rbm-bench/score.py ~/robomate-eval/results/<run id>
+uv run --locked python dev/rbm-bench/score.py ~/robomate-eval/results/<run id>
 
 # a re-review case: only the reviewer runs; a scripted Alice assigns the review
-uv run --locked python scripts/rbm-bench/run_case.py ~/robomate-eval/cases/review-307-r1.json \
+uv run --locked python dev/rbm-bench/run_case.py ~/robomate-eval/cases/review-307-r1.json \
     --label haiku55 --charlie-harness opencode --charlie-model opencode-go/claude-haiku-5-5
 ```
 

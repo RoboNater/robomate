@@ -247,7 +247,7 @@ PR #86 sections filed by reviewer agent Charlie on behalf of RoboNater.
 
 - **Measuring the same wire from both ends.** A test asserts that the hub's `call_log` bytes equal worker telemetry's HTTP bytes for every tool, which pins the two logs to each other on normal calls. It could not have caught r1-1, because that path never retries. A cross-check covers only the paths it drives; #96 extends it to heartbeats.
 - **Asking before deviating from the issue.** The substitute measurement was put to Alice as a concrete proposal with its limits before any evidence was written, and she set conditions on it. That is also why the wrong premise is on record and could be corrected.
-- **Generated evidence.** The byte report is written by `scripts/measure-call-bytes.py` from `call_log` and telemetry, never typed by hand. So when a later fix changed the counting rule, one query showed the published numbers didn't depend on it (the replay had zero retries).
+- **Generated evidence.** The byte report is written by `dev/measure-call-bytes.py` from `call_log` and telemetry, never typed by hand. So when a later fix changed the counting rule, one query showed the published numbers didn't depend on it (the replay had zero retries).
 
 ## Post-PoC recommendations from PR #93
 

@@ -173,7 +173,7 @@ short.
   `~/.local/share/devin/summaries/<session_id>.md`, so sessions have IDs under
   `$XDG_DATA_HOME/devin` on Linux.
 
-**Open:** the exact ID format (for `exact_id` in `scripts/agent_recovery.py`),
+**Open:** the exact ID format (for `exact_id` in `internal/agent_recovery.py`),
 whether `--print` prints it, whether one can be supplied up front (no flag for
 that is shown), and whether `--resume <id>` restores the conversation in both
 modes.
@@ -199,7 +199,7 @@ Windows backend, so it is not an option for a cross-platform run.
 
 ## 7. Provider lineage
 
-**Verified by reading `scripts/run_common.py`.** `resolve_provider` checks an
+**Verified by reading `internal/run_common.py`.** `resolve_provider` checks an
 explicit `--<agent>-provider`, then OpenRouter routes, then model families,
 then `<maker>/<model>`, then single-vendor harness defaults, then `unknown`.
 

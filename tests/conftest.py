@@ -58,7 +58,7 @@ TEST_MAX_WAIT_S = 1.0
 # fallback into the real user config.
 #
 # ``OPENCODE_CONFIG_CONTENT`` (#725) is the harness's own config, but
-# ``scripts/opencode_headless.py`` merges the inherited value into the overlay
+# ``internal/opencode_headless.py`` merges the inherited value into the overlay
 # it pins, so an OpenCode-hosted worker's v1 keys reached launcher tests that
 # assert a clean v2 overlay. Stripped here; a test that needs an inherited value
 # sets it itself.
@@ -120,7 +120,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_script(module_name: str, relative: str) -> Any:
-    """Import a scripts/ file under a unique module name (importlib pattern)."""
+    """Import a repository file under a unique module name (importlib pattern)."""
 
     path = _ROOT / relative
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -173,17 +173,17 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
     import tempfile
     from unittest import mock
 
-    scripts = str(_ROOT / "scripts")
-    path_pushed = scripts not in sys.path
+    internal = str(_ROOT / "internal")
+    path_pushed = internal not in sys.path
     if path_pushed:
-        sys.path.insert(0, scripts)
+        sys.path.insert(0, internal)
     try:
-        run_common = _load_script("launcher_env_run_common", "scripts/run_common.py")
+        run_common = _load_script("launcher_env_run_common", "internal/run_common.py")
         opencode_headless = _load_script(
-            "launcher_env_opencode_headless", "scripts/opencode_headless.py"
+            "launcher_env_opencode_headless", "internal/opencode_headless.py"
         )
         launcher_cli = _load_script("launcher_env_cli", "scripts/agent-launcher.py")
-        launcher_common = _load_script("launcher_env_common", "scripts/launcher_common.py")
+        launcher_common = _load_script("launcher_env_common", "internal/launcher_common.py")
 
         produced: dict[str, set[str]] = {}
 
@@ -212,7 +212,7 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
         # ``run_child`` is a method that launches a harness, so read the keys it
         # assigns to its local environment from the AST instead (#592).
         produced["launcher_common.run_child"] = _script_subscript_keys(
-            _ROOT / "scripts/launcher_common.py", "environment"
+            _ROOT / "internal/launcher_common.py", "environment"
         )
 
         place = launcher_cli.Place(
@@ -254,7 +254,7 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
     finally:
         if path_pushed:
             with contextlib.suppress(ValueError):
-                sys.path.remove(scripts)
+                sys.path.remove(internal)
 
 
 def launcher_env_stripped(names: set[str]) -> set[str]:

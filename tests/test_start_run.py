@@ -5,7 +5,7 @@ then the file, then the command line), refused keys, the issue/work-file choice,
 config generation and the statement and launch commands it derives. The
 end-to-end tests run the script as the operator would, under the isolated
 smoke environment (#145): their own state, configuration, operator token and
-port block, a local origin, and ``scripts/mock-harness.py`` shims standing in
+port block, a local origin, and ``dev/fakes/mock-harness.py`` shims standing in
 for ``claude`` and ``codex``. Each starts and stops its own hub and reaches a
 ``done`` run with no further input.
 """
@@ -41,7 +41,7 @@ def load(name: str, path: Path) -> Any:
 
 
 START = load("start_run_cli", ROOT / "scripts/start-run.py")
-HARNESS = load("mock_harness_cli", ROOT / "scripts/mock-harness.py")
+HARNESS = load("mock_harness_cli", ROOT / "dev/fakes/mock-harness.py")
 
 
 def settings(*words: str) -> tuple[dict[str, Any], dict[str, Any]]:

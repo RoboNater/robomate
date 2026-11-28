@@ -53,7 +53,9 @@ packages/win32_compat/ win32job etc.    — ctypes stand-in for the pywin32 call
 guides/               role guides the hub serves; forge/ holds forge appendices
 skills/               orchestrator join skill and retired skill pointers
 tests/                one test_<module>.py per module, top-level
-scripts/              operator and test-harness scripts; scripts/poc/ is the PoC's: not in CI, not maintained
+scripts/              operator commands; scripts/poc/ is frozen and not maintained
+internal/             launcher and support modules
+dev/                  contributor and CI tools, including test fakes
 docs/development/     milestone plans and operator procedures
 docs/historical/      frozen PoC docs: edit only to repair a link
 ```
@@ -61,10 +63,8 @@ docs/historical/      frozen PoC docs: edit only to repair a link
 uv workspace, Python 3.12+. `agent-hub-common` is a workspace dependency of the
 other packages; it must depend on none of them.
 
-In `scripts/`, hyphenated files (`start-run.py`) are commands you run and
-underscored files (`run_common.py`) are imported modules; a module never shares
-a stem with a command (`agent_interactive.py` is a known legacy exception,
-pending #681).
+Hyphenated files in `scripts/` are operator commands; imported support modules
+live in `internal/`. Contributor and CI tools live in `dev/`.
 
 ## Validation
 
@@ -94,8 +94,8 @@ uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy
 uv run --locked pytest -n auto
-uv run --locked python scripts/dependency-licenses.py --check
-uv run --locked python scripts/dependency-licenses.py --update && git diff --exit-code docs/
+uv run --locked python dev/dependency-licenses.py --check
+uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 ```
 
 During implementation, run affected test files while iterating and the full

@@ -692,7 +692,7 @@ async def test_stdio_bridges_drive_one_task_against_a_live_hub(tmp_path: Path) -
         joined_cli = subprocess.run(
             [
                 sys.executable,
-                str(Path(__file__).resolve().parents[1] / "scripts/mock-alice.py"),
+                str(Path(__file__).resolve().parents[1] / "dev/fakes/mock-alice.py"),
                 "--join",
                 "--takeover",
             ],

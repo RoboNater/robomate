@@ -10,9 +10,7 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "rbm_bench_cases", ROOT / "scripts/rbm-bench/cases.py"
-)
+SPEC = importlib.util.spec_from_file_location("rbm_bench_cases", ROOT / "dev/rbm-bench/cases.py")
 assert SPEC is not None and SPEC.loader is not None
 CASES = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CASES)

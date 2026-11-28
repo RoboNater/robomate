@@ -53,8 +53,8 @@ jobs:
           fi
       - run: uv run --locked pytest -n auto
       # Each host verifies the whole matrix and that regeneration causes no drift.
-      - run: uv run --locked python scripts/dependency-licenses.py --check
-      - run: uv run --locked python scripts/dependency-licenses.py --update && git diff --exit-code docs/
+      - run: uv run --locked python dev/dependency-licenses.py --check
+      - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 
   # The same steps on native Windows. It also holds the stdio regression for
   # #65, which cannot fail on Linux.
@@ -75,8 +75,8 @@ jobs:
       - run: uv run --locked mypy
       - *changed-tests
       - run: uv run --locked pytest -n auto
-      - run: uv run --locked python scripts/dependency-licenses.py --check
-      - run: uv run --locked python scripts/dependency-licenses.py --update && git diff --exit-code docs/
+      - run: uv run --locked python dev/dependency-licenses.py --check
+      - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 
   # #368: Slow-host regression probe on Linux, with 50 ms DB latency (#365 stage 2).
   probe:

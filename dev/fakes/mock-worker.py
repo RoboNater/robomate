@@ -2,11 +2,11 @@
 """Mock workers and Step 5 scripted acceptance driver (spec §5, §7).
 
 Usage:
-    python scripts/mock-worker.py --agent bob --runtime claude-code
-    python scripts/mock-worker.py --scenario scenarios/step5c-untrusted.json \
+    python dev/fakes/mock-worker.py --agent bob --runtime claude-code
+    python dev/fakes/mock-worker.py --scenario scenarios/step5c-untrusted.json \
         --manifest /tmp/step5c/scenario.json --seed
-    python scripts/mock-worker.py --manifest /tmp/step5c/scenario.json
-    python scripts/mock-worker.py --manifest /tmp/step5c/scenario.json \
+    python dev/fakes/mock-worker.py --manifest /tmp/step5c/scenario.json
+    python dev/fakes/mock-worker.py --manifest /tmp/step5c/scenario.json \
         --verify --hub-db /tmp/step5c/state/hub.db
 """
 

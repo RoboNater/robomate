@@ -301,7 +301,7 @@ def test_scripted_closeout_real_processes(
                 "alice",
                 [
                     sys.executable,
-                    str(root / "scripts/mock-alice.py"),
+                    str(root / "dev/fakes/mock-alice.py"),
                     "--mcp",
                     "--closeout",
                     "--timeout",
@@ -317,7 +317,7 @@ def test_scripted_closeout_real_processes(
                 "charlie",
                 [
                     sys.executable,
-                    str(root / "scripts/mock-worker.py"),
+                    str(root / "dev/fakes/mock-worker.py"),
                     "--hub-url",
                     url,
                     "--token",
@@ -340,7 +340,7 @@ def test_scripted_closeout_real_processes(
                 "bob",
                 [
                     sys.executable,
-                    str(root / "scripts/mock-worker.py"),
+                    str(root / "dev/fakes/mock-worker.py"),
                     "--hub-url",
                     url,
                     "--token",

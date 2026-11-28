@@ -7,8 +7,8 @@ workers (over A2A, with worker-mcp's client) and the operator (with
 `robomate inbox` and `robomate answer`). No agent harness and no person takes
 any action, and the evidence it writes says so in its first line.
 
-    uv run --locked python scripts/operator-channel-driver.py
-    uv run --locked python scripts/operator-channel-driver.py --operator-ls
+    uv run --locked python dev/operator-channel-driver.py
+    uv run --locked python dev/operator-channel-driver.py --operator-ls
 
 It starts its own throwaway hub on a fresh clone of the sandbox, isolated as
 guides/worker.md requires of a smoke hub (#145): its registry, operator token
@@ -70,7 +70,7 @@ from agent_hub_common.registry import operator_token_path, registry_path
 from worker_mcp.client import WorkerHubClient, WorkerProtocolError
 from worker_mcp.config import WorkerSettings
 
-SCRIPT = "scripts/operator-channel-driver.py"
+SCRIPT = "dev/operator-channel-driver.py"
 SANDBOX = "RoboNater/robo-agents-sandbox"
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_EVIDENCE_DIR = ROOT / "docs" / "evidence"

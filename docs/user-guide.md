@@ -360,7 +360,7 @@ The hub collects agent retrospectives before release and exports them to
 instructions in the statement of work. Each assignment gives the worker the
 stored statement's SHA-256 so it can read the statement verbatim.
 
-For an agent-driven check without real harnesses, `scripts/mock-harness.py
+For an agent-driven check without real harnesses, `dev/fakes/mock-harness.py
 --install DIR` writes `claude` and `codex` shims: scripted stand-ins that join
 through `robomate mcp` and play their roles to a `done` run. Put `DIR` first on
 `PATH`, inside the isolated smoke recipe. A local-path repository has forge
@@ -684,7 +684,7 @@ permanently; reports remain in `hub.db` until the hub state is removed. Files ar
 private on POSIX (0700 directory, 0600 files). On Windows, keep the state directory
 under a private per-user ACL. Retrospectives are sensitive run artifacts: review
 their contents before sharing. To exercise collection in an isolated scripted run, use
-`scripts/mock-alice.py --mcp --closeout` with the usual hub and worker options;
+`dev/fakes/mock-alice.py --mcp --closeout` with the usual hub and worker options;
 without `--closeout` the script retains its original task/release flow.
 
 Closing Alice's session stops only her bridge; it does not stop the HTTP hub. `down`, `status`, `report`, `inbox` and `answer` act on the hub of the checkout they run in, or the one `--hub <name | hub_id | checkout path>` selects; anywhere else they refuse and list the live hubs rather than pick one, so `down` never stops a hub you did not select. `robomate ls` lists every hub on the machine, live or stopped, with its name, owning checkout, repository and URL; `robomate status` shows one hub's name, checkout, repository, state directory and hub log path (`Log:`, normally `<state_dir>/logs/hub.log`, which holds no token values). If the hub is unreachable, inspect its `hub.json` PID and listener before taking action.

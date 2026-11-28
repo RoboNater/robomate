@@ -10,7 +10,7 @@
 
 ## Observations
 
-The timed `scripts/mock-alice.py --endurance` scenario completed without a
+The timed `dev/fakes/mock-alice.py --endurance` scenario completed without a
 human message after the measured worker session started. The worker completed
 all three tasks, returned to `await_assignment` after each result, and consumed
 Alice's final release response.
@@ -79,7 +79,7 @@ Run Alice in a second shell:
 
 ```sh
 HUB_STATE_DIR=/tmp/issue30-codex HUB_LOST_AFTER_S=180 \
-uv run --locked python scripts/mock-alice.py \
+uv run --locked python dev/fakes/mock-alice.py \
   --db /tmp/issue30-codex/hub.db \
   --agent charlie --harness codex --timeout 300 \
   --endurance --telemetry-log /tmp/issue30-codex/worker.jsonl

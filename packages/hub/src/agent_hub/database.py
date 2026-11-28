@@ -55,7 +55,7 @@ from agent_hub_common.startup import stage
 # `agent.declared_model`, #78's v10 `call_log` byte accounting and #51's v9
 # durable binding from an assignment to its triggering event.
 # Bumping this means first dumping the version it replaces:
-# `uv run python scripts/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
+# `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
 SCHEMA_VERSION = 33
