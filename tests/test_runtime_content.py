@@ -1274,6 +1274,8 @@ def test_role_principle_and_decision_ownership_across_docs_and_guides() -> None:
         "guides",
         "skills",
         "scripts",
+        "internal",
+        "dev",
     )
     actor_word_target = "adjudic" + "at"
     actor_grep = subprocess.run(
