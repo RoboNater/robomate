@@ -726,7 +726,7 @@ never feeds summaries, reports, decisions or agent context.
 ### Reading a run report
 
 Run `robomate report` for the current run or, when there is none, the most recent
-completed run. Use `robomate report RUN_ID --hub HUB` to select another run on a
+terminal run. Use `robomate report RUN_ID --hub HUB` to select another run on a
 specific hub. The command needs the operator credential. During a run it prints a
 draft. After completion it prints the final report, with delivery evidence, review
 findings and their dispositions, and the close-out steps. The status headline shows
@@ -740,6 +740,25 @@ that run from the database. Treat exported reports as sensitive. Store them unde
 a private directory or per-user ACL, and review the contents before sharing.
 Deleting an exported file or run directory leaves the stored data in `hub.db`
 and the hub will respect the deletion once export completed.
+
+### Abandoning a live run
+
+Run `robomate abandon --reason "Reason for stopping" --hub HUB` with the
+operator credential. You can omit `--reason`, in which case the report records
+`not supplied`. An explicitly blank reason is rejected.
+
+The hub cancels unfinished tasks, closes retrospective collection, and preserves
+completed results, question history, branches and worktrees, including uncommitted
+edits. Read the final report with `robomate report RUN_ID --hub HUB`. Its PR or
+MR information reflects the last recorded forge state. Any outstanding counter
+claim still needs to be routed through Alice and the operator.
+
+Alice starts the queued run after observing the abandonment. If a problem makes
+the queued work unsafe to start, stop the agents and their launchers first while
+leaving the hub running. Then abandon the live run and restart Alice only after
+fixing the problem. With the queue empty, `on_done: release` releases workers
+cooperatively and Alice exits. Under `standby`, the agents stay joined for later
+work.
 
 ### Reading retrospective reports
 

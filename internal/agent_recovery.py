@@ -556,7 +556,7 @@ def prepare(
                 f"taken from hub on timing alone, {evidence_detail}{tolerance_note}; "
                 "a relaunched launcher pins it"
             )
-    if workflow.get("status") not in ("active", "escalated", "paused", "done") or (
+    if workflow.get("status") not in ("active", "escalated", "paused", "done", "abandoned") or (
         live_workflow.get("status") != workflow["status"]
     ):
         refuse(
@@ -576,10 +576,12 @@ def prepare(
     if len(matches) > 1:
         refuse("hub_state", "Duplicate agent records. Ask the operator to inspect the hub state.")
     current = matches[0] if matches else None
-    if workflow["status"] == "done" or (current and current.get("status") == "released"):
+    if workflow["status"] in ("done", "abandoned") or (
+        current and current.get("status") == "released"
+    ):
         refuse(
             "finished",
-            "Workflow is done or this worker was released. Nothing to resume; "
+            "Workflow has ended or this worker was released. Nothing to resume; "
             "ask Alice/operator whether a separate new run is needed.",
         )
     if orchestrator:

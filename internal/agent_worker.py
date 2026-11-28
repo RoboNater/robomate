@@ -60,8 +60,8 @@ class WorkerLauncher(common.Launcher):
         reason = None
         if self.released_locally() or (agent is not None and agent["status"] == "released"):
             reason = "released"
-        elif workflow is not None and workflow["status"] == "done":
-            reason = "done"
+        elif workflow is not None and common.terminal_for_launcher(workflow):
+            reason = workflow["status"]
         if reason:
             self.log("stop", reason=reason, resumes=resumes)
             self.announce_stop(reason, workflow)

@@ -777,17 +777,19 @@ permissions, which certification catches per harness.
 
 ### 7.2 Workflow states and sequencing
 - **Run identity.** Every workflow gets a `run_id` when it is created: `<UTC date YYYYMMDD>_<8 hex>`,
-  unique per hub and stored on the workflow row beside its `id` (DB schema v22), which stays
+  unique per hub and stored on the workflow row beside its `id` (introduced in DB schema v22), which stays
   the key every table references. A database at the previous version migrates each existing
   workflow to a `run_id` from its `created` date and the first 8 hex of its `id`. The run ID
   is what operators, file names and evidence use; the workflow ID stays what tasks and events
   reference. `get_state` and assignments carry the `run_id`, and `runs/<run_id>/manifest.json`
-  is written atomically at start and completed at `done` (§11).
+  is written atomically at start and completed at `done` or `abandoned` (§11).
 - Statuses: `queued → active → (paused | escalated) → done | abandoned`. One `active` at a
   time per hub (`active`, `paused` or `escalated` count as live); at most one `live` run and
   one `queued` run may exist. `abandoned` is set only by the operator (`robomate abandon [--reason]`): the explicit exit
   for a run that should end without delivering. It bypasses the `done` check, keeps
   worktrees, and is recorded in the run report.
+  `set_workflow_status` applies active and paused transitions only to a live run.
+  Completed and abandoned runs stay terminal.
 - `start_workflow(statement?, policy?)` starts the oldest `queued` workflow, or creates one
   from chat. With a `statement` it stores the statement (§7.1) and creates `active` when no
   run is live and nothing is queued, otherwise `queued` behind the live run. A further
@@ -795,9 +797,11 @@ permissions, which certification catches per harness.
 - **One run = one PR/MR** (locked). Completed typed work and review results
   establish the run's durable PR/MR binding. Results reporting a different
   change request are rejected. Later implementer tasks reuse the stored branch.
-  Sequential runs come from the queue: the second starts
-  only after the first is `done`, via `start_workflow` with no statement or automatically
-  when `done` finds a queued run.
+  Sequential runs come from the queue. After `done`, the hub activates the queued
+  run automatically. After `abandoned`, the queued run stays queued until Alice
+  observes the terminal state and calls `start_workflow()` with no statement.
+  Both paths retain workers for a queued run. With an empty queue, Alice exits
+  under `on_done: release` or waits for the next submission under `standby`.
 - **The queue and history are per hub.** `robomate submit` queues on the selected hub
   (§4 discovery). Parallel work in one repository uses parallel hubs, one per checkout;
   there is no cross-hub scheduling (§6). `get_state` carries the queue (oldest first) and
@@ -919,7 +923,7 @@ freezes collection, preserves known loss even before the deadline, and records
 other remaining missing authors (`run_finalized`), serialized against submission.
 Rejoining after finalization cannot alter the frozen reasons. Missing reports
 never prevent release or done, and collection introduces no approval/merge gate.
-Operator abandonment uses the same finalization operation when that lifecycle operation lands. Report,
+Operator abandonment uses the same finalization operation. Report,
 status and export presentation are described below (#356); the run-report appendix remains #357.
 
 **Operator closeout views (#356).** `robomate status` and `--json` show the
@@ -1041,13 +1045,17 @@ close-out steps, their notes and links, and the reason for every `none`. Missing
 historical evidence is labelled `not recorded`. The report distinguishes disabled
 typed close-out from retrospective collection that was never requested.
 
-After committing `done` (or `abandoned` once abandonment is available), the hub
+After committing `done` or `abandoned`, the hub
 atomically writes `runs/<run_id>/report.md` inside its state directory (§4).
 The same completion record covers the whole set of exports. An export that was
 already marked complete keeps that status, including after an operator deletes
 its files. The reader can still render from the database. Export files are
 private, and the report contains untrusted values in literal fences with visible
 control escapes, using the same rendering as the retrospective exports.
+The abandonment report records the operator's reason and time, partial work,
+canceled tasks, the last recorded PR/MR state, and outstanding obligations.
+It makes no delivery assertion. Abandonment preserves branches, worktrees and
+forge state. Route outstanding counter claims through Alice and the operator.
 
 `robomate report [run]` requires the operator credential and reads from the selected
 hub, with no forge queries or state changes. With no argument it picks the live run
@@ -1066,6 +1074,11 @@ orchestrator receives a `user_answered` event. It is for escalations (the PoC ra
 routine close-out. For the joined team, asking in chat is no longer an escalation path:
 only an answer given with `robomate answer` is an operator decision. The inbox makes a
 headless orchestrator possible and is the channel a future dashboard uses.
+The inbox lists open questions from the live run. After a run ends, direct reads
+retain each question's original answer or withdrawal status and its run identity.
+The hub refuses answers to terminal-run questions. Run-scoped work events from
+terminal runs stay in history. The run-scoped `workflow_abandoned` control event
+wakes Alice to reconcile the queue and cannot source an assignment.
 
 For a question solely about waiting for, canceling or reassigning an unfinished
 task, `ask_user` may also carry `waiting_on_task_id`. It records that task and
@@ -1170,6 +1183,9 @@ version 1 and the typed task result bodies stay unchanged.
 The orchestrator operations move from in-process MCP to an authenticated HTTP JSON-RPC route
 on the hub; the worker A2A route is unchanged. `robomate status/submit/inbox/answer` use the same
 route with an operator identity; `robomate abandon` and `robomate report` are operator-only.
+`hub.abandon(run_id, reason?)` uses the run ID the CLI read from the selected
+hub. Repeating that request returns the original abandoned outcome even after
+another run starts.
 The first operator methods on this route are `hub.info` and `hub.shutdown` (M1 Step 2),
 followed by `hub.heartbeat` for orchestrator session liveness (M1 Step 4).
 From M1 Step 3 it also serves the orchestrator operations, named after today's tools, with

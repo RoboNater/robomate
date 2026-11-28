@@ -19,6 +19,7 @@ from agent_hub_common.orchestrator_tools import (
     PositiveId,
     Sha,
     Timeout,
+    WorkflowStatusInput,
 )
 from agent_hub_common.waits import FALLBACK_WAIT_S
 
@@ -206,10 +207,11 @@ class OrchestratorOps(OrchestratorTools):
         return asdict(self.store.release_agent(agent, actor=caller.actor))
 
     async def set_workflow_status(
-        self, status: WorkflowStatus, summary: str, run_id: str | None = None
+        self, status: WorkflowStatusInput, summary: str, run_id: str | None = None
     ) -> dict[str, bool]:
         caller = self._caller()
-        if status == WorkflowStatus.DONE:
+        workflow_status = WorkflowStatus(status)
+        if workflow_status == WorkflowStatus.DONE:
             if not run_id:
                 raise ValueError(
                     "done requires the run_id from get_state for the run being finished"
@@ -223,7 +225,7 @@ class OrchestratorOps(OrchestratorTools):
                 ):
                     raise ConflictError("superseded by a newer orchestrator session")
                 self.store.set_workflow_status(
-                    status,
+                    workflow_status,
                     summary,
                     actor=caller.actor,
                     session=caller.session,
@@ -234,7 +236,7 @@ class OrchestratorOps(OrchestratorTools):
             if run_id is not None:
                 raise ValueError("run_id is only used for done")
             self.store.set_workflow_status(
-                status, summary, actor=caller.actor, session=caller.session
+                workflow_status, summary, actor=caller.actor, session=caller.session
             )
         return {"ok": True}
 

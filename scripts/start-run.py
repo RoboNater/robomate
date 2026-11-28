@@ -797,7 +797,7 @@ def tail(run: Run, name: str, lines: int = 20) -> str:
 
 def refuse_live_run(status: Mapping[str, Any]) -> None:
     workflow = status.get("workflow")
-    if isinstance(workflow, dict) and workflow.get("status") not in (None, "done"):
+    if isinstance(workflow, dict) and workflow.get("status") not in (None, "done", "abandoned"):
         raise RuntimeError(
             f"the hub already has run {workflow.get('run_id')} ({workflow.get('status')}); "
             "finish it, or start this run in another run_dir"
@@ -1078,12 +1078,12 @@ def supervise(run: Run) -> int:
 
 
 def run_finished(status: Mapping[str, Any] | None) -> bool:
-    """Whether the workflow is done, or every agent of the live run was released."""
+    """Whether the workflow ended, or every agent of the live run was released."""
 
     workflow = (status or {}).get("workflow")
     if not isinstance(workflow, dict):
         return False
-    if workflow.get("status") == "done":
+    if workflow.get("status") in ("done", "abandoned"):
         return True
     if workflow.get("status") not in ("active", "paused", "escalated"):
         # A queued run has not touched the agents yet: their rows may still be

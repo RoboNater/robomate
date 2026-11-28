@@ -1377,6 +1377,10 @@ async def test_ask_user_holds_the_question_and_escalates_once(
         "status": "unanswered",
         "answer": None,
         "answered": None,
+        "workflow_id": hub_store.get_state()["workflow"]["id"],
+        "run_id": hub_store.get_state()["run_id"],
+        "workflow_status": "escalated",
+        "terminal": False,
     }
     assert len(audit_rows(hub_store)) == 2
 
@@ -1432,6 +1436,10 @@ async def test_hub_answer_needs_the_operator_and_answers_once(
         "status": "answered",
         "answer": "yes",
         "answered": answered["result"]["answered"],
+        "workflow_id": hub_store.get_state()["workflow"]["id"],
+        "run_id": hub_store.get_state()["run_id"],
+        "workflow_status": "escalated",
+        "terminal": False,
     }
     with database(hub_store.path) as connection:
         row = connection.execute(
@@ -2224,6 +2232,8 @@ async def test_new_run_refuses_stale_released_worker_until_join_worker(
     app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
 ) -> None:
     await join_worker(client, "bob")
+    old_event = hub_store.lease_next_event()
+    assert old_event is not None
     await call(
         client,
         "set_workflow_status",
@@ -2235,11 +2245,9 @@ async def test_new_run_refuses_stale_released_worker_until_join_worker(
     state = (await call(client, "get_state"))["result"]
     assert next(a for a in state["agents"] if a["name"] == "bob")["status"] == "lost"
     new_workflow_id = state["workflow"]["id"]
-    # Old queued events belong to the previous run and can never source new
-    # work (M4 Step 6a, #723).
-    old_event = hub_store.lease_next_event()
-    assert old_event is not None
-    assert old_event.workflow_id is None or old_event.workflow_id != new_workflow_id
+    # Old-run events stay historical and cannot source work (M4 Step 4).
+    assert old_event.workflow_id != new_workflow_id
+    assert hub_store.lease_next_event() is None
     old_assign: dict[str, Any] = dict(
         agent="bob",
         role="implementer",
@@ -2255,15 +2263,8 @@ async def test_new_run_refuses_stale_released_worker_until_join_worker(
     hub_store.append_event(
         _EventKind.TASK_PROGRESS, {"note": "new-run"}, workflow_id=new_workflow_id
     )
-    # The append above wakes the inbox; lease it back so the source is queued.
-    hub_store.ack_event(old_event.delivery_id)
     fresh_leased = hub_store.lease_next_event()
-    assert fresh_leased is not None
-    # Skip any remaining old-run queued rows until the fresh current-run event.
-    while fresh_leased.workflow_id != new_workflow_id:
-        hub_store.ack_event(fresh_leased.delivery_id)
-        fresh_leased = hub_store.lease_next_event()
-        assert fresh_leased is not None
+    assert fresh_leased is not None and fresh_leased.workflow_id == new_workflow_id
     assign: dict[str, Any] = dict(
         agent="bob",
         role="implementer",

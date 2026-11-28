@@ -1369,8 +1369,8 @@ def _listening_state(status: dict[str, Any], agent: dict[str, Any]) -> str | Non
         return str(run_status)
     if run_status == "queued":
         return "queued"
-    if run_status == "done":
-        return "done"
+    if run_status in ("done", "abandoned"):
+        return str(run_status)
     if agent.get("current_task"):
         return "working"
     silence = _seconds(activity.get("silence_s"))
@@ -1442,6 +1442,8 @@ def _listening_lines(status: dict[str, Any], agent: dict[str, Any]) -> list[str]
             "stop it, then start a fresh launcher for the next queued or new run "
             "(this conversation is not reused)"
         ]
+    if state == "abandoned":
+        return ["    workflow abandoned: this run has ended"]
     # `working`, `recent`, `released` and `lost` already read distinctly above.
     return []
 
@@ -1463,6 +1465,8 @@ def _orchestrator_nudge_lines(status: dict[str, Any]) -> list[str]:
         return []
     printable = _printable(name)
     if activity.get("state") == "finished":
+        if workflow.get("status") == "abandoned":
+            return ["  workflow abandoned: see robomate report for the ended run"]
         return [
             "  workflow done: supervision is per workflow; if a launcher is still attached, "
             "stop it, then start a fresh launcher for the next queued or new run"
@@ -2196,6 +2200,32 @@ def _report(run_id: str | None, selector: str | None) -> None:
     print(markdown, end="")
 
 
+def _abandon(reason: str | None, selector: str | None) -> None:
+    """Pin the live run before calling the operator-only terminal operation."""
+    if reason is not None and not reason.strip():
+        raise ValueError("abandonment reason must not be empty")
+    operator_token = read_token_file(operator_token_path(), "operator token")
+    endpoint, _ = _connect(selector)
+    workflow = _rpc(endpoint.url, endpoint.token, "hub.status").get("workflow")
+    if not isinstance(workflow, dict) or workflow.get("status") not in (
+        "active",
+        "paused",
+        "escalated",
+    ):
+        raise RuntimeError("there is no live run to abandon")
+    params = {"run_id": workflow["run_id"]}
+    if reason is not None:
+        params["reason"] = reason
+    result = _rpc(
+        endpoint.url,
+        endpoint.token,
+        "hub.abandon",
+        operator_token=operator_token,
+        params=params,
+    )
+    print(f"Abandoned run {result['run_id']}.")
+
+
 _TIMELINE_FOLLOW_WAIT_S = 15.0
 
 
@@ -2779,7 +2809,7 @@ def main() -> None:
     )
     report = commands.add_parser("report", help="print the selected hub's operator run report")
     report.add_argument(
-        "run_id", nargs="?", metavar="run", help="run ID (default: current or latest done)"
+        "run_id", nargs="?", metavar="run", help="run ID (default: current or latest terminal)"
     )
     log_cmd = commands.add_parser(
         "log",
@@ -2840,6 +2870,8 @@ def main() -> None:
     )
     inbox = commands.add_parser("inbox", help="list the questions waiting for you")
     inbox.add_argument("--json", action="store_true")
+    abandon = commands.add_parser("abandon", help="end the selected hub's live run")
+    abandon.add_argument("--reason", metavar="TEXT", help="record the reason in the run report")
     answer = commands.add_parser("answer", help="answer a question from robomate inbox")
     answer.add_argument("question_id", type=int, metavar="id")
     answer.add_argument("text", nargs="?", help="the answer; quote it")
@@ -2892,6 +2924,7 @@ def main() -> None:
         down,
         status,
         report,
+        abandon,
         log_cmd,
         inbox,
         answer,
@@ -2975,6 +3008,8 @@ def main() -> None:
                 )
         elif args.command == "report":
             _report(args.run_id, args.hub)
+        elif args.command == "abandon":
+            _abandon(args.reason, args.hub)
         elif args.command == "log":
             _log(
                 run_id=args.run_id,

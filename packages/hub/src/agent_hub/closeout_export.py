@@ -136,7 +136,7 @@ def atomic_write(path: Path, text: str) -> None:
 
 
 def export_run(store: HubStore, run_id: str) -> None:
-    """Best effort after commit; unmarked done rows remain the restart retry queue.
+    """Best effort after commit; unmarked terminal rows remain the restart retry queue.
 
     Record completion after the report and any retrospective exports. Filenames
     for retrospectives use ordinals so author names cannot affect paths.
@@ -151,15 +151,17 @@ def export_run(store: HubStore, run_id: str) -> None:
             run = connection.execute(
                 "SELECT w.*, c.workflow_id AS collection_id, c.finalized_at FROM workflow w"
                 " LEFT JOIN closeout_collection c ON c.workflow_id = w.id"
-                " WHERE w.run_id = ? AND w.status = 'done' AND w.exported_at IS NULL",
+                " WHERE w.run_id = ? AND w.status IN ('done', 'abandoned')"
+                " AND w.exported_at IS NULL",
                 (run_id,),
             ).fetchone()
             if run is None:
                 return
-            collected = run["collection_id"] is not None
-            if collected and run["finalized_at"] is None:
+            collection_requested = run["collection_id"] is not None
+            if collection_requested and run["finalized_at"] is None:
                 return
             report = snapshot(store, connection, run)
+            export_retrospectives = collection_requested and report.abandonment is None
             rows = (
                 connection.execute(
                     "SELECT e.author, e.author_kind, e.missing_reason, r.* FROM closeout_expected e"
@@ -167,15 +169,17 @@ def export_run(store: HubStore, run_id: str) -> None:
                     " WHERE e.workflow_id = ? ORDER BY e.author",
                     (run["id"],),
                 ).fetchall()
-                if collected
+                if export_retrospectives
                 else []
             )
 
         run_directory = store._state_dir() / "runs" / report.run_id
         _private_directory(run_directory)
         atomic_write(run_directory / "report.md", render_run_report(report))
-        if collected:
+        if export_retrospectives:
             _export_retrospectives(run_directory / "closeout", run_id, rows)
+        if report.abandonment is not None:
+            store._write_manifest(run, terminal_evidence=report.abandonment_manifest())
         with database(store.path) as connection:
             connection.execute(
                 "UPDATE workflow SET exported_at = ? WHERE id = ?", (store._now_iso(), run["id"])

@@ -676,7 +676,9 @@ def workflow_figures(
     decisions = sorted(snapshot["decision"], key=lambda item: item["id"])
     created = parse_ts(row["created"])
     end = now
-    if row["status"] == "done":
+    if row["status"] == "abandoned":
+        end = parse_ts(row.get("abandoned_at")) or now
+    elif row["status"] == "done":
         closing = [
             parse_ts(d["ts"]) for d in decisions if d["rationale"] == "Workflow status set to done"
         ]
@@ -882,9 +884,9 @@ def build_report(
         notes.append("no worker telemetry found; pass --telemetry for worker call figures")
     if telemetry.skipped_lines:
         notes.append(f"{telemetry.skipped_lines} unreadable telemetry line(s) skipped")
-    in_progress = workflow is None or workflow["status"] != "done"
+    in_progress = workflow is None or workflow["status"] not in ("done", "abandoned")
     if in_progress:
-        notes.append("workflow is not done: open figures run to the report time")
+        notes.append("open workflow figures run to the report time")
     if not labels:
         if workflow is not None:
             workflow["goal"] = None

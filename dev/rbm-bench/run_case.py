@@ -564,7 +564,7 @@ def main(argv: list[str] | None = None) -> None:
                 time.sleep(5)
             while time.monotonic() - started < budget_s:
                 status = workflow_status(Path(hub["state_dir"]))
-                if status in ("done", "escalated"):
+                if status in ("done", "abandoned", "escalated"):
                     say(f"workflow {status}")
                     break
                 if all(p.poll() is not None for p in processes.values()):

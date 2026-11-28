@@ -32,6 +32,14 @@ CloseoutTimeout = Annotated[
 Lease = Annotated[float, Field(gt=0, le=525600, allow_inf_nan=False)]
 Sha = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{40}$")]
 PositiveId = Annotated[int, Field(gt=0)]
+# Queued and escalated retain their existing dedicated error messages.
+WorkflowStatusInput = Literal[
+    WorkflowStatus.QUEUED,
+    WorkflowStatus.ACTIVE,
+    WorkflowStatus.PAUSED,
+    WorkflowStatus.DONE,
+    WorkflowStatus.ESCALATED,
+]
 
 # Tool names in their listed order, which the tool list's bytes depend on.
 OPERATIONS = (
@@ -179,7 +187,7 @@ class OrchestratorTools:
         raise NotImplementedError
 
     async def set_workflow_status(
-        self, status: WorkflowStatus, summary: str, run_id: str | None = None
+        self, status: WorkflowStatusInput, summary: str, run_id: str | None = None
     ) -> dict[str, bool]:
         """Set active/paused/done and save the summary in the audit log.
 

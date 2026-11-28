@@ -7,7 +7,7 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass, field
 from sqlite3 import Connection, Row
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from agent_hub_common import (
     UNKNOWN,
@@ -21,10 +21,10 @@ from agent_hub_common import (
     WorkflowPolicy,
     WorkflowStatus,
 )
-from agent_hub_common.models import CloseoutItem
+from agent_hub_common.models import CloseoutItem, CloseoutStepResult
 from pydantic import ValidationError
 
-from .closeout_export import HEADER, fenced
+from .closeout_export import HEADER, fenced, status_projection
 from .stored_results import read_result, task_history
 
 if TYPE_CHECKING:
@@ -96,7 +96,7 @@ class FindingHistory:
     state: FindingState = "unresolved"
 
 
-DeliveryState = Literal["pending", "merged", "pr_open", "not_recorded"]
+DeliveryState = Literal["pending", "merged", "pr_open", "not_recorded", "abandoned"]
 
 
 class ReportHeadline(TypedDict):
@@ -190,7 +190,9 @@ def read_evidence(connection: Connection, workflow: Row) -> RunEvidence:
     elif closeout_task is not None and closeout_task.context is not None:
         incomplete = len(closeout_task.context.steps)
     delivery: DeliveryState
-    if workflow["status"] != WorkflowStatus.DONE:
+    if workflow["status"] == WorkflowStatus.ABANDONED:
+        delivery = "abandoned"
+    elif workflow["status"] != WorkflowStatus.DONE:
         delivery = "pending"
     elif workflow["delivery_verified_at"] is None:
         delivery = "not_recorded"
@@ -216,6 +218,20 @@ def read_evidence(connection: Connection, workflow: Row) -> RunEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class Abandonment:
+    reason: str
+    actor: str
+    at: str
+    tasks: list[dict[str, Any]]
+    canceled_task_ids: list[str]
+    questions: list[dict[str, Any]]
+    retrospectives: dict[str, Any]
+    pr_state: str | None
+    branch: str | None
+    counter_obligation: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class RunReport:
     run_id: str
     status: str
@@ -229,6 +245,50 @@ class RunReport:
     agents: list[tuple[str, AgentRecord | None]]
     collection_requested: bool
     evidence: RunEvidence
+    abandonment: Abandonment | None
+
+    def abandonment_manifest(self) -> dict[str, Any]:
+        abandoned = self.abandonment
+        assert abandoned is not None
+        expected, recorded = _closeout_steps(self.evidence)
+        return {
+            "completed": abandoned.at,
+            "abandoned_at": abandoned.at,
+            "abandoned_by": abandoned.actor,
+            "abandonment_reason": abandoned.reason,
+            "branch": abandoned.branch,
+            "delivery_state": "abandoned",
+            "pr_url": self.pr_url,
+            "pr_state": abandoned.pr_state,
+            "merged_sha": self.merged_sha,
+            "tasks": abandoned.tasks,
+            "canceled_task_ids": abandoned.canceled_task_ids,
+            "retrospectives": {
+                key: abandoned.retrospectives[key] for key in ("state", "submitted", "missing")
+            },
+            "findings": {
+                finding_id: {
+                    "status": finding.state,
+                    "dispositions": [
+                        event.model_dump(mode="json")
+                        for event in finding.events
+                        if isinstance(event, CloseoutItem)
+                    ],
+                }
+                for finding_id, finding in self.evidence.findings.items()
+            },
+            "closeout_steps": [
+                {
+                    "index": index,
+                    "description": expected.get(index),
+                    "result": recorded[index].model_dump(mode="json")
+                    if index in recorded
+                    else None,
+                }
+                for index in sorted(expected.keys() | recorded.keys())
+            ],
+            "counter_obligation": abandoned.counter_obligation,
+        }
 
 
 def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunReport:
@@ -244,9 +304,13 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
     except ConflictError:
         # Conflicting legacy results still have their own review and work references.
         binding = DeliveryBinding()
+    pr_url = binding.pr_url
+    abandonment = None
+    if workflow["status"] == WorkflowStatus.ABANDONED:
+        abandonment, pr_url = _abandoned_evidence(store, connection, workflow, pr_url)
     merged_sha = workflow["delivery_merged_sha"]
-    if workflow["delivery_verified_at"] is None and binding.pr_url is not None:
-        merged_sha = _recorded_merge(connection, workflow_id, binding.pr_url)
+    if workflow["delivery_verified_at"] is None and pr_url is not None:
+        merged_sha = _recorded_merge(connection, workflow_id, pr_url)
     agents = [
         (row["participant"], _agent(row) if row["name"] is not None else None)
         for row in connection.execute(
@@ -270,13 +334,81 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
         workflow["statement_sha256"],
         source,
         statement_link,
-        binding.pr_url,
+        pr_url,
         binding.approved_sha,
         merged_sha,
         agents,
         collection_requested,
         evidence,
+        abandonment,
     )
+
+
+def _abandoned_evidence(
+    store: HubStore, connection: Connection, workflow: Row, pr_url: str | None
+) -> tuple[Abandonment, str | None]:
+    from .store import _pr_key
+
+    workflow_id = workflow["id"]
+    reading = next(
+        (
+            row
+            for row in connection.execute(
+                "SELECT pr_url, pr_state FROM gate_reading WHERE workflow_id = ?"
+                " AND pr_state IS NOT NULL AND error_code IS NULL ORDER BY id DESC",
+                (workflow_id,),
+            )
+            if pr_url is None or _pr_key(row["pr_url"]) == _pr_key(pr_url)
+        ),
+        None,
+    )
+    if reading is not None and pr_url is None:
+        pr_url = reading["pr_url"]
+    tasks = [
+        dict(row)
+        for row in connection.execute(
+            "SELECT id, role, title, assignee, state FROM task"
+            " WHERE workflow_id = ? ORDER BY rowid",
+            (workflow_id,),
+        )
+    ]
+    canceled = [
+        json.loads(row["payload_json"])["task_id"]
+        for row in connection.execute(
+            "SELECT payload_json FROM event WHERE workflow_id = ? AND kind = 'task_canceled'"
+            " ORDER BY id",
+            (workflow_id,),
+        )
+    ]
+    questions = [
+        dict(row)
+        for row in connection.execute(
+            "SELECT id, asked, actor, question, answer, answered, answered_by, withdrawn,"
+            " withdrawn_by, withdrawal_reason FROM operator_question WHERE workflow_id = ?"
+            " ORDER BY id",
+            (workflow_id,),
+        )
+    ]
+    # The run records a possible reservations target in its statement. The hub
+    # cannot inspect the forge to determine whether a claim is still open.
+    counter_obligation = None
+    if re.search(r"\breservations\b|\bshared counter\b", workflow["goal"], re.IGNORECASE):
+        counter_obligation = (
+            "Counter claim status is unverified. Route any outstanding claim through Alice "
+            "and the operator for release or closeout."
+        )
+    return Abandonment(
+        workflow["abandonment_reason"],
+        workflow["abandoned_by"],
+        workflow["abandoned_at"],
+        tasks,
+        canceled,
+        questions,
+        status_projection(store, connection, workflow, store.clock()),
+        None if reading is None else reading["pr_state"],
+        workflow["branch"],
+        counter_obligation,
+    ), pr_url
 
 
 def _statement_link(store: HubStore, source: str | None, issue: str | None) -> str | None:
@@ -308,18 +440,23 @@ class ReportMarkdown:
 
 def render(report: RunReport) -> str:
     evidence = report.evidence
-    phase = "Final" if report.status == WorkflowStatus.DONE else "Draft"
+    phase = "Final" if report.status in (WorkflowStatus.DONE, WorkflowStatus.ABANDONED) else "Draft"
     out = ReportMarkdown(f"# {phase} run report")
     out.value("Run ID", report.run_id)
     out.value("Workflow status", report.status)
     out.value("Created", report.created)
-    out.field("Delivery", evidence.headline["delivery_state"])
+    out.field(
+        "Delivery",
+        "no delivery asserted" if report.abandonment else evidence.headline["delivery_state"],
+    )
     out.field("Unresolved findings", evidence.headline["unresolved_findings"])
     out.field("Incomplete closeout steps", evidence.headline["incomplete_closeout_steps"])
     out.value("PR/MR", report.pr_url)
     out.value("Approved head SHA", report.approved_sha)
     out.value("Merged SHA", report.merged_sha)
     out.value("Policy", evidence.policy.model_dump_json(indent=2) if evidence.policy else None)
+    if report.abandonment:
+        _render_abandonment(out, report.abandonment)
 
     out.section("## Statement")
     out.value("Source", report.statement_source)
@@ -405,6 +542,60 @@ def render(report: RunReport) -> str:
     return out.text()
 
 
+def _render_abandonment(out: ReportMarkdown, abandonment: Abandonment) -> None:
+    out.section("## Abandonment")
+    out.value("Reason", abandonment.reason)
+    out.value("Actor", abandonment.actor)
+    out.value("Time", abandonment.at)
+    out.value("Branch", abandonment.branch)
+    out.value("Last recorded PR/MR state", abandonment.pr_state)
+    if abandonment.counter_obligation:
+        out.section(abandonment.counter_obligation)
+
+    out.section("### Partial work")
+    if not abandonment.tasks:
+        out.section("No tasks recorded.")
+    for task in abandonment.tasks:
+        out.value("Task", task["title"])
+        out.value("Task ID", task["id"])
+        out.value("Role", task["role"])
+        out.value("Assignee", task["assignee"])
+        out.value("State", task["state"])
+    for task_id in abandonment.canceled_task_ids:
+        out.value("Task canceled by abandonment", task_id)
+
+    out.section("### Operator question history")
+    if not abandonment.questions:
+        out.section("No operator questions recorded.")
+    for question in abandonment.questions:
+        out.field("Question ID", question["id"])
+        out.value("Question", question["question"])
+        out.value("Asked by", question["actor"])
+        out.value("Asked at", question["asked"])
+        if question["withdrawn"]:
+            out.field("Question status", "withdrawn")
+            out.value("Withdrawn by", question["withdrawn_by"])
+            out.value("Withdrawn at", question["withdrawn"])
+            out.value("Withdrawal reason", question["withdrawal_reason"])
+        elif question["answered"]:
+            out.field("Question status", "answered")
+            out.value("Answer", question["answer"])
+            out.value("Answered by", question["answered_by"])
+            out.value("Answered at", question["answered"])
+        else:
+            out.field("Question status", "unanswered")
+
+    out.section("### Retrospectives")
+    retrospective = abandonment.retrospectives
+    out.field("Reports collected", retrospective["submitted_count"])
+    out.field("Reports expected", retrospective["expected_count"])
+    for report in retrospective["submitted"]:
+        out.value("Collected report from", report["author"])
+    for missing in retrospective["missing"]:
+        out.value("Missing report from", missing["author"])
+        out.value("Missing reason", missing["reason"])
+
+
 def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
     evidence = report.evidence
     out.section("## Closeout")
@@ -435,21 +626,36 @@ def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
             _render_disposition(out, item)
 
     out.section("### Steps")
-    expected = (
-        {step.index: step.text for step in task.context.steps} if task and task.context else {}
-    )
-    recorded = {step.index: step for step in result.steps} if result else {}
+    expected, recorded = _closeout_steps(evidence)
     if not expected and not recorded:
-        out.section("No closeout steps recorded.")
+        out.section(
+            "Closeout steps were not run."
+            if report.abandonment
+            and result is None
+            and (evidence.policy is None or evidence.policy.closeout)
+            else "No closeout steps recorded."
+        )
     for index in sorted(expected.keys() | recorded.keys()):
         step = recorded.get(index)
-        state = "not recorded" if step is None else "done" if step.done else "INCOMPLETE"
+        if step is None:
+            state = "not run" if report.abandonment else "not recorded"
+        else:
+            state = "done" if step.done else "INCOMPLETE"
         out.field(f"Step {index}", state)
         out.value("Step description", expected.get(index))
         if step is not None and step.url is not None:
             out.value("Step URL", step.url)
         if step is not None and step.note is not None:
             out.value("Step note", step.note)
+
+
+def _closeout_steps(evidence: RunEvidence) -> tuple[dict[int, str], dict[int, CloseoutStepResult]]:
+    task, result = evidence.closeout_task, evidence.closeout_result
+    expected = (
+        {step.index: step.text for step in task.context.steps} if task and task.context else {}
+    )
+    recorded = {step.index: step for step in result.steps} if result else {}
+    return expected, recorded
 
 
 def _render_disposition(out: ReportMarkdown, item: CloseoutItem) -> None:

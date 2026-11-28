@@ -117,10 +117,12 @@ ORCHESTRATOR_HUB_BOUNDARY = (
     "or token paths for another way in."
 )
 ORCHESTRATOR_TURN_RULE = (
-    "Do not end your turn until the workflow is done, unless a required hub tool is unavailable."
+    "Do not end your turn until the workflow is done or the operator abandonment procedure "
+    "calls for exit, unless a required hub tool is unavailable."
 )
 ORCHESTRATOR_KICKOFF = (
-    "Then call get_state; if a run is queued, call start_workflow() with no statement."
+    "Then call get_state. If no run is live and work is queued, call start_workflow() "
+    "with no statement."
 )
 ORCHESTRATOR_RESUME_RULE = "Do not initialize the workflow again or repeat completed work."
 
@@ -398,13 +400,30 @@ class HubReader:
         if (
             not isinstance(workflow, dict)
             or not isinstance(workflow.get("id"), str)
-            or workflow.get("status") not in ("active", "paused", "escalated", "done", "queued")
+            or workflow.get("status")
+            not in ("active", "paused", "escalated", "done", "queued", "abandoned")
         ):
             raise ValueError("hub.status has a malformed workflow")
         found = {"id": workflow["id"], "status": workflow["status"]}
         if isinstance(workflow.get("run_id"), str) and workflow["run_id"]:
             found["run_id"] = workflow["run_id"]
+        abandoned = status.get("latest_abandoned_run")
+        if isinstance(abandoned, dict):
+            found["latest_abandoned_run"] = abandoned
+            if workflow["status"] == "abandoned":
+                found["on_done"] = abandoned.get("on_done", "release")
         return hub_id, found
+
+
+def terminal_for_launcher(workflow: dict[str, Any]) -> bool:
+    status = workflow["status"]
+    return status == "done" or (
+        status == "abandoned"
+        and (
+            bool(workflow.get("successor"))
+            or (workflow.get("on_done") != "standby" and not workflow.get("queued"))
+        )
+    )
 
 
 class Launcher:
@@ -474,15 +493,33 @@ class Launcher:
                 elif (
                     self.workflow_id is not None
                     and workflow is not None
+                    and workflow["status"] == "queued"
+                    and (abandoned := workflow.get("latest_abandoned_run"))
+                    and abandoned.get("workflow_id") == self.workflow_id
+                ):
+                    # The retired workflow still owns this launcher. Alice can
+                    # resume it long enough to activate the queued successor.
+                    return abandoned | {
+                        "id": self.workflow_id,
+                        "queued": True,
+                        "agent": workflow.get("agent"),
+                    }
+                elif (
+                    self.workflow_id is not None
+                    and workflow is not None
                     and workflow["id"] != self.workflow_id
                     and self.workflow_moved_on(workflow)
                 ):
                     # This hub runs one live workflow at a time, so a different
                     # live one means the pinned workflow ended and a queued run
                     # was activated. Report that end; never adopt the successor.
+                    abandoned = workflow.get("latest_abandoned_run") or {}
+                    previous_status = (
+                        "abandoned" if abandoned.get("workflow_id") == self.workflow_id else "done"
+                    )
                     return {
                         "id": self.workflow_id,
-                        "status": "done",
+                        "status": previous_status,
                         "run_id": getattr(self, "run_id", None),
                         "successor": workflow["id"],
                         "successor_run_id": workflow.get("run_id"),
@@ -857,10 +894,10 @@ class Launcher:
                 f"{self.start_name()} if nothing was done, or resume by hand.",
             )
         status = workflow["status"]
-        if status == "done":
-            self.log("stop", reason="done", workflow_status=status, resumes=resumes)
-            say(f"workflow done after {resumes} automatic resume(s)")
-            self.announce_stop("done", workflow)
+        if terminal_for_launcher(workflow):
+            self.log("stop", reason=status, workflow_status=status, resumes=resumes)
+            say(f"workflow {status} after {resumes} automatic resume(s)")
+            self.announce_stop(status, workflow)
             return "done"
         if self.conversation is None:
             raise Stop(
@@ -935,10 +972,11 @@ class Launcher:
                     "the hub has no workflow, so there is nothing to resume; run "
                     f"{self.start_name()} for a new workflow",
                 )
-            if workflow["status"] == "done":
-                self.log("stop", reason="done", workflow_status="done", resumes=0)
-                say("the workflow is already done; nothing to resume")
-                self.announce_stop("done", workflow)
+            if terminal_for_launcher(workflow):
+                status = workflow["status"]
+                self.log("stop", reason=status, workflow_status=status, resumes=0)
+                say(f"the workflow is already {status}; nothing to resume")
+                self.announce_stop(status, workflow)
                 return EXIT_DONE
             if self.args.recover and workflow["status"] == "paused" and not self.args.force:
                 raise Stop(

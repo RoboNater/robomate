@@ -369,7 +369,8 @@ def test_alice_never_holds_for_a_final_ack() -> None:
             "before waiting for another event",
             "request `done` with the run ID",
             "`wait_for_event(ack=<delivery_id>, timeout_s=0)`",
-            "`done` settles",
+            "excludes historical work events from redelivery when their run ends",
+            "preserves their delivery state",
         ),
     )
     wrap_up = skill.split("## WRAP-UP", 1)[1]
@@ -398,7 +399,7 @@ def test_escalation_asks_the_operator_and_keeps_waiting() -> None:
             "Never end the turn to wait for the operator",
             "call `log_decision` citing the question id",
             "`set_workflow_status(active, …)`",
-            "End the turn only when the workflow is `done`",
+            "Follow Operator abandonment if the run ends while you wait",
             "exists only as a `user_answered` event",
             "`hub.operator_answer`",
             "never operator decisions",
