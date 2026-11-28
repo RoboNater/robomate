@@ -165,6 +165,38 @@ async def test_rpc_requires_operator_and_attributes_the_action(
         assert OPERATOR_TOKEN not in "\n".join(connection.iterdump())
 
 
+async def test_late_gate_cannot_attribute_an_abandoned_run_pr_to_the_queue(
+    app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    app.state.rpc.ops.gate = DeliveredForge()
+    old_id = hub_store.get_state()["run_id"]
+    successor = hub_store.start_workflow("Queued successor")
+    hub_store.abandon(old_id)
+
+    refused = await call(client, "check_merge_gate", pr_url=PR, expected_head_sha=HEAD)
+    assert error_of(refused)[0] == CONFLICT
+    assert "was abandoned" in error_of(refused)[1]
+    late = DeliveredForge(PrState.MERGED).reading(PR, HEAD)
+    with pytest.raises(ConflictError, match="queued"):
+        hub_store.record_gate_reading(PR, HEAD, report=late, elapsed_s=0, workflow_id=successor)
+    with pytest.raises(ConflictError, match="abandoned"):
+        hub_store.record_gate_reading(PR, HEAD, report=late, elapsed_s=0)
+    with database(hub_store.path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM gate_reading").fetchone()[0] == 0
+    assert hub_store.active_ci_watches() == []
+    assert hub_store.status_summary()["orchestrator_activity"]["suppressed"] == "workflow_queued"
+
+    assert (await call(client, "start_workflow"))["result"]["id"] == successor
+    summary = hub_store.status_summary()
+    assert summary["gate"] is None and summary["run"]["pr_url"] is None
+    new_id = hub_store.get_workflow(successor)["run_id"]
+    hub_store.abandon(new_id)
+    manifest = json.loads(
+        (run_files(hub_store, new_id) / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert (manifest["pr_url"], manifest["pr_state"], manifest["merged_sha"]) == (None, None, None)
+
+
 @pytest.mark.parametrize("policy", ["release", "standby"])
 @pytest.mark.parametrize("queued", [False, True])
 async def test_worker_waits_and_collection_follow_retention_policy(

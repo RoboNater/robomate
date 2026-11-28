@@ -334,7 +334,7 @@ async def drive_endurance(
         raise ValueError("long_work_s must exceed lost_after_s")
 
     workflow = store.get_state()["workflow"]
-    if workflow is None or workflow["status"] == "done":
+    if workflow is None or workflow["status"] in ("done", "abandoned"):
         store.start_workflow(DEFAULT_GOAL)
 
     logger.info("Endurance Alice waiting for worker %r to check in...", expected_agent)
@@ -732,7 +732,7 @@ async def drive_one_task_with_backend(
 
     state = await backend.get_state()
     workflow = state["workflow"]
-    if workflow is None or workflow["status"] == "done":
+    if workflow is None or workflow["status"] in ("done", "abandoned"):
         await backend.start_workflow(workflow_goal, dict(policy or {}))
     elif workflow["goal"] != workflow_goal or workflow["policy"] != dict(policy or {}):
         raise RuntimeError("The live workflow differs from the requested mock goal or policy.")

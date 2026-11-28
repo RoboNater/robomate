@@ -25,9 +25,9 @@ reattached and returned in the join response, instead of failing it as
 its event leases for redelivery; the guide's On resume section reconciles with
 the forge before acting. Takeover grants no workflow authority: an escalated
 or paused workflow stays as it is.
-After joining, the orchestrator calls `get_state` and starts a queued run with
-`start_workflow()` without a statement; she keeps the turn going until the
-workflow is done unless a required hub tool is unavailable.
+After joining, the orchestrator calls `get_state`. With no live run and queued
+work, she calls `start_workflow()` without a statement. For abandoned work,
+she follows the served guide's queue, release and standby instructions.
 
 By hand, stop the old harness, start the same harness in the same worktree
 (`robomate workspace <agent>` prints it) on the saved conversation if you have
@@ -400,14 +400,14 @@ warning: it is not proof of a provider fault. `lost` is different: the
 heartbeat itself stopped (`HUB_LOST_AFTER_S`, 180 s). The first stall changes nothing:
 no task fails, nothing is reassigned, and no process is stopped. A worker's
 stall reaches Alice as one `agent_stalled` event per episode; Alice's own
-stall reaches only you, through status and the report. Done workflows and
-released or lost agents are never reported; a paused workflow suspends the
-check, and resuming it restarts every clock.
+stall reaches only you, through status and the report. Stall assessment covers
+live workflows and joined workers. A paused workflow suspends the check, and
+resuming it restarts every clock.
 
 The orchestrator line keeps Alice's activity and her bridge apart (#95), for
 example `Orchestrator: alice  finished  last call 22m 0s ago
 (set_workflow_status)  (bridge connected, workflow done)`. Her state is
-`finished` once the workflow is done, which is her end-of-run state, as
+`finished` once the workflow is done or abandoned, which is her end-of-run state, as
 `released` is a worker's; `paused` while it is paused; `waiting in <call>`
 while a call of hers is held; `active` within two minutes of her last call;
 otherwise `idle`, with the open-task count when there is work. The bridge is

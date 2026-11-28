@@ -1888,6 +1888,48 @@ def test_a_released_abandoned_run_never_auto_resumes(
     assert rows(area, agent)[-1]["reason"] == expected
 
 
+@pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
+@pytest.mark.parametrize(
+    ("policy", "queued"), [("release", True), ("standby", True), ("standby", False)]
+)
+def test_an_abandoned_run_reconciles_before_a_successor_starts(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    role: str,
+    policy: str,
+    queued: bool,
+) -> None:
+    use_harness("claude-code", monkeypatch)
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    previous = {"workflow_id": WORKFLOW, "run_id": RUN, "status": "abandoned", "on_done": policy}
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    successor = workflow("active", id="wf-2", run_id="run-2")
+    terminal = {
+        "workflow": successor | {"status": "queued"} if queued else workflow("abandoned"),
+        "agents": [agent_row()],
+        "latest_abandoned_run": previous,
+    }
+    moved = terminal | {"workflow": successor}
+    answer = after_launches(area, active, terminal, moved)
+    reader = FakeOrchestratorHub(answer) if role == "orchestrator" else FakeHub(answer)
+    assert (
+        invoke(
+            start_words(area, agent, role, "claude-code"),
+            programs=programs(area),
+            reader=reader,
+            workspace=workspace_of(area),
+        )
+        == 0
+    )
+    assert len(launches(area)) == 2
+    log = rows(area, agent)
+    resumed = [row for row in log if row["event"] == "resume"]
+    assert len(resumed) == 1 and resumed[0]["workflow_id"] == WORKFLOW
+    assert log[-1]["reason"] == "abandoned" and log[-1]["workflow_id"] == WORKFLOW
+
+
 def test_a_successor_started_before_the_exit_ends_only_the_pinned_workflow(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,

@@ -1965,7 +1965,8 @@ class HubStore:
         ).fetchone()
         if row is None and pr_url:
             row = connection.execute(
-                "SELECT * FROM gate_reading WHERE pr_url = ? ORDER BY id DESC LIMIT 1",
+                "SELECT * FROM gate_reading WHERE pr_url = ? AND workflow_id IS NULL"
+                " ORDER BY id DESC LIMIT 1",
                 (pr_url,),
             ).fetchone()
         if row is None:
@@ -2501,12 +2502,23 @@ class HubStore:
         """Check operator questions and return the run for gate attribution."""
 
         with database(self.path) as connection:
-            row = self._require_live_or_recent(connection)
+            connection.execute("BEGIN")
+            row = self._gate_workflow(connection)
             if row is not None:
                 workflow_id = str(row["id"])
                 self._refuse_while_escalated(connection, workflow_id, operation)
                 return workflow_id
             return None
+
+    def _gate_workflow(self, connection: Connection) -> Row | None:
+        """Resolve gate attribution without treating queued work as started."""
+        live = self._live_row(connection)
+        if live is not None:
+            return live
+        terminal = self._most_recent_terminal_row(connection)
+        if terminal is not None and terminal["status"] == WorkflowStatus.ABANDONED:
+            raise ConflictError(f"cannot check merge gate: run {terminal['run_id']} was abandoned")
+        return terminal
 
     def _refuse_while_escalated(
         self, connection: Connection, workflow_id: str, operation: str
@@ -2863,16 +2875,19 @@ class HubStore:
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             if workflow_id is _CURRENT_WORKFLOW:
-                workflow = self._require_live_or_recent(connection)
+                workflow = self._gate_workflow(connection)
                 workflow_id = workflow["id"] if workflow else None
             assert workflow_id is None or isinstance(workflow_id, str)
-            if (
-                workflow_id is not None
-                and connection.execute(
-                    "SELECT 1 FROM workflow WHERE id = ? AND status = 'abandoned'", (workflow_id,)
+            if workflow_id is not None:
+                target = connection.execute(
+                    "SELECT status FROM workflow WHERE id = ?", (workflow_id,)
                 ).fetchone()
-            ):
-                raise ConflictError("run was abandoned before the gate reading could be recorded")
+                if target is not None and target["status"] == WorkflowStatus.QUEUED:
+                    raise ConflictError("cannot record a gate reading for a queued run")
+                if target is not None and target["status"] == WorkflowStatus.ABANDONED:
+                    raise ConflictError(
+                        "run was abandoned before the gate reading could be recorded"
+                    )
             reading_id = self._insert_gate_reading(
                 connection,
                 workflow_id,
@@ -5329,12 +5344,13 @@ class HubStore:
         ):
             action_min = 0
         threshold = timedelta(minutes=threshold_min)
-        # Done ends the assessment; paused suspends it until the workflow
-        # resumes, when every silence and progress clock restarts.
+        # Stall assessment covers live work. Pause suspends it until the
+        # workflow resumes, when every silence and progress clock restarts.
         suppressed = {
             WorkflowStatus.DONE: "workflow_done",
             WorkflowStatus.ABANDONED: "workflow_abandoned",
             WorkflowStatus.PAUSED: "workflow_paused",
+            WorkflowStatus.QUEUED: "workflow_queued",
         }.get(status)
         if suppressed is None and self._resume_grace_remaining() > 0:
             suppressed = "host_pause_grace"

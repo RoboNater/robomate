@@ -788,6 +788,8 @@ permissions, which certification catches per harness.
   one `queued` run may exist. `abandoned` is set only by the operator (`robomate abandon [--reason]`): the explicit exit
   for a run that should end without delivering. It bypasses the `done` check, keeps
   worktrees, and is recorded in the run report.
+  `set_workflow_status` applies active and paused transitions only to a live run.
+  Completed and abandoned runs stay terminal.
 - `start_workflow(statement?, policy?)` starts the oldest `queued` workflow, or creates one
   from chat. With a `statement` it stores the statement (§7.1) and creates `active` when no
   run is live and nothing is queued, otherwise `queued` behind the live run. A further
