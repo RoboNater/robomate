@@ -11,13 +11,12 @@ LGPL-2.1. robomate uses none of pywin32 itself. `mcp.os.win32.utilities` imports
 them to put each stdio server that `stdio_client` spawns, and that server's
 descendants, in a kill-on-close Job Object.
 
-The root `pyproject.toml` removes pywin32 from the workspace with
-`exclude-dependencies = ["pywin32"]`, and this package, a Windows-only dependency
-of `agent-hub` and `worker-mcp`, provides those four modules with exactly the
-names `mcp` uses. It is written against `kernel32` from the documented Win32 API;
-nothing is copied from pywin32. Job handles are `PyHANDLE`-like objects that
-close at most once and close on garbage collection, because `mcp` relies on
-collection to close the job after a normal shutdown.
+This package is a Windows-only dependency of `agent-hub` and `worker-mcp` and
+provides those four modules with exactly the names `mcp` uses. It implements the
+calls against the documented Win32 `kernel32` API. Job handles are
+`PyHANDLE`-like objects that close at most once and close on garbage
+collection, because `mcp` relies on collection to close the job after a normal
+shutdown.
 
 ## What a license report will show
 
@@ -35,12 +34,11 @@ collection to close the job after a normal shutdown.
 
 ## Limits
 
-- **Only uv installs from this workspace honour the exclusion.** `pip install` of
-  robomate's packages, or any install that ignores the root `[tool.uv]` table,
-  pulls in real pywin32. Both would then provide `win32job` and the rest, and
-  which one Python imports depends on path order. The planned
-  `uv tool install git+…` path (`docs/mvp-spec.md` §2) must keep the exclusion
-  and this package, or replace this arrangement, before it ships.
+- The workspace excludes pywin32 through the root `[tool.uv]` settings. A
+  Windows tool install passes an explicit `--excludes` file, which removes the
+  upstream requirement during tool resolution. An install without either
+  exclusion can install both packages, leaving overlapping module names.
+  [Tool install instructions](../../docs/user-guide.md#install-robomate-as-a-tool)
 - **A new mcp release may use a call this package lacks.** mcp would then log a
   warning and run without a job. `tests/test_win32_compat.py` drives mcp's own
   job code on Windows, so that shows up as a CI failure.

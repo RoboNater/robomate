@@ -196,11 +196,10 @@ digests via the exact package fingerprint. It has no implicit version range.
 
 `pywin32` is an **exclusion**, not an exception (#181, #187): its adodbapi bundle
 was LGPL-2.1 despite the top-level PSF label. The uv workspace excludes it and
-uses the MIT robomate-win32-compat stand-in. The exclusion currently applies
-only to uv workspace installs. Scanners reading upstream Requires-Dist can
-still report pywin32. The M2 installation item on roadmap #2 must prove the
-published tool-install path excludes the payload; see
-[win32_compat README](../packages/win32_compat/README.md).
+uses the MIT robomate-win32-compat stand-in. The pinned tool install exports
+the same lock's runtime constraints, and on Windows it supplies an explicit
+pywin32 exclusions file. Scanners reading upstream Requires-Dist can still
+report pywin32. [Tool install instructions](user-guide.md#install-robomate-as-a-tool)
 
 The allowlist includes [MIT No Attribution (MIT-0)](https://spdx.org/licenses/MIT-0.html),
 used by cffi, alongside the other recorded permissive licenses. Additions
