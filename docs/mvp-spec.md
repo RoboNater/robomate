@@ -75,8 +75,11 @@ restarts and laptop standby don't strand a run; token usage per run is measured 
 
 ## 2. The MVP experience
 
+Install robomate once per machine from a reviewed Git commit. Both POSIX and
+Windows use the revision's runtime pins. Windows also supplies a pywin32
+exclusion file to the tool resolver. [Tool install and upgrade](user-guide.md#install-robomate-as-a-tool)
+
 ```sh
-uv tool install git+https://github.com/RoboNater/robomate    # once per machine
 # Install one static user-level MCP entry per harness (see the user guide).
 cd ~/src/my-repo && robomate up --agents alice,bob,charlie  # dedicated terminal
 # Start each harness in its assigned worktree and send one line:

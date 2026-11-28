@@ -51,6 +51,81 @@ jobs:
           else
             echo "No changed test files to run."
           fi
+      - &tool-install
+        name: Prove pinned tool install and upgrade
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $scratch = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
+          $head = $env:PR_HEAD_SHA
+          $base = $env:PR_BASE_SHA
+          $headRepo = $env:PR_HEAD_REPO
+          $baseRepo = $env:GITHUB_REPOSITORY
+          # The first release has no installable base. Use its first packaging commit.
+          if (-not (git show "${base}:pyproject.toml" | Select-String -SimpleMatch '[project.scripts]')) {
+            $base = git log --reverse --format=%H "$base..$head" -- pyproject.toml |
+              Select-Object -First 1
+            $baseRepo = $headRepo
+          }
+          if (-not $base -or $base -eq $head) {
+            throw 'The upgrade requires a distinct installable base or first-release candidate.'
+          }
+          Write-Host "Upgrade from $baseRepo@$base to $headRepo@$head"
+          $headTree = Join-Path $scratch.FullName head
+          $baseTree = Join-Path $scratch.FullName base
+          git worktree add --detach $headTree $head
+          git worktree add --detach $baseTree $base
+          try {
+            $headPins = Join-Path $scratch.FullName head-constraints.txt
+            $basePins = Join-Path $scratch.FullName base-constraints.txt
+            uv export --project $headTree --locked --no-dev --no-emit-workspace --no-hashes --quiet -o $headPins
+            uv export --project $baseTree --locked --no-dev --no-emit-workspace --no-hashes --quiet -o $basePins
+            Set-Location $scratch.FullName
+            $options = @()
+            $executable = 'robomate'
+            $python = 'robomate/bin/python'
+            if ($IsWindows) {
+              $excludes = Join-Path $scratch.FullName excludes.txt
+              Set-Content -LiteralPath $excludes -Value 'pywin32' -Encoding ascii
+              $options = @('--excludes', $excludes)
+              $executable = 'robomate.exe'
+              $python = 'robomate/Scripts/python.exe'
+            }
+            $headSource = "git+https://github.com/$headRepo@$head"
+            $baseSource = "git+https://github.com/$baseRepo@$base"
+
+            function Test-Tool([string] $ref) {
+              $env:ROBOMATE_TEST_TOOL_PYTHON = Join-Path $env:UV_TOOL_DIR $python
+              $cli = Join-Path $env:UV_TOOL_BIN_DIR $executable
+              & $cli --help
+              & $cli mcp --help
+              $checkRef = "import importlib.metadata as m, json, sys; assert json.loads(m.distribution('robomate').read_text('direct_url.json'))['vcs_info']['commit_id'] == sys.argv[1]"
+              & $env:ROBOMATE_TEST_TOOL_PYTHON -I -c $checkRef $ref
+            }
+
+            $env:UV_TOOL_DIR = Join-Path $scratch.FullName clean/tools
+            $env:UV_TOOL_BIN_DIR = Join-Path $scratch.FullName clean/bin
+            uv tool install @options --constraints $headPins $headSource
+            Test-Tool $head
+            uv run --project $headTree --locked pytest "$headTree/tests/test_win32_compat.py" -rs
+
+            $env:UV_TOOL_DIR = Join-Path $scratch.FullName upgrade/tools
+            $env:UV_TOOL_BIN_DIR = Join-Path $scratch.FullName upgrade/bin
+            uv tool install @options --constraints $basePins $baseSource
+            Test-Tool $base
+            uv tool install @options --constraints $headPins --force $headSource
+            Test-Tool $head
+            uv run --project $headTree --locked pytest "$headTree/tests/test_win32_compat.py" -rs
+          } finally {
+            Set-Location $env:GITHUB_WORKSPACE
+            git worktree remove --force $headTree
+            git worktree remove $baseTree
+          }
       - run: uv run --locked pytest -n auto
       # Each host verifies the whole matrix and that regeneration causes no drift.
       - run: uv run --locked python dev/dependency-licenses.py --check
@@ -74,6 +149,7 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy
       - *changed-tests
+      - *tool-install
       - run: uv run --locked pytest -n auto
       - run: uv run --locked python dev/dependency-licenses.py --check
       - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/

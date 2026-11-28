@@ -4,12 +4,54 @@ Robomate coordinates three agent roles through a local HTTP hub. Alice runs the 
 
 ## Requirements
 
-- Python 3.12+, `uv` and `git`.
+- Python 3.12+, uv 0.12.18 or later, and `git`.
 - An authenticated `gh` or `glab` CLI with access to the target repository.
 - A target checkout with an origin and a known default branch. In a fresh checkout, run `git fetch origin` and `git remote set-head origin --auto` if `origin/HEAD` is missing.
-- A supported harness for each agent. Set up one static, user-level MCP entry per harness using a fixed robomate tooling checkout.
+- A supported harness for each agent. Set up one static, user-level MCP entry per harness.
+
+## Install robomate as a tool
+
+Choose a reviewed Git commit and substitute its full SHA for `<sha>` below.
+From a temporary directory, export the runtime pins for that revision. The tool
+resolver otherwise selects current releases, which can differ from the versions
+covered by the dependency license audit.
+
+```sh
+git clone https://github.com/RoboNater/robomate robomate-source
+git -C robomate-source checkout --detach "<sha>"
+uv export --project robomate-source --locked --no-dev --no-emit-workspace --no-hashes -o robomate-constraints.txt
+```
+
+On POSIX, pass those pins to the Git-source install through `UV_CONSTRAINT`.
+
+```sh
+UV_CONSTRAINT="$PWD/robomate-constraints.txt" uv tool install "git+https://github.com/RoboNater/robomate@<sha>"
+```
+
+On Windows, run the install in PowerShell with a one-line exclusions file. uv
+applies the project's `exclude-dependencies` setting to workspace sync. The tool
+install needs its own exclusion so the compatibility package supplies MCP's job
+object calls without installing the pywin32 payload.
+
+```powershell
+Set-Content -LiteralPath robomate-excludes.txt -Value 'pywin32' -Encoding ascii
+uv tool install --excludes robomate-excludes.txt --constraints robomate-constraints.txt "git+https://github.com/RoboNater/robomate@<sha>"
+```
+
+With uv's tool bin directory on `PATH` (`uv tool update-shell`), run
+`robomate --help` and `robomate mcp --help` from outside the tooling checkout.
+The tool includes the CLI, its runtime packages, the role guides and the skills
+and can run after you remove the temporary checkout.
+
+To upgrade, export the constraints for the new reviewed SHA, then repeat the
+same install command with `--force` after `uv tool install` and the new SHA in
+the Git URL.
 
 ## Configure the MCP bridge
+
+For a tool install, point the MCP entry at the absolute path of the installed
+`robomate` executable and pass `mcp --harness <harness>` as arguments. The
+checkout-based examples below use `uv run --locked`.
 
 For Claude Code, install the user-level MCP entry. Use an absolute path to the robomate checkout.
 

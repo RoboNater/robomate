@@ -12,6 +12,22 @@ dependencies = [
     "worker-mcp",
 ]
 
+[project.scripts]
+# uv tool install exposes scripts declared by the selected distribution.
+# The CLI member also declares this script for the virtual-root workspace.
+robomate = "robomate.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.force-include]
+guides = "robomate_assets/guides"
+skills = "robomate_assets/skills"
+
 [dependency-groups]
 dev = [
     "httpx>=0.27,<1",
@@ -29,7 +45,7 @@ package = false
 # The tested minimum: exclude-dependencies below needs a recent uv. CI pins the same version.
 required-version = ">=0.12.18"
 # #181: pywin32 bundles LGPL-2.1 adodbapi. packages/win32_compat provides the calls mcp makes.
-# Only uv installs from this workspace honour this; see packages/win32_compat/README.md.
+# This applies to workspace installs. Windows tool installs supply their own excludes file.
 exclude-dependencies = ["pywin32"]
 # #647: compile installed distributions' bytecode at sync, so the first process
 # after a fresh sync does not pay the compile cost. Editable workspace members

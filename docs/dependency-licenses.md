@@ -196,11 +196,10 @@ digests via the exact package fingerprint. It has no implicit version range.
 
 `pywin32` is an **exclusion**, not an exception (#181, #187): its adodbapi bundle
 was LGPL-2.1 despite the top-level PSF label. The uv workspace excludes it and
-uses the MIT robomate-win32-compat stand-in. The exclusion currently applies
-only to uv workspace installs. Scanners reading upstream Requires-Dist can
-still report pywin32. The M2 installation item on roadmap #2 must prove the
-published tool-install path excludes the payload; see
-[win32_compat README](../packages/win32_compat/README.md).
+uses the MIT robomate-win32-compat stand-in. The pinned tool install exports
+the same lock's runtime constraints, and on Windows it supplies an explicit
+pywin32 exclusions file. Scanners reading upstream Requires-Dist can still
+report pywin32. [Tool install instructions](user-guide.md#install-robomate-as-a-tool)
 
 The allowlist includes [MIT No Attribution (MIT-0)](https://spdx.org/licenses/MIT-0.html),
 used by cffi, alongside the other recorded permissive licenses. Additions
@@ -689,10 +688,10 @@ review_date = "2026-10-12"
 name = "robomate"
 version = "0.1.0"
 expression = "MIT"
-fingerprint = "4d66181ce8a0aa2f4daa01bf0dd90da0df1d217513e787b912fbf0fabe8f18c2"
-renewal_fingerprint = "6636266b53f67a1afc5233d48d64fdf32d719e7f92c2b66a3c0309ed08b5ab6b"
+fingerprint = "94f0b03a7272078a921a542d5c553f4d2674470c44294cac8f3c060d8c71d64f"
+renewal_fingerprint = "b981589bb62014de09d5ff7707c67898bb03204537524e698c92323e3e81c5fe"
 reviewer = "Implementation agent bob on behalf of RoboNater"
-review_date = "2026-10-13"
+review_date = "2026-11-28"
 
 [[review]]
 name = "rpds-py"
