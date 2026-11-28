@@ -7,7 +7,7 @@ import json
 import os
 import sqlite3
 import subprocess
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -479,9 +479,11 @@ def test_readable_lifecycle_rows_and_unknown_labels(fresh_store: HubStore) -> No
     lines = [format_timeline_record(item, scoped_to_run=True) for item in page["items"]]
     joined = "\n".join(lines)
 
-    assert f"run {run_id}" in joined
+    assert f"run {run_id} created" in joined
     assert "event agent_checked_in agent=bob" in joined
+    assert "implementer bob task assigned" in joined
     assert "implementer bob task completed" in joined
+    assert "reviewer charlie task assigned" in joined
     assert "reviewer charlie task completed verdict=approved PR #699 @ 3d1b242" in joined
     assert "event agent_released agent=bob by=alice" in joined
     assert "event agent_released agent=charlie by=alice" in joined
@@ -515,6 +517,97 @@ def test_readable_lifecycle_rows_and_unknown_labels(fresh_store: HubStore) -> No
     bad_msg = [i for i in page2["items"] if i["source"] == "message" and i["kind"] == "unknown"]
     assert len(bad_msg) == 1
     assert bad_msg[0]["sender"] == "unknown"
+
+
+def test_task_and_workflow_rows_separate_created_from_current_snapshot(
+    fresh_store: HubStore, frozen_clock: FrozenClock
+) -> None:
+    """Task and workflow rows render creation/assignment at created, current state as snapshot."""
+    store = fresh_store
+    frozen_clock.start = datetime(2026, 11, 28, 7, 0, 0, tzinfo=UTC)
+    frozen_clock.elapsed = 0.0
+
+    wf_id = store.start_workflow("Ship #699")
+    run_id = str(store.get_workflow(wf_id)["run_id"])
+    store.register_worker("bob", AgentProfile(harness="codex"))
+    store.register_worker("charlie", AgentProfile(harness="claude-code"))
+
+    frozen_clock.advance(5 * 60)  # 07:05:00
+    impl = store.assign_task("bob", "implementer", "Implement #699", "Code it")
+    frozen_clock.advance(15 * 60)  # 07:20:00
+    store.submit_result(
+        impl.id,
+        "bob",
+        {
+            "outcome": "completed",
+            "pr_url": PR_URL,
+            "head_sha": HEAD_SHA,
+            "summary": "Done",
+        },
+    )
+
+    frozen_clock.advance(5 * 60)  # 07:25:00
+    rev = store.assign_task("charlie", "reviewer", "Review #699", "Review it", pr_head_sha=HEAD_SHA)
+    frozen_clock.advance(14 * 60 + 44)  # 07:39:44
+    store.submit_result(
+        rev.id,
+        "charlie",
+        {
+            "verdict": "approved",
+            "pr_url": PR_URL,
+            "reviewed_head_sha": HEAD_SHA,
+            "summary": "LGTM",
+        },
+    )
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE workflow SET status = 'done', pr_url = ?, delivery_merged_sha = ? WHERE id = ?",
+            (PR_URL, MERGED_SHA, wf_id),
+        )
+
+    page = store.timeline_page(run_id=run_id, limit=500)
+    items = page["items"]
+
+    # JSON: workflow and task rows keep creation timestamp and put mutable state in `snapshot`.
+    wf_item = next(i for i in items if i["source"] == "workflow")
+    assert wf_item["ts"] == "2026-11-28T07:00:00.000Z"
+    assert "status" not in wf_item
+    assert wf_item["snapshot"]["status"] == "done"
+    assert wf_item["snapshot"]["pr_url"] == PR_URL
+    assert wf_item["snapshot"]["delivery_merged_sha"] == MERGED_SHA
+
+    rev_task_item = next(i for i in items if i["source"] == "task" and i["task_id"] == rev.id)
+    assert rev_task_item["ts"] == "2026-11-28T07:25:00.000Z"
+    assert "state" not in rev_task_item
+    assert "verdict" not in rev_task_item
+    assert rev_task_item["pr_head_sha"] == HEAD_SHA
+    assert rev_task_item["snapshot"] == {
+        "state": "completed",
+        "as_of": "2026-11-28T07:39:44.000Z",
+        "verdict": "approved",
+        "pr_url": PR_URL,
+        "head_sha": HEAD_SHA,
+    }
+
+    # Text: 07:25:00 shows task assigned + snapshot; 07:39:44 shows the completion event.
+    lines = [format_timeline_record(i, scoped_to_run=True) for i in items]
+    wf_line = next(line for line in lines if f"run {run_id}" in line)
+    assert wf_line == (
+        f"07:00:00 run {run_id} created [snapshot: status=done PR #699 @ {MERGED_SHA[:7]}]"
+    )
+
+    rev_assign_line = next(
+        line for line in lines if f"task={rev.id[:8]}" in line and "reviewer charlie" in line
+    )
+    assert rev_assign_line == (
+        f"07:25:00 reviewer charlie task assigned task={rev.id[:8]} @ 3d1b242"
+        " [snapshot: state=completed as_of=07:39:44 verdict=approved PR #699 @ 3d1b242]"
+    )
+    assert "07:25:00 reviewer charlie task completed" not in "\n".join(lines)
+
+    rev_done_line = "07:39:44 reviewer charlie task completed verdict=approved PR #699 @ 3d1b242"
+    assert rev_done_line in lines
+    assert lines.index(wf_line) < lines.index(rev_assign_line) < lines.index(rev_done_line)
 
 
 @pytest.mark.asyncio

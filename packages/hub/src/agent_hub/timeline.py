@@ -350,6 +350,21 @@ def _scope_fields(
 
 def _project_workflow(row: Row, workflow_runs: Mapping[str, str]) -> dict[str, Any]:
     run_id = row["run_id"] if isinstance(row["run_id"], str) else None
+    snapshot: dict[str, Any] = {
+        "status": _closed(row["status"], _WORKFLOW_STATUSES),
+    }
+    branch = _identifier(row["branch"])
+    if branch is not None and branch != UNKNOWN_LABEL:
+        snapshot["branch"] = branch
+    pr_url = _pr_url(row["pr_url"])
+    if pr_url is not None:
+        snapshot["pr_url"] = pr_url
+    approved_sha = _sha40(row["approved_sha"])
+    if approved_sha is not None:
+        snapshot["approved_sha"] = approved_sha
+    merged_sha = _sha40(row["delivery_merged_sha"])
+    if merged_sha is not None:
+        snapshot["delivery_merged_sha"] = merged_sha
     record: dict[str, Any] = {
         "ts": str(row["created"]),
         "source": "workflow",
@@ -357,23 +372,11 @@ def _project_workflow(row: Row, workflow_runs: Mapping[str, str]) -> dict[str, A
         "kind": "workflow",
         "scope": "run",
         "run_id": run_id,
-        "status": _closed(row["status"], _WORKFLOW_STATUSES),
+        "snapshot": snapshot,
     }
     sha = _sha64(row["statement_sha256"])
     if sha is not None:
         record["statement_sha256"] = sha
-    branch = _identifier(row["branch"])
-    if branch is not None and branch != UNKNOWN_LABEL:
-        record["branch"] = branch
-    pr_url = _pr_url(row["pr_url"])
-    if pr_url is not None:
-        record["pr_url"] = pr_url
-    approved_sha = _sha40(row["approved_sha"])
-    if approved_sha is not None:
-        record["approved_sha"] = approved_sha
-    merged_sha = _sha40(row["delivery_merged_sha"])
-    if merged_sha is not None:
-        record["delivery_merged_sha"] = merged_sha
     return record
 
 
@@ -553,6 +556,31 @@ def _project_task(row: Row, workflow_runs: Mapping[str, str], *, notes: bool) ->
     scope, run_id = _scope_fields(workflow_id, workflow_runs)
     role = _closed(row["role"], _TASK_ROLES)
     state = _closed(row["state"], _TASK_STATES)
+    snapshot: dict[str, Any] = {
+        "state": state,
+        "as_of": str(row["updated"]),
+    }
+    parsed = read_result(row)
+    if parsed is not None:
+        outcome = getattr(parsed, "outcome", None)
+        if outcome is not None:
+            closed_outcome = _optional_closed(str(outcome), _IMPLEMENTER_OUTCOMES)
+            if closed_outcome is not None:
+                snapshot["outcome"] = closed_outcome
+        verdict = getattr(parsed, "verdict", None)
+        if verdict is not None:
+            closed_verdict = _optional_closed(str(verdict), _REVIEWER_VERDICTS)
+            if closed_verdict is not None:
+                snapshot["verdict"] = closed_verdict
+        pr_url = _pr_url(getattr(parsed, "pr_url", None))
+        if pr_url is not None:
+            snapshot["pr_url"] = pr_url
+        sha = _sha40(
+            getattr(parsed, "reviewed_head_sha", None) or getattr(parsed, "head_sha", None)
+        )
+        if sha is not None:
+            snapshot["head_sha"] = sha
+
     record: dict[str, Any] = {
         "ts": str(row["created"]),
         "source": "task",
@@ -562,8 +590,7 @@ def _project_task(row: Row, workflow_runs: Mapping[str, str], *, notes: bool) ->
         "run_id": run_id,
         "task_id": _id_token(row["id"]) or UNKNOWN_LABEL,
         "role": role,
-        "state": state,
-        "updated": str(row["updated"]),
+        "snapshot": snapshot,
     }
     assignee = _identifier(row["assignee"])
     if assignee is not None:
@@ -571,30 +598,9 @@ def _project_task(row: Row, workflow_runs: Mapping[str, str], *, notes: bool) ->
     source_event_id = _int_or_none(row["source_event_id"])
     if source_event_id is not None:
         record["source_event_id"] = source_event_id
-
     pr_head_sha = _sha40(row["pr_head_sha"])
-    parsed = read_result(row)
-    if parsed is not None:
-        outcome = getattr(parsed, "outcome", None)
-        if outcome is not None:
-            closed_outcome = _optional_closed(str(outcome), _IMPLEMENTER_OUTCOMES)
-            if closed_outcome is not None:
-                record["outcome"] = closed_outcome
-        verdict = getattr(parsed, "verdict", None)
-        if verdict is not None:
-            closed_verdict = _optional_closed(str(verdict), _REVIEWER_VERDICTS)
-            if closed_verdict is not None:
-                record["verdict"] = closed_verdict
-        pr_url = _pr_url(getattr(parsed, "pr_url", None))
-        if pr_url is not None:
-            record["pr_url"] = pr_url
-        sha = _sha40(
-            getattr(parsed, "reviewed_head_sha", None) or getattr(parsed, "head_sha", None)
-        )
-        if sha is not None:
-            record["head_sha"] = sha
-    if "head_sha" not in record and pr_head_sha is not None:
-        record["head_sha"] = pr_head_sha
+    if pr_head_sha is not None:
+        record["pr_head_sha"] = pr_head_sha
 
     if notes:
         raw_title = row["title"]
@@ -1106,36 +1112,52 @@ def format_timeline_record(record: Mapping[str, Any], *, scoped_to_run: bool = F
 
     if source == "workflow":
         run_id = record.get("run_id") or UNKNOWN_LABEL
-        parts.append(f"run {run_id}")
-        if record.get("status"):
-            parts.append(f"status={record['status']}")
-        if record.get("branch"):
-            parts.append(f"branch={record['branch']}")
-        pr_ref = _pr_ref(record.get("pr_url"))
-        if pr_ref:
-            parts.append(pr_ref)
-        sha = _short_sha(record.get("delivery_merged_sha") or record.get("approved_sha"))
-        if sha:
-            parts.append(f"@ {sha}")
+        parts.append(f"run {run_id} created")
+        snap = record.get("snapshot")
+        if isinstance(snap, Mapping):
+            snap_parts: list[str] = []
+            if snap.get("status"):
+                snap_parts.append(f"status={snap['status']}")
+            if snap.get("branch"):
+                snap_parts.append(f"branch={snap['branch']}")
+            pr_ref = _pr_ref(snap.get("pr_url"))
+            if pr_ref:
+                snap_parts.append(pr_ref)
+            sha = _short_sha(snap.get("delivery_merged_sha") or snap.get("approved_sha"))
+            if sha:
+                snap_parts.append(f"@ {sha}")
+            if snap_parts:
+                parts.append(f"[snapshot: {' '.join(snap_parts)}]")
     elif source == "task":
         role = record.get("role") or UNKNOWN_LABEL
         parts.append(str(role))
         if record.get("assignee"):
             parts.append(str(record["assignee"]))
-        parts.append("task")
-        parts.append(str(record.get("state") or UNKNOWN_LABEL))
+        parts.append("task assigned")
         if record.get("task_id"):
             parts.append(f"task={_short_id(record['task_id'])}")
-        if record.get("verdict"):
-            parts.append(f"verdict={record['verdict']}")
-        elif record.get("outcome"):
-            parts.append(f"outcome={record['outcome']}")
-        pr_ref = _pr_ref(record.get("pr_url"))
-        if pr_ref:
-            parts.append(pr_ref)
-        sha = _short_sha(record.get("head_sha"))
-        if sha:
-            parts.append(f"@ {sha}")
+        assigned_sha = _short_sha(record.get("pr_head_sha"))
+        if assigned_sha:
+            parts.append(f"@ {assigned_sha}")
+        snap = record.get("snapshot")
+        if isinstance(snap, Mapping):
+            snap_parts = []
+            if snap.get("state"):
+                snap_parts.append(f"state={snap['state']}")
+            if snap.get("as_of"):
+                snap_parts.append(f"as_of={_short_time(snap['as_of'])}")
+            if snap.get("verdict"):
+                snap_parts.append(f"verdict={snap['verdict']}")
+            elif snap.get("outcome"):
+                snap_parts.append(f"outcome={snap['outcome']}")
+            pr_ref = _pr_ref(snap.get("pr_url"))
+            if pr_ref:
+                snap_parts.append(pr_ref)
+            sha = _short_sha(snap.get("head_sha"))
+            if sha:
+                snap_parts.append(f"@ {sha}")
+            if snap_parts:
+                parts.append(f"[snapshot: {' '.join(snap_parts)}]")
     elif source == "event":
         if kind in (EventKind.TASK_COMPLETED.value, EventKind.TASK_FAILED.value):
             if record.get("role"):
