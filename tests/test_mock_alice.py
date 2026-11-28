@@ -298,7 +298,7 @@ async def test_mock_alice_drives_worker_through_full_task(
         database_path=db_path,
         token=TOKEN,
         token_file=tmp_path / "token",
-        guides_dir=script_path.parents[1] / "guides",
+        guides_dir=script_path.parents[2] / "guides",
         default_wait_s=0.5,
         max_wait_s=1.0,
         lost_after_s=60.0,
@@ -430,7 +430,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         database_path=db_path,
         token=TOKEN,
         token_file=tmp_path / "token",
-        guides_dir=script_path.parents[1] / "guides",
+        guides_dir=script_path.parents[2] / "guides",
         max_wait_s=LIVENESS_S,
         lost_after_s=ENDURANCE_LOST_AFTER_S,
         # The long-work path sweeps at each frozen-clock step below. Keep the
