@@ -66,6 +66,7 @@ UNAUDITED_METHODS = frozenset(
         "hub.info",
         "hub.status",
         "hub.report",
+        "hub.timeline",
         "hub.snapshot",
         "hub.heartbeat",
         "hub.record_calls",
@@ -292,6 +293,47 @@ class RpcDispatcher:
 
             run_id = validate_run_id(params["run_id"]) if "run_id" in params else None
             return {"markdown": self.ops.store.read_run_report(run_id)}
+        if method == "hub.timeline":
+            require_operator(headers, self.operator_token)
+            params = payload.get("params", {})
+            allowed_keys = {"run_id", "cursor", "after_watermarks", "limit", "notes", "wait_s"}
+            if not isinstance(params, dict) or params.keys() - allowed_keys:
+                raise RpcError(
+                    INVALID_PARAMS,
+                    "hub.timeline accepts only run_id, cursor, after_watermarks,"
+                    " limit, notes, wait_s",
+                )
+            from .timeline import validate_limit, validate_wait_s, validate_watermarks
+
+            run_id = params.get("run_id")
+            cursor = params.get("cursor")
+            raw_watermarks = params.get("after_watermarks")
+            page_limit = validate_limit(params.get("limit"))
+            notes = params.get("notes", False)
+            if not isinstance(notes, bool):
+                raise RpcError(INVALID_PARAMS, "notes must be a boolean")
+            wait_s = validate_wait_s(params.get("wait_s"))
+            if wait_s > 0 and raw_watermarks is None:
+                raise RpcError(INVALID_PARAMS, "wait_s requires after_watermarks")
+            if raw_watermarks is not None and cursor is not None:
+                raise RpcError(INVALID_PARAMS, "give either cursor or after_watermarks, not both")
+            watermarks = validate_watermarks(raw_watermarks) if raw_watermarks is not None else None
+            if wait_s > 0 and watermarks is not None:
+                return await self._run_timeline_hold(
+                    request,
+                    run_id=run_id,
+                    after_watermarks=watermarks,
+                    limit=page_limit,
+                    notes=notes,
+                    wait_s=wait_s,
+                )
+            return self.ops.store.timeline_page(
+                run_id=run_id,
+                cursor=cursor,
+                after_watermarks=watermarks,
+                limit=page_limit,
+                notes=notes,
+            )
         # The operator's before-snapshot (#146): bearer-only and read-only. It
         # names the current session without accepting or superseding any.
         if method == "hub.snapshot":
@@ -675,6 +717,49 @@ class RpcDispatcher:
             self._expire_wait_delivery(method, result)
             raise RpcError(CONFLICT, "superseded by a newer orchestrator session")
         return result
+
+    async def _run_timeline_hold(
+        self,
+        request: Request,
+        *,
+        run_id: str | None,
+        after_watermarks: dict[str, int],
+        limit: int,
+        notes: bool,
+        wait_s: float,
+    ) -> dict[str, Any]:
+        """Hold a read-only timeline follow request and cancel it on disconnect."""
+
+        work = asyncio.create_task(
+            self.ops.store.wait_for_timeline(
+                run_id=run_id,
+                after_watermarks=after_watermarks,
+                limit=limit,
+                notes=notes,
+                wait_s=wait_s,
+            )
+        )
+
+        async def watch_disconnect() -> None:
+            while (await request.receive())["type"] != "http.disconnect":
+                pass
+            work.cancel()
+
+        disconnected = asyncio.create_task(watch_disconnect())
+        try:
+            done, _ = await asyncio.wait((disconnected, work), return_when=asyncio.FIRST_COMPLETED)
+            disconnected.cancel()
+            await asyncio.gather(disconnected, return_exceptions=True)
+            if disconnected in done and not work.done():
+                work.cancel()
+                await asyncio.gather(work, return_exceptions=True)
+                raise RpcError(CONFLICT, "timeline follow cancelled")
+            return work.result()
+        except BaseException:
+            work.cancel()
+            disconnected.cancel()
+            await asyncio.gather(disconnected, work, return_exceptions=True)
+            raise
 
     async def _run_held(
         self,

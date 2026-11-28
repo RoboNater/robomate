@@ -22,6 +22,7 @@ robomate up --agents alice,bob,charlie  # in the target checkout, in its own ter
 #   "Join robomate as charlie, reviewer."
 robomate submit sow.md            # or: robomate submit --issue 42
 robomate status                   # run headline: state, step, PR, gate; then agents and detail
+robomate log --timeline           # payload-free run timeline (--follow, --run RUN, --json, --notes)
 robomate report                   # merged SHA, review findings and where each one went
 ```
 
@@ -37,6 +38,18 @@ adds one read-only forge reading labelled `live`, finding the open PR by the
 run branch when none is recorded (status otherwise makes no forge call). The
 full hub, workflow and agent detail follows the headline, and
 `--json` carries the same facts additively for tools.
+
+`robomate log` (or `robomate log --timeline`) prints a read-only, payload-free
+operator timeline of runs, events, tasks, decisions, messages, gate readings,
+operator questions and closeout reports using closed-set labels and validated
+IDs/SHAs/PR references only. `--run RUN` scopes to one run and reports any
+excluded legacy unscoped records; `--follow` streams new records via per-source
+ID watermarks; `--json` emits structured JSON. Opt-in `--notes` adds only
+`task_progress` notes and task titles, rendered control-escaped, single-line,
+capped at 160 columns with `...` and labelled `untrusted agent text` (in
+`--json`, under a separate `untrusted` object). Question/answer text, decision
+keys/summaries/rationales, result bodies, withdrawal text, report prose and raw
+event payloads remain excluded even with `--notes`.
 
 Set up the static MCP entry for each harness before the first run. The user
 guide also covers starting the whole team from a TOML file and joining workers
