@@ -1000,13 +1000,9 @@ def read_timeline_page(
             if has_more and items
             else None
         )
-        if not has_more:
-            watermarks = _snapshot_watermarks(connection)
-        else:
-            watermarks = {source: 0 for source in TIMELINE_SOURCES}
-            for item in items:
-                src = item["source"]
-                watermarks[src] = max(watermarks[src], int(item["row_id"]))
+        watermarks: dict[str, int] | None = (
+            _snapshot_watermarks(connection) if not has_more else None
+        )
     else:
         by_source: dict[str, list[dict[str, Any]]] = {}
         total_new = 0

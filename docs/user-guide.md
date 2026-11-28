@@ -664,7 +664,9 @@ Records are paginated with a stable cursor in deterministic
 `(timestamp, source, row_id)` order from a single read snapshot. `--run RUN`
 scopes to one run and reports the count of any excluded legacy unscoped records
 (where historical attribution is unavailable); the unfiltered view labels
-`[hub]` and `[legacy-unscoped]` records explicitly. `--follow` holds for new
+`[hub]` and `[legacy-unscoped]` records explicitly. Agents that joined before a
+run existed are stored as hub-scoped records, so pre-run joins appear only in
+the unfiltered view (without `--run`). `--follow` holds for new
 records using per-source ID watermarks so backward clock steps never skip rows.
 
 Opt-in `--notes` adds only `task_progress` notes at their event records and

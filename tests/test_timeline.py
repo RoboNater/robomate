@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import queue
 import sqlite3
 import subprocess
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +24,7 @@ from agent_hub.rpc import (
     OPERATOR_REQUIRED,
     RpcDispatcher,
 )
+from agent_hub.signals import TIMELINE_KEY
 from agent_hub.store import HubStore, NotFoundError
 from agent_hub.timeline import (
     TIMELINE_NOTE_WIDTH,
@@ -35,7 +38,7 @@ from agent_hub.timeline import (
 from agent_hub_common import AgentProfile, EventKind, TaskState
 from agent_hub_common.clock import to_iso
 from conftest import rpc
-from timing import LIVENESS_S, FrozenClock
+from timing import LIVENESS_S, FrozenClock, wait_until
 
 HEAD_SHA = "3d1b242" + "a" * 33
 MERGED_SHA = "9f8e7d6" + "b" * 33
@@ -152,8 +155,10 @@ def test_same_time_rows_all_sources_deterministic_order_and_pagination(
         pages += 1
         if not page["has_more"]:
             assert page["next_cursor"] is None
+            assert isinstance(page["watermarks"], dict)
             break
         assert page["next_cursor"] is not None
+        assert page["watermarks"] is None
         cursor = page["next_cursor"]
         assert pages < 100
     assert pages > 1
@@ -642,9 +647,11 @@ async def test_follow_watermarks_backward_clock_reconnect_and_readonly(
     assert empty["watermarks"] == watermarks
     assert event_states() == before_events
 
-    # Start a live follow hold, then step the clock BACKWARD and insert 3 rows.
+    # Start a live follow hold, wait for subscription, then step clock BACKWARD and insert 3 rows.
     async def writer() -> None:
-        await asyncio.sleep(0.02)
+        await wait_until(
+            lambda: store.signals.waiting(TIMELINE_KEY) > 0, "timeline follower subscribed"
+        )
         frozen_clock.start -= timedelta(hours=1)
         store.log_decision("Backward 1", "r1", actor="alice", session="s1")
         frozen_clock.start -= timedelta(minutes=1)
@@ -758,7 +765,16 @@ def test_cli_log_timeline_flags_against_pytest_hub(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exercise bare `robomate log`, `--timeline`, `--run`, `--notes`, `--json`, `--limit`."""
-    from test_cli import CLI, CLI_COMMAND_TIMEOUT_S, _run_cli, await_hub, hub_state, start
+    from test_cli import (
+        CLI,
+        CLI_COMMAND_TIMEOUT_S,
+        _rpc_as_alice,
+        _run_cli,
+        await_hub,
+        hub_state,
+        hub_token,
+        start,
+    )
 
     # Build a minimal local git repo with origin/HEAD for an isolated pytest hub.
     repo = tmp_path / "repo"
@@ -909,7 +925,9 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         unknown = run_log("--run", "19990101_deadbeef")
         assert unknown.returncode == 1
 
-        # `--follow` streams initial records, receives a new record, and stops cleanly on terminate.
+        # `--follow` streams initial records, receives a new record written after
+        # catch-up via a bounded UTF-8 reader, and stops cleanly on terminate.
+        initial_count = len(parsed_notes["items"])
         follow_proc = subprocess.Popen(
             [CLI, "log", "--timeline", "--follow", "--run", run_id, "--json"],
             cwd=repo,
@@ -917,14 +935,38 @@ def test_cli_log_timeline_flags_against_pytest_hub(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
         )
-        try:
+        lines_q: queue.Queue[str] = queue.Queue()
+
+        def _pump_stdout() -> None:
             assert follow_proc.stdout is not None
-            first_line = follow_proc.stdout.readline()
-            assert json.loads(first_line)["run_id"] == run_id
+            for raw_line in follow_proc.stdout:
+                lines_q.put(raw_line)
+
+        reader = threading.Thread(target=_pump_stdout, daemon=True)
+        reader.start()
+        try:
+            for _ in range(initial_count):
+                line = lines_q.get(timeout=LIVENESS_S)
+                assert json.loads(line)["run_id"] == run_id
+            # Write a new decision through the live hub RPC so it wakes TIMELINE_KEY.
+            dec_resp = _rpc_as_alice(
+                str(info["url"]),
+                hub_token(repo).read_text(encoding="utf-8").strip(),
+                "log_decision",
+                summary="Follow live decision",
+                rationale="Verify live follow delivery",
+            )
+            assert "result" in dec_resp, dec_resp
+            live_line = lines_q.get(timeout=LIVENESS_S)
+            live_rec = json.loads(live_line)
+            assert live_rec["source"] == "decision"
+            assert live_rec["run_id"] == run_id
         finally:
             follow_proc.terminate()
             follow_proc.wait(timeout=CLI_COMMAND_TIMEOUT_S)
+            reader.join(timeout=CLI_COMMAND_TIMEOUT_S)
     finally:
         _run_cli([CLI, "down"], cwd=repo, env=env, capture_output=True)
         process.wait(timeout=CLI_COMMAND_TIMEOUT_S)
