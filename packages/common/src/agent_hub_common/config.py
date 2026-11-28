@@ -8,6 +8,7 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -175,15 +176,22 @@ def _default_state_dir(env: Mapping[str, str]) -> Path:
 
 
 def _default_guides_dir(state_dir: Path) -> Path:
-    """Locate the checkout's top-level `guides/` directory (spec §6).
+    """Locate the guides bundled with the tool or the editable workspace (spec §6).
 
-    The hub is installed from the workspace, so this module sits at
-    `packages/common/src/agent_hub_common/` and the guides four directories
-    above it. Installed anywhere else that ancestor is not a checkout, and the
-    guides have to be pointed at explicitly; the state directory is the
-    harmless stand-in until they are, since serving whatever `guides/` happens
-    to sit above an unrelated install site would be worse than serving nothing.
+    The workspace's virtual root has no installed distribution. Its common
+    package sits at `packages/common/src/agent_hub_common/`, four levels
+    below the checkout. A standalone component can still use HUB_GUIDES_DIR
+    to supply its guides explicitly.
     """
+
+    try:
+        tool = distribution("robomate")
+    except PackageNotFoundError:
+        pass
+    else:
+        bundled = Path(str(tool.locate_file("robomate_assets/guides")))
+        if bundled.is_dir():
+            return bundled
 
     parents = Path(__file__).resolve().parents
     root = parents[4] if len(parents) > 4 else None
