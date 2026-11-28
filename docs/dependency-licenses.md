@@ -689,10 +689,10 @@ review_date = "2026-10-12"
 name = "robomate"
 version = "0.1.0"
 expression = "MIT"
-fingerprint = "4d66181ce8a0aa2f4daa01bf0dd90da0df1d217513e787b912fbf0fabe8f18c2"
-renewal_fingerprint = "6636266b53f67a1afc5233d48d64fdf32d719e7f92c2b66a3c0309ed08b5ab6b"
+fingerprint = "94f0b03a7272078a921a542d5c553f4d2674470c44294cac8f3c060d8c71d64f"
+renewal_fingerprint = "b981589bb62014de09d5ff7707c67898bb03204537524e698c92323e3e81c5fe"
 reviewer = "Implementation agent bob on behalf of RoboNater"
-review_date = "2026-10-13"
+review_date = "2026-11-28"
 
 [[review]]
 name = "rpds-py"

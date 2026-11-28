@@ -37881,6 +37881,9 @@
               ],
               "name": "robomate",
               "requires-python": ">=3.12",
+              "scripts": {
+                "robomate": "robomate.cli:main"
+              },
               "version": "0.1.0"
             }
           ],

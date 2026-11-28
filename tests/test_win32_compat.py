@@ -14,12 +14,12 @@ import asyncio
 import ctypes
 import gc
 import importlib.metadata
+import os
 import queue
 import subprocess
 import sys
 import sysconfig
 import threading
-import time
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -30,6 +30,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import TextContent
+from timing import LIVENESS_S, wait_until_sync
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,10 +45,8 @@ PYWIN32_FILES = (
     "win32comext",
 )
 
-SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
-
-# Bounds every wait on the MCP exchange, so a hang fails the test instead of stalling CI.
-DEADLINE = 60
+SLEEP = f"import time; time.sleep({3 * LIVENESS_S})"
+SLEEPER = [getattr(sys, "_base_executable", sys.executable), "-c", SLEEP]
 
 # A stdio MCP server that spawns a grandchild and reports both PIDs: first to the
 # file named by its argument, before any MCP traffic, so teardown can find them
@@ -56,7 +55,13 @@ SERVER = f"""
 import os, subprocess, sys
 from mcp.server.fastmcp import FastMCP
 
-grandchild = subprocess.Popen({SLEEPER!r})
+python = getattr(sys, "_base_executable", sys.executable)
+grandchild = subprocess.Popen(
+    [python, "-c", {SLEEP!r}],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
 pids_text = f"{{os.getpid()}} {{grandchild.pid}}"
 with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as pids_file:
     pids_file.write(pids_text)
@@ -72,26 +77,139 @@ def pids() -> str:
 app.run()
 """
 
-# A client that prints the PIDs, waits for a line on stdin, then dies abruptly
-# while it still holds the job handle, as a crashed or killed client would.
+# Keep the normal client alive after collection so its exit cannot account for cleanup.
 CLIENT = """
-import asyncio, os, sys
+import asyncio, gc, os, sys
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
 async def main() -> None:
-    params = StdioServerParameters(command=sys.executable, args=sys.argv[1:])
+    mode, *args = sys.argv[1:]
+    params = StdioServerParameters(command=sys.executable, args=["-I", *args])
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         result = await session.call_tool("pids", {})
         print(result.content[0].text, flush=True)
         sys.stdin.readline()
-        os._exit(0)
+        if mode == "abrupt":
+            os._exit(0)
+
+
+asyncio.run(main())
+gc.collect()
+print("closed", flush=True)
+sys.stdin.readline()
+"""
+
+CHECK_INSTALL = f"""
+import importlib
+import importlib.metadata as metadata
+import sys
+import sysconfig
+from pathlib import Path
+
+assert Path(sys.prefix).resolve() == Path(sys.argv[1]).resolve()
+site_dirs = {{Path(sysconfig.get_path(key)) for key in ("purelib", "platlib")}}
+assert metadata.version("robomate")
+assert not any(d.metadata["Name"].lower() == "pywin32" for d in metadata.distributions())
+leftovers = [site / name for site in site_dirs for name in {PYWIN32_FILES!r}]
+assert not [path for path in leftovers if path.exists()]
+
+
+def check_origin(module_name, distribution_name):
+    module = importlib.import_module(module_name)
+    dist = metadata.distribution(distribution_name)
+    path = Path(module.__file__).resolve()
+    assert any(path.is_relative_to(site.resolve()) for site in site_dirs), (module_name, path)
+    assert path in {{Path(f.locate()).resolve() for f in dist.files}}, (module_name, path)
+
+
+for module, dist in (
+    ("robomate", "robomate-cli"),
+    ("agent_hub", "agent-hub"),
+    ("agent_hub_common", "agent-hub-common"),
+    ("mcp", "mcp"),
+    ("worker_mcp", "worker-mcp"),
+):
+    check_origin(module, dist)
+if sys.platform == "win32":
+    for module in ("pywintypes", "win32api", "win32con", "win32job", "_robomate_win32"):
+        check_origin(module, "robomate-win32-compat")
+    import _robomate_win32, win32job
+    assert win32job.CreateJobObject is _robomate_win32.CreateJobObject
+
+from agent_hub_common.config import HubSettings
+
+assets = Path(metadata.distribution("robomate").locate_file("robomate_assets"))
+assert any(assets.is_relative_to(site) for site in site_dirs)
+assert HubSettings.from_env({{}}).guides_dir == assets / "guides"
+checkout = Path(sys.argv[2])
+for folder in ("guides", "skills"):
+    expected = {{
+        path.relative_to(checkout / folder): path.read_text(encoding="utf-8")
+        for path in (checkout / folder).rglob("*.md")
+    }}
+    actual = {{
+        path.relative_to(assets / folder): path.read_text(encoding="utf-8")
+        for path in (assets / folder).rglob("*.md")
+    }}
+    assert expected and actual == expected, folder
+"""
+
+CHECK_CATALOG = """
+import asyncio
+import os
+import sys
+import sysconfig
+from pathlib import Path
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main():
+    script = "robomate.exe" if sys.platform == "win32" else "robomate"
+    command = Path(sysconfig.get_path("scripts")) / script
+    params = StdioServerParameters(command=str(command), args=["mcp"], env=dict(os.environ))
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        tools = await session.list_tools()
+        names = {tool.name for tool in tools.tools}
+        assert {"join", "await_assignment", "submit_result"} <= names, names
 
 
 asyncio.run(main())
 """
+
+
+@pytest.fixture
+def installed_python() -> Path:
+    value = os.environ.get("ROBOMATE_TEST_TOOL_PYTHON")
+    if value is None:
+        pytest.skip("set ROBOMATE_TEST_TOOL_PYTHON to check the uv tool environment")
+    python = Path(value)
+    assert python.is_absolute() and python.is_file(), python
+    return python
+
+
+def _run_installed_python(python: Path, script: str, *args: Path) -> None:
+    result = subprocess.run(
+        [str(python), "-I", "-c", script, *map(str, args)],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=LIVENESS_S,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_tool_install_has_local_runtime_packages_and_assets(installed_python: Path) -> None:
+    _run_installed_python(installed_python, CHECK_INSTALL, installed_python.parent.parent, ROOT)
+
+
+def test_tool_install_serves_the_stdio_catalog(installed_python: Path) -> None:
+    _run_installed_python(installed_python, CHECK_CATALOG)
 
 
 def test_lockfile_excludes_pywin32() -> None:
@@ -209,7 +327,7 @@ def test_mcp_job_object_holds_and_terminates_a_child(processes: _Processes) -> N
     assert child.in_job(job)
 
     win32job.TerminateJobObject(job, 1)
-    assert child.exited_within(10)
+    assert child.exited_within(LIVENESS_S)
     win32api.CloseHandle(job)
     assert not job
 
@@ -232,7 +350,7 @@ def test_closing_the_job_handle_kills_its_processes(processes: _Processes, close
     process_handle = win32api.OpenProcess(access, False, child.pid)
     win32job.AssignProcessToJobObject(job, process_handle)
     win32api.CloseHandle(process_handle)
-    assert not child.exited_within(0.2)
+    assert not child.exited_within(0)
 
     if close == "CloseHandle":
         win32api.CloseHandle(job)
@@ -241,7 +359,7 @@ def test_closing_the_job_handle_kills_its_processes(processes: _Processes, close
     else:
         del job
         gc.collect()
-    assert child.exited_within(10)
+    assert child.exited_within(LIVENESS_S)
 
 
 def test_failed_assignment_closes_the_job() -> None:
@@ -262,6 +380,21 @@ def test_abrupt_client_death_kills_server_and_grandchild(
 ) -> None:
     if sys.platform != "win32":
         pytest.skip("Windows Job Objects")
+    _check_subprocess_client(Path(sys.executable), "abrupt", processes, tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["normal", "abrupt"])
+def test_tool_install_cleans_up_the_stdio_process_tree(
+    installed_python: Path, mode: str, processes: _Processes, tmp_path: Path
+) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows Job Objects")
+    _check_subprocess_client(installed_python, mode, processes, tmp_path)
+
+
+def _check_subprocess_client(
+    python: Path, mode: str, processes: _Processes, tmp_path: Path
+) -> None:
     server_script = tmp_path / "server.py"
     server_script.write_text(SERVER, encoding="utf-8")
     client_script = tmp_path / "client.py"
@@ -272,25 +405,34 @@ def test_abrupt_client_death_kills_server_and_grandchild(
     # if the job fails, and an orphan holding a pipe would block reading it.
     with stderr_path.open("w", encoding="utf-8") as stderr:
         client = processes.spawn(
-            [sys.executable, str(client_script), str(server_script), str(pids_path)],
+            [str(python), "-I", str(client_script), mode, str(server_script), str(pids_path)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr,
-            text=True,
+            encoding="utf-8",
         )
     assert client.stdin is not None and client.stdout is not None
-    server, grandchild = processes.watch_pids_file(pids_path, DEADLINE)
+    server, grandchild = processes.watch_pids_file(pids_path)
 
-    line = _readline_within(client.stdout, DEADLINE)
+    line = _readline_within(client.stdout)
     diagnostics = stderr_path.read_text(encoding="utf-8", errors="replace")
     assert line == f"{server.pid} {grandchild.pid}\n", diagnostics
-    assert not grandchild.exited_within(0.2)
+    assert not server.exited_within(0)
+    assert not grandchild.exited_within(0)
 
     client.stdin.write("\n")
     client.stdin.flush()
-    assert client.wait(10) == 0
-    assert server.exited_within(10)
-    assert grandchild.exited_within(10)
+    if mode == "abrupt":
+        assert client.wait(LIVENESS_S) == 0
+    else:
+        line = _readline_within(client.stdout)
+        assert line == "closed\n", stderr_path.read_text(encoding="utf-8", errors="replace")
+    assert server.exited_within(LIVENESS_S)
+    assert grandchild.exited_within(LIVENESS_S)
+    if mode == "normal":
+        assert client.poll() is None
+        client.stdin.close()
+        assert client.wait(LIVENESS_S) == 0
 
 
 async def test_normal_shutdown_kills_the_grandchild_on_collection(
@@ -302,12 +444,12 @@ async def test_normal_shutdown_kills_the_grandchild_on_collection(
     server_script.write_text(SERVER, encoding="utf-8")
     pids_path = tmp_path / "pids.txt"
     params = StdioServerParameters(
-        command=sys.executable, args=[str(server_script), str(pids_path)]
+        command=sys.executable, args=["-I", str(server_script), str(pids_path)]
     )
-    async with asyncio.timeout(DEADLINE):
+    async with asyncio.timeout(LIVENESS_S):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             # Watched before the handshake, so teardown can stop them if it hangs.
-            _, grandchild = await asyncio.to_thread(processes.watch_pids_file, pids_path, DEADLINE)
+            _, grandchild = await asyncio.to_thread(processes.watch_pids_file, pids_path)
             await session.initialize()
             result = await session.call_tool("pids", {})
             content = result.content[0]
@@ -317,17 +459,17 @@ async def test_normal_shutdown_kills_the_grandchild_on_collection(
     # mcp closes the job only when it has to terminate the server. After a clean
     # exit, collecting the process object closes the job, as pywin32's PyHANDLE does.
     gc.collect()
-    assert grandchild.exited_within(10)
+    assert grandchild.exited_within(LIVENESS_S)
 
 
-def _readline_within(stream: IO[str], seconds: float) -> str:
-    """Read a line, or fail after `seconds`; teardown's kill ends the read."""
+def _readline_within(stream: IO[str]) -> str:
+    """Read a line with a liveness bound; teardown's kill ends the read."""
     lines: queue.Queue[str] = queue.Queue()
     threading.Thread(target=lambda: lines.put(stream.readline()), daemon=True).start()
     try:
-        return lines.get(timeout=seconds)
+        return lines.get(timeout=LIVENESS_S)
     except queue.Empty:
-        raise TimeoutError(f"no line within {seconds} s") from None
+        raise TimeoutError(f"no line within {LIVENESS_S:g} s") from None
 
 
 SYNCHRONIZE = 0x00100000
@@ -396,13 +538,9 @@ class _Processes:
         self.watched.append(watched)
         return watched
 
-    def watch_pids_file(self, path: Path, seconds: float) -> tuple[_Watched, _Watched]:
+    def watch_pids_file(self, path: Path) -> tuple[_Watched, _Watched]:
         """Watch the server and grandchild a SERVER script reports in its PID file."""
-        deadline = time.monotonic() + seconds
-        while not path.exists():
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"no PID file at {path} within {seconds} s")
-            time.sleep(0.05)
+        wait_until_sync(path.is_file, f"{path} contains the MCP process IDs")
         server_pid, grandchild_pid = map(int, path.read_text(encoding="utf-8").split())
         return self.watch(server_pid), self.watch(grandchild_pid)
 
@@ -415,4 +553,4 @@ class _Processes:
             for stream in (process.stdin, process.stdout, process.stderr):
                 if stream is not None:
                     stream.close()
-            process.wait(10)
+            process.wait(LIVENESS_S)
