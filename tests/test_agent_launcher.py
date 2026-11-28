@@ -1022,7 +1022,7 @@ def test_start_sends_the_join_line_and_resumes_with_takeover(
         assert sent.startswith(line)
         assert sent == CLI.join_line(agent, role)
         assert "get_state" in sent and "start_workflow()" in sent
-        assert "Do not end your turn until the workflow is done" in sent
+        assert "operator abandonment procedure" in sent
         assert "Use only the configured robomate MCP tools" in sent
         assert "report the missing tools in your final message and end the turn" in sent
     else:
@@ -1853,6 +1853,39 @@ def test_a_done_workflow_names_the_fresh_start_and_never_resumes(
     log = rows(area)
     assert log[0]["workflow_id"] == WORKFLOW
     assert log[-1]["event"] == "stop" and log[-1]["reason"] == "done"
+
+
+@pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
+def test_a_released_abandoned_run_never_auto_resumes(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, agent: str, role: str
+) -> None:
+    use_harness("claude-code", monkeypatch)
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    abandoned = {
+        "workflow": workflow("abandoned"),
+        "agents": [agent_row("released")],
+        "latest_abandoned_run": {
+            "workflow_id": WORKFLOW,
+            "run_id": RUN,
+            "status": "abandoned",
+            "on_done": "release",
+        },
+    }
+    answer = after_launches(area, active, abandoned)
+    reader = FakeOrchestratorHub(answer) if role == "orchestrator" else FakeHub(answer)
+    assert (
+        invoke(
+            start_words(area, agent, role, "claude-code"),
+            programs=programs(area),
+            reader=reader,
+            workspace=workspace_of(area),
+        )
+        == 0
+    )
+    assert len(launches(area)) == 1
+    expected = "abandoned" if role == "orchestrator" else "released"
+    assert rows(area, agent)[-1]["reason"] == expected
 
 
 def test_a_successor_started_before_the_exit_ends_only_the_pinned_workflow(
@@ -2882,7 +2915,7 @@ def test_interactive_orchestrator_receives_first_prompt(
         output = launches(area)[0]["argv"][-1]
         assert line == output
     assert "get_state" in output and "start_workflow()" in output
-    assert "Do not end your turn until the workflow is done" in output
+    assert "operator abandonment procedure" in output
 
 
 @pytest.mark.parametrize("harness", HARNESSES)

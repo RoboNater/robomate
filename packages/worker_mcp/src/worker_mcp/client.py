@@ -845,9 +845,10 @@ class WorkerHubClient:
                     "and read every page before acting."
                 )
             result["guide"] += (
-                " Then call get_state; if a run is queued, call start_workflow() with no "
-                "statement. Do not end your turn until the workflow is done, unless a "
-                "required hub tool is unavailable."
+                " Then call get_state. If no run is live and work is queued, call "
+                "start_workflow() with no statement. Follow the guide's Operator abandonment "
+                "procedure for an abandoned run. Do not end your turn until the workflow is done "
+                "or that procedure calls for exit, unless a required hub tool is unavailable."
             )
             return result | {
                 "workspace_path": str(hub_path),

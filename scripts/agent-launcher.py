@@ -24,7 +24,7 @@ or its only unfinished run; ``--harness``, ``--model``, ``--effort`` and
 the harness there with a first prompt naming the join, next step, and turn rule,
 passes the harness's sandbox grants as flags, and resumes
 the same conversation with a fixed continuation and #158 backoff until the
-workflow is done or the worker is released, warning and then stopping after
+workflow ends or the worker is released, warning and then stopping after
 too many consecutive long failing runs (#169). Nothing is rendered: the harness
 finds the hub through its static ``robomate mcp`` entry, pinned to this hub's
 ``hub_id`` through ``ROBOMATE_HUB_ID`` in the child environment (#511), so the
@@ -1284,7 +1284,7 @@ class Joined(common.Launcher):
                 f"moved to {successor}{following}"
             )
         else:
-            head = f"workflow{where} is done"
+            head = f"workflow{where} is {(workflow or {}).get('status', reason)}"
         agent = (workflow or {}).get("agent")
         kept = (
             " The hub keeps the agent row joined (on_done standby or a queued run), but "
@@ -1453,14 +1453,14 @@ class Joined(common.Launcher):
     def read_hub(self) -> dict[str, Any] | None:
         pinned = self.workflow_id
         workflow = super().read_hub()
-        if pinned is None and workflow is not None and workflow["status"] == "done":
+        if pinned is None and workflow is not None and workflow["status"] in ("done", "abandoned"):
             # An earlier run, finished before this start: not this agent's (#223).
             self.workflow_id = None
             return None
         if pinned is None and workflow is not None and self.workflow_id is not None:
             say(
                 f"supervising workflow {workflow['id']} ({workflow['status']}); this launcher "
-                "follows one workflow and stops when it is done"
+                "follows one workflow and stops when it ends"
             )
         if workflow is not None and workflow.get("run_id"):
             self.run_id = str(workflow["run_id"])
@@ -1473,7 +1473,7 @@ class Joined(common.Launcher):
             hub_id, fresh = self.reader.read()
         except (OSError, ValueError, urllib.error.URLError):
             return
-        if fresh is None or fresh["status"] == "done":
+        if fresh is None or fresh["status"] in ("done", "abandoned"):
             return
         if self.hub_id is None or hub_id == self.hub_id:
             self.hub_id = self.hub_id or hub_id
@@ -1496,7 +1496,7 @@ class JoinedOrchestrator(Joined):
         if (
             self.pending_stop is None
             and not self.joined
-            and not (workflow is not None and workflow["status"] == "done")
+            and not (workflow is not None and common.terminal_for_launcher(workflow))
         ):
             raise common.Stop(
                 common.EXIT_NEVER_JOINED,
@@ -1726,7 +1726,7 @@ def best_effort_hub(place: Place, tools: Tools, agent: str, role: str) -> dict[s
         hub_id, workflow = make_reader(tools, place, agent, role).read()
     except (OSError, ValueError, urllib.error.URLError, Usage):
         return {"hub_id": None, "workflow_id": None, "run_id": None}
-    live = workflow is not None and workflow["status"] != "done"
+    live = workflow is not None and workflow["status"] not in ("done", "abandoned")
     return {
         "hub_id": hub_id,
         "workflow_id": workflow["id"] if live and workflow else None,
@@ -2614,7 +2614,7 @@ def resolve_doctor_hub_and_run(
                 not_done.append((candidate, "unreadable"))
                 continue
             status = data.get("status") if isinstance(data, dict) else None
-            if status != "done":
+            if status not in ("done", "abandoned"):
                 not_done.append((candidate, str(status or "unknown")))
         if len(not_done) == 1:
             run_id, status_label = not_done[0]
