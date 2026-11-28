@@ -22,7 +22,7 @@ the host awake; a sleeping host stretches runs.
 Run the "re-review" model benchmark (rbm-bench) in ~/robomate-eval and report results.
 Do not change any code.
 
-Context: read ~/robomate-eval/tooling/scripts/rbm-bench/README.md first. The eval tooling is
+Context: read ~/robomate-eval/tooling/dev/rbm-bench/README.md first. The eval tooling is
 the copy in ~/robomate-eval/tooling; run everything from there (run_case.py refuses to run
 from ~/lw).
 
@@ -38,7 +38,7 @@ Cases (already built): <CASES>, as ~/robomate-eval/cases/<case>.json.
    `nohup ... &` alone stays in that group, so use setsid:
 
      cd ~/robomate-eval/tooling && setsid nohup uv run --locked python \
-       scripts/rbm-bench/run_case.py ~/robomate-eval/cases/<case>.json --label <LABEL> \
+       dev/rbm-bench/run_case.py ~/robomate-eval/cases/<case>.json --label <LABEL> \
        --charlie-harness opencode --charlie-model <MODEL> --budget-min 60 \
        > ~/robomate-eval/<LABEL>-<case>.log 2>&1 < /dev/null &
 
@@ -54,7 +54,7 @@ Cases (already built): <CASES>, as ~/robomate-eval/cases/<case>.json.
 
 4. Score each finished run with the default judge:
      cd ~/robomate-eval/tooling && setsid nohup uv run --locked python \
-       scripts/rbm-bench/score.py ~/robomate-eval/results/<run id> \
+       dev/rbm-bench/score.py ~/robomate-eval/results/<run id> \
        > ~/robomate-eval/<LABEL>-<case>-score.log 2>&1 < /dev/null &
    Poll the log until it prints the score JSON. The judge may also stall; it retries on its
    own (up to three 5-minute attempts).

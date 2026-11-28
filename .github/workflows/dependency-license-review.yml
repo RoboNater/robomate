@@ -36,8 +36,8 @@ jobs:
                 'artifact notices, regenerate evidence, record the reviewer and result, and ' +
                 'set the next review date in docs/dependency-licenses.md. The repository ' +
                 'owner approves exceptions before merge. Also review at milestone close-out.\n\n' +
-                'Run `uv run --locked python scripts/dependency-licenses.py --update` and ' +
-                '`uv run --locked python scripts/dependency-licenses.py --check`.\n\n' +
+                'Run `uv run --locked python dev/dependency-licenses.py --update` and ' +
+                '`uv run --locked python dev/dependency-licenses.py --check`.\n\n' +
                 'Policy: https://github.com/' + context.repo.owner + '/' + context.repo.repo +
                 '/blob/main/docs/dependency-licenses.md'
             });

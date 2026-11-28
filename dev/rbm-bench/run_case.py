@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one eval case end to end: seed, hub, prepare, sandboxed agents, collect.
 
-    uv run --locked python scripts/rbm-bench/run_case.py CASE.json --label glm53 \\
+    uv run --locked python dev/rbm-bench/run_case.py CASE.json --label glm53 \\
         --bob-harness opencode --bob-model opencode-go/glm-5.3
 
 Run it from the **tooling copy** (``~/robomate-eval/tooling``), not from a
@@ -210,7 +210,7 @@ def repoint_prompts(run_dir: Path) -> None:
 
 def jail_scripts(run_dir: Path) -> list[str]:
     """Prefix each start/resume script's harness command with jail.py."""
-    jail = TOOLING / "scripts" / "rbm-bench" / "jail.py"
+    jail = TOOLING / "dev" / "rbm-bench" / "jail.py"
     wrapped = []
     for agent in AGENTS:
         for kind in ("start", "resume"):
@@ -544,7 +544,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         with (results / "services.log").open("ab") as out:
             services = subprocess.Popen(
-                [sys.executable, str(TOOLING / "scripts" / "rbm-bench" / "services.py")]
+                [sys.executable, str(TOOLING / "dev" / "rbm-bench" / "services.py")]
                 + ["--run-dir", str(run_dir), "--hub-url", hub["url"]]
                 + ["--token-file", hub["token_file"]],
                 stdout=out,

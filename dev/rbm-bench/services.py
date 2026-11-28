@@ -15,7 +15,7 @@ This process, outside the sandbox, listens on two Unix sockets in
   worker|orchestrator`` from the tooling checkout, with the run's hub URL and
   token file, and relays bytes both ways.
 
-    uv run --locked python scripts/rbm-bench/services.py --run-dir RUN \\
+    uv run --locked python dev/rbm-bench/services.py --run-dir RUN \\
         --hub-url http://127.0.0.1:8421 --token-file RUN/hub.robomate/x/token/token
 """
 

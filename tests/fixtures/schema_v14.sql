@@ -1,5 +1,5 @@
 -- Schema of a real v14 database, dumped from the code that shipped it.
--- Regenerate with `uv run python scripts/dump-schema.py`; edit the schema, not this file.
+-- Regenerate with `uv run python dev/dump-schema.py`; edit the schema, not this file.
 
 CREATE TABLE agent (
     name TEXT PRIMARY KEY,

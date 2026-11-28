@@ -19,7 +19,7 @@ from conftest import reserve_port_block
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "operator_channel_driver", ROOT / "scripts/operator-channel-driver.py"
+    "operator_channel_driver", ROOT / "dev/operator-channel-driver.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 driver = importlib.util.module_from_spec(SPEC)

@@ -5,8 +5,8 @@ Usage:
     # 1. MCP mode: connects through the orchestrator bridge to the robomate up
     # hub that --hub names (name, hub_id or checkout path), or to
     # ROBOMATE_HUB_URL with ROBOMATE_TOKEN_FILE; never to a hub it was not given:
-    python scripts/mock-alice.py --mcp --hub my-hub --agent bob --harness claude-code
-    python scripts/mock-alice.py --mcp --hub /path/to/checkout --agent charlie --harness codex
+    python dev/fakes/mock-alice.py --mcp --hub my-hub --agent bob --harness claude-code
+    python dev/fakes/mock-alice.py --mcp --hub /path/to/checkout --agent charlie --harness codex
 
     # 2. Database mode: runs against an existing HubStore database.
     # Note: Cross-process database polling only re-evaluates holds at timeout deadlines
@@ -14,12 +14,12 @@ Usage:
     # hub in another process sees each event only when its hold slice ends, up to
     # 2 s while waiting for check-in and up to 5 s per slice while driving the task.
     # Nothing is lost, --endurance is unaffected, and --mcp gives responsive handoffs.
-    python scripts/mock-alice.py --db /path/to/hub.db --agent bob --harness claude-code
+    python dev/fakes/mock-alice.py --db /path/to/hub.db --agent bob --harness claude-code
 
     # 3. Step 4B endurance mode against a separately running HTTP hub/worker.
     # Production guardrails require >=3 cycles and >=30 minutes. Point both
     # --telemetry-log here and HUB_TELEMETRY_LOG in the worker at the same file.
-    python scripts/mock-alice.py --db /path/to/hub.db --agent bob \
+    python dev/fakes/mock-alice.py --db /path/to/hub.db --agent bob \
         --harness claude-code --timeout 300 --endurance \
         --telemetry-log /absolute/path/endurance-worker.jsonl
 """

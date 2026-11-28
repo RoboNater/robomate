@@ -29,7 +29,7 @@ installation errors.
 ## Set up
 
 ```sh
-D=scripts/development/idle-waits-investigation
+D=dev/development/idle-waits-investigation
 $D/setup-smoke.sh /path/to/scratch            # worker bound 300 -> 7200, orchestrator bound 120 -> 7200
 export IDLE_WAITS_SCRATCH=/path/to/scratch
 $D/start-hub.sh hub-w 8503                    # one hub for worker trials
@@ -132,7 +132,7 @@ trial timing/output and `status-poll.sh` snapshots. Workers prepare these comman
 the operator launches the agents and smoke hubs. Linux evidence suffices.
 
 ```sh
-D=scripts/development/idle-waits-investigation
+D=dev/development/idle-waits-investigation
 IDLE_WAITS_FINAL_SETTINGS=1 $D/setup-smoke.sh /path/to/fresh-scratch
 export IDLE_WAITS_SCRATCH=/path/to/fresh-scratch
 { claude --version; codex --version; opencode --version; agy --version; } > "$IDLE_WAITS_SCRATCH/versions.txt"

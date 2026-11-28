@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Score a finished eval run from its results directory.
 
-    uv run --locked python scripts/rbm-bench/score.py ~/robomate-eval/results/<run id>
+    uv run --locked python dev/rbm-bench/score.py ~/robomate-eval/results/<run id>
 
 **Re-review:** the candidate's review is charlie's MR comment
 (``mr-notes.json``). A judge model (``--judge``, run with no tools) matches its
@@ -223,7 +223,7 @@ def score_review(case: dict[str, Any], results: Path, judge_spec: str) -> dict[s
 
 
 def run_in_jail(run_dir: Path, workdir: Path, command: str, log: Path, timeout_s: int) -> int:
-    jail = TOOLING / "scripts" / "rbm-bench" / "jail.py"
+    jail = TOOLING / "dev" / "rbm-bench" / "jail.py"
     with log.open("a", encoding="utf-8") as out:
         out.write(f"\n$ {command}\n")
         out.flush()
@@ -284,7 +284,7 @@ def score_refix(
     for stale in (run_dir / "jail" / "sock").glob("*.sock"):
         stale.unlink()
     services = subprocess.Popen(
-        [sys.executable, str(TOOLING / "scripts" / "rbm-bench" / "services.py")]
+        [sys.executable, str(TOOLING / "dev" / "rbm-bench" / "services.py")]
         + ["--run-dir", str(run_dir), "--hub-url", "http://127.0.0.1:9"]
         + ["--token-file", str(run_dir / "score" / "no-token")],
         stdout=subprocess.DEVNULL,

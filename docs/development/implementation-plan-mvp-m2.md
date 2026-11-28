@@ -719,7 +719,7 @@ Issue: [#238](https://github.com/RoboNater/robomate/issues/238).
   branch, `workspace_path`/`workspace_id` and whether the bridge's working directory is
   inside it, the worker guide and its hash, any reattached task, and the next call.
 - `ask_orchestrator`, with `ask_alice` as an alias. #87 per the join design.
-- `scripts/mock-worker.py` gains `--join ROLE`, which joins through `robomate mcp` instead
+- `dev/fakes/mock-worker.py` gains `--join ROLE`, which joins through `robomate mcp` instead
   of checking in (the mocks become `robomate certify`'s engine, Appendix B).
 - §4, §5, §8 deltas; `guides/worker.md`, `prompts/worker.md` (kept in step by its test) and
   `skills/worker/SKILL.md` describe join, and `check_in` for prepared runs until Step 11.
@@ -753,7 +753,7 @@ uv run --locked pytest tests/test_cli.py tests/test_worker_tools.py tests/test_w
     tests/test_store.py tests/test_rpc.py tests/test_database.py tests/test_mock_worker.py \
     tests/test_runtime_content.py tests/test_worker_config.py
 # inside the isolated smoke recipe:
-uv run --project <checkout> python <checkout>/scripts/mock-worker.py --agent bob --join implementer
+uv run --project <checkout> python <checkout>/dev/fakes/mock-worker.py --agent bob --join implementer
 #   -> prints the join response: identity, hub name, forge, worker guide hash
 ```
 
@@ -774,7 +774,7 @@ Issue: [#239](https://github.com/RoboNater/robomate/issues/239).
 - The orchestrator join response (see [the guide](#guidesorchestratormd-and-the-orchestrators-join-step-2)),
   with "unchanged (hash)" on a rejoin.
 - `skills/alice-orchestrator/SKILL.md` becomes a pointer to `join`; `prompts/alice.md`
-  stays for prepared runs; the policy-block tests follow. `scripts/mock-alice.py` gains
+  stays for prepared runs; the policy-block tests follow. `dev/fakes/mock-alice.py` gains
   `--join`.
 - §5, §10, §14/§15, Appendix B deltas; the `reviewer_harness_differs` decision recorded.
 
@@ -793,7 +793,7 @@ Issue: [#239](https://github.com/RoboNater/robomate/issues/239).
 uv run --locked pytest tests/test_guides.py tests/test_runtime_content.py tests/test_rpc.py \
     tests/test_orchestrator_bridge.py tests/test_mock_alice.py
 # inside the isolated smoke recipe:
-uv run --project <checkout> python <checkout>/scripts/mock-alice.py --join
+uv run --project <checkout> python <checkout>/dev/fakes/mock-alice.py --join
 #   -> prints the orchestrator join response with the guide hash
 ```
 

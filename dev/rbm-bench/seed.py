@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed a fresh GitLab project on the eval forge from one case file.
 
-    uv run --locked python scripts/rbm-bench/seed.py CASE.json --name eval-refix-310-x
+    uv run --locked python dev/rbm-bench/seed.py CASE.json --name eval-refix-310-x
 
 The project gets only what the original agents had when the work started:
 

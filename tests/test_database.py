@@ -112,7 +112,7 @@ def test_v17_questions_preserve_answers_and_cannot_be_withdrawn(tmp_path: Path) 
 def _legacy_database(path: Path, version: int) -> None:
     """Recreate a database exactly as the commit that shipped v`version` wrote it.
 
-    The dumps come from `scripts/dump-schema.py`, not from memory: a fixture
+    The dumps come from `dev/dump-schema.py`, not from memory: a fixture
     that describes history by hand drifts from it silently, which is how a
     missing `idx_event_inbox` let #49's `DROP COLUMN consumed` pass CI and then
     fail on every live hub.

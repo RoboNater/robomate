@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Mine robomate's merged PRs into eval cases (re-fix and re-review).
 
-    uv run --locked python scripts/rbm-bench/cases.py mirror        # bare mirror, refs/pull/*
-    uv run --locked python scripts/rbm-bench/cases.py fetch         # cache PR data
-    uv run --locked python scripts/rbm-bench/cases.py survey        # one line per PR
-    uv run --locked python scripts/rbm-bench/cases.py refix 318     # a re-fix case
-    uv run --locked python scripts/rbm-bench/cases.py review 318 1  # a re-review case
+    uv run --locked python dev/rbm-bench/cases.py mirror        # bare mirror, refs/pull/*
+    uv run --locked python dev/rbm-bench/cases.py fetch         # cache PR data
+    uv run --locked python dev/rbm-bench/cases.py survey        # one line per PR
+    uv run --locked python dev/rbm-bench/cases.py refix 318     # a re-fix case
+    uv run --locked python dev/rbm-bench/cases.py review 318 1  # a re-review case
 
 Cases and the cache live under ``--eval-root`` (default ``~/robomate-eval``),
 outside every checkout an eval agent can see. A case file holds the ground

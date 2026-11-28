@@ -115,7 +115,7 @@ from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
 import launcher_common as common  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, validate_agent_name  # noqa: E402

@@ -1,4 +1,4 @@
-**Scripted run: every action below was performed by `scripts/operator-channel-driver.py`, not by agents and not by the operator.** It played the orchestrator, both workers and the operator through the hub's real interfaces.
+**Scripted run: every action below was performed by `dev/operator-channel-driver.py`, not by agents and not by the operator.** It played the orchestrator, both workers and the operator through the hub's real interfaces.
 
 # Operator-channel validation, scripted run `20261009185320_8e45b75c`
 

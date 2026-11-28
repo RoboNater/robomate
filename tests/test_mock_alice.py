@@ -25,7 +25,7 @@ from worker_mcp import client as worker_client
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
 
-script_path = Path(__file__).resolve().parents[1] / "scripts" / "mock-alice.py"
+script_path = Path(__file__).resolve().parents[1] / "dev/fakes" / "mock-alice.py"
 spec = importlib.util.spec_from_file_location("mock_alice", script_path)
 assert spec is not None and spec.loader is not None
 mock_alice = importlib.util.module_from_spec(spec)
@@ -298,7 +298,7 @@ async def test_mock_alice_drives_worker_through_full_task(
         database_path=db_path,
         token=TOKEN,
         token_file=tmp_path / "token",
-        guides_dir=script_path.parents[1] / "guides",
+        guides_dir=script_path.parents[2] / "guides",
         default_wait_s=0.5,
         max_wait_s=1.0,
         lost_after_s=60.0,
@@ -430,7 +430,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         database_path=db_path,
         token=TOKEN,
         token_file=tmp_path / "token",
-        guides_dir=script_path.parents[1] / "guides",
+        guides_dir=script_path.parents[2] / "guides",
         max_wait_s=LIVENESS_S,
         lost_after_s=ENDURANCE_LOST_AFTER_S,
         # The long-work path sweeps at each frozen-clock step below. Keep the

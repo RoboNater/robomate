@@ -31,7 +31,7 @@ interpreter. macOS, ARM, 32-bit and PyPy wheels are explicitly **not inspected
 A package with no inspected evidence is review required. Collection on either
 OS covers the whole matrix and does not rely on the installed environment.
 
-`scripts/dependency-licenses.py` uses only the standard library. It verifies
+`dev/dependency-licenses.py` uses only the standard library. It verifies
 SHA256 from the lock before reading archives without extraction. It records all
 files named LICENSE/LICENCE, COPYING, NOTICE or COPYRIGHT, including suffixes and
 bundled subdirectories, regardless of License-File metadata. Each notice has a
@@ -59,8 +59,8 @@ members are runtime roots; the root dev group supplies dev roots.
 Run from the checkout on Linux or native Windows:
 
 ```sh
-uv run --locked python scripts/dependency-licenses.py --update
-uv run --locked python scripts/dependency-licenses.py --check
+uv run --locked python dev/dependency-licenses.py --update
+uv run --locked python dev/dependency-licenses.py --check
 uv run --locked pytest tests/test_dependency_licenses.py -v
 ```
 

@@ -459,7 +459,7 @@ unjoined session can call besides `whoami`. Its description is the install-free 
   operator as exact model IDs in `config.toml` / environment (`env`), so launcher model-alias
   mismatches (#87) do not arise on the `join` path. Unknown stays `unknown`.
   `provider` records model-maker lineage (who trained the model, not which gateway served it),
-  resolved from the model ID via `scripts/run_common.py:resolve_provider`: explicit
+  resolved from the model ID via `internal/run_common.py:resolve_provider`: explicit
   `--<agent>-provider` first, then OpenRouter maker segments, then model-family prefixes
   (`nemotron` → `nvidia`, `mimo` → `xiaomi`, `longcat` → `meituan`, `ling-` → `inclusionai`,
   `muse-spark` → `meta`, alongside the existing families), then `<maker>/<model>` maker aliases,
@@ -1712,7 +1712,7 @@ milestone shown, linking the robo-agents original for history.
 | `docs/poc-spec.md`, PoC evidence, plans for Steps 6/7 | Frozen; historical record |
 | `scripts/step5*`, `step6*`, `step7*`, `launch-step*`, `verify-step*`, `run-step6-disturbances.py`, their tests | Move to `scripts/poc/`; not maintained; tests moved out of the default CI run |
 | Prepared run generators, bootstrap, archive command, launchers, generated scripts and harness templates | Retired in M2 Step 11. Use `robomate workspace`, `robomate submit` and the optional `scripts/start-run.py` and `scripts/agent-launcher.py` tooling. |
-| `scripts/mock-alice.py`, `mock-worker.py` | Kept; become the engine of `robomate certify` and the scripted E2E tests |
+| `dev/fakes/mock-alice.py`, `mock-worker.py` | Kept; become the engine of `robomate certify` and the scripted E2E tests |
 | PoC Claude Code supervisor | Historical alongside the PoC scripts. |
 | `scripts/hub-report.py` | Folded into `robomate log` / `robomate status` |
 | `skills/alice-orchestrator` | Content served as forge-neutral `guides/orchestrator.md` with orchestrator-only forge appendix (M2 Step 2, #239); the skill points to `join`. |

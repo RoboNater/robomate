@@ -48,7 +48,7 @@ Reconciled with the M2 plan merged in `4d911a569e0fc545d538a13545486dfdc9ee6cac`
 | Robomate source versus target | Standard preparation clones the target into `RUN_DIR/hub`, and invokes helpers from its own `ROOT`. That hub checkout can contain no robomate code. Record the actual tooling root separately; launching from the hub checkout is insufficient. |
 | `scripts/agent_launcher.py`, `agent_recovery.py`, `agent_sessions.py` | These own session IDs, predecessor checks, locks, backoff and recovery prerequisites. #173 landed in PR #175. Reuse checks and supported resume scripts; do not implement a second takeover algorithm. #18's full reconciliation is still separate work. |
 | `scripts/agent-ask.py`, `prepare-run.py:ask_lines` (#221, PR #233) | Hub-free interactive sessions and per-harness adapters already exist. Reuse command construction and isolation patterns, but start a fresh Denise session; do not resume Bob's conversation or copy worker settings wholesale. Interactive mode alone does not remove an inherited MCP server or unattended permissions. |
-| `scripts/run_common.py` and runtime templates | Existing helpers render model/effort, isolated homes, credentials and sandbox roots. Current worker configs approve coordination tools and some launch paths skip permissions. Denise needs a distinct config; neither those approvals nor bypass flags should be inherited. Test actual Codex extra-directory write grants on native Windows. #11 concerns withheld MCP tools, which Denise does not use; that symptom is not a doctor acceptance check. |
+| `internal/run_common.py` and runtime templates | Existing helpers render model/effort, isolated homes, credentials and sandbox roots. Current worker configs approve coordination tools and some launch paths skip permissions. Denise needs a distinct config; neither those approvals nor bypass flags should be inherited. Test actual Codex extra-directory write grants on native Windows. #11 concerns withheld MCP tools, which Denise does not use; that symptom is not a doctor acceptance check. |
 | Discovery and authentication | `robomate status --json`, `status --snapshot` and `inbox --json` provide inspection; `down` and `answer` need the separate machine operator credential. Orchestrator RPC changes the current session; Denise must not instantiate that bridge or call orchestrator methods. Filesystem access does not authenticate a command. |
 | Local and remote preparation | `prepare-run.py` supports remote worker bundles and records network/host paths. `prep-standard-run-area.py` exposes a smaller local interface. A local filesystem grant does not provide SSH access or map a Windows git worktree into WSL. Initial Denise runs on the hub host. |
 | Observability | #95 separates Alice's activity from bridge liveness; #19 landed host-pause grace, with live checks still outstanding. Session logs, harness logs and hub logs may be absent or host-local. Preserve this uncertainty instead of treating an old heartbeat or a missing log as proof of death. |
@@ -395,8 +395,8 @@ uv run --locked mypy
 uv run --locked python scripts/sync-worker-prompt.py --check
 uv run --locked pytest tests/test_denise.py tests/test_agent_launcher.py tests/test_start_run.py tests/test_runtime_content.py tests/test_agent_recovery.py
 uv run --locked pytest -n auto
-uv run --locked python scripts/dependency-licenses.py --check
-uv run --locked python scripts/dependency-licenses.py --update && git diff --exit-code docs/
+uv run --locked python dev/dependency-licenses.py --check
+uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 ```
 
 Run each touched generator and helper and each emitted consultation command
@@ -437,8 +437,8 @@ uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy
 uv run --locked pytest
-uv run --locked python scripts/dependency-licenses.py --check
-uv run --locked python scripts/dependency-licenses.py --update && git diff --exit-code docs/
+uv run --locked python dev/dependency-licenses.py --check
+uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 ```
 
 For the final license-update drift check, first commit intended documentation edits so

@@ -11,7 +11,7 @@
 
 ## Observations
 
-The final timed `scripts/mock-alice.py --endurance` scenario ran under
+The final timed `dev/fakes/mock-alice.py --endurance` scenario ran under
 `scripts/supervise-claude-code.sh` without a human message after launch. One
 Claude process and one worker-MCP instance remained alive for the entire run.
 Claude completed all three tasks, returned to `await_assignment` after each
@@ -71,7 +71,7 @@ the `mcpServers.hub.env` object included:
 Alice was run as:
 
 ```sh
-uv run --locked python scripts/mock-alice.py \
+uv run --locked python dev/fakes/mock-alice.py \
   --db /tmp/issue30-claude-supervised2/hub.db \
   --agent bob --harness claude-code --timeout 300 \
   --endurance \

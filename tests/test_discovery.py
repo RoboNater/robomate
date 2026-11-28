@@ -1079,6 +1079,8 @@ def test_no_module_outside_discovery_names_the_legacy_state_directory() -> None:
     root = Path(__file__).resolve().parents[1]
     modules = [
         *root.glob("packages/*/src/**/*.py"),
+        *root.glob("internal/**/*.py"),
+        *root.glob("dev/**/*.py"),
         *(
             path
             for path in root.glob("scripts/**/*.py")

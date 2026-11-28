@@ -9,9 +9,7 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "rbm_bench_score", ROOT / "scripts/rbm-bench/score.py"
-)
+SPEC = importlib.util.spec_from_file_location("rbm_bench_score", ROOT / "dev/rbm-bench/score.py")
 assert SPEC is not None and SPEC.loader is not None
 SCORE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SCORE)

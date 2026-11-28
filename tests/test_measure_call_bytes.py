@@ -3,7 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "measure_call_bytes", ROOT / "scripts/measure-call-bytes.py"
+    "measure_call_bytes", ROOT / "dev/measure-call-bytes.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 MEASURE = importlib.util.module_from_spec(SPEC)

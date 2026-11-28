@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts/rbm-bench/run_case.py"
+SCRIPT = ROOT / "dev/rbm-bench/run_case.py"
 
 # Loads run_case.py as the real runner would, reports SIGINT's disposition before
 # and after restore_interrupts(), then waits to be interrupted.

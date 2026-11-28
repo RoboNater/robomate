@@ -64,8 +64,8 @@ retention (#23, M6). M1 keeps the existing tool names (`check_in`, `ask_alice`,
    orchestrator killed mid-lease comes back to find that event invisible for up to ten
    minutes.
 8. **Several scripts launch the hub as an MCP stdio child:** `scripts/prepare-run.py` (via
-   the rendered `alice.mcp.json`), `scripts/mock-alice.py --mcp`, and
-   `scripts/measure-call-bytes.py`. Each has to move to the new topology in the same PR that
+   the rendered `alice.mcp.json`), `dev/fakes/mock-alice.py --mcp`, and
+   `dev/measure-call-bytes.py`. Each has to move to the new topology in the same PR that
    removes stdio from the hub.
 9. **Distribution layout.** The root `pyproject.toml` is `robomate` with
    `[tool.uv] package = false`, so it cannot declare a console script. The workspace members
@@ -411,7 +411,7 @@ an unknown method, and a missing token.
 
 ```sh
 uv run --locked pytest tests/test_orchestrator.py tests/test_rpc.py tests/test_mcp.py
-uv run --locked python scripts/mock-alice.py --help   # unchanged entry point still loads
+uv run --locked python dev/fakes/mock-alice.py --help   # unchanged entry point still loads
 ```
 
 **Size:** small to medium, mostly a mechanical move plus a dispatcher.
@@ -466,7 +466,7 @@ uv run --project <robomate checkout> robomate mcp --role orchestrator   # speaks
   with `ROBOMATE_HUB_URL` and `ROBOMATE_TOKEN_FILE`, under the config key `robomate`.
   Networked mode (`--hub-host`/`--remote-worker`) maps onto `robomate up --bind/--public-url`.
   Update the fixtures in `tests/fixtures/prepare-run-default/`.
-- `scripts/mock-alice.py --mcp` and `scripts/measure-call-bytes.py`: start the hub over HTTP
+- `dev/fakes/mock-alice.py --mcp` and `dev/measure-call-bytes.py`: start the hub over HTTP
   and talk to it through the orchestrator bridge.
 - `runtimes/*`, `prompts/alice.md`, `skills/alice-orchestrator/SKILL.md` (state directory and
   resume wording), `docs/user-guide.md` (quickstart via `robomate up`, `mcp__robomate__…`
@@ -481,8 +481,8 @@ note.
 
 ```sh
 uv run --locked pytest
-uv run --locked python scripts/measure-call-bytes.py /absolute/scratch-run-dir
-uv run --locked python scripts/mock-alice.py --mcp --agent bob --harness claude-code   # against robomate up + a mock worker
+uv run --locked python dev/measure-call-bytes.py /absolute/scratch-run-dir
+uv run --locked python dev/fakes/mock-alice.py --mcp --agent bob --harness claude-code   # against robomate up + a mock worker
 uv run --locked python scripts/prepare-run.py --hub-repo /abs/target --repository … --run-dir /abs/run --issue N
 uv run --locked python scripts/hub-report.py --state-dir /abs/target/.robomate
 #   -> alice row shows non-zero MCP bytes; no "call_log is empty" note   (#7)

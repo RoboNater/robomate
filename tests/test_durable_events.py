@@ -35,7 +35,7 @@ from worker_mcp.config import WorkerSettings
 
 pytestmark = pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
 
-script_path = Path(__file__).resolve().parents[1] / "scripts" / "mock-alice.py"
+script_path = Path(__file__).resolve().parents[1] / "dev/fakes" / "mock-alice.py"
 spec = importlib.util.spec_from_file_location("mock_alice", script_path)
 assert spec is not None and spec.loader is not None
 mock_alice = importlib.util.module_from_spec(spec)

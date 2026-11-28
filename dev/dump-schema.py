@@ -8,8 +8,8 @@ database kept its `idx_event_inbox` index while the hand-written fixture did
 not — and how `ALTER TABLE event DROP COLUMN consumed` passed CI and then
 crashed on every live hub.
 
-    uv run python scripts/dump-schema.py            # dump the current schema
-    uv run python scripts/dump-schema.py --out -    # write it to stdout instead
+    uv run python dev/dump-schema.py            # dump the current schema
+    uv run python dev/dump-schema.py --out -    # write it to stdout instead
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 
 HEADER = """\
 -- Schema of a real v{version} database, dumped from the code that shipped it.
--- Regenerate with `uv run python scripts/dump-schema.py`; edit the schema, not this file.
+-- Regenerate with `uv run python dev/dump-schema.py`; edit the schema, not this file.
 """
 
 

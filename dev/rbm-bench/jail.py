@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one harness command inside the eval sandbox (bubblewrap, no network of its own).
 
-    python3 scripts/rbm-bench/jail.py --run-dir RUN --agent bob -- claude -p ...
+    python3 dev/rbm-bench/jail.py --run-dir RUN --agent bob -- claude -p ...
 
 Used as the harness prefix in an eval run's start scripts, after the
 launcher's ``--``, so the launcher and the robomate tooling stay outside and

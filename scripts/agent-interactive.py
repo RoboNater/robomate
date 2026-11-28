@@ -6,8 +6,16 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from pathlib import Path
 
-from agent_interactive import add_commands, add_launch_controls, launch_command, split_arguments
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "internal"))
+
+from agent_interactive import (  # noqa: E402
+    add_commands,
+    add_launch_controls,
+    launch_command,
+    split_arguments,
+)
 
 
 def main() -> int:
