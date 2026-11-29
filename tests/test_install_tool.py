@@ -215,6 +215,11 @@ if argv[:2] == ["tool", "install"]:
             encoding="utf-8",
         )
         script.chmod(0o755)
+    if config.get("locked_directory"):
+        locked = environment / "locked-probe"
+        locked.mkdir()
+        (locked / "object").write_text("locked\n", encoding="utf-8")
+        locked.chmod(0o000)
     raise SystemExit(0)
 
 if argv[:1] == ["export"]:
@@ -303,11 +308,12 @@ if words[:1] == ["ls-remote"]:
                 print(sha + "\trefs/heads/" + name)
     elif kind == "--tags":
         for name, refs in config.get("tags", {}).items():
-            if patterns and "refs/tags/" + name not in patterns:
-                continue
-            print(refs["object"] + "\trefs/tags/" + name)
-            if refs.get("peeled"):
-                print(refs["peeled"] + "\trefs/tags/" + name + "^{}")
+            object_pattern = "refs/tags/" + name
+            peeled_pattern = object_pattern + "^{}"
+            if not patterns or object_pattern in patterns:
+                print(refs["object"] + "\t" + object_pattern)
+            if refs.get("peeled") and (not patterns or peeled_pattern in patterns):
+                print(refs["peeled"] + "\t" + peeled_pattern)
     raise SystemExit(0)
 
 stop("fake git: unsupported call " + repr(argv))
@@ -939,17 +945,61 @@ def _load_script() -> Any:
     return module
 
 
-def test_a_failed_temporary_directory_removal_is_reported(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def patch_environment(monkeypatch: pytest.MonkeyPatch, fakes: FakeTools) -> None:
+    monkeypatch.delenv("UV", raising=False)
+    for name, value in fakes.environment().items():
+        monkeypatch.setenv(name, value)
+
+
+def test_a_cleanup_failure_after_a_verified_install_prints_the_result(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     module = _load_script()
+    monkeypatch.setattr(module, "remove_scratch", lambda scratch: "permission denied")
+    patch_environment(monkeypatch, fakes)
+    assert module.main(["--ref", NEW_SHA]) == 0
+    out, err = capsys.readouterr()
+    assert "robomate 0.1.0" in out
+    assert f"Commit: {NEW_SHA}" in out
+    assert "Executable:" in out
+    assert "could not remove the temporary directory" in err
+    assert "permission denied" in err
+    assert "verified" in err
 
-    def refuse(ref: str, repository: str) -> None:
-        raise module.CleanupFailure(tmp_path / "scratch", "permission denied")
 
-    monkeypatch.setattr(module, "run_install", refuse)
+def test_a_cleanup_failure_during_a_failed_install_keeps_the_step_report(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = _load_script()
+    fakes.set_uv(fail_staged=True)
+    monkeypatch.setattr(module, "remove_scratch", lambda scratch: "permission denied")
+    patch_environment(monkeypatch, fakes)
     assert module.main(["--ref", NEW_SHA]) == 1
-    captured = capsys.readouterr()
-    assert "could not remove the temporary directory" in captured.err
-    assert "permission denied" in captured.err
-    assert "robomate install was verified" in captured.err
+    out, err = capsys.readouterr()
+    assert "step 4 (staged install and verification) failed" in err
+    assert "could not remove the temporary directory" in err
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a 0000 directory is still removable on Windows")
+def test_an_unreadable_temporary_directory_is_reported_not_a_traceback(
+    fakes: FakeTools,
+) -> None:
+    fakes.set_uv(locked_directory=True)
+    try:
+        result = fakes.run("--ref", NEW_SHA)
+        assert result.returncode == 0, result.stderr
+        assert "robomate 0.1.0" in result.stdout
+        assert f"Commit: {NEW_SHA}" in result.stdout
+        assert "Executable:" in result.stdout
+        assert "could not remove the temporary directory" in result.stderr
+        assert "Traceback" not in result.stderr
+    finally:
+        for parent in (fakes.tools, fakes.temp):
+            locked = list(parent.glob("robomate/locked-probe"))
+            locked += list(parent.glob("install-tool.py-*/staged-tools/robomate/locked-probe"))
+            for path in locked:
+                path.chmod(0o700)

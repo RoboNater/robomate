@@ -19,8 +19,8 @@ then as a tag. The install is first staged in a temporary tool directory and
 verified there, so a failure never touches the existing robomate tool. The real
 install then upgrades in place: this script never passes --force.
 
-Exit codes: 0 installed and verified; 1 a step or the temporary-directory
-cleanup failed; 2 usage error.
+Exit codes: 0 installed and verified; 1 a step failed; 2 usage error. A
+temporary directory that cannot be removed is reported on stderr.
 """
 
 from __future__ import annotations
@@ -170,15 +170,6 @@ class Failure(Exception):
         self.step = step
         self.cause = cause
         self.detail = detail
-
-
-class CleanupFailure(Exception):
-    """The temporary directory survived removal after a verified install."""
-
-    def __init__(self, path: Path, cause: str) -> None:
-        super().__init__(cause)
-        self.path = path
-        self.cause = cause
 
 
 def fail(step: int, cause: str, detail: str | None = None) -> None:
@@ -452,6 +443,10 @@ def remove_scratch(scratch: Path) -> str | None:
     """Remove the temporary directory, clearing Windows' read-only Git objects."""
 
     def make_writable(function, path, exc):
+        # rmtree can pass os.open for a directory it cannot read; retrying that
+        # with one argument would hide the original error behind a TypeError.
+        if function is not os.unlink and function is not os.rmdir:
+            raise exc
         os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
         function(path)
 
@@ -506,9 +501,6 @@ def run_install(ref: str, repository: str) -> None:
         signal.signal(signal.SIGTERM, previous)
 
     leftover = remove_scratch(scratch)
-    if leftover:
-        raise CleanupFailure(scratch, leftover)
-
     executable = tool_executable(6, bin_dir)
     print(f"robomate {info['version']}")
     print(f"Commit: {info['commit']}")
@@ -516,6 +508,12 @@ def run_install(ref: str, repository: str) -> None:
     if not on_path(bin_dir):
         print(f"The uv tool bin directory {bin_dir} is not on PATH.")
         print("Run `uv tool update-shell` and open a new shell to use robomate.")
+    if leftover:
+        print(
+            f"{PROG}: could not remove the temporary directory {scratch}: {leftover}",
+            file=sys.stderr,
+        )
+        print("Remove that directory yourself; the robomate install was verified.", file=sys.stderr)
 
 
 def report(failure: Failure) -> None:
@@ -553,13 +551,6 @@ def main(argv: list[str] | None = None) -> int:
         run_install(args.ref, args.repository)
     except Failure as failure:
         report(failure)
-        return 1
-    except CleanupFailure as failure:
-        print(
-            f"{PROG}: could not remove the temporary directory {failure.path}: {failure.cause}",
-            file=sys.stderr,
-        )
-        print("The robomate install was verified; remove that directory yourself.", file=sys.stderr)
         return 1
     return 0
 
