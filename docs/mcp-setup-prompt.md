@@ -1,7 +1,9 @@
 # Configure the robomate MCP entry and skills in each agent harness
 
-This prompt and `scripts/check-mcp-tools.py` are interim: `robomate install`
-(§9.1) and harness profiles replace them in M3; remove both then.
+Use [`robomate install`](user-guide.md#configure-the-mcp-bridge) for the portable
+MCP entry. If you already installed it, continue at [User skills](#user-skills).
+The path-pinned setup below and `scripts/check-mcp-tools.py` stay available
+through M3 Step 5.
 
 You are setting up this machine so AI coding-agent harnesses can join a robomate hub. robomate (github.com/RoboNater/robomate) is a local hub that a small team of agents joins through an MCP bridge, `robomate mcp`. Each harness needs one **static, user-level** MCP server entry named `robomate`, which runs that bridge from a fixed robomate checkout. Configure it for each of these that is installed: **Claude Code**, **OpenAI Codex CLI**, **OpenCode** and **Google Antigravity** (`agy`).
 

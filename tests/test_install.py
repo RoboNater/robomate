@@ -1,0 +1,469 @@
+"""Exercise the installer with disposable client homes and an unjoined bridge."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+from robomate import cli, install, mcp_config_files, mcp_discovery
+from robomate.mcp_config_files import Snapshot, jsonc_object
+from robomate.mcp_probe import Catalog, probe
+from timing import LIVENESS_S
+from worker_mcp.install_probe import source_identity
+
+SOURCE = Path(__file__).resolve().parents[1]
+CLI = Path(sys.executable).with_name("robomate.exe" if os.name == "nt" else "robomate")
+TOOLS: dict[str, dict[str, Any]] = {"join": {"type": "object"}, "whoami": {"type": "object"}}
+
+
+def _write(path: Path, data: str | bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+    return path
+
+
+def _run(harness: str, *args: str, **options: Any) -> int:
+    return install.run_install(
+        harness,
+        scope=options.get("scope", "user"),
+        list_only="list" in args,
+        with_rules="rule" in args,
+        asserted=options.get("asserted"),
+    )
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(home))
+    monkeypatch.setenv("PATH", str(CLI.parent) + os.pathsep + os.environ["PATH"])
+    for key in (
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DISABLE_PROJECT_CONFIG",
+        "CLINE_MCP_SETTINGS_PATH",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    return home
+
+
+@pytest.fixture
+def fake_bridge(monkeypatch: pytest.MonkeyPatch, home: Path) -> Catalog:
+    catalog = Catalog({"name": "robomate"}, source_identity(), TOOLS, [])
+    monkeypatch.setattr(install, "probe", lambda *_: catalog)
+
+    async def local_schemas() -> dict[str, dict[str, Any]]:
+        return catalog.schemas
+
+    monkeypatch.setattr(install, "_local_schemas", local_schemas)
+    return catalog
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=LIVENESS_S,
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    project = tmp_path / "project with spaces"
+    project.mkdir()
+    _git(project, "init", "-q")
+    monkeypatch.chdir(project)
+    return project.resolve()
+
+
+def _backups() -> list[Path]:
+    return list(install._backup_root().glob("install-*"))
+
+
+def test_codex_install_real_catalog_and_idempotence(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    directory = home / "custom codex"
+    monkeypatch.setenv("CODEX_HOME", str(directory))
+    original = (
+        b'# global comment\r\nmodel = "test" # user preference\r\n'
+        b'[mcp_servers.other]\r\ncommand = "other" # separate server\r\n'
+        b"[mcp_servers.robomate.tools.join]\r\n"
+        b"output_token_limit = 123 # preserve extra policy\r\n"
+        b'[mcp_servers.robomate.tools.retired]\r\napproval_mode = "approve"\r\n'
+    )
+    config = _write(directory / "config.toml", original)
+    monkeypatch.setattr(sys, "argv", ["robomate", "install", "codex", "--with-rules"])
+    cli.main()
+    raw = config.read_bytes()
+    doc = tomllib.loads(raw.decode("utf-8"))
+    servers = doc["mcp_servers"]
+    assert servers["other"] == {"command": "other"}
+    entry = servers["robomate"]
+    assert entry["command"] == "robomate"
+    assert entry["args"] == ["mcp", "--harness", "codex"]
+    assert entry["startup_timeout_sec"] == 120
+    assert entry["tool_timeout_sec"] == 1900
+    assert entry["env"] == {"HUB_MCP_TIMEOUT_S": "1900"}
+    assert entry["tools"]["join"]["output_token_limit"] == 123
+    assert "retired" not in entry["tools"]
+    live = probe([str(CLI), *entry["args"]], Path.cwd(), timeout=LIVENESS_S)
+    assert entry["tools"].keys() == live.schemas.keys()
+    assert all(table["approval_mode"] == "approve" for table in entry["tools"].values())
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    for line in original.splitlines(keepends=True)[:4]:
+        assert line in raw
+    assert b"output_token_limit = 123 # preserve extra policy\r\n" in raw
+    assert "use the configured robomate MCP join tool" in (directory / "AGENTS.md").read_text(
+        encoding="utf-8"
+    )
+    assert [path.read_bytes() for path in _backups()] == [original]
+    stamp = config.stat().st_mtime_ns
+    cli.main()
+    assert config.stat().st_mtime_ns == stamp
+    assert len(_backups()) == 1
+    assert "Already current" in capsys.readouterr().out
+    assert _run("codex", "list") == 0
+
+
+def test_project_target_is_linked_worktree(
+    fake_bridge: Catalog,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _git(
+        project,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "fixture",
+    )
+    linked = tmp_path / "linked worktree"
+    _git(project, "worktree", "add", "--detach", str(linked))
+    inside = linked / "nested"
+    inside.mkdir()
+    monkeypatch.chdir(inside)
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex", scope="project", asserted=SOURCE) == 0
+    config = linked / ".codex/config.toml"
+    entry = tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]["robomate"]
+    assert not (project / ".codex/config.toml").exists()
+    assert str(SOURCE) not in config.read_text(encoding="utf-8")
+    executable = shutil.which(entry["command"])
+    assert executable is not None
+    argv = [executable, *entry["args"]]
+    live = probe(argv, inside, timeout=LIVENESS_S)
+    assert live.source.get("checkout") == str(SOURCE.resolve())
+    assert "join" in live.schemas
+
+
+@pytest.mark.parametrize(
+    ("version", "path_key", "timeout"),
+    [
+        ((1, 19, 5), ("mcp", "robomate"), 1900000),
+        (
+            (2, 4, 1),
+            ("mcp", "servers", "robomate"),
+            {
+                "startup": 1900000,
+                "catalog": 1900000,
+                "execution": 1900000,
+            },
+        ),
+    ],
+)
+def test_opencode_preserves_jsonc(
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: tuple[int, int, int],
+    path_key: tuple[str, ...],
+    timeout: object,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: version)
+    original = (
+        b'{\r\n  // Workspace description\r\n  "model": "test//literal",\r\n'
+        b'  "mcp": {\r\n    // Other server\r\n'
+        b'    "other": {"type": "local", "command": ["other"]}, // retain comment\r\n'
+        b"  },\r\n}\r\n"
+    )
+    config = _write(project / "opencode.jsonc", original)
+    assert _run("opencode", "rule", scope="project") == 0
+    raw = config.read_bytes()
+    assert b"\n" not in raw.replace(b"\r\n", b"")
+    for line in original.splitlines(keepends=True):
+        assert line in raw
+    data = jsonc_object(raw.decode("utf-8"))
+    entry = mcp_discovery.get_node(data, path_key)
+    assert entry["command"] == ["robomate", "mcp", "--harness", "opencode"]
+    assert entry["timeout"] == timeout
+    assert entry["environment"] == {"HUB_MCP_TIMEOUT_S": "1900"}
+    if version[0] == 2:
+        assert entry["codemode"] is False
+        assert entry["disabled"] is False
+    assert (project / "AGENTS.md").is_file()
+    assert _run("opencode", "list") == 0
+
+
+def test_opencode_legacy_migration_and_shadow(
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (2, 4, 1))
+    home = mcp_discovery.opencode_home()
+    old = {
+        "mcp": {
+            "robomate": {
+                "type": "local",
+                "command": [
+                    "uv",
+                    "run",
+                    "--locked",
+                    "--project",
+                    str(SOURCE),
+                    "robomate",
+                    "mcp",
+                    "--harness",
+                    "opencode",
+                ],
+                "enabled": True,
+                "timeout": 1900000,
+            },
+            "other": {"type": "local", "command": ["other"]},
+        }
+    }
+    config = _write(home / "opencode.json", json.dumps(old))
+    baseline = config.read_bytes()
+    monkeypatch.setenv(
+        "OPENCODE_CONFIG_CONTENT", '{"mcp":{"servers":{"robomate":{"disabled":true}}}}'
+    )
+    with pytest.raises(ValueError, match="OPENCODE_CONFIG_CONTENT.*shadow"):
+        _run("opencode")
+    assert config.read_bytes() == baseline
+    assert not _backups()
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT")
+    assert _run("opencode") == 0
+    assert config.read_bytes() != baseline
+    mcp = jsonc_object(config.read_text(encoding="utf-8"))["mcp"]
+    assert "robomate" not in mcp
+    assert mcp["servers"]["robomate"]["command"] == ["robomate", "mcp", "--harness", "opencode"]
+    assert mcp["other"] == old["mcp"]["other"]
+
+
+def test_missing_and_wrong_path_leave_config_intact(
+    fake_bridge: Catalog,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    config = _write(Path.home() / ".codex/config.toml", 'model = "test"\n')
+    real_which = shutil.which
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            shutil, "which", lambda name: None if name == "robomate" else real_which(name)
+        )
+        with pytest.raises(ValueError, match="missing from the harness PATH"):
+            _run("codex")
+    fake_bridge.source["checkout"] = str(tmp_path / "other")
+    with pytest.raises(ValueError, match=r"expected .*\.venv[/\\](bin|Scripts)"):
+        _run("codex", asserted=SOURCE)
+    assert config.read_bytes() == b'model = "test"\n'
+    assert not _backups()
+
+
+def test_same_name_schema_drift_is_stale(
+    fake_bridge: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex") == 0
+
+    async def changed_schema() -> dict[str, dict[str, Any]]:
+        return {**TOOLS, "join": {"type": "object", "required": ["name"]}}
+
+    monkeypatch.setattr(install, "_local_schemas", changed_schema)
+    assert _run("codex", "list") == 1
+    assert "different tool catalog or input schema" in capsys.readouterr().out
+
+
+def test_claude_named_approval_preserves_denial_and_unrelated_rules(
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (2, 1, 325))
+    original = b'{"disabledMcpjsonServers":["other"],"enabledMcpjsonServers":["third"]}\n'
+    settings = _write(project / ".claude/settings.local.json", original)
+    assert _run("claude-code", "rule", scope="project") == 0
+    entry = Snapshot.read(project / ".mcp.json").config()["mcpServers"]["robomate"]
+    assert entry["type"] == "stdio"
+    assert entry["timeout"] == 1900000
+    assert entry["env"]["HUB_MCP_TIMEOUT_S"] == "1900"
+    updated = Snapshot.read(settings).config()
+    assert updated["enabledMcpjsonServers"] == ["third", "robomate"]
+    assert updated["disabledMcpjsonServers"] == ["other"]
+    assert "enableAllProjectMcpServers" not in updated
+    assert (project / ".claude/rules/robomate.md").is_file()
+    updated["disabledMcpjsonServers"].append("robomate")
+    settings.write_text(json.dumps(updated), encoding="utf-8")
+    assert _run("claude-code", scope="project") == 0
+    assert _run("claude-code", "list") == 1
+    assert Snapshot.read(settings).config() == updated
+
+
+def test_codex_restrictions_are_preserved(
+    fake_bridge: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    config = _write(
+        Path.home() / ".codex/config.toml",
+        '[mcp_servers.robomate]\nenabled_tools = ["join"]\n'
+        'default_tools_approval_mode = "prompt"\n'
+        '[mcp_servers.robomate.tools.join]\napproval_mode = "deny" # keep\n',
+    )
+    assert _run("codex") == 0
+    entry = Snapshot.read(config).config()["mcp_servers"]["robomate"]
+    assert entry["tools"] == {"join": {"approval_mode": "deny"}}
+    assert entry["enabled_tools"] == ["join"]
+    assert entry["default_tools_approval_mode"] == "prompt"
+    assert b'approval_mode = "deny" # keep\n' in config.read_bytes()
+
+
+def test_failed_rule_write_restores_config(
+    fake_bridge: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    config = _write(Path.home() / ".codex/config.toml", 'model = "test"\n')
+    original = config.read_bytes()
+    atomic = mcp_config_files._atomic_write
+
+    def fail_rule(path: Path, content: bytes, mode: int | None) -> None:
+        if path.name == "AGENTS.md":
+            raise OSError("simulated write failure")
+        atomic(path, content, mode)
+
+    monkeypatch.setattr(mcp_config_files, "_atomic_write", fail_rule)
+    with pytest.raises(OSError, match="simulated write failure"):
+        _run("codex", "rule")
+    assert config.read_bytes() == original
+    assert [path.read_bytes() for path in _backups()] == [original]
+
+
+@pytest.mark.parametrize(
+    ("harness", "output", "version", "scopes"),
+    [
+        ("opencode", "opencode v2.4.1", (2, 4, 1), ("user", "project")),
+        ("antigravity", "1.5.19", (1, 5, 19), ("user", "project")),
+        ("antigravity", "1.2.7", (1, 2, 7), ("user",)),
+        ("devin", "devin 3000.11.3 (9c803229faa4)", (3000, 11, 3), ("user", "project")),
+        ("devin", "devin 3000.2.0", (3000, 2, 0), ()),
+        ("cline", "unrelated.id@1.2.3\nsaoudrizwan.claude-dev@3.90.0\n", (3, 90, 0), ("user",)),
+        ("codex", "codex-cli 1.0.0", (1, 0, 0), ()),
+    ],
+)
+def test_versioned_scope_detection(
+    monkeypatch: pytest.MonkeyPatch,
+    harness: str,
+    output: str,
+    version: tuple[int, int, int],
+    scopes: tuple[str, ...],
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda command: command)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, output, ""),
+    )
+    assert mcp_discovery.version_for(harness) == version
+    assert mcp_discovery.supported_scopes(harness, version) == scopes
+
+
+def test_provisional_adapters(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    versions = {"antigravity": (1, 5, 19), "devin": (3000, 11, 3), "cline": (3, 90, 0)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("antigravity", "rule", scope="project") == 0
+    agents = project / ".agents"
+    entry = Snapshot.read(agents / "mcp_config.json").config()["mcpServers"]["robomate"]
+    assert entry["timeoutSeconds"] == 1900
+    assert "enabledTools" not in entry
+    assert b"trigger: always_on" in (agents / "rules/robomate.md").read_bytes()
+
+    assert _run("devin", "rule") == 0
+    config = mcp_discovery.user_paths("devin")[0]
+    entry = Snapshot.read(config).config()["mcpServers"]["robomate"]
+    assert entry == {"command": "robomate", "args": ["mcp", "--harness", "devin"]}
+    assert (config.parent / "rules/robomate.md").is_file()
+
+    cline = home / "editor/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(cline))
+    with pytest.raises(ValueError, match="project scope unsupported"):
+        _run("cline", scope="project")
+    assert not cline.exists()
+    assert _run("cline") == 0
+    assert Snapshot.read(cline).config()["mcpServers"]["robomate"]["autoApprove"] == sorted(TOOLS)
+
+
+def test_absolute_launcher_migrates_only_when_path_matches(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (2, 1, 325))
+    config = home / ".claude.json"
+    entry = {"command": str(home / CLI.name), "args": ["mcp", "--harness", "claude-code"]}
+    original = json.dumps({"mcpServers": {"robomate": entry}})
+    _write(config, original)
+    with pytest.raises(ValueError, match="first on the harness PATH"):
+        _run("claude-code")
+    assert config.read_text(encoding="utf-8") == original
+    entry["command"] = str(CLI)
+    _write(config, json.dumps({"mcpServers": {"robomate": entry}}))
+    assert _run("claude-code") == 0
+    assert Snapshot.read(config).config()["mcpServers"]["robomate"]["command"] == "robomate"
+
+
+def test_nested_codex_server_shadows_project_install(
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    nested = project / "nested"
+    _write(nested / ".codex/config.toml", "[mcp_servers.robomate]\nenabled = false\n")
+    monkeypatch.chdir(nested)
+    with pytest.raises(ValueError, match="nested project .* shadow"):
+        _run("codex", scope="project")
+    assert not (project / ".codex/config.toml").exists()

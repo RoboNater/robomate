@@ -1,5 +1,5 @@
 {
-  "lock_sha256": "2c74e51aadcce5ce34b7fe889b50cfcd668997d3017caef54e48e28c71a60596",
+  "lock_sha256": "87b1b3e72054c3871f846e615a9643edbc335144a6f90e491ad67fbb9d3dbd5d",
   "matrix": {
     "artifacts": "all sdists and every compatible locked wheel; no environment sampling",
     "os": [
@@ -37580,6 +37580,7 @@
               "dependencies": [
                 "agent-hub",
                 "agent-hub-common",
+                "tomlkit>=0.13,<1",
                 "worker-mcp"
               ],
               "description": "Operator CLI for per-repository robomate hubs",
@@ -37609,6 +37610,9 @@
         },
         {
           "name": "agent-hub-common"
+        },
+        {
+          "name": "tomlkit"
         },
         {
           "name": "worker-mcp"
@@ -41827,6 +41831,135 @@
         "registry": "https://pypi.org/simple"
       },
       "version": "1.10.0"
+    },
+    {
+      "artifacts": [
+        {
+          "filename": "tomlkit-0.15.3.tar.gz",
+          "inspection": "inspected",
+          "metadata": [
+            {
+              "classifiers": [
+                "Programming Language :: Python :: 3",
+                "Programming Language :: Python :: 3.10",
+                "Programming Language :: Python :: 3.11",
+                "Programming Language :: Python :: 3.12",
+                "Programming Language :: Python :: 3.13",
+                "Programming Language :: Python :: 3.14",
+                "Programming Language :: Python :: 3.15",
+                "Programming Language :: Python :: 3.9"
+              ],
+              "license": null,
+              "license_expression": "MIT",
+              "license_files": [
+                "LICENSE"
+              ],
+              "name": "tomlkit",
+              "path": "tomlkit-0.15.3/PKG-INFO",
+              "requires_dist": [],
+              "requires_python": ">=3.9",
+              "version": "0.15.3"
+            }
+          ],
+          "missing_license_files": [],
+          "notices": [
+            {
+              "path": "tomlkit-0.15.3/LICENSE",
+              "sha256": "f2f9b460ba719da6626add264d3782f275a4ff7aab677beda08b330911e23adb"
+            },
+            {
+              "path": "tomlkit-0.15.3/tests/toml-test/LICENSE",
+              "sha256": "01ef58ee6449fa01a284c10808e27800d66bfea271bc29281125ff8e5642b86f"
+            }
+          ],
+          "sha256": "b3c3020ec1a4bd469d12e31fb4da938e7f6ba758cdbec3fd9047db63120eaf81",
+          "url": "https://files.pythonhosted.org/packages/c9/85/4a7c68111c057a6498f5bc721ef93b388b420bb31d7020759f18a5f0c2ec/tomlkit-0.15.3.tar.gz"
+        },
+        {
+          "filename": "tomlkit-0.15.3-py3-none-any.whl",
+          "inspection": "inspected",
+          "metadata": [
+            {
+              "classifiers": [
+                "Programming Language :: Python :: 3",
+                "Programming Language :: Python :: 3.10",
+                "Programming Language :: Python :: 3.11",
+                "Programming Language :: Python :: 3.12",
+                "Programming Language :: Python :: 3.13",
+                "Programming Language :: Python :: 3.14",
+                "Programming Language :: Python :: 3.15",
+                "Programming Language :: Python :: 3.9"
+              ],
+              "license": null,
+              "license_expression": "MIT",
+              "license_files": [
+                "LICENSE"
+              ],
+              "name": "tomlkit",
+              "path": "tomlkit-0.15.3.dist-info/METADATA",
+              "requires_dist": [],
+              "requires_python": ">=3.9",
+              "version": "0.15.3"
+            }
+          ],
+          "missing_license_files": [],
+          "notices": [
+            {
+              "path": "tomlkit-0.15.3.dist-info/licenses/LICENSE",
+              "sha256": "f2f9b460ba719da6626add264d3782f275a4ff7aab677beda08b330911e23adb"
+            }
+          ],
+          "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1",
+          "url": "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl"
+        }
+      ],
+      "dependencies": [],
+      "dev_dependencies": {},
+      "id": "tomlkit@0.15.3:{\"registry\": \"https://pypi.org/simple\"}",
+      "name": "tomlkit",
+      "optional_dependencies": {},
+      "reachability": [
+        {
+          "kind": "runtime",
+          "path": [
+            {
+              "extras": [],
+              "marker": null,
+              "package": "robomate@0.1.0:{\"virtual\": \".\"}"
+            },
+            {
+              "extras": [],
+              "marker": null,
+              "package": "robomate-cli@0.1.0:{\"editable\": \"packages/cli\"}"
+            },
+            {
+              "extras": [],
+              "marker": null,
+              "package": "tomlkit@0.15.3:{\"registry\": \"https://pypi.org/simple\"}"
+            }
+          ]
+        },
+        {
+          "kind": "runtime",
+          "path": [
+            {
+              "extras": [],
+              "marker": null,
+              "package": "robomate-cli@0.1.0:{\"editable\": \"packages/cli\"}"
+            },
+            {
+              "extras": [],
+              "marker": null,
+              "package": "tomlkit@0.15.3:{\"registry\": \"https://pypi.org/simple\"}"
+            }
+          ]
+        }
+      ],
+      "resolution_markers": [],
+      "source": {
+        "registry": "https://pypi.org/simple"
+      },
+      "version": "0.15.3"
     },
     {
       "artifacts": [

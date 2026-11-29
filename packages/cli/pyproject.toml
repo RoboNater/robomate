@@ -5,7 +5,12 @@ description = "Operator CLI for per-repository robomate hubs"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
-dependencies = ["agent-hub", "agent-hub-common", "worker-mcp"]
+dependencies = [
+    "agent-hub",
+    "agent-hub-common",
+    "tomlkit>=0.13,<1",
+    "worker-mcp",
+]
 
 [project.scripts]
 robomate = "robomate.cli:main"

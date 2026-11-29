@@ -395,6 +395,8 @@ roles, with `join`, `whoami`, `get_statement` and
 | Worker projection | 12 | 13,960 | 8,191 |
 | Orchestrator projection | 19 | 12,921 | 5,079 |
 
+At the Step 4 installer, the same initialize and tools/list probe returned
+24 tools, 22,402 compact UTF-8 array bytes and 11,445 input-schema bytes.
 These are uncompressed MCP payload bytes. Model token cost requires
 client-side measurement.
 The role projections retain M2's compatibility aliases where used.

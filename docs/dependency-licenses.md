@@ -98,7 +98,7 @@ licenses.
 ## Inventory (generated)
 
 <!-- generated-inventory -->
-Lock SHA256: `2c74e51aadcce5ce34b7fe889b50cfcd668997d3017caef54e48e28c71a60596`. Artifact and notice digests, metadata,
+Lock SHA256: `87b1b3e72054c3871f846e615a9643edbc335144a6f90e491ad67fbb9d3dbd5d`. Artifact and notice digests, metadata,
 markers, and every runtime/dev graph path are in
 [dependency-license-facts.json](dependency-license-facts.json).
 
@@ -164,6 +164,7 @@ markers, and every runtime/dev graph path are in
 | ruff | 0.16.5 | dev | 4 / 18 | permissive |
 | sse-starlette | 3.4.8 | runtime | 2 / 2 | permissive |
 | starlette | 1.10.0 | runtime | 2 / 2 | permissive |
+| tomlkit | 0.15.3 | runtime | 2 / 2 | permissive |
 | truststore | 0.10.5 | dev | 2 / 2 | permissive |
 | typing-extensions | 4.16.0 | dev, runtime | 2 / 2 | permissive |
 | typing-inspection | 0.4.4 | runtime | 2 / 2 | permissive |
@@ -670,10 +671,10 @@ review_date = "2026-10-12"
 name = "robomate-cli"
 version = "0.1.0"
 expression = "MIT"
-fingerprint = "0ddcf28e241cb853685cf66c148385f0762dc905ce788167ce3b413035ea9b6c"
-renewal_fingerprint = "bca6e0fe5d5ddba0bbb83f9e6830ac61ea284a743fb0c42bb8b7583079713e13"
+fingerprint = "d8b72b1b24dddd86c1ab3252ddcb9bd7086b6455c6524c91b08148dfd307cf7d"
+renewal_fingerprint = "967c8f354965275e69ce9389aed110b743a2030a22ad118f7bd96d2f178bea3d"
 reviewer = "Implementation agent bob on behalf of RoboNater"
-review_date = "2026-10-11"
+review_date = "2026-11-29"
 
 [[review]]
 name = "robomate-win32-compat"
@@ -730,6 +731,15 @@ fingerprint = "16cadad098fc37d0bf8efaf98c42f98c1f377510565d17b5a9e2345cfc1d11bd"
 renewal_fingerprint = "d5c98da7ecaa026739bd9e9f4613add8d807adb66b8d8d83d5505c49975aeff7"
 reviewer = "Implementation agent bob on behalf of RoboNater"
 review_date = "2026-11-15"
+
+[[review]]
+name = "tomlkit"
+version = "0.15.3"
+expression = "MIT"
+fingerprint = "6d15f5b36ca310cadcadc293661411f4279c7fb4153a6d462b931d785eaab57c"
+renewal_fingerprint = "77d30a1b78578647966c36d21265cb71539c84c39cd3a8bdc9c824256b81815f"
+reviewer = "Implementation agent bob on behalf of RoboNater"
+review_date = "2026-11-29"
 
 [[review]]
 name = "typing-extensions"
