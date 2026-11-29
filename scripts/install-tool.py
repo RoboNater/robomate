@@ -408,7 +408,7 @@ def verify(
     for args in ([str(executable), "--help"], [str(executable), "mcp", "--help"]):
         done = run(args, step, cwd=scratch)
         if done.returncode != 0:
-            command = " ".join([executable.name, *args[1:]])
+            command = " ".join(("robomate", *args[1:]))
             fail(step, f"`{command}` exited {done.returncode}", output_of(done))
     return info
 
