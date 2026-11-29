@@ -300,7 +300,7 @@ def test_scripted_closeout_real_processes(
                     subprocess.run(
                         ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                         capture_output=True,
-                        check=True,
+                        check=False,
                         timeout=LIVENESS_S,
                     )
                 else:

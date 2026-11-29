@@ -272,15 +272,18 @@ async def test_worker_waits_and_collection_follow_retention_policy(
     } == {row["author"]: row["reason"] for row in collected["missing"]}
     (submitted,) = [entry for entry in index["authors"] if entry["status"] == "submitted"]
     assert submitted["author"] == "reporter"
-    assert (directory / "closeout" / submitted["filename"]).is_file()
-    with pytest.raises(ConflictError, match="finalized"):
-        store.submit_closeout_report(
-            run_id,
-            author=idle.name,
-            session=idle.worker_instance_id,
-            kind="worker",
-            report=REPORT,
-        )
+    report_file = directory / "closeout" / submitted["filename"]
+    before = {path: path.read_bytes() for path in (index_file, report_file)}
+    for author in (idle, submitter):
+        with pytest.raises(ConflictError, match="finalized"):
+            store.submit_closeout_report(
+                run_id,
+                author=author.name,
+                session=author.worker_instance_id,
+                kind="worker",
+                report=REPORT,
+            )
+    assert {path: path.read_bytes() for path in before} == before
 
 
 @pytest.mark.parametrize(

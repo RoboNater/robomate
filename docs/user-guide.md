@@ -614,6 +614,7 @@ PR:        #649 @ e04bed6   for #377   started 2026-11-23 05:21:12 (42 m ago)
 Delivery:  pending
 Findings:  0 unresolved
 Closeout:  steps not recorded
+Retrospectives: collection not requested
 Gate:      14:02:11 (4 m ago)  CI pending (test, windows)  head matches: yes  base behind: no  mergeable: clean (CLEAN)
 Agents:    3 alive · 0 stalled · 0 lost    Queue: 0
 ──────────────────────────────────────────────────────────────────────
@@ -640,7 +641,7 @@ Agents:    3 alive · 0 stalled · 0 lost    Queue: 0
 - `Delivery` shows the hub's recorded delivery state. `Findings` counts
   unresolved typed finding IDs. `Closeout` counts incomplete steps when the
   checklist or its results are recorded. `Retrospectives` shows the number of
-  agent reports submitted out of the number expected.
+  agent reports submitted out of the number expected once collection is requested.
 - `Gate` is the latest stored merge-gate reading for the run: time and age, the
   CI summary with pending or failed check names, `head matches`,
   `base behind` and `mergeable` with the forge's merge-state status. With no

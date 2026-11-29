@@ -733,7 +733,17 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
 
     # Closeout reports were collected in the hub and exported (#215).
     run_id = next(path.name for path in (state / "runs").iterdir())
-    assert sorted(p.name for p in (state / "runs" / run_id / "closeout").glob("report-*.md"))
+    closeout_dir = state / "runs" / run_id / "closeout"
+    entries = json.loads((closeout_dir / "index.json").read_text(encoding="utf-8"))["authors"]
+    assert {entry["author"]: entry["status"] for entry in entries} == {
+        agent: "submitted" for agent in START.AGENTS
+    }
+    for entry in entries:
+        assert (closeout_dir / entry["filename"]).is_file()
+    # Each worker's only launch both submitted and reached its release wait.
+    for worker in ("bob", "charlie"):
+        output = (run_dir / "logs" / f"{worker}.log").read_text(encoding="utf-8")
+        assert f"mock-harness: {worker} released" in output
 
     # Persisted Denise settings carry source, effective values and the log directory (#623).
     denise_settings = json.loads(
