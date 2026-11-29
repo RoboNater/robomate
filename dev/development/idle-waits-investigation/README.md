@@ -63,7 +63,8 @@ Extra patches:
 
 Each runner takes a trial name, the hub's directory name and port, then either
 `worker NAME T` (one `await_assignment(timeout_s=T)`) or `orch NAME T...`
-(`wait_for_event` at each T in one session). Output goes to
+(`wait_for_event` at each T in one session). T is a number of seconds, or the
+word `omit` alone to call without `timeout_s`. Output goes to
 `$IDLE_WAITS_SCRATCH/trials/<trial>/`: `prompt.txt`, the harness config,
 `out.jsonl` (the harness event stream), `err.txt` and `timing.txt`.
 
@@ -143,8 +144,8 @@ $D/start-hub.sh hub-oc 8506
 $D/start-hub.sh hub-agy 8507
 setsid nohup $D/status-poll.sh "$IDLE_WAITS_SCRATCH" > /dev/null 2>&1 &
 START_WORKFLOW=1 $D/baseline.sh hub-w 8503 alice orchestrator wait_for_event 5
-$D/run-claude-code.sh final-cc-w hub-w 8503 worker final-cc-w 1500
-$D/run-claude-code.sh final-cc-o hub-cc 8504 orch alice 1500
+$D/run-claude-code.sh final-cc-w hub-w 8503 worker final-cc-w 1780
+$D/run-claude-code.sh final-cc-o hub-cc 8504 orch alice 1780
 CODEX_PROMPT_EXTRA='Use // @exec: {"yield_time_ms": 1830000} for the whole 1800 second hub wait.' $D/run-codex.sh final-codex-w hub-w 8503 1900 worker final-codex-w 1800
 CODEX_PROMPT_EXTRA='Use // @exec: {"yield_time_ms": 1830000} for the whole 1800 second hub wait.' $D/run-codex.sh final-codex-o hub-codex 8505 1900 orch alice 1800
 $D/run-opencode.sh final-oc-w hub-w 8503 1900000 worker final-oc-w 1800
@@ -152,15 +153,25 @@ $D/run-opencode.sh final-oc-o hub-oc 8506 1900000 orch alice 1800
 $D/run-antigravity.sh final-agy-w hub-w 8503 1900 worker final-agy-w 1800
 $D/run-antigravity.sh final-agy-o hub-agy 8507 1900 orch alice 1800
 $D/run-claude-code-tui.sh final-cc-tui hub-w 8503 180 worker final-cc-tui 100
+$D/run-claude-code.sh omit-cc-w hub-w 8503 worker omit-cc-w omit
+CODEX_PROMPT_EXTRA='Use // @exec: {"yield_time_ms": 1830000} for the whole 1800 second hub wait.' $D/run-codex.sh omit-codex-w hub-w 8503 1900 worker omit-codex-w omit
+$D/run-opencode.sh omit-oc-w hub-w 8503 1900000 worker omit-oc-w omit
+$D/run-antigravity.sh omit-agy-w hub-w 8503 1900 worker omit-agy-w omit
 $D/stop-hubs.sh
 ```
 
+The OpenCode trials need OpenCode 2.4 or later, and `run-opencode.sh` refuses
+older versions.
+
 Run trials concurrently using the foreground-session route supported by the
 operator's harness. `setup-smoke.sh` sets `HUB_MAX_WAIT_S=1800` in final-settings
-mode; the runners above select the shipping client budgets. The existing trial
-prompts specify explicit holds so they measure that requested profile length.
-For an omitted-timeout check, update the trial's MCP environment to advertise
-`HUB_MCP_TIMEOUT_S=1900` (and `HUB_HARNESS_MODE=print` for Claude print), then call
-without `timeout_s`. Unknown/interactive modes and old static entries stay at
-100 s. Check that each full-length hold remains alive/holding, has no false
-stall episode, returns its timeout, and wakes on assignment/reply/release.
+mode; the runners above select the shipping client budgets. With final settings
+the runners advertise `HUB_MCP_TIMEOUT_S=1900` and the launch mode, because the
+hub clamps explicit and omitted holds alike to the negotiated profile. The
+`omit` trials call without `timeout_s`. Before trusting a hold, check the
+reported `wait_profile`: `print` / 1780 for Claude Code, `headless` / 1800 for
+Codex, OpenCode and Antigravity, `interactive` / 100 for the Claude Code TUI.
+`fallback` means the advertisement was not received. Unknown/interactive modes
+and old static entries stay at 100 s. Check that each full-length hold remains
+alive/holding, has no false stall episode, returns its timeout, and wakes on
+assignment/reply/release.
