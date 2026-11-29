@@ -159,7 +159,11 @@ def _toml_edit(text: str, edits: list[tuple[tuple[str, ...], Any, bool]]) -> str
     except (TOMLKitError, TypeError) as exc:
         raise ValueError(f"cannot safely update TOML: {exc}") from exc
     rendered = doc.as_string()
-    return rendered.replace("\r\n", "\n").replace("\n", newline(text))
+    # TOML Kit keeps the original line endings and uses LF for new lines.
+    # Match a uniform CRLF file, but leave mixed endings where they were.
+    if "\r\n" in text and "\n" not in text.replace("\r\n", ""):
+        return rendered.replace("\r\n", "\n").replace("\n", "\r\n")
+    return rendered
 
 
 @dataclass(frozen=True)
@@ -205,19 +209,21 @@ class Snapshot:
         return self.encode(text)
 
 
-def _atomic_write(path: Path, content: bytes, mode: int | None) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".mcp-stage-", delete=False) as stream:
-        staged = Path(stream.name)
-    try:
-        staged.write_bytes(content)
+def _atomic_write(path: Path, content: bytes, mode: int | None, *, shareable: bool = False) -> None:
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".mcp-stage-") as directory:
+        staged = Path(directory) / path.name
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        fd = os.open(staged, flags, 0o666 if shareable else 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
         if mode is not None:
             staged.chmod(mode)
         os.replace(staged, path)
-    finally:
-        staged.unlink(missing_ok=True)
 
 
-def apply_updates(updates: list[tuple[Snapshot, bytes]], backup_root: Path) -> list[Path]:
+def apply_updates(
+    updates: list[tuple[Snapshot, bytes]], backup_root: Path, *, shareable: set[Path]
+) -> list[Path]:
     """Back up changed originals once, then replace files and roll back on failure."""
     changed = [(snapshot, content) for snapshot, content in updates if snapshot.original != content]
     backups: list[Path] = []
@@ -239,7 +245,7 @@ def apply_updates(updates: list[tuple[Snapshot, bytes]], backup_root: Path) -> l
                 ) as stream:
                     stream.write(snapshot.original)
                     backups.append(Path(stream.name))
-            _atomic_write(path, content, mode)
+            _atomic_write(path, content, mode, shareable=path in shareable and mode is None)
             written.append((snapshot, content, mode))
     except (OSError, ValueError) as exc:
         failures = []

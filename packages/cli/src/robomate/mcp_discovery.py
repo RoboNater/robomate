@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_hub_common.discovery import DiscoveryError, GitTimeoutError, resolve_checkout
+from agent_hub_common.launch_env import path_before_uv_run
 
 from .mcp_config_files import Settings, Snapshot, jsonc_object
 
@@ -120,7 +121,8 @@ def user_entry_present(harness: str, config: Settings) -> bool:
 
 def version_for(harness: str) -> tuple[int, int, int] | None:
     command = HARNESSES[harness].command
-    program = shutil.which(command)
+    path = path_before_uv_run(os.environ)
+    program = shutil.which(command, path=os.defpath if path is None else path)
     if program is None:
         return None
     args = ["--list-extensions", "--show-versions"] if harness == "cline" else ["--version"]
@@ -235,8 +237,14 @@ def locations(
     )
 
     if harness == "claude-code":
-        if project:
-            user.append(Location(project / ".mcp.json", "project", keys, "project"))
+        for directory in reversed((cwd, *cwd.parents)):
+            if directory == project:
+                user.append(Location(directory / ".mcp.json", "project", keys, "project"))
+            else:
+                label = (
+                    "Claude nested project" if directory in within_project else "Claude ancestor"
+                )
+                user.append(Location(directory / ".mcp.json", label, keys))
         for directory in within_project:
             user.append(
                 Location(

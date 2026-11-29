@@ -48,6 +48,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from agent_hub_common.launch_env import path_before_uv_run
 from agent_hub_common.waits import HTTP_MARGIN_S, harness_profile, profile_wait_s
 from robomate.mcp_discovery import opencode_home
 from robomate.mcp_probe import probe as probe_stdio
@@ -325,10 +326,12 @@ def check_codex(
     args = [str(a) for a in entry.get("args", [])]
     if entry.get("command") == "robomate" and args == ["mcp", "--harness", "codex"]:
         try:
-            executable = shutil.which("robomate")
+            path = path_before_uv_run(os.environ)
+            path = os.defpath if path is None else path
+            executable = shutil.which("robomate", path=path)
             if executable is None:
                 raise ValueError("robomate is missing from PATH")
-            catalog = probe_stdio([executable, *args], Path.cwd())
+            catalog = probe_stdio([executable, *args], Path.cwd(), path=path)
             source = catalog.source.get("checkout")
             if not isinstance(source, str) or Path(source).resolve() != checkout:
                 problems.append(f"Codex: PATH bridge source {source!r} differs from {checkout}")

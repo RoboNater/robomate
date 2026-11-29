@@ -62,7 +62,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture
 def fake_bridge(monkeypatch: pytest.MonkeyPatch, home: Path) -> Catalog:
     catalog = Catalog({"name": "robomate"}, source_identity(), TOOLS, [])
-    monkeypatch.setattr(install, "probe", lambda *_: catalog)
+    monkeypatch.setattr(install, "probe", lambda *_, **_kw: catalog)
 
     async def local_schemas() -> dict[str, dict[str, Any]]:
         return catalog.schemas
@@ -285,7 +285,9 @@ def test_missing_and_wrong_path_leave_config_intact(
     real_which = shutil.which
     with monkeypatch.context() as patch:
         patch.setattr(
-            shutil, "which", lambda name: None if name == "robomate" else real_which(name)
+            shutil,
+            "which",
+            lambda name, **kw: None if name == "robomate" else real_which(name, **kw),
         )
         with pytest.raises(ValueError, match="missing from the harness PATH"):
             _run("codex")
@@ -371,10 +373,10 @@ def test_failed_rule_write_restores_config(
     original = config.read_bytes()
     atomic = mcp_config_files._atomic_write
 
-    def fail_rule(path: Path, content: bytes, mode: int | None) -> None:
+    def fail_rule(path: Path, content: bytes, mode: int | None, *, shareable: bool = False) -> None:
         if path.name == "AGENTS.md":
             raise OSError("simulated write failure")
-        atomic(path, content, mode)
+        atomic(path, content, mode, shareable=shareable)
 
     monkeypatch.setattr(mcp_config_files, "_atomic_write", fail_rule)
     with pytest.raises(OSError, match="simulated write failure"):
@@ -402,7 +404,7 @@ def test_versioned_scope_detection(
     version: tuple[int, int, int],
     scopes: tuple[str, ...],
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda command: command)
+    monkeypatch.setattr(shutil, "which", lambda command, **_: command)
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -473,3 +475,170 @@ def test_nested_codex_server_shadows_project_install(
     with pytest.raises(ValueError, match="nested project .* shadow"):
         _run("codex", scope="project")
     assert not (project / ".codex/config.toml").exists()
+
+
+@pytest.mark.parametrize(
+    ("harness", "lower", "problem"),
+    [
+        ("codex", {"enabled_tools": ["join"]}, "configured tool exposure limits"),
+        (
+            "codex",
+            {"cwd": "somewhere", "env": {"ROBOMATE_HUB_URL": "https://unused.invalid"}},
+            "existing server uses its own transport",
+        ),
+        (
+            "opencode",
+            {"environment": {"ROBOMATE_HUB_URL": "https://unused.invalid"}},
+            "existing server uses its own transport",
+        ),
+    ],
+)
+def test_audit_checks_the_merged_server(
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    lower: dict[str, Any],
+    problem: str,
+) -> None:
+    monkeypatch.setattr(
+        install, "version_for", lambda _: (0, 171, 0) if harness == "codex" else (2, 4, 1)
+    )
+    assert _run(harness, scope="project") == 0
+    user_config = mcp_discovery.user_paths(harness)[0]
+    if harness == "codex":
+        user_settings = {
+            "mcp_servers": {"robomate": lower},
+            "projects": {str(project): {"trust_level": "trusted"}},
+        }
+        document = Snapshot.read(user_config)
+        _write(user_config, document.update(user_settings))
+    else:
+        _write(user_config, json.dumps({"mcp": {"servers": {"robomate": lower}}}))
+    before = user_config.read_bytes()
+    assert _run(harness, "list") == 1
+    output = capsys.readouterr().out
+    assert "lower precedence layer" in output and str(user_config) in output and problem in output
+    assert user_config.read_bytes() == before
+
+
+def test_claude_discovers_nested_and_ancestor_entries(
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (2, 1, 332))
+    nested_file = _write(
+        project / "nested/.mcp.json",
+        '{"mcpServers":{"robomate":{"command":"other-server"}}}\n',
+    )
+    monkeypatch.chdir(nested_file.parent)
+    with pytest.raises(ValueError, match="Claude nested project.*shadow"):
+        _run("claude-code", scope="project")
+    assert not (project / ".mcp.json").exists()
+    assert _run("claude-code", "list") == 1
+    assert "effective entry: Claude nested project" in capsys.readouterr().out
+    nested_file.unlink()
+    ancestor_file = _write(
+        project.parent / ".mcp.json",
+        '{"mcpServers":{"robomate":{"command":"other-ancestor"}}}\n',
+    )
+    assert _run("claude-code", "list") == 1
+    output = capsys.readouterr().out
+    assert "effective entry: Claude ancestor" in output
+    assert str(ancestor_file) in output
+
+
+@pytest.mark.parametrize(
+    ("harness", "version", "relative_rule"),
+    [
+        ("codex", (0, 171, 0), ".codex/AGENTS.md"),
+        ("claude-code", (2, 1, 332), ".claude/rules/robomate.md"),
+    ],
+)
+def test_rules_follow_the_config_scope_through_symlinks(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    harness: str,
+    version: tuple[int, int, int],
+    relative_rule: str,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: version)
+    logical = mcp_discovery.user_paths(harness)[0]
+    target = _write(home / "dotfiles" / logical.name, "" if harness == "codex" else "{}")
+    logical.parent.mkdir(exist_ok=True)
+    try:
+        logical.symlink_to(target)
+    except OSError:
+        if os.name != "nt":
+            raise
+        # Windows can require privilege to create a file symlink. Exercise the
+        # same logical-to-canonical path mapping without that host privilege.
+        resolve = Path.resolve
+
+        def resolve_link(path: Path, *, strict: bool = False) -> Path:
+            return target if path == logical else resolve(path, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve_link)
+    assert _run(harness, "rule") == 0
+    assert (home / relative_rule).is_file()
+    assert all(path == target for path in target.parent.rglob("*"))
+    assert "robomate" in target.read_text(encoding="utf-8")
+
+
+def test_uv_run_added_path_does_not_prove_harness_resolution(
+    fake_bridge: Catalog, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    venv_bin = CLI.parent
+    empty = home / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv_bin.parent))
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+    injected_only = os.pathsep.join([str(venv_bin), str(empty)])
+    monkeypatch.setenv("PATH", injected_only)
+    # git discovery is independent of this test's deliberately empty PATH.
+    monkeypatch.setattr(install, "git_project", lambda _: None)
+    with pytest.raises(ValueError, match="missing from the harness PATH"):
+        _run("codex", asserted=SOURCE)
+    assert not mcp_discovery.user_paths("codex")[0].exists()
+
+    monkeypatch.setenv("PATH", str(venv_bin) + os.pathsep + injected_only)
+    assert _run("codex", asserted=SOURCE) == 0
+    monkeypatch.setenv("PATH", injected_only)
+    assert _run("codex", "list", asserted=SOURCE) == 1
+    monkeypatch.setenv("PATH", str(venv_bin) + os.pathsep + injected_only)
+    assert _run("codex", "list", asserted=SOURCE) == 0
+
+
+def test_toml_update_keeps_mixed_endings(
+    fake_bridge: Catalog, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    original = b'a=1\r\nm="""x\ny"""\nb=2\n'
+    path = _write(home / ".codex/config.toml", original)
+    assert _run("codex") == 0
+    assert path.read_bytes().startswith(original)
+
+
+def test_new_project_config_and_rule_follow_umask(
+    fake_bridge: Catalog, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (2, 1, 332))
+    if os.name == "nt":
+        # Windows only implements chmod's write bit, so assert creation and safety.
+        assert _run("claude-code", "rule", scope="project") == 0
+        assert (project / ".mcp.json").is_file()
+        assert (project / ".claude/rules/robomate.md").is_file()
+        return
+    previous = os.umask(0o027)
+    try:
+        assert _run("claude-code", "rule", scope="project") == 0
+    finally:
+        os.umask(previous)
+    assert (project / ".mcp.json").stat().st_mode & 0o777 == 0o640
+    assert (project / ".claude/rules/robomate.md").stat().st_mode & 0o777 == 0o640
+    assert (project / ".claude/settings.local.json").stat().st_mode & 0o777 == 0o600

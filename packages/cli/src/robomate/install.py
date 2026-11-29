@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+from agent_hub_common.launch_env import path_before_uv_run
 from agent_hub_common.waits import CLIENT_TIMEOUT_S, harness_profile
 from worker_mcp.install_probe import source_identity
 from worker_mcp.tools import create_worker_mcp
@@ -121,11 +122,13 @@ def _same_catalog(actual: Catalog) -> bool:
 
 
 def _probe_path(harness: str, cwd: Path, expected: Path | None) -> tuple[Path, Catalog]:
-    executable = shutil.which("robomate")
+    path = path_before_uv_run(os.environ)
+    path = os.defpath if path is None else path
+    executable = shutil.which("robomate", path=path)
     if executable is None:
         raise ValueError(f"robomate is missing from the harness PATH; {_path_remedy(expected)}")
     executable_path = Path(executable).absolute()
-    catalog = probe([str(executable_path), *_argv(harness)[1:]], cwd)
+    catalog = probe([str(executable_path), *_argv(harness)[1:]], cwd, path=path)
     if catalog.server.get("name") != "robomate" or not catalog.source:
         raise ValueError(
             f"{executable_path} did not identify a robomate source; {_path_remedy(expected)}"
@@ -512,6 +515,24 @@ def _audit(harness: str, cwd: Path, project: Path | None, asserted: Path | None)
         return False
 
 
+def _merge_entries(lower: Any, higher: Any) -> Any:
+    if isinstance(lower, dict) and isinstance(higher, dict):
+        merged = dict(lower)
+        for key, value in higher.items():
+            merged[key] = _merge_entries(merged.get(key), value)
+        return merged
+    return higher
+
+
+def _effective_entry(harness: str, layers: list[ConfigEntry]) -> Any:
+    if harness not in {"codex", "opencode"}:
+        return layers[-1].entry
+    entry: Any = None
+    for layer in layers:
+        entry = _merge_entries(entry, layer.entry)
+    return entry
+
+
 def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path | None) -> bool:
     version = version_for(harness)
     heading = _tier_status(harness, version)
@@ -549,12 +570,18 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
         return False
     effective = selected.location
     for item in active[:-1]:
-        print(f"  {item.location.description} shadowed by {effective.description}")
+        if harness in {"codex", "opencode"}:
+            print(f"  lower precedence layer: {item.location.description}")
+        else:
+            print(f"  {item.location.description} shadowed by {effective.description}")
     print(f"  effective entry: {effective.description}")
-    if not isinstance(selected.entry, dict) or _config_conflict(harness, selected.entry):
-        print("  unverified: conflicting server; inspect the settings or choose another scope")
+    entry = _effective_entry(harness, active)
+    if not isinstance(entry, dict):
+        print("  unverified: conflicting server settings. Inspect the effective scope")
         return False
-    entry = selected.entry
+    if conflict := _config_conflict(harness, entry):
+        print(f"  unverified: {conflict}. Inspect the listed config layers")
+        return False
     print(f"  {_timeout_report(harness, entry)}")
     if selected.old_keys:
         print(
@@ -584,22 +611,31 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
     problems = _limits(harness, entry, catalog.schemas)
     if command != _argv(harness) or entry != _server(harness, version[0], entry, catalog.schemas):
         problems.append("portable command, timeout, or catalog approvals differ; reinstall")
-    if effective.writable_scope == "project" and project is not None:
-        if harness == "codex" and not _codex_trusted(entries, project):
-            problems.append("Codex only loads .codex/config.toml in a trusted project")
-        if harness == "claude-code":
-            user = next(
-                loc.path
-                for loc in locations(harness, version, cwd, project)
-                if loc.writable_scope == "user" and loc.path is not None
-            )
-            status, update, needs_trust = _claude_approval(project, user)
-            if update or "denied" in status:
-                problems.append(status.replace("approval added", "approval needed"))
-            else:
-                print(f"  approvals: {status}")
-            if needs_trust and version >= (2, 1, 207) and not _claude_trusted(user, project):
-                problems.append("Claude workspace trust is pending; review it in Claude Code")
+    if (
+        harness == "codex"
+        and project is not None
+        and any(item.location.label in {"project", "nested project"} for item in active)
+        and not _codex_trusted(entries, project)
+    ):
+        problems.append("Codex only loads .codex/config.toml in a trusted project")
+    if (
+        harness == "claude-code"
+        and effective.path is not None
+        and effective.path.name == ".mcp.json"
+    ):
+        approval_root = project or effective.path.parent
+        user = next(
+            item.location.path
+            for item in entries
+            if item.location.writable_scope == "user" and item.location.path is not None
+        )
+        status, update, needs_trust = _claude_approval(approval_root, user)
+        if update or "denied" in status:
+            problems.append(status.replace("approval added", "approval needed"))
+        else:
+            print(f"  approvals: {status}")
+        if needs_trust and version >= (2, 1, 207) and not _claude_trusted(user, approval_root):
+            problems.append("Claude workspace trust is pending; review it in Claude Code")
     if errors:
         return False
     if problems:
@@ -683,6 +719,7 @@ def run_install(
     _check_shadowing(entries, selected, harness, catalog.schemas)
     desired = _server(harness, version[0], before, catalog.schemas)
     updates = [_config_update(selected, snapshot, desired)]
+    shareable = {snapshot.path} if scope == "project" else set()
     notices = _limits(harness, desired, catalog.schemas)
     if scope == "project" and project is not None:
         if harness == "claude-code":
@@ -700,12 +737,15 @@ def run_install(
         elif harness == "codex" and not _codex_trusted(entries, project):
             notices.append("trust this project in Codex for it to load .codex/config.toml")
     if with_rules:
-        rule = _rule_path(harness, path, project, scope)
+        rule = _rule_path(harness, selected.location.path, project, scope)
         if rule is None:
             raise ValueError(f"managed rules are unsupported for this {harness} configuration")
-        updates.append(_rule_update(_project_file(rule, project, scope), harness))
+        rule_update = _rule_update(_project_file(rule, project, scope), harness)
+        updates.append(rule_update)
+        if scope == "project":
+            shareable.add(rule_update[0].path)
     changed = any(item.original != content for item, content in updates)
-    backups = apply_updates(updates, _backup_root())
+    backups = apply_updates(updates, _backup_root(), shareable=shareable)
     print(f"{'Installed' if changed else 'Already current'}: {harness} {scope} robomate in {path}")
     print(f"Bridge: {exe} ({_source_detail(catalog)}), {len(catalog.schemas)} tools")
     for notice in notices:

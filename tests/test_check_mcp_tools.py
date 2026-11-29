@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_hub_common.registry import process_alive
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check-mcp-tools.py"
 spec = importlib.util.spec_from_file_location("check_mcp_tools", SCRIPT)
@@ -204,30 +205,39 @@ def test_separate_checkouts_and_list(
     assert result["tools"] == ["a", "b"]
 
 
-def test_real_bridge(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_real_bridge(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     monkeypatch.setenv("ROBOMATE_HUB_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("ROBOMATE_TOKEN", "invalid")
     monkeypatch.setenv("ROBOMATE_TOKEN_FILE", "invalid")
     monkeypatch.setenv("ROBOMATE_TOKEN_EXTRA", "invalid")
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    receipt = tmp_path / "bridge.json"
+    (hooks / "sitecustomize.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "if os.environ.get('ROBOMATE_INSTALL_PROBE') == '1':\n"
+        "    keys = [key for key in os.environ if key.startswith('ROBOMATE_TOKEN')]\n"
+        "    record = {'pid': os.getpid(), 'sentinel': os.environ.get('PROBE_SENTINEL'),\n"
+        "              'hub_url': os.environ.get('ROBOMATE_HUB_URL'), 'token_keys': keys}\n"
+        "    Path(os.environ['PROBE_RECEIPT']).write_text(json.dumps(record), encoding='utf-8')\n"
+        "    print('bridge probe stderr is separate from MCP stdout', file=sys.stderr)\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("PROBE_SENTINEL", "present")
-    popen = check.subprocess.Popen
-    observed: dict[str, Any] = {}
-
-    def capture(*args: Any, **kwargs: Any) -> Any:
-        observed.update(kwargs)
-        observed["process"] = popen(*args, **kwargs)
-        return observed["process"]
-
-    monkeypatch.setattr(check.subprocess, "Popen", capture)
+    monkeypatch.setenv("PROBE_RECEIPT", str(receipt))
+    paths = [str(hooks), os.environ.get("PYTHONPATH", "")]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, paths)))
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--list"])
     assert check.main() == 0
     result = json.loads(capsys.readouterr().out)
-    env = observed["env"]
-    assert env["PROBE_SENTINEL"] == "present"
-    assert "ROBOMATE_HUB_URL" not in env
-    assert not any(key.startswith("ROBOMATE_TOKEN") for key in env)
-    assert observed["stderr"] != check.subprocess.PIPE
-    assert observed["process"].returncode == 0
+    observed = json.loads(receipt.read_text(encoding="utf-8"))
+    assert observed["sentinel"] == "present"
+    assert observed["hub_url"] is None
+    assert not observed["token_keys"]
+    assert not process_alive(observed["pid"])
     assert {"join", "whoami", "await_assignment", "assign_task"} <= set(result["tools"])
 
 

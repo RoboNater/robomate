@@ -22,13 +22,17 @@ class Catalog:
     tools: list[dict[str, Any]]
 
 
-async def _probe(argv: list[str], cwd: Path, timeout: float) -> Catalog:
+async def _probe(argv: list[str], cwd: Path, timeout: float, path: str | None) -> Catalog:
     env = {
         key: value
         for key, value in os.environ.items()
         if not key.upper().startswith(("HUB_", "ROBOMATE_"))
         and key.upper() not in {"AGENT_NAME", "OPENCODE_CONFIG_CONTENT"}
     }
+    if path is not None:
+        if path != env.get("PATH"):
+            env.pop("VIRTUAL_ENV", None)
+        env["PATH"] = path
     env[PROBE_ENV] = "1"
     with (
         tempfile.TemporaryDirectory(prefix="robomate-probe-") as scratch,
@@ -77,5 +81,5 @@ def _first_error(exc: BaseException) -> BaseException:
     return exc
 
 
-def probe(argv: list[str], cwd: Path, *, timeout: float = 30) -> Catalog:
-    return anyio.run(_probe, argv, cwd, timeout)
+def probe(argv: list[str], cwd: Path, *, timeout: float = 30, path: str | None = None) -> Catalog:
+    return anyio.run(_probe, argv, cwd, timeout, path)
