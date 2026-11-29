@@ -1295,6 +1295,10 @@ client budget minus a 15 s HTTP margin, and the hub's `HUB_MAX_WAIT_S`. The brid
 reads the configured budget from `HUB_MCP_TIMEOUT_S` and may advertise a lower one.
 A long profile requires a matching harness and mode with launcher or install
 provenance. An agent's declared harness alone qualifies for the short fallback.
+The launcher advertises the mode it actually runs: an interactive launch keeps
+`interactive` rather than the harness's headless label, and a headless launch of
+a long-profile harness fails its MCP preflight when the static entry advertises
+no sufficient budget.
 The advertisement is an object with `mode` and `client_budget_s`. Worker A2A
 uses `hub.wait_advertisement` metadata and the orchestrator uses the
 `X-Robomate-Wait-Advertisement` header. The hub returns the effective
