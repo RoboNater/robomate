@@ -1,7 +1,9 @@
 """The legacy hub command is HTTP-only and survives MCP stdin EOF."""
 
+import asyncio
 import io
 import json
+import logging
 import os
 import re
 import signal
@@ -9,9 +11,12 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+import uuid
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -19,7 +24,10 @@ from typing import Any, cast
 import pytest
 import uvicorn
 from agent_hub import main
+from agent_hub.app import create_app
 from agent_hub.rpc_errors import OPERATOR_REQUIRED
+from agent_hub.signals import EVENT_KEY, context_key
+from agent_hub.store import HubStore
 from agent_hub_common import SCHEMA_VERSION, HubSettings, MetaKeys
 from agent_hub_common.logging_setup import clear_hub_logging
 from conftest import reserve_port_block
@@ -485,3 +493,215 @@ def test_hub_entry_point_formats_configuration_warnings(tmp_path: Path) -> None:
         for stream in (process.stdout, process.stderr):
             if stream is not None:
                 stream.close()
+
+
+# A stop wakes held long-polls instead of cancelling them (#522).
+
+
+class _RecordingHandler(logging.Handler):
+    """Keep the records uvicorn writes, which its logging config sends to the root."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+def _a2a_call(port: int, token: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/a2a",
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=LIVENESS_S) as response:
+        return cast(dict[str, Any], json.load(response))
+
+
+def _hold(request: urllib.request.Request, outcomes: dict[str, Any], name: str) -> None:
+    """Run one held request in a thread; record its response or transport error."""
+
+    try:
+        with urllib.request.urlopen(request, timeout=LIVENESS_S) as response:
+            outcomes[name] = (response.status, response.read())
+    except Exception as exc:  # a clean close on shutdown is a valid outcome
+        outcomes[name] = exc
+
+
+def test_shutdown_returns_in_flight_holds_without_an_asgi_error(
+    settings: HubSettings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#522: a stop ends wait_for_event and await_assignment inside the grace period."""
+
+    port = reserve_port_block(1)
+    operator_file = tmp_path / "operator-token"
+    operator_file.write_text("operator-secret\n", encoding="utf-8")
+    operator_file.chmod(0o600)
+    token = settings.token
+    assert token is not None
+    configured = replace(
+        settings,
+        port=port,
+        public_url=f"http://127.0.0.1:{port}",
+        default_wait_s=LIVENESS_S,
+        max_wait_s=LIVENESS_S,
+        operator_token_file=operator_file,
+    )
+
+    # Capture the app `serve_http` builds so the test can see its in-process
+    # signals; the requests themselves still go over real HTTP.
+    apps: list[Any] = []
+    real_create_app = create_app
+
+    def capture_app(*args: Any, **kwargs: Any) -> Any:
+        app = real_create_app(*args, **kwargs)
+        apps.append(app)
+        return app
+
+    monkeypatch.setattr(main, "create_app", capture_app)
+    sock = socket.create_server(("127.0.0.1", port))
+    started = threading.Event()
+    failures: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            asyncio.run(
+                main.serve_http(configured, [sock], {"hub_id": "shutdown-test"}, started.set)
+            )
+        except BaseException as exc:
+            failures.append(exc)
+
+    thread = threading.Thread(target=serve, name="hub-shutdown-test")
+    holders: list[threading.Thread] = []
+    outcomes: dict[str, Any] = {}
+    rpc_url = f"http://127.0.0.1:{port}/rpc"
+    operator = {"X-Robomate-Operator": "operator-secret"}
+    recorder = _RecordingHandler()
+    try:
+        thread.start()
+        assert started.wait(LIVENESS_S), "the hub never started"
+        store = cast(HubStore, apps[0].state.store)
+        # Uvicorn's log config clears existing root handlers, so attach after
+        # the server has configured logging.
+        logging.getLogger().addHandler(recorder)
+
+        joined = _a2a_call(
+            port,
+            token,
+            "message/send",
+            {
+                "message": {
+                    "messageId": "m-join",
+                    "role": "user",
+                    "parts": [{"kind": "text", "text": "READY"}],
+                    "metadata": {
+                        MetaKeys.AGENT: "bob",
+                        MetaKeys.STANDING_ROLE: "worker",
+                        MetaKeys.SCHEMA_VERSION: SCHEMA_VERSION,
+                        MetaKeys.OPERATION_ID: uuid.uuid4().hex,
+                        MetaKeys.WORKER_INSTANCE_ID: "bob-1",
+                    },
+                }
+            },
+        )
+        context_id = str(joined["result"]["contextId"])
+        # The join queues a check-in event; drain it so the inbox hold parks.
+        while (event := store.lease_next_event()) is not None:
+            store.ack_event(event.delivery_id)
+
+        events_request = urllib.request.Request(
+            rpc_url,
+            data=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "wait_for_event",
+                    "params": {"timeout_s": LIVENESS_S},
+                }
+            ).encode(),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "X-Robomate-Actor": "alice",
+                "X-Robomate-Session": str(uuid.uuid4()),
+            },
+        )
+        assignment_request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/a2a",
+            data=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "message/stream",
+                    "params": {
+                        "message": {
+                            "messageId": "m-next",
+                            "role": "user",
+                            "parts": [{"kind": "text", "text": "NEXT"}],
+                            "contextId": context_id,
+                            "metadata": {
+                                MetaKeys.AGENT: "bob",
+                                MetaKeys.SCHEMA_VERSION: SCHEMA_VERSION,
+                                MetaKeys.WORKER_INSTANCE_ID: "bob-1",
+                            },
+                        }
+                    },
+                }
+            ).encode(),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+        )
+        for name, request in (("events", events_request), ("assignment", assignment_request)):
+            holder = threading.Thread(target=_hold, args=(request, outcomes, name))
+            holder.start()
+            holders.append(holder)
+        wait_until_sync(
+            lambda: (
+                store.signals.waiting(EVENT_KEY) > 0
+                and store.signals.waiting(context_key(context_id)) > 0
+            ),
+            "both long-polls are parked in the hub",
+        )
+
+        stopped = _request(rpc_url, token, "hub.shutdown", headers=operator)
+        assert stopped["result"] == {"stopping": True}
+        thread.join(LIVENESS_S)
+        assert not thread.is_alive(), "the hub did not finish shutting down"
+        for holder in holders:
+            holder.join(LIVENESS_S)
+            assert not holder.is_alive(), "a held request outlived the stopped hub"
+        assert failures == []
+
+        messages = [record.getMessage() for record in recorder.records]
+        assert not any("Exception in ASGI application" in message for message in messages)
+        assert not any("timeout graceful shutdown exceeded" in message for message in messages)
+        errors = [record for record in recorder.records if record.levelno >= logging.ERROR]
+        assert errors == []
+
+        status, body = outcomes["events"]
+        assert status == 200
+        assert json.loads(body)["result"]["event"] is None
+
+        status, body = outcomes["assignment"]
+        assert status == 200
+        chunks = [
+            json.loads(line.removeprefix("data: "))
+            for line in body.decode("utf-8").splitlines()
+            if line.startswith("data: ")
+        ]
+        assert len(chunks) == 1
+        assert chunks[0]["result"]["metadata"][MetaKeys.KIND] == "timeout"
+    finally:
+        logging.getLogger().removeHandler(recorder)
+        if thread.is_alive():
+            with suppress(Exception):
+                _request(rpc_url, token, "hub.shutdown", headers=operator)
+            thread.join(LIVENESS_S)
+        for holder in holders:
+            holder.join(LIVENESS_S)
+        sock.close()

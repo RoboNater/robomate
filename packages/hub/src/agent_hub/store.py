@@ -4679,6 +4679,11 @@ class HubStore:
                 # Clearing before the read means a notification racing the read
                 # is still pending when the wait begins, instead of being lost.
                 woken.clear()
+                # A stopping hub wakes every waiter so it returns its normal
+                # timeout result inside the graceful-shutdown grace period,
+                # rather than being cancelled by the server after it (#522).
+                if self.signals.shutting_down():
+                    return None
                 found = poll()
                 if found is not None:
                     return found
@@ -4692,6 +4697,11 @@ class HubStore:
                         wait_step = min(remaining, dynamic_timeout)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(woken.wait(), wait_step)
+
+    def begin_shutdown(self) -> None:
+        """Wake every held request so the server can stop within its grace period."""
+
+        self.signals.begin_shutdown()
 
     async def await_assignment(
         self, context_id: str, timeout_s: float, *, worker_instance_id: str | None = None
