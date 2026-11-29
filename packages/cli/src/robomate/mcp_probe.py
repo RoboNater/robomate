@@ -30,7 +30,10 @@ async def _probe(argv: list[str], cwd: Path, timeout: float) -> Catalog:
         and key.upper() not in {"AGENT_NAME", "OPENCODE_CONFIG_CONTENT"}
     }
     env[PROBE_ENV] = "1"
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr:
+    with (
+        tempfile.TemporaryDirectory(prefix="robomate-probe-") as scratch,
+        (Path(scratch) / "stderr.log").open("w+", encoding="utf-8", errors="replace") as stderr,
+    ):
         try:
             params = StdioServerParameters(command=argv[0], args=argv[1:], env=env, cwd=cwd)
             with anyio.fail_after(timeout):
