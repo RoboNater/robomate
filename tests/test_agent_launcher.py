@@ -4876,6 +4876,7 @@ def test_start_refuses_a_budgetless_headless_entry(
 
     monkeypatch.setattr(CLI, "check_mcp_entry", check)
     _claude_entry(area, monkeypatch, None)
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
     rc = CLI.main(
         [
             "start",
@@ -4888,6 +4889,8 @@ def test_start_refuses_a_budgetless_headless_entry(
             str(area["checkout"]),
         ],
         programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
     )
     assert rc == 2
     err = capsys.readouterr().err
