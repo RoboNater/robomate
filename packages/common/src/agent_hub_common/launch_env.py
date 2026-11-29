@@ -8,13 +8,20 @@ from pathlib import Path
 
 
 def path_before_uv_run(environment: Mapping[str, str]) -> str | None:
-    """Remove the single leading venv bin entry that uv run adds to PATH."""
+    """Remove the single venv bin entry that uv run adds to PATH.
+
+    An intermediate launcher can prepend its own tool directory after uv.
+    Keep any later copy of the venv bin that was already in the caller PATH.
+    """
     path = environment.get("PATH")
     venv = environment.get("VIRTUAL_ENV")
     if path is None or not venv or not environment.get("UV_RUN_RECURSION_DEPTH"):
         return path
     entries = path.split(os.pathsep)
     bin_dir = Path(venv) / ("Scripts" if os.name == "nt" else "bin")
-    if Path(entries[0]).resolve() != bin_dir.resolve():
-        return path
-    return os.pathsep.join(entries[1:]) if len(entries) > 1 else None
+    bin_dir = bin_dir.resolve()
+    for index, entry in enumerate(entries):
+        if Path(entry).resolve() == bin_dir:
+            del entries[index]
+            return os.pathsep.join(entries) if entries else None
+    return path

@@ -1082,9 +1082,10 @@ def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
     monkeypatch.setenv("PWD", str(checkout))
     monkeypatch.setenv("VIRTUAL_ENV", str(launcher_venv))
     monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
-    paths = [str(venv_bin), str(operator_bin), os.environ.get("PATH", "")]
+    paths = [str(operator_bin), str(venv_bin)]
     if explicit_bridge_path:
-        paths.insert(0, str(venv_bin))
+        paths.append(str(venv_bin))
+    paths.append(os.environ.get("PATH", ""))
     monkeypatch.setenv("PATH", os.pathsep.join(paths))
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")

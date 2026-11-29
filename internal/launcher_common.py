@@ -320,7 +320,7 @@ def launch_environment(
     the ``bin``/``Scripts`` entry ``uv run`` prepended to ``PATH`` belong to the
     launcher, so a harness's own ``uv run`` selects its worktree's environment.
     A venv directory already on the operator's PATH survives removal of the
-    extra leading copy that uv adds. Other PATH entries are kept.  If the venv entry
+    extra copy that uv adds. Other PATH entries are kept.  If the venv entry
     was the only one, ``PATH`` is removed rather than left empty, so the child
     falls back to the OS default search path instead of finding no commands.
     """
