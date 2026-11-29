@@ -638,7 +638,8 @@ if "mcp" in argv and "list" in argv and "--json" in argv:
 stdin = sys.stdin.read() if argv and argv[-1] == "-" else None
 keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "ROBOMATE_TOKEN",
         "ROBOMATE_TOKEN_FILE", "ROBOMATE_HUB_ID", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HUB_HARNESS",
-        "HUB_HARNESS_VERSION", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT", "UV_CACHE_DIR",
+        "HUB_HARNESS_VERSION", "HUB_HARNESS_MODE", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT",
+        "UV_CACHE_DIR",
         "PYTEST_XDIST_AUTO_NUM_WORKERS", "HUB_TELEMETRY_LOG", "AGENT_NAME", "AGENT_RUNTIME",
         "PWD", "VIRTUAL_ENV", "PATH", "HOME", "USERPROFILE", "AGY_HOME",
         "OPENCODE_CONFIG", "OPENCODE_PERMISSION", "OPENCODE_DISABLE_PROJECT_CONFIG",
@@ -728,7 +729,7 @@ def git(cwd: Path, *words: str) -> str:
 def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """A hub checkout with legacy state, an agent worktree, and the fake harness outside both."""
 
-    monkeypatch.setattr(CLI, "check_mcp_entry", lambda harness: None)
+    monkeypatch.setattr(CLI, "check_mcp_entry", lambda harness, mode=None: None)
 
     for name in (
         "ROBOMATE_HUB_URL",
@@ -2529,6 +2530,11 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
     telemetry = str((area["sessions"] / "bob-bridge.jsonl").resolve())
     for launch in launches(area):
         assert {key: launch["env"][key] for key in IDENTITY} == expected
+        # A headless launch names its real mode, so the print profile is the one
+        # Claude Code negotiates (#771).
+        assert launch["env"]["HUB_HARNESS_MODE"] == (
+            "print" if harness == "claude-code" else "headless"
+        )
         assert launch["env"]["UV_CACHE_DIR"] == str(cache.resolve())
         assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "3"
         # Every harness's child env carries the launcher's hub-id pin (#511) and
@@ -2916,6 +2922,9 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
     }
     assert launch["env"]["UV_CACHE_DIR"] == str(cache)
     assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"
+    # resume --interactive keeps the interactive label; a headless resume of the
+    # saved Claude Code launch keeps print (#771).
+    assert launch["env"]["HUB_HARNESS_MODE"] == ("interactive" if interactive else "print")
     assert cache.is_dir()
     if os.name != "nt":
         assert cache.stat().st_mode & 0o777 == 0o700
@@ -2949,6 +2958,9 @@ def test_interactive_start_does_not_resume_but_records_the_session(
     assert (area["worktree"] / "interactive-setup").exists()
     (launch,) = launches(area)
     assert launch["argv"][-3:] == ["--extra", "x y", CLI.join_line("bob", "implementer")]
+    # An interactive launch keeps the interactive profile even though its child
+    # inherits the entry's 1900 s budget (#771).
+    assert launch["env"]["HUB_HARNESS_MODE"] == "interactive"
     assert ("--approve-for-me" in launch["argv"]) is not safe
     assert (launch["argv"][2:4] == ["-a", "on-request"]) is safe
     assert ("safe-mode" in capsys.readouterr().out) is safe
@@ -4299,7 +4311,7 @@ class Reader:
 
 
 cli.sandbox_preflight = lambda *args, **kwargs: None
-cli.check_mcp_entry = lambda harness: None
+cli.check_mcp_entry = lambda harness, mode=None: None
 # The Windows venv python.exe is a trampoline, not the fake harness process.
 # Stopping that wrapper alone leaves its interpreter running. Use the base
 # interpreter directly so the launch row identifies the fake harness itself.
@@ -4839,6 +4851,71 @@ def test_start_refuses_missing_user_mcp_entry(
     assert "codex" in err and "[mcp_servers.robomate]" in err and "user-level" in err
     assert not (area["harness_dir"] / "launches.jsonl").exists()
     assert not area["sessions"].exists()
+
+
+def _claude_entry(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, budget: str | None
+) -> None:
+    """A user-level Claude Code entry whose env names ``budget`` when given."""
+    home = area["root"] / "claude-home"
+    home.mkdir(exist_ok=True)
+    entry: dict[str, Any] = {"type": "stdio", "timeout": 1900000, "env": {}}
+    if budget is not None:
+        entry["env"] = {"HUB_MCP_TIMEOUT_S": budget}
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"robomate": entry}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+
+
+def test_start_refuses_a_budgetless_headless_entry(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#771: a headless print launch must not silently fall back to a 100 s hold."""
+    from mcp_preflight import check
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", check)
+    _claude_entry(area, monkeypatch, None)
+    rc = CLI.main(
+        [
+            "start",
+            "bob",
+            "--role",
+            "implementer",
+            "--harness",
+            "claude-code",
+            "--hub",
+            str(area["checkout"]),
+        ],
+        programs=programs(area),
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "HUB_MCP_TIMEOUT_S" in err and "print" in err
+    assert "robomate install claude-code" in err
+    assert not (area["harness_dir"] / "launches.jsonl").exists()
+    assert not area["sessions"].exists()
+
+
+def test_interactive_start_needs_no_long_hold_budget(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#771: an interactive launch keeps the 100 s profile and passes preflight."""
+    from mcp_preflight import check
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", check)
+    _claude_entry(area, monkeypatch, None)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
+    code = invoke(
+        start_words(area, "bob", "implementer", "claude-code", "--interactive"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+    assert code == 0
+    (launch,) = launches(area)
+    assert launch["env"]["HUB_HARNESS_MODE"] == "interactive"
 
 
 def test_opencode_v2_headless_start_and_resume_use_standalone_and_v2_policy(

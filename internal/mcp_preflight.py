@@ -3,15 +3,60 @@
 from __future__ import annotations
 
 import sys
+from typing import Any
 
-from robomate.mcp_config_files import Snapshot
-from robomate.mcp_discovery import server_keys, user_entry_present, user_paths
+from agent_hub_common.waits import FALLBACK_WAIT_S, HTTP_MARGIN_S, harness_profile
+from robomate.mcp_config_files import Settings, Snapshot
+from robomate.mcp_discovery import (
+    OPENCODE_V1,
+    OPENCODE_V2,
+    get_node,
+    server_keys,
+    user_entry_present,
+    user_paths,
+)
 
+_BUDGET = "HUB_MCP_TIMEOUT_S"
 _CHECKED_HARNESSES = {"codex", "claude-code", "opencode", "antigravity"}
 
 
-def check(harness: str) -> None:
-    """Refuse a missing entry; warn when its presence cannot be determined."""
+def _required_budget(harness: str, mode: str | None) -> float | None:
+    """The advertised budget a long-hold profile needs, or None for a short hold."""
+    if mode is None:
+        return None
+    profile = harness_profile(harness, mode)
+    if profile is None or profile.max_hold_s <= FALLBACK_WAIT_S:
+        return None
+    return profile.max_hold_s + HTTP_MARGIN_S
+
+
+def _advertised_budget(harness: str, config: Settings) -> float | None:
+    """The largest bridge budget any matching entry names, if it is readable."""
+    candidates = (OPENCODE_V1, OPENCODE_V2) if harness == "opencode" else (server_keys(harness),)
+    budgets: list[float] = []
+    for keys in candidates:
+        entry = get_node(config, keys)
+        if not isinstance(entry, dict):
+            continue
+        env: Any = entry.get("environment" if harness == "opencode" else "env")
+        raw = env.get(_BUDGET) if isinstance(env, dict) else None
+        if isinstance(raw, str):
+            try:
+                budgets.append(float(raw))
+            except ValueError:
+                continue
+        elif isinstance(raw, int | float) and not isinstance(raw, bool):
+            budgets.append(float(raw))
+    return max(budgets) if budgets else None
+
+
+def check(harness: str, mode: str | None = None) -> None:
+    """Refuse a missing entry or, for a long-hold launch, a missing budget (#771).
+
+    ``mode`` is the launch's real harness mode. Without it only registration is
+    checked, which keeps a presence-only caller and an interactive launch from
+    requiring a long-hold budget.
+    """
     if harness not in _CHECKED_HARNESSES:
         print(
             f"warning: {harness}: cannot check the user-level robomate MCP entry; "
@@ -24,16 +69,32 @@ def check(harness: str) -> None:
     entry = f"[{dotted}]" if harness == "codex" else f'"{dotted}"'
     found = False
     uncertain = False
+    budget: float | None = None
     for path in paths:
         try:
             snapshot = Snapshot.read(path)
-            if snapshot.original is not None and user_entry_present(harness, snapshot.config()):
-                found = True
+            config = snapshot.config()
+            present = snapshot.original is not None and user_entry_present(harness, config)
         except (OSError, ValueError) as exc:
             uncertain = True
             print(f"warning: {harness}: cannot check user-level {entry}: {exc}", file=sys.stderr)
+            continue
+        if present:
+            found = True
+            advertised = _advertised_budget(harness, config)
+            if advertised is not None and (budget is None or advertised > budget):
+                budget = advertised
     if not found and not uncertain:
         raise ValueError(
             f"{harness}: missing {entry} in user-level config ({', '.join(map(str, paths))}); "
             f"run `robomate install {harness}` or see docs/mcp-setup-prompt.md"
+        )
+    required = _required_budget(harness, mode)
+    if required is not None and found and not uncertain and (budget is None or budget < required):
+        state = f"advertises {budget:g} s" if budget is not None else f"has no {_BUDGET}"
+        raise ValueError(
+            f"{harness}: the user-level {entry} {state} for the {mode} profile, which needs "
+            f"at least {required:g} s; a launch would silently fall back to a "
+            f"{FALLBACK_WAIT_S:g} s hold. Run `robomate install {harness}` or see "
+            "docs/mcp-setup-prompt.md"
         )

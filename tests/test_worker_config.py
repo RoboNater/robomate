@@ -173,7 +173,7 @@ def test_worker_settings_rejects_invalid_env(env: dict[str, str], match: str) ->
 @pytest.mark.parametrize(
     ("harness", "mode", "hold"),
     [
-        ("claude-code", "print", 1500),
+        ("claude-code", "print", 1780),
         ("claude-code", "interactive", 100),
         ("claude-code", "unknown", 100),
         ("codex", "headless", 1800),
@@ -210,6 +210,20 @@ def test_operator_wait_override_must_be_bounded(raw: str) -> None:
         WorkerSettings.unjoined(environ={"HUB_DEFAULT_WAIT_S": raw})
 
 
+def test_print_hold_and_installed_entry_leave_room_below_the_idle_abort() -> None:
+    """#771: the 1780 s hold plus the HTTP margin stays below the 1800 s abort."""
+
+    from agent_hub_common.waits import CLIENT_TIMEOUT_S, HTTP_MARGIN_S, profile_wait_s
+
+    hold = profile_wait_s("claude-code", "print")
+    assert hold == 1780
+    assert hold + HTTP_MARGIN_S < 1800
+    # The installed entry advertises CLIENT_TIMEOUT_S and its per-server timeout
+    # is 1900000 ms (tests/test_install.py), so the abort sits well above the hold.
+    assert CLIENT_TIMEOUT_S - (hold + HTTP_MARGIN_S) >= 100
+    assert 1_900_000 / 1000 - (hold + HTTP_MARGIN_S) >= 100
+
+
 async def test_orchestrator_timeout_schema_accepts_profiles_and_omits_default() -> None:
     tools = await create_orchestrator_mcp(OrchestratorBridge()).list_tools()
     schema: dict[str, Any] = next(t for t in tools if t.name == "wait_for_event").inputSchema
@@ -218,7 +232,7 @@ async def test_orchestrator_timeout_schema_accepts_profiles_and_omits_default() 
     for rel in ("guides/worker.md", "guides/orchestrator.md"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "wait_profile.default_wait_s" in text
-        assert "1500 s" in text and "1800 s" in text
+        assert "1780 s" in text and "1800 s" in text
 
 
 def test_unjoined_remote_bridge_uses_explicit_url_and_token_file(tmp_path: Path) -> None:
@@ -244,7 +258,7 @@ def test_orchestrator_install_hint_and_environment_precedence(
     monkeypatch.setenv("HUB_HARNESS", "claude-code")
     assert OrchestratorBridge(harness="codex").default_wait_s == 100
     monkeypatch.setenv("HUB_HARNESS_MODE", "print")
-    assert OrchestratorBridge(harness="codex").default_wait_s == 1500
+    assert OrchestratorBridge(harness="codex").default_wait_s == 1780
     monkeypatch.setenv("HUB_DEFAULT_WAIT_S", "45")
     assert OrchestratorBridge(harness="codex").default_wait_s == 45
 
@@ -258,7 +272,7 @@ def test_rejects_insufficient_or_invalid_advertised_budgets(raw: str) -> None:
 @pytest.mark.parametrize(
     ("harness", "mode", "source", "budget", "expected"),
     [
-        ("claude-code", "print", "env", 1900, ("print", 1500)),
+        ("claude-code", "print", "env", 1900, ("print", 1780)),
         ("claude-code", "interactive", "env", 1900, ("interactive", 100)),
         ("claude-code", "headless", "env", 1900, ("fallback", 100)),
         ("codex", "print", "env", 1900, ("fallback", 100)),

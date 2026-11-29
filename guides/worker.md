@@ -18,7 +18,7 @@ owns orchestration; you own only the task currently assigned to you.
    `await_assignment` to read the complete etiquette guide.
 2. Call `await_assignment()` without timeout_s to use `join.wait_profile.default_wait_s`.
    A timeout is normal: call again. Never poll in a tight loop. Measured profiles:
-   Claude Code print 1500 s; Codex/OpenCode/Antigravity 1800 s; Claude Code
+   Claude Code print 1780 s; Codex/OpenCode/Antigravity 1800 s; Claude Code
    interactive, unknown modes and old static entries 100 s. These are profile
    maxima. The negotiated `join.wait_profile.max_hold_s` caps both omitted and
    explicit timeouts. Interactive Claude backgrounds calls at 120 s. Print mode

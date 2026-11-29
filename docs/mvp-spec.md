@@ -1285,7 +1285,7 @@ mode, settings and grants establishes a certified tuple.
 | Harness and mode | Profile maximum |
 |---|---|
 | Claude Code, interactive | 100 s, below the 120 s auto-background threshold |
-| Claude Code, print | 1500 s, below the observed 1800 s idle abort |
+| Claude Code, print | 1780 s with the installed 1900 s budget, below the observed 1800 s idle abort |
 | Codex, OpenCode and Antigravity CLI | 1800 s with matching timeout configuration |
 | Devin, Cline, unknown clients or missing advertisement | 100 s fallback |
 

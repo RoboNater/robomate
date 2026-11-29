@@ -46,8 +46,11 @@ Settings that unattended runs need. Harness config formats change, so confirm th
 seconds, including for OpenCode. Set the client timeout as well. Without a
 budget advertisement, the bridge uses the 100 s fallback hold. Claude Code's
 static entry advertises its budget. Claude interactive sessions retain a
-100 s hold. The launcher selects the measured 1500 s print profile using
-`HUB_HARNESS_MODE="print"` only for print sessions.
+100 s hold. The launcher selects the measured 1780 s print profile using
+`HUB_HARNESS_MODE="print"` only for print sessions, and labels interactive
+launches `interactive`. The Claude Code entry's 1900000 ms server timeout and
+1900 s budget leave 105 s above the bridge's 1795 s HTTP hold (1780 s plus the
+15 s margin), which stays below the observed 1800 s silent idle abort.
 
 OpenCode 2.x (verified on `2.4.1` on Linux) uses the `mcp.servers.<name>`
 layout, object timeouts (`startup`, `catalog`, `execution` in milliseconds),

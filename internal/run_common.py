@@ -118,16 +118,29 @@ def resolve_provider(harness: str, model: str = "", provider: str | None = None)
     return "unknown"
 
 
+def launch_mode(harness: str, *, interactive: bool) -> str:
+    """The mode a launch really uses, so a budget never selects another profile (#771).
+
+    An interactive launch is labelled interactive even though the harness would
+    otherwise advertise its headless mode; a headless Claude Code launch keeps
+    its print label.
+    """
+    if interactive:
+        return "interactive"
+    return "print" if harness == "claude-code" else "headless"
+
+
 def bridge_identity_env(
     harness: str,
     version: str,
     provider: str,
     model: str,
     effort: str,
+    mode: str | None = None,
 ) -> dict[str, str]:
     """The declared identity every bridge (Alice or worker) carries (#402)."""
     return {
-        "HUB_HARNESS_MODE": "print" if harness == "claude-code" else "headless",
+        "HUB_HARNESS_MODE": mode or launch_mode(harness, interactive=False),
         "HUB_HARNESS": harness,
         "HUB_HARNESS_VERSION": version,
         "HUB_PROVIDER": provider,
