@@ -88,6 +88,12 @@ overrides never bypass identity/attachment guards.
 
 ## Recover an OpenCode 1.x conversation after a rejected tool call
 
+> **OpenCode 1.x is deprecated:** kept in the code but not tested, not fixed,
+> and not covered by acceptance runs; use OpenCode 2.x. See
+> [OpenCode version support](../user-guide.md#opencode-version-support) and
+> [#518](https://github.com/RoboNater/robomate/issues/518). This procedure is
+> kept for someone already on 1.x.
+
 Check the affected agent's launcher log and OpenCode history. In the recorded
 incident, OpenCode rejected a `write` call missing `content` and kept it in
 history. Every later request failed immediately with provider HTTP 400

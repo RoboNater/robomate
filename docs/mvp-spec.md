@@ -1255,7 +1255,7 @@ source before converting it to portable argv.
 |---|---|---|
 | Claude Code | `~/.claude.json` or `CLAUDE_CONFIG_DIR` | `.mcp.json` with named approval |
 | Codex | `${CODEX_HOME:-~/.codex}/config.toml` | Trusted `.codex/config.toml` |
-| OpenCode 1.x and 2.x | `opencode.json[c]` under the XDG config root or `~/.config/opencode` | `opencode.json[c]` |
+| OpenCode 1.x and 2.x (**1.x deprecated**: kept in the code but not tested, not fixed, and not covered by acceptance runs; use 2.x — see [OpenCode version support](user-guide.md#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518)) | `opencode.json[c]` under the XDG config root or `~/.config/opencode` | `opencode.json[c]` |
 | AntiGravity CLI | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` on supported versions |
 | Devin CLI / Local | POSIX `~/.config/devin/mcp_config.json`, Windows `%APPDATA%/devin/mcp_config.json` | CLI `.devin/mcp_config.json` |
 | Cline IDE | `cline_mcp_settings.json` on the extension host | Unsupported |
