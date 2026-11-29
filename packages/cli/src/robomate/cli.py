@@ -2959,6 +2959,25 @@ def main() -> None:
         help="forget every stopped hub in the machine registry",
     )
     forget.add_argument("--json", action="store_true")
+    from .mcp_discovery import HARNESSES
+
+    install = commands.add_parser("install", help="install or audit a static robomate MCP entry")
+    install.add_argument("harness", nargs="?", choices=HARNESSES)
+    install.add_argument(
+        "--scope", choices=("user", "project"), help="config scope (default: user)"
+    )
+    install.add_argument(
+        "--list", action="store_true", help="audit local configuration without writing"
+    )
+    install.add_argument(
+        "--with-rules", action="store_true", help="add a scoped robomate join rule"
+    )
+    install.add_argument(
+        "--project",
+        type=Path,
+        metavar="CHECKOUT",
+        help="assert the robomate source checkout resolved by the harness PATH",
+    )
     mcp = commands.add_parser("mcp", help="serve an agent's MCP tools over stdio")
     mcp.add_argument("--harness")
     mcp.add_argument(
@@ -3043,6 +3062,23 @@ def main() -> None:
             _ls(args.json)
         elif args.command == "forget":
             _forget(args.hubs, args.all, args.json)
+        elif args.command == "install":
+            escape_unencodable_output()
+            from .install import run_install
+
+            if not args.list and args.harness is None:
+                install.error("choose a harness or pass --list")
+            if args.list and (args.scope or args.with_rules):
+                install.error("--list cannot be combined with --scope or --with-rules")
+            exit_code = run_install(
+                args.harness,
+                scope=args.scope or "user",
+                list_only=args.list,
+                with_rules=args.with_rules,
+                asserted=args.project,
+            )
+            if exit_code:
+                raise SystemExit(exit_code)
         else:
             import anyio
 

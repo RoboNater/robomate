@@ -1127,7 +1127,8 @@ Legacy questions and another session's questions still require an operator answe
 ## 8. Tool surface (served by `robomate mcp`)
 
 One static tool list for every session; the hub enforces role. Tool schemas are counted in
-the token budget (§11); list-changed per-role surfaces are an open decision (§15).
+the token budget (§11). M6 #22 owns client accounting and any per-role
+projection via `notifications/tools/list_changed` (§15).
 This surface is for joined agents. Denise (§5.1) has no hub MCP connection; she uses local
 tools and supported operator CLI commands, without consuming events or taking a session.
 
@@ -1218,18 +1219,45 @@ session, method, outcome; never params), as does each orchestrator session takeo
 ## 9. Harness support
 
 ### 9.1 Install
-`robomate install <harness> [--scope user|project]` writes one static MCP server entry —
-`robomate mcp --harness <harness>` — into that harness's config at the chosen scope. **No token, no
-identity, no paths**, so a project-scope config can be committed safely; a committed one is
-also present in every worktree automatically. `--scope user` is the recommended default.
-Optional `--with-rules` adds a one-line rule/instructions file for harnesses that don't act on
-tool descriptions alone. `robomate install --list` shows harnesses, tiers, and scopes.
+`robomate install <harness> [--scope user|project] [--with-rules]`
+writes one static server named `robomate` at the selected scope. Its argv is
+`robomate mcp --harness <harness>`. The entry resolves the executable on the
+harness PATH and carries only client settings such as the process timeout
+budget. Project entries can be committed and shared across worktrees.
+User scope is the default. Project scope targets the current Git worktree
+root. `--with-rules` adds a scoped join instruction where supported.
 
-For Devin, `robomate install devin --scope user|project` writes the static entry into
-the chosen scope's `mcp_config.json` ([MCP configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)).
-Devin Desktop's [Devin Local agent](https://docs.devin.ai/desktop/devin-local.md) reads
-the user-scope file, so one user-scope install covers both the CLI and the IDE.
-Cascade is not a target unless certified separately.
+For a tool install, put the tool bin directory on the harness PATH. For a
+checkout install, use the checkout's synced environment or a local launcher
+that forwards to `uv run --locked --project <robomate-checkout> robomate`
+without changing cwd. `install --project <robomate-checkout>` asserts that
+the PATH executable serves that checkout, including when launched from a
+different repository. Migrating a path-pinned entry checks its previous
+source before converting it to portable argv.
+
+| Harness | User config | Project config |
+|---|---|---|
+| Claude Code | `~/.claude.json` or `CLAUDE_CONFIG_DIR` | `.mcp.json` with named approval |
+| Codex | `${CODEX_HOME:-~/.codex}/config.toml` | Trusted `.codex/config.toml` |
+| OpenCode 1.x and 2.x | `opencode.json[c]` under the XDG config root or `~/.config/opencode` | `opencode.json[c]` |
+| AntiGravity CLI | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` on supported versions |
+| Devin CLI / Local | POSIX `~/.config/devin/mcp_config.json`, Windows `%APPDATA%/devin/mcp_config.json` | CLI `.devin/mcp_config.json` |
+| Cline IDE | `cline_mcp_settings.json` on the extension host | Unsupported |
+
+`robomate install --list` shows locally detected versions, tiers, scopes,
+effective entries, shadows, bridge source, timeout and approval state.
+`robomate install <harness> --list` fails for a stale or unverified
+installation. The read-only check initializes the MCP stdio bridge and
+reads its catalog and input schemas before any hub connection. Reinstall
+refreshes the named entry and backs up files it changes while preserving
+unrelated settings and existing restrictions. A new bridge or a client
+reload picks up changes. The local audit covers discoverable files.
+Launch-specific client flags and enterprise settings can impose additional
+constraints.
+
+One Devin user entry serves the CLI and Devin Local. Cascade is not a
+certification target. See [Configure the MCP bridge](user-guide.md#configure-the-mcp-bridge)
+for setup and migration commands.
 
 ### 9.2 Harness profiles
 The common profile table is versioned with robomate and keyed by harness and mode.
@@ -1661,7 +1689,7 @@ remains available while the selected hub is stopped (§5.1).
 
 | Decision | Options | Settle by |
 |---|---|---|
-| Tool surface | One static list (simple) vs per-role list via `tools/list_changed` (fewer schema tokens; harness support varies) | M3, from measured schema bytes |
+| Tool surface | M3 keeps the static catalog. The [M3 measurement](development/implementation-plan-mvp-m3.md#tool-catalog) records the static and projected schema sizes. Measure post-M2 client accounting and notification behavior before changing the catalog. | [M6 #22](https://github.com/RoboNater/robomate/issues/22) |
 | Certification bar | cycles / duration / pass rate over N attempts | M3 |
 
 ---

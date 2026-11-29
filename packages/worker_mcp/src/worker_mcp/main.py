@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from collections import deque
 from collections.abc import AsyncIterator
@@ -24,6 +25,7 @@ from mcp.server.stdio import stdio_server
 from .accounting import MCP_METHODS, McpAccounting
 from .client import WorkerHubClient
 from .config import WorkerSettings
+from .install_probe import PROBE_CAPABILITY, PROBE_ENV, source_identity
 from .tools import create_worker_mcp
 
 
@@ -63,7 +65,11 @@ class _ObservedOutput(anyio.AsyncFile[str]):
 
 
 async def serve_mcp(
-    server: FastMCP, stdout: TextIO, accounting: McpAccounting | None = None
+    server: FastMCP,
+    stdout: TextIO,
+    accounting: McpAccounting | None = None,
+    *,
+    install_probe: bool = False,
 ) -> None:
     """Run one MCP server with stdout reserved for protocol framing."""
 
@@ -83,9 +89,11 @@ async def serve_mcp(
         stdin_stream = _ObservedInput(stdin_stream, accounting)
         stdout_stream = _ObservedOutput(stdout_stream, accounting)
     async with stdio_server(stdin=stdin_stream, stdout=stdout_stream) as (read, write):
-        await server._mcp_server.run(
-            read, write, server._mcp_server.create_initialization_options()
+        capabilities = {PROBE_CAPABILITY: source_identity()} if install_probe else None
+        options = server._mcp_server.create_initialization_options(
+            experimental_capabilities=capabilities
         )
+        await server._mcp_server.run(read, write, options)
 
 
 async def run_worker_bridge(
@@ -143,7 +151,7 @@ async def run_worker_bridge(
         actor="unjoined",
     )
     try:
-        await serve_mcp(server, stdout, observer)
+        await serve_mcp(server, stdout, observer, install_probe=os.environ.get(PROBE_ENV) == "1")
     finally:
         if client is not None:
             await client.close()

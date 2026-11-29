@@ -1066,8 +1066,9 @@ def test_start_sends_the_join_line_and_resumes_with_takeover(
     assert all(row["hub_id"] == HUB for row in launch_rows)
 
 
+@pytest.mark.parametrize("explicit_bridge_path", [False, True])
 def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
-    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, explicit_bridge_path: bool
 ) -> None:
     """#486: opencode takes its project from PWD, so a start elsewhere must not leak it."""
 
@@ -1080,9 +1081,12 @@ def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
     operator_bin.mkdir()
     monkeypatch.setenv("PWD", str(checkout))
     monkeypatch.setenv("VIRTUAL_ENV", str(launcher_venv))
-    monkeypatch.setenv(
-        "PATH", os.pathsep.join([str(venv_bin), str(operator_bin), os.environ.get("PATH", "")])
-    )
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+    paths = [str(operator_bin), str(venv_bin)]
+    if explicit_bridge_path:
+        paths.append(str(venv_bin))
+    paths.append(os.environ.get("PATH", ""))
+    monkeypatch.setenv("PATH", os.pathsep.join(paths))
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
     active = {"workflow": workflow(), "agents": [agent_row()]}
@@ -1105,7 +1109,7 @@ def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
         # The launcher's uv project venv is not handed on; the operator's PATH is.
         assert run["env"]["VIRTUAL_ENV"] is None
         entries = [Path(entry).resolve() for entry in run["env"]["PATH"].split(os.pathsep)]
-        assert venv_bin.resolve() not in entries
+        assert (venv_bin.resolve() in entries) is explicit_bridge_path
         assert operator_bin.resolve() in entries
 
 

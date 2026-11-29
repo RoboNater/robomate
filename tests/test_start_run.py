@@ -1319,16 +1319,16 @@ def test_opencode_checks_both_configs_and_warns_on_unreadable(
     (directory / "opencode.json").write_text("{", encoding="utf-8")
     other = directory / "opencode.jsonc"
     other.write_text('{"mcp":{"robomate":{}}}', encoding="utf-8")
-    import mcp_preflight  # type: ignore[import-not-found]
+    from robomate import mcp_config_files
 
     parsed: list[str] = []
-    parse = mcp_preflight._jsonc
+    parse = mcp_config_files.jsonc_object
 
     def recording_parse(text: str) -> object:
         parsed.append(text)
         return parse(text)
 
-    monkeypatch.setattr(mcp_preflight, "_jsonc", recording_parse)
+    monkeypatch.setattr(mcp_config_files, "jsonc_object", recording_parse)
     START.check_mcp_entry("opencode")
     assert len(parsed) == 2
     assert "warning" in capsys.readouterr().err

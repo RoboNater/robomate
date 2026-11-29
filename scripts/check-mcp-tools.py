@@ -45,11 +45,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import tomllib
 from pathlib import Path
 
+from agent_hub_common.launch_env import path_before_uv_run
 from agent_hub_common.waits import HTTP_MARGIN_S, harness_profile, profile_wait_s
+from robomate.mcp_discovery import opencode_home
+from robomate.mcp_probe import probe as probe_stdio
 
 PROBE_TIMEOUT_S = 180
 
@@ -71,11 +73,6 @@ def snapshot_path() -> Path:
 
 def probe(checkout: Path, harness: str) -> tuple[dict, dict[str, dict]]:
     """Start the bridge, return (serverInfo, input schemas by tool). Contacts no hub."""
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k != "ROBOMATE_HUB_URL" and not k.startswith("ROBOMATE_TOKEN")
-    }
     cmd = [
         "uv",
         "run",
@@ -87,61 +84,9 @@ def probe(checkout: Path, harness: str) -> tuple[dict, dict[str, dict]]:
         "--harness",
         harness,
     ]
-    with (
-        tempfile.TemporaryDirectory() as cwd,
-        open(Path(cwd) / "stderr.log", "w+", encoding="utf-8") as stderr,
-    ):
-        p = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=stderr,
-            text=True,
-            encoding="utf-8",
-        )
-        watchdog = threading.Timer(PROBE_TIMEOUT_S, p.kill)
-        watchdog.start()
-
-        def send(message: dict) -> None:
-            p.stdin.write(json.dumps(message) + "\n")
-            p.stdin.flush()
-
-        def receive() -> dict:
-            for line in p.stdout:
-                message = json.loads(line)
-                if "id" in message:
-                    return message
-            stderr.seek(0)
-            raise RuntimeError("bridge exited early; stderr:\n" + stderr.read()[-3000:])
-
-        try:
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "robomate-mcp-check", "version": "0"},
-                    },
-                }
-            )
-            server = receive()["result"]["serverInfo"]
-            send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-            tools = {tool["name"]: tool["inputSchema"] for tool in receive()["result"]["tools"]}
-            return server, tools
-        finally:
-            watchdog.cancel()
-            p.stdin.close()
-            try:
-                p.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
+    with tempfile.TemporaryDirectory() as cwd:
+        catalog = probe_stdio(cmd, Path(cwd), timeout=PROBE_TIMEOUT_S)
+    return catalog.server, catalog.schemas
 
 
 def git_head(checkout: Path) -> str | None:
@@ -178,10 +123,7 @@ def check_timeout(harness: str, timeout_s: object, mode: str | None = None) -> l
 
 
 def opencode_config_dir() -> Path:
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config").expanduser()
-    if not base.is_absolute():
-        base = Path.home() / ".config"
-    return base / "opencode"
+    return opencode_home()
 
 
 def json_config_paths() -> list[tuple[str, Path]]:
@@ -348,7 +290,9 @@ def check_json_configs() -> list[str]:
     return problems
 
 
-def check_codex(checkout: Path, tools: set[str]) -> tuple[list[str], bool]:
+def check_codex(
+    checkout: Path, tools: set[str], input_schemas: dict[str, dict] | None = None
+) -> tuple[list[str], bool]:
     """Return (problems, checked) for Codex's robomate entry."""
     path = codex_config()
     if not path.exists():
@@ -380,12 +324,28 @@ def check_codex(checkout: Path, tools: set[str]) -> tuple[list[str], bool]:
         )
 
     args = [str(a) for a in entry.get("args", [])]
-    project = args[args.index("--project") + 1] if "--project" in args[:-1] else None
-    if project is None or (
-        os.path.normcase(str(Path(project).expanduser().resolve()))
-        != os.path.normcase(str(checkout))
-    ):
-        problems.append(f"Codex: entry runs --project {project}, not {checkout}")
+    if entry.get("command") == "robomate" and args == ["mcp", "--harness", "codex"]:
+        try:
+            path = path_before_uv_run(os.environ)
+            path = os.defpath if path is None else path
+            executable = shutil.which("robomate", path=path)
+            if executable is None:
+                raise ValueError("robomate is missing from PATH")
+            catalog = probe_stdio([executable, *args], Path.cwd(), path=path)
+            source = catalog.source.get("checkout")
+            if not isinstance(source, str) or Path(source).resolve() != checkout:
+                problems.append(f"Codex: PATH bridge source {source!r} differs from {checkout}")
+            elif input_schemas is not None and catalog.schemas != input_schemas:
+                problems.append("Codex: PATH bridge tool names or input schemas differ")
+        except ValueError as exc:
+            problems.append(f"Codex: could not verify PATH bridge: {exc}")
+    else:
+        project = args[args.index("--project") + 1] if "--project" in args[:-1] else None
+        if project is None or (
+            os.path.normcase(str(Path(project).expanduser().resolve()))
+            != os.path.normcase(str(checkout))
+        ):
+            problems.append(f"Codex: entry runs --project {project}, not {checkout}")
     return problems, True
 
 
@@ -487,7 +447,7 @@ def main() -> int:
             if changed:
                 problems.append("input schemas changed since baseline: " + ", ".join(changed))
 
-    codex_problems, codex_checked = check_codex(checkout, tools)
+    codex_problems, codex_checked = check_codex(checkout, tools, input_schemas)
     problems += codex_problems
     problems += check_json_configs()
     if not codex_checked:

@@ -1,6 +1,6 @@
 """Shared headless launcher mechanics for Alice and workers (#165).
 
-Standard library only: exact per-harness start/resume and conversation IDs,
+Exact per-harness start/resume and conversation IDs,
 pinned hub reads, child supervision, session logs, #158 backoff and the #169
 warning/cap for a long-run failure loop.
 """
@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TextIO
 
+from agent_hub_common.launch_env import path_before_uv_run
 from opencode_headless import OpenCodeConfigError as OpenCodeConfigError
 
 _JOURNAL_LOCK = threading.Lock()
@@ -318,14 +319,20 @@ def launch_environment(
     The launcher's own uv project venv is not handed on either: ``VIRTUAL_ENV`` and
     the ``bin``/``Scripts`` entry ``uv run`` prepended to ``PATH`` belong to the
     launcher, so a harness's own ``uv run`` selects its worktree's environment.
-    Everything else, the operator's ``PATH`` included, is kept.  If the venv entry
+    A venv directory already on the operator's PATH survives removal of the
+    extra copy that uv adds. Other PATH entries are kept.  If the venv entry
     was the only one, ``PATH`` is removed rather than left empty, so the child
     falls back to the OS default search path instead of finding no commands.
     """
 
     result = dict(os.environ if environment is None else environment)
-    venv = result.pop("VIRTUAL_ENV", None)
-    if venv:
+    if result.get("UV_RUN_RECURSION_DEPTH"):
+        if (path := path_before_uv_run(result)) is not None:
+            result["PATH"] = path
+        else:
+            result.pop("PATH", None)
+        result.pop("VIRTUAL_ENV", None)
+    elif venv := result.pop("VIRTUAL_ENV", None):
         directories = {
             os.path.normcase(os.path.realpath(os.path.join(venv, name)))
             for name in ("bin", "Scripts")

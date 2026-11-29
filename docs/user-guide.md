@@ -49,35 +49,44 @@ the Git URL.
 
 ## Configure the MCP bridge
 
-For a tool install, point the MCP entry at the absolute path of the installed
-`robomate` executable and pass `mcp --harness <harness>` as arguments. The
-checkout-based examples below use `uv run --locked`.
-
-For Claude Code, install the user-level MCP entry. Use an absolute path to the robomate checkout.
+Run the installer for each harness from the environment that launches it.
 
 ```sh
-claude mcp add --scope user robomate -- uv run --locked --project /path/to/robomate robomate mcp --harness claude-code
+robomate install codex
+robomate install claude-code
+robomate install --list
 ```
 
-For Codex, add this to `~/.codex/config.toml` (or to `config.toml` under `CODEX_HOME`). On Windows, use native paths such as `C:/src/robomate`.
+The default user scope works across worktrees. To share the entry in a
+repository, run `robomate install <harness> --scope project` from its Git
+worktree. Codex loads its project configuration after the workspace is
+trusted. Claude Code uses a named project approval and honors existing denies.
+`--with-rules` adds a scoped instruction to use the MCP join tool when asked.
+For the Cline IDE, open Configure MCP Servers and set
+`CLINE_MCP_SETTINGS_PATH` to the absolute path of the file the IDE opens.
+Run the installer on that extension host.
 
-```toml
-[mcp_servers.robomate]
-command = "uv"
-args = ["run", "--locked", "--project", "/path/to/robomate", "robomate", "mcp", "--harness", "codex"]
-startup_timeout_sec = 120
-tool_timeout_sec = 1900
+The installed argv is `robomate mcp --harness <harness>`. Make the intended
+`robomate` executable available on the harness PATH. A uv tool install normally
+puts it in the tool bin directory. When running from a source checkout, sync it
+and add its `.venv/bin` on Linux or WSL, or `.venv\Scripts` on native Windows,
+to the harness PATH before running the installer. `uv run` adds its own
+temporary PATH entry. The installer checks the PATH inherited by the
+harness. A local PATH launcher can instead forward to
+`uv run --locked --project <robomate-checkout> robomate` with the original
+arguments and working directory. Run `robomate install <harness> --project
+<robomate-checkout>` to assert which source the entry will use. This option
+selects the expected robomate source. The current Git worktree still selects
+the target of `--scope project`.
 
-[mcp_servers.robomate.env]
-HUB_MCP_TIMEOUT_S = "1900"
-
-[mcp_servers.robomate.tools.join]
-approval_mode = "approve"
-```
-
-For unattended Codex runs, add an approval table like the one for `join` for each bridge tool. The setup guide covers tool discovery, approvals and the OpenCode and AntiGravity entries. [MCP setup guide](mcp-setup-prompt.md)
-
-MCP launches the bridge over stdio, where it waits for requests. Put the actual executable and argument list in the entry. Shell aliases belong in your interactive terminal. Keep hub URLs, credentials and agent identities out of the static entry.
+The installer checks the source of the running stdio bridge, preserves other
+servers, and backs up changed files. Inspect `robomate install <harness> --list`
+from the intended launch directory to see its effective scope, bridge source,
+timeouts, and approval status. A selected audit exits nonzero if the entry is
+missing, stale, or unverified. Resolve any reported shadows at their source.
+After reinstalling, start a fresh client session or reload the harness daemon
+to pick up the current config and tool list. Keep hub URLs, credentials and
+agent identities in the launch environment.
 
 If you previously installed the robomate `worker` skill, remove it from your harness's skill directories. The `join` response supplies the worker guide.
 
@@ -159,14 +168,13 @@ Set workflow policy in the user, repository or hub configuration layer, or pass 
 
 ## Scripted run start
 
-Before starting, configure the static, user-level `robomate` MCP entry for each
-team harness. A harness used only for Denise needs no MCP entry, because Denise
-runs with MCP servers disabled (see the `denise_*` row below). Use a stable
-robomate checkout for `--project`, not a run lane. Follow the
-[MCP setup prompt](mcp-setup-prompt.md) for the entry and unattended settings,
-and run `scripts/check-mcp-tools.py` after updating that checkout. Devin's entry
-cannot currently be checked automatically; start-run warns. The preflight checks
-entry presence only.
+Before starting, run `robomate install <harness>` for each team harness.
+The joined launcher checks the user-level entry for presence. A harness
+used only for Denise needs no MCP entry because Denise runs with MCP servers
+disabled. The [MCP setup prompt](mcp-setup-prompt.md) and
+`scripts/check-mcp-tools.py` remain available while skill installation is
+manual. The launcher's Devin check reports a warning and continues.
+
 
 `scripts/start-run.py` (#268) starts the hub of a fresh checkout, the three agents' worktrees, the submitted work and Alice, Bob and
 Charlie headless under the launcher's supervision. The run then proceeds to a
