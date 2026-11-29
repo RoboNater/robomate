@@ -23,7 +23,7 @@ deliverables open even when their underlying mechanisms ship.
 | Static, unjoined MCP entry | Done | #238 / PR #259 and #239 / PR #267. `robomate mcp --harness` in `cli.py`, `worker_mcp/main.py`, and `test_unjoined_mcp_join_whoami_and_hub_selector` in `test_cli.py`. #485 / PR #535 checks user-entry presence in `mcp_preflight.py`, covered by `test_start_run.py`. | Reuse the entry and presence check in Step 4. |
 | `robomate install`, user and project, `--list`, `--with-rules` | Partial | #489 / PR #490 provides a [manual setup prompt](../mcp-setup-prompt.md), `check-mcp-tools.py`, and `test_check_mcp_tools.py`. Prepared renderers in `run_common.py` and `runtimes/` still write per-run entries. | Step 4 owns both static scopes, listing, optional rules and migration. |
 | Skill installation and audit (#505 addition) | Partial | #608 / PR #609 documents linking and audits user-level skills in `check-mcp-tools.py` and its tests. The tested audit detects stale copies and broken or wrong links. `prepare-run.py` also links Alice's skill to run-local profiles. | Step 5 installs and audits both scopes, carries over the interim audit and retires its entry point. |
-| Native Windows `uv tool install` (#181 inheritance) | Partial | #181 / PR #187 excludes pywin32 from workspace installs and provides `packages/win32_compat`. `test_win32_compat.py` checks clean dependency state and job-object cleanup. The [compat README](../../packages/win32_compat/README.md#limits) limits that exclusion to workspace installs. | Step 2 validates the actual §2 tool environment and upgrade. |
+| Native Windows `uv tool install` (#181 inheritance) | Partial | #181 / PR #187 excludes pywin32 from workspace installs and provides `packages/win32_compat`. `test_win32_compat.py` checks clean dependency state and job-object cleanup. The [compat README](../../packages/win32_compat/README.md#limits) describes the workspace exclusion and the [install script](../../scripts/install-tool.py)'s tool-install exclusion. | Step 2 validates the actual §2 tool environment and upgrade. |
 | Shared hub clamp and long-wait transport | Done | #559 / PR #566. Workers use `HubSettings.bounded_wait` from the A2A timeout parser, and the RPC activity tracker and orchestrator wait use the same effective clamp. `test_protocol.py::test_a_requested_timeout_is_clamped_to_the_configured_ceiling`, `test_rpc.py::test_long_inbox_hold_uses_hub_clamp_for_activity_and_wait`, and `test_worker_client.py` cover the ceiling and restart. | Preserve this clamp in Step 1. |
 | Harness profiles and joined-agent `max_hold_s` | Partial | #497 / PR #557 measured the layers. #559 / PR #566 ships `agent_hub_common/waits.py` and `test_measured_wait_profiles_and_precedence` in `test_worker_config.py`. The bridge selects a default. Explicit timeouts still go through a common hub ceiling. | Step 1 resolves and enforces a per-join ceiling and records the profile fields. Step 8 checks the shipped values on live clients. |
 | `robomate certify` and its report | Missing | The PoC #30 endurance gate survives as `dev/fakes/mock-alice.py --endurance` with tests in `test_mock_alice.py`. It has no operator-facing `certify` entry, automatic isolated setup or §9.3 report. #13 identifies the stale-row gap. | Step 7 brings the relevant driver and checks into the CLI. |
@@ -549,36 +549,35 @@ steps. Lane 4. Operator or a native Windows lane runs fresh install and
 upgrade in disposable tool directories. Use separate POSIX and Windows
 environments, Python binaries and caches when proving the routes.
 
-**Review.** Run the following in native PowerShell from the reviewed
-repository. This step adds an installed-Python test route to
-`test_win32_compat.py` so the tests check the exact tool interpreter,
-including subprocesses that use MCP's stdio client to start a server
-and grandchild. Check no pywin32 distribution or files
-(`adodbapi`, `win32`, `win32com`, `pywin32_system32`), normal shutdown
-and abrupt client-death cleanup, and the package origin of
-`pywintypes`, `win32api`, `win32con` and `win32job` if using the
-shim. Preserve command results for both clean install and an upgrade
-from the previous supported source into the reviewed one.
+**Review.** Run `scripts/install-tool.py` from the reviewed repository, in
+native PowerShell on Windows and from a checkout on POSIX. The script exports
+the locked runtime pins, stages and verifies the tool environment, and leaves
+it verified, including no pywin32 distribution or files. This step adds an
+installed-Python test route to `test_win32_compat.py` so the tests check the
+exact tool interpreter, including subprocesses that use MCP's stdio client to
+start a server and grandchild. Preserve command results for both a clean
+install and an upgrade from the previous supported source into the reviewed
+one.
 
 ```powershell
 $toolScratch = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $env:UV_TOOL_DIR = Join-Path $toolScratch 'tools'
 $env:UV_TOOL_BIN_DIR = Join-Path $toolScratch 'bin'
 $reviewed = (git rev-parse HEAD).Trim()
-uv tool install "git+https://github.com/RoboNater/robomate@$reviewed"
-& (Join-Path $env:UV_TOOL_BIN_DIR 'robomate.exe') --help
+uv run --no-project scripts/install-tool.py --ref $reviewed
 $env:ROBOMATE_TEST_TOOL_PYTHON = Join-Path $env:UV_TOOL_DIR 'robomate/Scripts/python.exe'
 uv run --locked pytest tests/test_win32_compat.py
 ```
 
-Repeat the same checks after `uv tool install --force` to the reviewed
-source from the previous supported source in another isolated tool
-environment. Where this is the first supported release, rehearse the
-upgrade from a separately built earlier candidate and record the two
-tested refs. On POSIX repeat the Git-source tool install using fresh
-`UV_TOOL_DIR` and `UV_TOOL_BIN_DIR`, run `robomate --help` and
-`robomate mcp --help` from outside the repository, and include a stdio
-initialize and catalog test from the installed tool. Also run
+In another isolated tool environment, start from a bare
+`uv tool install "git+https://github.com/RoboNater/robomate@$reviewed"` and run
+the script again: it must end with the pinned versions, or fail in step 6 with
+the uninstall message and pass after `uv tool uninstall robomate`. Where this
+is the first supported release, rehearse the upgrade from a separately built
+earlier candidate and record the two tested refs. On POSIX repeat the tool
+install using fresh `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR`, run
+`robomate --help` and `robomate mcp --help` from outside the repository, and
+include a stdio initialize and catalog test from the installed tool. Also run
 `uv run --locked python dev/dependency-licenses.py --check`.
 
 ### Step 3 — Migrate OpenCode to 2.x

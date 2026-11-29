@@ -77,55 +77,150 @@ jobs:
           }
           Write-Host "Upgrade from $baseRepo@$base to $headRepo@$head"
           $headTree = Join-Path $scratch.FullName head
-          $baseTree = Join-Path $scratch.FullName base
           git worktree add --detach $headTree $head
-          git worktree add --detach $baseTree $base
-          try {
-            $headPins = Join-Path $scratch.FullName head-constraints.txt
-            $basePins = Join-Path $scratch.FullName base-constraints.txt
-            uv export --project $headTree --locked --no-dev --no-emit-workspace --no-hashes --quiet -o $headPins
-            uv export --project $baseTree --locked --no-dev --no-emit-workspace --no-hashes --quiet -o $basePins
-            Set-Location $scratch.FullName
-            $options = @()
-            $executable = 'robomate'
-            $python = 'robomate/bin/python'
-            if ($IsWindows) {
-              $excludes = Join-Path $scratch.FullName excludes.txt
-              Set-Content -LiteralPath $excludes -Value 'pywin32' -Encoding ascii
-              $options = @('--excludes', $excludes)
-              $executable = 'robomate.exe'
-              $python = 'robomate/Scripts/python.exe'
-            }
-            $headSource = "git+https://github.com/$headRepo@$head"
-            $baseSource = "git+https://github.com/$baseRepo@$base"
+          $raw = "https://raw.githubusercontent.com/$headRepo/$head/scripts/install-tool.py"
+          $headSource = "https://github.com/$headRepo"
+          $baseSource = "https://github.com/$baseRepo"
+          $oldSha = '6808405efae6f164a1e90da14784f260bfe29f32'
+          Set-Location $scratch.FullName
 
-            function Test-Tool([string] $ref) {
-              $env:ROBOMATE_TEST_TOOL_PYTHON = Join-Path $env:UV_TOOL_DIR $python
-              $cli = Join-Path $env:UV_TOOL_BIN_DIR $executable
-              & $cli --help
-              & $cli mcp --help
-              $checkRef = "import importlib.metadata as m, json, sys; assert json.loads(m.distribution('robomate').read_text('direct_url.json'))['vcs_info']['commit_id'] == sys.argv[1]"
-              & $env:ROBOMATE_TEST_TOOL_PYTHON -I -c $checkRef $ref
-            }
-
-            $env:UV_TOOL_DIR = Join-Path $scratch.FullName clean/tools
-            $env:UV_TOOL_BIN_DIR = Join-Path $scratch.FullName clean/bin
-            uv tool install @options --constraints $headPins $headSource
-            Test-Tool $head
-            uv run --project $headTree --locked pytest "$headTree/tests/test_win32_compat.py" -rs
-
-            $env:UV_TOOL_DIR = Join-Path $scratch.FullName upgrade/tools
-            $env:UV_TOOL_BIN_DIR = Join-Path $scratch.FullName upgrade/bin
-            uv tool install @options --constraints $basePins $baseSource
-            Test-Tool $base
-            uv tool install @options --constraints $headPins --force $headSource
-            Test-Tool $head
-            uv run --project $headTree --locked pytest "$headTree/tests/test_win32_compat.py" -rs
-          } finally {
-            Set-Location $env:GITHUB_WORKSPACE
-            git worktree remove --force $headTree
-            git worktree remove $baseTree
+          function Use-ScratchTool([string] $name) {
+            $env:UV_TOOL_DIR = Join-Path $scratch.FullName "$name/tools"
+            $env:UV_TOOL_BIN_DIR = Join-Path $scratch.FullName "$name/bin"
           }
+
+          function Get-ToolPython {
+            if ($IsWindows) { Join-Path $env:UV_TOOL_DIR 'robomate/Scripts/python.exe' }
+            else { Join-Path $env:UV_TOOL_DIR 'robomate/bin/python' }
+          }
+
+          function Get-ToolExecutable {
+            if ($IsWindows) { Join-Path $env:UV_TOOL_BIN_DIR 'robomate.exe' }
+            else { Join-Path $env:UV_TOOL_BIN_DIR 'robomate' }
+          }
+
+          function Get-InstalledCommit {
+            $check = "import importlib.metadata as m, json; print(json.loads(m.distribution('robomate').read_text('direct_url.json'))['vcs_info']['commit_id'])"
+            & (Get-ToolPython) -I -c $check
+          }
+
+          function Assert-Installed([string] $ref) {
+            & (Get-ToolExecutable) --help
+            & (Get-ToolExecutable) mcp --help
+            $env:ROBOMATE_TEST_TOOL_PYTHON = (Get-ToolPython)
+            uv run --project $headTree --locked pytest "$headTree/tests/test_win32_compat.py" -rs
+            if ((Get-InstalledCommit).Trim() -ne $ref) {
+              throw "the installed commit is not $ref"
+            }
+          }
+
+          function Install-WithScript([string] $ref, [string] $repository) {
+            uv run --no-project $raw --ref $ref --repository $repository
+          }
+
+          function Invoke-ExpectedFailure([string] $ref, [string] $repository, [string] $log) {
+            $previous = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            & uv run --no-project $raw --ref $ref --repository $repository *> $log
+            $code = $LASTEXITCODE
+            $PSNativeCommandUseErrorActionPreference = $previous
+            return $code
+          }
+
+          # 1. Clean install of the head, running the script from its raw URL at the head SHA.
+          Use-ScratchTool 'clean'
+          Install-WithScript $head $headSource
+          Assert-Installed $head
+
+          # 2. Upgrade from the base to the head.
+          Use-ScratchTool 'upgrade'
+          Install-WithScript $base $baseSource
+          Install-WithScript $head $headSource
+          Assert-Installed $head
+
+          # 3. A failed upgrade exits 1 and leaves the installed tool as it was.
+          Use-ScratchTool 'failed-upgrade'
+          Install-WithScript $head $headSource
+          $beforeHelp = (& (Get-ToolExecutable) --help | Out-String)
+          $beforeCommit = (Get-InstalledCommit).Trim()
+          $failedLog = Join-Path $scratch.FullName failed-upgrade.log
+          $code = Invoke-ExpectedFailure $oldSha $baseSource $failedLog
+          if ($code -ne 1) { throw "the failed upgrade exited $code, not 1" }
+          if (-not (Select-String -Path $failedLog -SimpleMatch 'step 4 (staged install and verification) failed' -Quiet)) {
+            throw 'the failed upgrade did not name step 4'
+          }
+          if ((& (Get-ToolExecutable) --help | Out-String) -ne $beforeHelp) {
+            throw 'the failed upgrade changed robomate --help'
+          }
+          if ((Get-InstalledCommit).Trim() -ne $beforeCommit) {
+            throw 'the failed upgrade changed the installed commit'
+          }
+
+          # 4. Repair after a bare install.
+          Use-ScratchTool 'repair'
+          uv tool install "git+$headSource@$head"
+          $repairLog = Join-Path $scratch.FullName repair.log
+          $previous = $PSNativeCommandUseErrorActionPreference
+          $PSNativeCommandUseErrorActionPreference = $false
+          & uv run --no-project $raw --ref $head --repository $headSource *> $repairLog
+          $code = $LASTEXITCODE
+          $PSNativeCommandUseErrorActionPreference = $previous
+          if ($code -eq 1) {
+            if (-not (Select-String -Path $repairLog -SimpleMatch 'uv tool uninstall robomate' -Quiet)) {
+              throw 'the repair failed without the uninstall message'
+            }
+            $repair = 'failed in step 6, then succeeded after uv tool uninstall'
+            uv tool uninstall robomate
+            Install-WithScript $head $headSource
+          } elseif ($code -ne 0) {
+            throw "the repair exited $code"
+          } else {
+            $repair = 'succeeded in place'
+          }
+          Assert-Installed $head
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Repair after a bare install: $repair."
+
+          # 5. Upgrade while an installed robomate mcp process is held open (Windows only).
+          if ($IsWindows) {
+            Use-ScratchTool 'running'
+            Install-WithScript $base $baseSource
+            $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+            $startInfo.FileName = (Get-ToolExecutable)
+            $startInfo.ArgumentList.Add('mcp')
+            $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardInput = $true
+            $mcp = [System.Diagnostics.Process]::Start($startInfo)
+            try {
+              Start-Sleep -Seconds 3
+              if ($mcp.HasExited) { throw "robomate mcp exited with code $($mcp.ExitCode)" }
+              $runningLog = Join-Path $scratch.FullName running.log
+              $code = Invoke-ExpectedFailure $head $headSource $runningLog
+              if ($code -eq 1) {
+                if (-not (Select-String -Path $runningLog -SimpleMatch 'step 5 (install) failed' -Quiet)) {
+                  throw 'the blocked upgrade did not name step 5'
+                }
+                $running = 'failed in step 5 while robomate mcp ran; the rerun after it ended succeeded'
+                $mcp.StandardInput.Close()
+                if (-not $mcp.WaitForExit(10000)) { $mcp.Kill($true); $mcp.WaitForExit() }
+                $mcp = $null
+                Install-WithScript $head $headSource
+              } elseif ($code -ne 0) {
+                throw "the upgrade exited $code while robomate mcp ran"
+              } else {
+                $running = 'succeeded while robomate mcp ran'
+              }
+              Assert-Installed $head
+            } finally {
+              if ($null -ne $mcp -and -not $mcp.HasExited) {
+                $mcp.StandardInput.Close()
+                if (-not $mcp.WaitForExit(10000)) { $mcp.Kill($true); $mcp.WaitForExit() }
+              }
+            }
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Upgrade while robomate mcp ran: $running."
+          }
+
+          Set-Location $env:GITHUB_WORKSPACE
+          git worktree remove --force $headTree
       - run: uv run --locked pytest -n auto
       # Each host verifies the whole matrix and that regeneration causes no drift.
       - run: uv run --locked python dev/dependency-licenses.py --check
