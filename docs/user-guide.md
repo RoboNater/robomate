@@ -265,7 +265,10 @@ closeout reports from `<state>/runs/<run_id>/closeout/` (the report prints the
 full path; the state is `<run_dir>/<hub_name>.robomate/<hub_name>/state`).
 `--fork` keeps the original transcript: Claude Code uses `--fork-session`,
 Codex `codex fork`, OpenCode 1.x `--fork` (OpenCode 2.x's interactive CLI does
-not support `--fork`, so `ask --fork` refuses it on 2.x). The launcher recovery guide documents the harness-specific controls.
+not support `--fork`, so `ask --fork` refuses it on 2.x). OpenCode 1.x is
+**deprecated**: kept in the code but not tested, not fixed, and not covered by
+acceptance runs; use 2.x ([#518](https://github.com/RoboNater/robomate/issues/518),
+[OpenCode version support](#opencode-version-support)). The launcher recovery guide documents the harness-specific controls.
 [Asking an agent](development/agent-recovery.md#asking-an-agent)
 
 ### Consulting Denise about a run
@@ -299,10 +302,19 @@ check the run ID and owning checkout or restore the matching saved manifest.
 Pass `--target` with the Git checkout root if the affected project is in a
 separate checkout.
 
+<a id="opencode-version-support"></a>
+
+**OpenCode version support.** OpenCode 2.x is the supported and tested OpenCode
+version; 1.x remains in the code, best effort, until removed separately
+([#518](https://github.com/RoboNater/robomate/issues/518)). OpenCode 1.x is
+**deprecated**: kept in the code but not tested, not fixed, and not covered by
+acceptance runs. Use OpenCode 2.x. The doctor harness table below and the other
+user-facing docs link back to this single statement.
+
 | Doctor harness | Login and access |
 | --- | --- |
 | Claude Code and Codex | Use the operator's login by default. Choose `--clean-login` for a separate per-run profile. The launcher passes selected directories, disables MCP and requests interactive permissions. Actual Claude Code shell containment on Windows depends on the installation. |
-| OpenCode 1.x | Uses a separate per-run profile. Use `/connect` if the provider needs login. The launcher checks `opencode debug config` for enabled MCP, approves the selected external directories at the tool layer and asks for other external access. Shell commands retain OS access. Use on a trusted host. |
+| OpenCode 1.x (**deprecated**: kept in the code but not tested, not fixed, and not covered by acceptance runs; use OpenCode 2.x — see [OpenCode version support](#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518)) | Uses a separate per-run profile. Use `/connect` if the provider needs login. The launcher checks `opencode debug config` for enabled MCP, approves the selected external directories at the tool layer and asks for other external access. Shell commands retain OS access. Use on a trusted host. |
 | AntiGravity (`agy`) | Uses a separate per-run home; follow the sign-in prompt there. The launcher configures an empty MCP profile, review prompts and scoped workspace directories. Terminal containment depends on the installed CLI and host. Treat it as trusted-only where the terminal sandbox is unavailable. |
 | OpenCode 2.x | Supported on Linux (verified on `2.4.1`; native Windows live checks are deferred). Uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with read-only access on the selected roots, and passes `model` (with `#variant` when set) via `OPENCODE_CONFIG_CONTENT`. Shell commands retain OS access. Use on a trusted host. |
 | Devin and a doctor terminal on a worker-only host | Deferred. Run the doctor on the hub host with a supported harness. |
@@ -554,7 +566,7 @@ the state or token directory, regardless of the harness controls below.
 | --- | --- |
 | Claude Code | Sandbox `denyRead` hides the token directory from sandboxed shell commands. The bridge runs outside that sandbox. Native Windows sandbox availability varies. |
 | Codex | The token boundary is guide-only with the launcher's `workspace-write` settings, whose roots control writes. [Codex 0.170.0 configuration schema](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/core/config.schema.json) |
-| OpenCode | **2.x (Linux, verified on `2.4.1`):** headless starts and resumes launch with `--standalone` and an ordered `agents.<name>.permissions` array that denies `external_directory` (`*`) and outside/traversal paths for filesystem tools (`read`, `edit`, `write`, `glob`, `grep`, `list`), allows the assigned roots, re-appends inherited filesystem `deny`/`ask` rules after the root allows while dropping broad, leading-wildcard, and outside-root allows, and appends `external_directory` and `read` denies for the token directory (both absolute and relative to the worktree; verified live on Linux, including when the token directory is inside an allowed root). On 2.x, `external_directory` applies to the shell's working directory and parsed directories, not to file arguments such as `cat /path` (verified live on `2.4.1`), and robomate's 2.x policy configures no `shell` path check — shell commands retain OS access. Built-in outside-path reads (such as tool-output files outside assigned roots) are intentionally denied by `read /*`, matching 1.x's boundary, while the `skill` tool itself remains allowed. **1.x:** adds `read` and `external_directory` denies for the token directory after inherited read rules and launcher directory allows (shell path checks are best effort and shell processes retain OS access). Interactive launches use the harness's configured permissions. Native Windows enforcement is tracked in [#711](https://github.com/RoboNater/robomate/issues/711). |
+| OpenCode | **2.x (Linux, verified on `2.4.1`):** headless starts and resumes launch with `--standalone` and an ordered `agents.<name>.permissions` array that denies `external_directory` (`*`) and outside/traversal paths for filesystem tools (`read`, `edit`, `write`, `glob`, `grep`, `list`), allows the assigned roots, re-appends inherited filesystem `deny`/`ask` rules after the root allows while dropping broad, leading-wildcard, and outside-root allows, and appends `external_directory` and `read` denies for the token directory (both absolute and relative to the worktree; verified live on Linux, including when the token directory is inside an allowed root). On 2.x, `external_directory` applies to the shell's working directory and parsed directories, not to file arguments such as `cat /path` (verified live on `2.4.1`), and robomate's 2.x policy configures no `shell` path check — shell commands retain OS access. Built-in outside-path reads (such as tool-output files outside assigned roots) are intentionally denied by `read /*`, matching 1.x's boundary, while the `skill` tool itself remains allowed. **OpenCode 1.x is deprecated:** kept in the code but not tested, not fixed, and not covered by acceptance runs; use OpenCode 2.x — see [OpenCode version support](#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518). **1.x:** adds `read` and `external_directory` denies for the token directory after inherited read rules and launcher directory allows (shell path checks are best effort and shell processes retain OS access). Interactive launches use the harness's configured permissions. Native Windows enforcement is tracked in [#711](https://github.com/RoboNater/robomate/issues/711). |
 | AntiGravity | The launcher uses the run's `--dangerously-skip-permissions` mode and supplies no per-launch token-directory deny. Antigravity documents user-configured `read_file` deny rules. [Antigravity CLI permissions](https://antigravity.google/docs/cli-permissions) |
 | Devin CLI | The launcher uses the run's `dangerous` mode and supplies no per-launch token-directory deny. The guide supplies the boundary for this mode. [Devin CLI investigation](harness-investigation-devin-cli.md) |
 
