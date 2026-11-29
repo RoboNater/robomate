@@ -99,22 +99,31 @@ def status_projection(
     return result
 
 
-def render(row: Row) -> str:
+def retrospective_rows(connection: Connection, workflow_id: str) -> list[Row]:
+    return connection.execute(
+        "SELECT e.author, e.author_kind, e.missing_reason, r.* FROM closeout_expected e"
+        " LEFT JOIN agent_closeout_report r USING (workflow_id, author)"
+        " WHERE e.workflow_id = ? ORDER BY e.author",
+        (workflow_id,),
+    ).fetchall()
+
+
+def render(row: Row, *, heading: str = "##") -> str:
     report = json.loads(row["report_json"])
     lines = [HEADER, "", "Claims below are agent claims, not certified by the hub.", ""]
     for key in ("author", "author_kind", "timing", "submitted_at"):
         lines.extend([f"{key}:", fenced(row[key]), ""])
-    lines.extend(["## Summary", "", fenced(report["summary"]), ""])
-    lines.extend(["## Outstanding items", ""])
+    lines.extend([f"{heading} Summary", "", fenced(report["summary"]), ""])
+    lines.extend([f"{heading} Outstanding items", ""])
     for ordinal, item in enumerate(report["outstanding_items"], 1):
         lines.extend([f"Outstanding item {ordinal}", fenced(item["summary"]), ""])
         for key in ("finding_id", "url", "reason"):
             if item.get(key):
                 lines.extend([f"{key}:", fenced(item[key]), ""])
-    lines.extend(["## Lessons", ""])
+    lines.extend([f"{heading} Lessons", ""])
     for ordinal, lesson in enumerate(report["lessons"], 1):
         lines.extend([f"Lesson {ordinal}", fenced(lesson), ""])
-    lines.extend(["## Claims (agent assertions; not hub-certified)", ""])
+    lines.extend([f"{heading} Claims (agent assertions; not hub-certified)", ""])
     for ordinal, claim in enumerate(report["claims"], 1):
         lines.extend([f"Claim {ordinal} ({claim['verification']})", fenced(claim["text"]), ""])
         if claim.get("evidence"):
@@ -161,23 +170,12 @@ def export_run(store: HubStore, run_id: str) -> None:
             if collection_requested and run["finalized_at"] is None:
                 return
             report = snapshot(store, connection, run)
-            export_retrospectives = collection_requested and report.abandonment is None
-            rows = (
-                connection.execute(
-                    "SELECT e.author, e.author_kind, e.missing_reason, r.* FROM closeout_expected e"
-                    " LEFT JOIN agent_closeout_report r USING (workflow_id, author)"
-                    " WHERE e.workflow_id = ? ORDER BY e.author",
-                    (run["id"],),
-                ).fetchall()
-                if export_retrospectives
-                else []
-            )
 
         run_directory = store._state_dir() / "runs" / report.run_id
         _private_directory(run_directory)
         atomic_write(run_directory / "report.md", render_run_report(report))
-        if export_retrospectives:
-            _export_retrospectives(run_directory / "closeout", run_id, rows)
+        if collection_requested:
+            _export_retrospectives(run_directory / "closeout", run_id, report.retrospective_rows)
         if report.abandonment is not None:
             store._write_manifest(run, terminal_evidence=report.abandonment_manifest())
         with database(store.path) as connection:

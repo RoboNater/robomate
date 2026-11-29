@@ -1179,7 +1179,9 @@ _STATUS_FIELD_WIDTH = 11
 
 
 def _status_field(label: str, text: str) -> str:
-    return f"{label + ':':<{_STATUS_FIELD_WIDTH}}{text}"
+    heading = f"{label}:"
+    width = max(_STATUS_FIELD_WIDTH, len(heading) + 1)
+    return f"{heading:<{width}}{text}"
 
 
 def _short_sha(value: object) -> str:
@@ -1826,6 +1828,17 @@ def _headline_lines(
         lines.append(_status_field("Delivery", delivery))
         lines.append(_status_field("Findings", f"{unresolved} unresolved"))
         lines.append(_status_field("Closeout", f"steps {steps}"))
+        submitted = run.get("retrospective_submitted_count")
+        expected = run.get("retrospective_expected_count")
+        if submitted is not None and expected is not None:
+            collection = status.get("closeout")
+            collection_state = collection.get("state") if isinstance(collection, dict) else None
+            progress = (
+                "collection not requested"
+                if collection_state == "not_requested"
+                else f"{submitted}/{expected} submitted"
+            )
+            lines.append(_status_field("Retrospectives", progress))
     if live is not None:
         lines.append(_gate_line(live, live=True))
     elif live_error is not None:

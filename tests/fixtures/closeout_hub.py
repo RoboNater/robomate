@@ -24,6 +24,7 @@ settings = HubSettings(
     database_path=Path(state) / "hub.db",
     token=os.environ["ROBOMATE_TOKEN"],
     token_file=Path(state) / "token",
+    operator_token_file=Path(os.environ["ROBOMATE_OPERATOR_TOKEN_FILE"]),
     guides_dir=Path(__file__).resolve().parents[2] / "guides",
     sweep_interval_s=3600,
     lost_after_s=60,

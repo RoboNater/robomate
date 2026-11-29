@@ -262,15 +262,28 @@ async def test_worker_waits_and_collection_follow_retention_policy(
     assert {"author": "idle", "reason": "run_finalized"} in collected["missing"]
     report = store.read_run_report(run_id)
     assert "Reports collected · 1" in report and "run_finalized" in report
-    assert not (run_files(store, run_id) / "closeout").exists()
-    with pytest.raises(ConflictError, match="finalized"):
-        store.submit_closeout_report(
-            run_id,
-            author=idle.name,
-            session=idle.worker_instance_id,
-            kind="worker",
-            report=REPORT,
-        )
+    directory = run_files(store, run_id)
+    assert (directory / "report.md").read_text(encoding="utf-8") == report
+    index_file = directory / "closeout" / "index.json"
+    assert index_file.is_file()
+    index = json.loads(index_file.read_text(encoding="utf-8"))
+    assert {
+        entry["author"]: entry["reason"] for entry in index["authors"] if "reason" in entry
+    } == {row["author"]: row["reason"] for row in collected["missing"]}
+    (submitted,) = [entry for entry in index["authors"] if entry["status"] == "submitted"]
+    assert submitted["author"] == "reporter"
+    report_file = directory / "closeout" / submitted["filename"]
+    before = {path: path.read_bytes() for path in (index_file, report_file)}
+    for author in (idle, submitter):
+        with pytest.raises(ConflictError, match="finalized"):
+            store.submit_closeout_report(
+                run_id,
+                author=author.name,
+                session=author.worker_instance_id,
+                kind="worker",
+                report=REPORT,
+            )
+    assert {path: path.read_bytes() for path in before} == before
 
 
 @pytest.mark.parametrize(

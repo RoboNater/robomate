@@ -1045,8 +1045,22 @@ def test_start_sends_the_join_line_and_resumes_with_takeover(
         )
         # No rendered config, prompt file or MCP config path is passed.
         assert not any("--mcp-config" in word or "prompt.md" in word for word in run["argv"])
+        # The same configured robomate server and approval policy apply to both roles.
+        assert all(
+            "enabled_tools" not in word and "disabled_tools" not in word for word in run["argv"]
+        )
+        if harness == "opencode":
+            overlay = json.loads(run["env"]["OPENCODE_CONFIG_CONTENT"])
+            assert "mcp" not in overlay
+            (profile,) = overlay["agent"].values()
+            assert not any("robomate" in tool for tool in profile["permission"])
+        else:
+            for word in CLI.RUN_PERMISSIONS[harness]:
+                assert word in run["argv"]
     resumed = second["stdin"] if harness == "codex" else second["argv"][-1]
     assert resumed == CLI.continuation(agent, role, joined=True)
+    for prompt in (sent, resumed):
+        assert "closeout/" not in prompt and "closeout\\" not in prompt
     assert f'join(name="{agent}", role="{role}", takeover=true)' in resumed
     if role == "orchestrator":
         assert "report the missing tools in your final message and end the turn" in resumed
@@ -1742,7 +1756,9 @@ def test_orchestrator_uses_only_its_current_launchs_workflow_done_record(
         assert stopped.value.code == LAUNCHER.EXIT_HUB_UNREADABLE
 
 
-@pytest.mark.parametrize("evidence", ["current", "earlier-child", "other-hub", "other-agent"])
+@pytest.mark.parametrize(
+    "evidence", ["current", "earlier-child", "other-hub", "other-agent", "report-request-only"]
+)
 def test_worker_uses_only_its_current_launchs_release_record(tmp_path: Path, evidence: str) -> None:
     """#705: a released joined worker survives a hub stopped after done."""
 
@@ -1772,7 +1788,15 @@ def test_worker_uses_only_its_current_launchs_release_record(tmp_path: Path, evi
         "agent": "charlie" if evidence == "other-agent" else "bob",
         "hub_id": "other-hub" if evidence == "other-hub" else HUB,
     }
-    telemetry.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    report_request = row | {"outcome": "success", "agent": "bob", "hub_id": HUB}
+    report_submission = report_request | {
+        "tool": "submit_closeout_report",
+        "outcome": "success",
+    }
+    records = [report_request, report_submission]
+    if evidence != "report-request-only":
+        records.append(row)
+    telemetry.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
     launcher.join_offset = telemetry.stat().st_size if evidence == "earlier-child" else 0
 
     if evidence == "current":
@@ -3096,6 +3120,7 @@ def test_a_remote_host_hands_its_hub_selection_to_the_joining_harness(
         assert run["env"]["ROBOMATE_TOKEN_FILE"] == str(token.resolve())
         # An ambient token would take precedence over the file in the bridge.
         assert run["env"]["ROBOMATE_TOKEN"] is None
+        assert all("closeout/" not in word and "closeout\\" not in word for word in run["argv"])
     assert (sessions / "bob.jsonl").is_file()
     assert not area["sessions"].exists()
 
@@ -3136,6 +3161,8 @@ def test_remote_codex_argv_carries_the_pin_and_selection_without_a_token_value(
     )
     # No argv element ever contains the token value, only the token-file path.
     assert all("secret-token-value" not in word for word in argv)
+    prompt = launch["stdin"]
+    assert "closeout/" not in prompt and "closeout\\" not in prompt
     assert launch["env"]["ROBOMATE_HUB_ID"] == HUB
     assert launch["env"]["ROBOMATE_HUB_URL"] == "http://hub.example:8420"
 

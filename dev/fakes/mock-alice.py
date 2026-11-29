@@ -940,6 +940,10 @@ async def drive_one_task_with_backend(
         ack = None
         while True:
             reports = await backend.get_closeout_reports(run_id)
+            if reports["finalized"]:
+                logger.info("Closeout collection finalized externally for %s", run_id)
+                result_data["closeout"] = reports
+                return result_data
             if not any(
                 m["author"] in worker_names and m["reason"] == "awaiting_report"
                 for m in reports["missing"]

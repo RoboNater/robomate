@@ -5227,6 +5227,7 @@ def test_status_headline_is_first_and_brief_prints_only_it(
     assert lines[3].startswith("Step:      IMPLEMENTER (bob)")
     assert "PR:        none yet   for #653   started " in out
     assert "Gate:      no gate reading yet" in out
+    assert "Retrospectives: collection not requested" in out
     assert out.index("State:     ACTIVE") < out.index("Hub: ")
     assert "secret instructions" not in out
 
