@@ -262,7 +262,15 @@ async def test_worker_waits_and_collection_follow_retention_policy(
     assert {"author": "idle", "reason": "run_finalized"} in collected["missing"]
     report = store.read_run_report(run_id)
     assert "Reports collected · 1" in report and "run_finalized" in report
-    assert not (run_files(store, run_id) / "closeout").exists()
+    directory = run_files(store, run_id)
+    assert (directory / "report.md").read_text(encoding="utf-8") == report
+    index = json.loads((directory / "closeout" / "index.json").read_text(encoding="utf-8"))
+    assert {
+        entry["author"]: entry["reason"] for entry in index["authors"] if "reason" in entry
+    } == {row["author"]: row["reason"] for row in collected["missing"]}
+    (submitted,) = [entry for entry in index["authors"] if entry["status"] == "submitted"]
+    assert submitted["author"] == "reporter"
+    assert (directory / "closeout" / submitted["filename"]).is_file()
     with pytest.raises(ConflictError, match="finalized"):
         store.submit_closeout_report(
             run_id,

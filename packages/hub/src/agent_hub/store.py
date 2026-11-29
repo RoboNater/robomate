@@ -1796,6 +1796,8 @@ class HubStore:
                     run_age = None
                 run = {
                     **read_evidence(connection, workflow).headline,
+                    "retrospective_submitted_count": closeout["submitted_count"],
+                    "retrospective_expected_count": closeout["expected_count"],
                     "status": workflow["status"],
                     "created": str(workflow["created"]),
                     "age_s": run_age,

@@ -127,6 +127,9 @@ def test_codex_install_real_catalog_and_idempotence(
     assert "retired" not in entry["tools"]
     live = probe([str(CLI), *entry["args"]], Path.cwd(), timeout=LIVENESS_S)
     assert entry["tools"].keys() == live.schemas.keys()
+    assert {"request_closeout_reports", "submit_closeout_report", "get_closeout_reports"} <= set(
+        entry["tools"]
+    )
     assert all(table["approval_mode"] == "approve" for table in entry["tools"].values())
     assert b"\n" not in raw.replace(b"\r\n", b"")
     for line in original.splitlines(keepends=True)[:4]:

@@ -1826,6 +1826,10 @@ def _headline_lines(
         lines.append(_status_field("Delivery", delivery))
         lines.append(_status_field("Findings", f"{unresolved} unresolved"))
         lines.append(_status_field("Closeout", f"steps {steps}"))
+        submitted = run.get("retrospective_submitted_count")
+        expected = run.get("retrospective_expected_count")
+        if submitted is not None and expected is not None:
+            lines.append(_status_field("Retrospectives", f"{submitted}/{expected} submitted"))
     if live is not None:
         lines.append(_gate_line(live, live=True))
     elif live_error is not None:

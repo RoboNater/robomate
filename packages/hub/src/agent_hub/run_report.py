@@ -24,7 +24,8 @@ from agent_hub_common import (
 from agent_hub_common.models import CloseoutItem, CloseoutStepResult
 from pydantic import ValidationError
 
-from .closeout_export import HEADER, fenced, status_projection
+from .closeout_export import HEADER, fenced, retrospective_rows, status_projection
+from .closeout_export import render as render_retrospective
 from .stored_results import read_result, task_history
 
 if TYPE_CHECKING:
@@ -225,7 +226,6 @@ class Abandonment:
     tasks: list[dict[str, Any]]
     canceled_task_ids: list[str]
     questions: list[dict[str, Any]]
-    retrospectives: dict[str, Any]
     pr_state: str | None
     branch: str | None
     counter_obligation: str | None
@@ -243,7 +243,8 @@ class RunReport:
     approved_sha: str | None
     merged_sha: str | None
     agents: list[tuple[str, AgentRecord | None]]
-    collection_requested: bool
+    retrospectives: dict[str, Any]
+    retrospective_rows: list[Row]
     evidence: RunEvidence
     abandonment: Abandonment | None
 
@@ -264,7 +265,7 @@ class RunReport:
             "tasks": abandoned.tasks,
             "canceled_task_ids": abandoned.canceled_task_ids,
             "retrospectives": {
-                key: abandoned.retrospectives[key] for key in ("state", "submitted", "missing")
+                key: self.retrospectives[key] for key in ("state", "submitted", "missing")
             },
             "findings": {
                 finding_id: {
@@ -307,7 +308,7 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
     pr_url = binding.pr_url
     abandonment = None
     if workflow["status"] == WorkflowStatus.ABANDONED:
-        abandonment, pr_url = _abandoned_evidence(store, connection, workflow, pr_url)
+        abandonment, pr_url = _abandoned_evidence(connection, workflow, pr_url)
     merged_sha = workflow["delivery_merged_sha"]
     if workflow["delivery_verified_at"] is None and pr_url is not None:
         merged_sha = _recorded_merge(connection, workflow_id, pr_url)
@@ -321,12 +322,6 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
             (workflow_id, workflow_id),
         )
     ]
-    collection_requested = (
-        connection.execute(
-            "SELECT 1 FROM closeout_collection WHERE workflow_id = ?", (workflow_id,)
-        ).fetchone()
-        is not None
-    )
     return RunReport(
         validate_run_id(workflow["run_id"]),
         workflow["status"],
@@ -338,14 +333,15 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
         binding.approved_sha,
         merged_sha,
         agents,
-        collection_requested,
+        status_projection(store, connection, workflow, store.clock()),
+        retrospective_rows(connection, workflow_id),
         evidence,
         abandonment,
     )
 
 
 def _abandoned_evidence(
-    store: HubStore, connection: Connection, workflow: Row, pr_url: str | None
+    connection: Connection, workflow: Row, pr_url: str | None
 ) -> tuple[Abandonment, str | None]:
     from .store import _pr_key
 
@@ -404,7 +400,6 @@ def _abandoned_evidence(
         tasks,
         canceled,
         questions,
-        status_projection(store, connection, workflow, store.clock()),
         None if reading is None else reading["pr_state"],
         workflow["branch"],
         counter_obligation,
@@ -539,6 +534,7 @@ def render(report: RunReport) -> str:
                 _render_disposition(out, event)
 
     _render_closeout(out, report)
+    _render_retrospectives(out, report)
     return out.text()
 
 
@@ -585,26 +581,12 @@ def _render_abandonment(out: ReportMarkdown, abandonment: Abandonment) -> None:
         else:
             out.field("Question status", "unanswered")
 
-    out.section("### Retrospectives")
-    retrospective = abandonment.retrospectives
-    out.field("Reports collected", retrospective["submitted_count"])
-    out.field("Reports expected", retrospective["expected_count"])
-    for report in retrospective["submitted"]:
-        out.value("Collected report from", report["author"])
-    for missing in retrospective["missing"]:
-        out.value("Missing report from", missing["author"])
-        out.value("Missing reason", missing["reason"])
-
 
 def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
     evidence = report.evidence
     out.section("## Closeout")
     if evidence.policy is not None and not evidence.policy.closeout:
         out.section("Typed closeout disabled by run policy.")
-    if not report.collection_requested:
-        out.section("Retrospective collection not requested.")
-    else:
-        out.section("Retrospective collection requested.")
     task, result = evidence.closeout_task, evidence.closeout_result
     if result is None:
         out.section("Completed typed closeout result not recorded.")
@@ -647,6 +629,26 @@ def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
             out.value("Step URL", step.url)
         if step is not None and step.note is not None:
             out.value("Step note", step.note)
+
+
+def _render_retrospectives(out: ReportMarkdown, report: RunReport) -> None:
+    out.section("## Agent retrospectives")
+    retrospective = report.retrospectives
+    if retrospective["state"] == "not_requested":
+        out.section("Retrospective collection not requested.")
+        return
+    out.field("Collection state", retrospective["state"])
+    out.field("Reports collected", retrospective["submitted_count"])
+    out.field("Reports expected", retrospective["expected_count"])
+    for ordinal, row in enumerate(report.retrospective_rows, 1):
+        if row["report_id"] is not None:
+            out.section(f"### Agent report {ordinal}")
+            out.section(render_retrospective(row, heading="####").rstrip("\n"))
+    if retrospective["missing"]:
+        out.section("### Missing reports")
+        for missing in retrospective["missing"]:
+            out.value("Missing report from", missing["author"])
+            out.value("Missing reason", missing["reason"])
 
 
 def _closeout_steps(evidence: RunEvidence) -> tuple[dict[int, str], dict[int, CloseoutStepResult]]:

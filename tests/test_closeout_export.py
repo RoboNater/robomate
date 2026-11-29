@@ -12,6 +12,7 @@ from agent_hub.closeout_export import HEADER, fenced, literal
 from agent_hub.database import database
 from agent_hub.store import HubStore
 from agent_hub_common import HubSettings, TaskState, WorkflowStatus
+from agent_hub_common.token import load_or_create_token
 from delivery_support import finish_run
 from fastapi import FastAPI
 from timing import FrozenClock
@@ -131,12 +132,14 @@ def test_status_is_pure_even_after_deadline(store: HubStore, frozen_clock: Froze
         assert list(connection.iterdump()) == before
 
 
-async def test_export_failure_does_not_block_done_and_startup_retries(
+@pytest.mark.parametrize("ending", ["done", "abandoned"])
+async def test_export_failure_does_not_block_terminal_state_and_startup_retries(
     app: FastAPI,
     hub_store: HubStore,
     settings: HubSettings,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    ending: str,
 ) -> None:
     from agent_hub import closeout_export
 
@@ -144,16 +147,23 @@ async def test_export_failure_does_not_block_done_and_startup_retries(
         run_id = prepare(hub_store)
         submit(hub_store, run_id, "bob", report())
         with monkeypatch.context() as patch:
+            write = closeout_export.atomic_write
 
-            def fail(*args: Any) -> None:
-                raise PermissionError("test failure")
+            def fail_index(path: Path, content: str) -> None:
+                if path.name == "index.json":
+                    raise PermissionError("test failure")
+                write(path, content)
 
-            patch.setattr(closeout_export, "atomic_write", fail)
-            done(hub_store)
-        assert hub_store.get_state()["workflow"]["status"] == "done"
+            patch.setattr(closeout_export, "atomic_write", fail_index)
+            if ending == "abandoned":
+                hub_store.abandon(run_id)
+            else:
+                done(hub_store)
+        assert hub_store.get_state()["workflow"]["status"] == ending
         assert hub_store.status_summary()["closeout"]["export_error"] == "PermissionError"
         assert "Closeout export failed" in caplog.text
         assert not (export_dir(hub_store, run_id) / "index.json").exists()
+        assert (export_dir(hub_store, run_id).parent / "report.md").is_file()
     restarted = create_app(settings)
     async with restarted.router.lifespan_context(restarted):
         assert restarted.state.store.status_summary()["closeout"]["export_error"] is None
@@ -191,9 +201,17 @@ def test_untrusted_content_and_colliding_unsafe_author_names(store: HubStore) ->
     index_text = (directory / "index.json").read_text()
     entries = json.loads(index_text)["authors"]
     assert len({e["filename"] for e in entries}) == 3
+    content_checks = []
     for entry in entries:
         assert re.fullmatch(r"report-[0-9]+\.md", entry["filename"])
-        content = (directory / entry["filename"]).read_text()
+        content_checks.append(((directory / entry["filename"]).read_text(encoding="utf-8"), 1))
+    run_report = (directory.parent / "report.md").read_text(encoding="utf-8")
+    assert run_report == store.read_run_report(run_id)
+    assert "No typed findings recorded." in run_report
+    assert "Disposition ·" not in run_report
+    appendix = run_report.split("## Agent retrospectives\n", 1)[1]
+    content_checks.append((appendix, 3))
+    for content, expected_reports in content_checks:
         assert not any(c in content for c in ("\x1b", "\x00", "\x85", "\u202e", "\u2028", "\u2029"))
         assert "not certified by the hub" in content
         assert "Claim 1 (verified)" in content and "Claim 2 (unverified)" in content
@@ -219,8 +237,8 @@ def test_untrusted_content_and_colliding_unsafe_author_names(store: HubStore) ->
             marker not in "\n".join(outside)
             for marker in ("# heading", "<script>", "https://evil.test", "~~~~")
         )
-        assert blocks.count(literal(hostile)) == 8
-        assert source_url in blocks
+        assert blocks.count(literal(hostile)) == 8 * expected_reports
+        assert blocks.count(source_url) == expected_reports
         assert any(
             "\n# heading" in block and "0123456789abcdef0123456789abcdef01234567" in block
             for block in blocks
@@ -229,11 +247,13 @@ def test_untrusted_content_and_colliding_unsafe_author_names(store: HubStore) ->
     assert not (directory.parent / "a").exists()
 
 
+@pytest.mark.parametrize("ending", ["all-three", "crashed-worker", "abandoned"])
 def test_scripted_closeout_real_processes(
     tmp_path: Path,
     frozen_clock: FrozenClock,
+    ending: str,
 ) -> None:
-    """Real HTTP workers + stdio MCP Alice, one killed worker, stopped exports."""
+    """Real HTTP workers, stdio MCP Alice and operator CLI, with offline exports."""
     import subprocess
     import sys
     from contextlib import ExitStack
@@ -245,12 +265,15 @@ def test_scripted_closeout_real_processes(
     root = Path(__file__).resolve().parents[1]
     state = tmp_path / "state"
     state.mkdir()
+    operator_file = tmp_path / "operator-token"
+    load_or_create_token(None, operator_file, label="operator token")
     port = reserve_port_block()
     url = f"http://127.0.0.1:{port}"
     env = {
         **os.environ,
         "ROBOMATE_HUB_URL": url,
         "ROBOMATE_TOKEN": TOKEN,
+        "ROBOMATE_OPERATOR_TOKEN_FILE": str(operator_file),
         "PYTHONIOENCODING": "utf-8",
     }
     processes: list[subprocess.Popen[str]] = []
@@ -264,29 +287,37 @@ def test_scripted_closeout_real_processes(
             processes.append(process)
             return process
 
-        def status() -> dict[str, Any]:
+        def stop(process: subprocess.Popen[str]) -> None:
+            if process.poll() is None:
+                if os.name == "nt":
+                    # Terminate the interpreter child as well as the Windows venv shim.
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        capture_output=True,
+                        check=True,
+                        timeout=LIVENESS_S,
+                    )
+                else:
+                    process.kill()
+            process.wait(timeout=LIVENESS_S)
+
+        def cli(*args: str) -> str:
             result = subprocess.run(
-                [sys.executable, "-m", "robomate.cli", "status", "--json"],
+                [sys.executable, "-m", "robomate.cli", *args],
                 env=env,
                 cwd=tmp_path,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=LIVENESS_S,
             )
             assert result.returncode == 0, result.stderr
-            parsed: dict[str, Any] = json.loads(result.stdout)
+            return result.stdout
+
+        def status() -> dict[str, Any]:
+            parsed: dict[str, Any] = json.loads(cli("status", "--json"))
             return parsed
 
-        hub = launch(
-            "hub",
-            [
-                sys.executable,
-                str(root / "tests/fixtures/closeout_hub.py"),
-                str(state),
-                str(port),
-                frozen_clock.start.isoformat(),
-            ],
-        )
         http = stack.enter_context(httpx.Client(base_url=url, timeout=LIVENESS_S))
 
         def ready() -> bool:
@@ -295,8 +326,48 @@ def test_scripted_closeout_real_processes(
             except httpx.TransportError:
                 return False
 
+        def start_hub(label: str) -> subprocess.Popen[str]:
+            process = launch(
+                label,
+                [
+                    sys.executable,
+                    str(root / "tests/fixtures/closeout_hub.py"),
+                    str(state),
+                    str(port),
+                    frozen_clock().isoformat(),
+                ],
+            )
+
+            def serving() -> bool:
+                assert process.poll() is None, (tmp_path / f"{label}.log").read_text(
+                    encoding="utf-8"
+                )
+                return ready()
+
+            wait_until_sync(serving, f"{label} serves healthz")
+            return process
+
+        def worker(name: str) -> subprocess.Popen[str]:
+            return launch(
+                name,
+                [
+                    sys.executable,
+                    str(root / "dev/fakes/mock-worker.py"),
+                    "--hub-url",
+                    url,
+                    "--token",
+                    TOKEN,
+                    "--agent",
+                    name,
+                    "--runtime",
+                    "codex",
+                    "--timeout",
+                    str(LIVENESS_S),
+                ],
+            )
+
         try:
-            wait_until_sync(ready, "isolated subprocess hub serves healthz")
+            hub = start_hub("hub")
             alice = launch(
                 "alice",
                 [
@@ -312,98 +383,83 @@ def test_scripted_closeout_real_processes(
                     "codex",
                 ],
             )
-            wait_until_sync(lambda: status()["workflow"], "Alice starts workflow")
-            casualty = launch(
-                "charlie",
-                [
-                    sys.executable,
-                    str(root / "dev/fakes/mock-worker.py"),
-                    "--hub-url",
-                    url,
-                    "--token",
-                    TOKEN,
-                    "--agent",
-                    "charlie",
-                    "--runtime",
-                    "codex",
-                    "--timeout",
-                    str(LIVENESS_S),
-                ],
-            )
+            started = wait_until_sync(lambda: status()["workflow"], "Alice starts workflow")
+            run_id = started["run_id"]
+            charlie = worker("charlie")
             wait_until_sync(
                 lambda: any(a["name"] == "charlie" for a in status()["agents"]),
                 "second worker joined the run",
             )
-            casualty.kill()
-            casualty.wait(timeout=LIVENESS_S)
-            bob = launch(
-                "bob",
-                [
-                    sys.executable,
-                    str(root / "dev/fakes/mock-worker.py"),
-                    "--hub-url",
-                    url,
-                    "--token",
-                    TOKEN,
-                    "--agent",
-                    "bob",
-                    "--runtime",
-                    "codex",
-                    "--timeout",
-                    str(LIVENESS_S),
-                ],
-            )
-            before = wait_until_sync(
-                lambda: s if (s := status())["closeout"]["submitted_count"] == 1 else None,
-                "worker report collected while killed worker remains missing",
-            )
-            assert before is not None
-            assert before["closeout"]["state"] == "collecting"
-            assert before["closeout"]["expected_count"] == 3
-            # Record the loss before allowing the closeout deadline to expire.
-            frozen_clock.advance(61)
-            assert http.post("/test/advance", json={"seconds": 61}).is_success
-            wait_until_sync(
-                lambda: any(
-                    a["name"] == "charlie" and a["status"] == "lost" for a in status()["agents"]
-                ),
-                "charlie is marked lost",
-            )
-            frozen_clock.advance(100)
-            assert http.post("/test/advance", json={"seconds": 100}).is_success
-            wait_until_sync(lambda: alice.poll() is not None, "mock Alice completes closeout")
-            assert alice.returncode == 0, (tmp_path / "alice.log").read_text()
-            wait_until_sync(lambda: bob.poll() is not None, "mock worker receives release")
-            assert bob.returncode == 0, (tmp_path / "bob.log").read_text()
-            assert http.post("/test/finish").json() == {"finished": True}
-            after = status()
-            assert after["workflow"]["status"] == "done"
-            assert after["closeout"]["state"] == "finalized"
-            assert after["closeout"]["submitted_count"] == 2
-            assert after["closeout"]["missing"] == [{"author": "charlie", "reason": "worker_lost"}]
-            hub.terminate()
-            hub.wait(timeout=LIVENESS_S)
-            assert hub.poll() is not None
-            run_id = after["run_id"]
-            saved = HubStore(state / "hub.db").get_closeout_reports(run_id)
-            directory = state / "runs" / run_id / "closeout"
-            entries = json.loads((directory / "index.json").read_text())["authors"]
-            assert len(entries) == 3
-            for receipt in saved["reports"]:
-                entry = next(e for e in entries if e["author"] == receipt["author"])
-                assert entry["report_id"] == receipt["report_id"]
-                assert entry["submitted_at"] == receipt["submitted_at"]
-                assert (
-                    fenced(receipt["report"]["summary"])
-                    in (directory / entry["filename"]).read_text()
+            if ending != "all-three":
+                stop(charlie)
+            bob = worker("bob")
+            directory = state / "runs" / run_id
+            missing = {}
+            if ending != "all-three":
+                before = wait_until_sync(
+                    lambda: s if (s := status())["closeout"]["submitted_count"] == 1 else None,
+                    "Bob's report arrives while Charlie is silent",
                 )
-            missing = next(e for e in entries if e["author"] == "charlie")
-            assert missing["status"] == "missing" and missing["reason"] == "worker_lost"
+                assert before["closeout"]["state"] == "collecting"
+                assert before["closeout"]["expected_count"] == 3
+                assert "awaiting_report" in cli("report", run_id)
+                assert not (directory / "report.md").exists()
+                if ending == "abandoned":
+                    assert run_id in cli("abandon", "--reason", "Stop the scripted run")
+                    missing = {"charlie": "run_finalized", "alice": "run_finalized"}
+                else:
+                    # Record the loss without expiring the 100-second collection window.
+                    frozen_clock.advance(61)
+                    assert http.post("/test/advance", json={"seconds": 61}).is_success
+                    missing = {"charlie": "worker_lost"}
+            for name, process in (("alice", alice), ("bob", bob), ("charlie", charlie)):
+                if name == "charlie" and name in missing:
+                    continue
+                wait_until_sync(lambda process=process: process.poll() is not None, f"{name} exits")
+                log = (tmp_path / f"{name}.log").read_text(encoding="utf-8")
+                assert process.returncode == 0, log
+                if name != "alice":
+                    assert "received release" in log
+            if ending != "abandoned":
+                assert http.post("/test/finish").json() == {"finished": True}
+            after = status()
+            count = 3 - len(missing)
+            assert after["workflow"]["status"] == ("abandoned" if ending == "abandoned" else "done")
+            assert after["run"]["retrospective_submitted_count"] == count
+            assert after["run"]["retrospective_expected_count"] == 3
+            assert f"{count}/3 submitted" in cli("status", "--brief")
+            closeout = after["closeout"]
+            assert closeout["state"] == "finalized"
+            assert closeout["submitted_count"] == count
+            assert closeout["expected_count"] == 3
+            assert {m["author"]: m["reason"] for m in closeout["missing"]} == missing
+
+            online = cli("report", run_id)
+            assert f"Reports collected · {count}" in online
+            assert "Reports expected · 3" in online
+            stop(hub)
+            assert (directory / "report.md").read_text(encoding="utf-8") == online
+            export = directory / "closeout"
+            entries = json.loads((export / "index.json").read_text(encoding="utf-8"))["authors"]
+            assert {e["author"] for e in entries} == {"bob", "charlie", "alice"}
+            for entry in entries:
+                author = entry["author"]
+                assert fenced(author) in online
+                if author in missing:
+                    assert entry["status"] == "missing"
+                    assert entry["reason"] == missing[author]
+                    assert fenced(entry["reason"]) in online
+                else:
+                    assert entry["status"] == "submitted"
+                    content = (export / entry["filename"]).read_text(encoding="utf-8")
+                    assert re.sub(r"^## ", "#### ", content.rstrip(), flags=re.MULTILINE) in online
+                    assert fenced(entry["timing"]) in content
+            start_hub("restarted")
+            assert status()["closeout"] == closeout
+            assert cli("report", run_id) == online
         finally:
             for process in reversed(processes):
-                if process.poll() is None:
-                    process.terminate()
-                process.wait(timeout=LIVENESS_S)
+                stop(process)
 
 
 def test_atomic_replacement_failure_preserves_existing_export(
