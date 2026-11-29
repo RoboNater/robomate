@@ -272,8 +272,9 @@ def resolve_ref(git: str, repository: str, ref: str) -> str:
     ]
     if branch:
         return branch[0]
-    # The peeled line is returned only when its pattern is requested.
-    tags = ls_remote(git, repository, "--tags", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}")
+    # No pattern: git includes each annotated tag's peeled commit line, which a
+    # single tag pattern does not.
+    tags = ls_remote(git, repository, "--tags")
     peeled = [sha for name, sha in tags if name == f"refs/tags/{ref}^{{}}"]
     if peeled:
         return peeled[0]

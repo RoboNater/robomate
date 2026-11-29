@@ -299,13 +299,14 @@ if words[:1] == ["ls-remote"]:
     patterns = words[3:]
     if kind == "--heads":
         for name, sha in config.get("heads", {}).items():
-            if "refs/heads/" + name in patterns:
+            if not patterns or "refs/heads/" + name in patterns:
                 print(sha + "\trefs/heads/" + name)
     elif kind == "--tags":
         for name, refs in config.get("tags", {}).items():
-            if "refs/tags/" + name in patterns:
-                print(refs["object"] + "\trefs/tags/" + name)
-            if refs.get("peeled") and "refs/tags/" + name + "^{}" in patterns:
+            if patterns and "refs/tags/" + name not in patterns:
+                continue
+            print(refs["object"] + "\trefs/tags/" + name)
+            if refs.get("peeled"):
                 print(refs["peeled"] + "\trefs/tags/" + name + "^{}")
     raise SystemExit(0)
 
@@ -693,13 +694,12 @@ def test_annotated_tag_uses_the_peeled_commit(fakes: FakeTools) -> None:
     assert result.returncode == 0, result.stderr
     remote = [row for row in fakes.calls("git") if row["argv"][:1] == ["ls-remote"]]
     assert [row["argv"][1] for row in remote] == ["--heads", "--tags"]
-    # Real git returns the peeled line only when its own pattern is requested.
+    # Real git includes each annotated tag's peeled commit when no pattern is
+    # given; a pattern for the peeled ref would be mangled by a Windows .cmd shim.
     assert remote[1]["argv"] == [
         "ls-remote",
         "--tags",
         "https://github.com/RoboNater/robomate",
-        "refs/tags/v1.0",
-        "refs/tags/v1.0^{}",
     ]
     assert install_source(fakes).endswith(f"@{NEW_SHA}")
     assert TAG_OBJECT not in install_source(fakes)
