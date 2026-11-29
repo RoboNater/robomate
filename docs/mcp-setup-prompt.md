@@ -48,11 +48,12 @@ budget advertisement, the bridge uses the 100 s fallback hold. Claude Code's
 static entry advertises its budget. Claude interactive sessions retain a
 100 s hold. The launcher selects the measured 1780 s print profile using
 `HUB_HARNESS_MODE="print"` only for print sessions, and labels interactive
-launches `interactive`. The Claude Code entry's 1900000 ms server timeout and
-1900 s budget leave 105 s above the bridge's 1795 s HTTP hold (1780 s plus the
-15 s margin), which stays below the observed 1800 s silent idle abort. A
-headless long-profile launch whose entry advertises no sufficient budget now
-fails its MCP preflight instead of silently holding for 100 s.
+launches `interactive`. The installed 1900 s budget leaves 105 s above the
+bridge's 1795 s HTTP hold (1780 s plus the 15 s margin), which stays below the
+observed 1800 s silent idle abort; the entry's 1900000 ms per-server timeout was
+observed to extend a 2000 s hold. A headless long-profile launch whose entry
+advertises no sufficient budget now fails its MCP preflight instead of silently
+holding for 100 s.
 
 OpenCode 2.x (verified on `2.4.1` on Linux) uses the `mcp.servers.<name>`
 layout, object timeouts (`startup`, `catalog`, `execution` in milliseconds),

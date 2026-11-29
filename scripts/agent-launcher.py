@@ -2124,6 +2124,10 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     log = log_path(place.sessions, args.agent)
     saved = saved_settings(log, args.agent)
     harness, role = str(saved["harness"]), str(saved["role"])
+    try:
+        check_mcp_entry(harness, mode=launch_mode(harness, interactive=args.interactive))
+    except ValueError as exc:
+        raise Usage(str(exc)) from exc
     preflight = sandbox_preflight(
         harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
     )

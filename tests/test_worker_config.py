@@ -218,8 +218,9 @@ def test_print_hold_and_installed_entry_leave_room_below_the_idle_abort() -> Non
     hold = profile_wait_s("claude-code", "print")
     assert hold == 1780
     assert hold + HTTP_MARGIN_S < 1800
-    # The installed entry advertises CLIENT_TIMEOUT_S and its per-server timeout
-    # is 1900000 ms (tests/test_install.py), so the abort sits well above the hold.
+    # The configured entry budget and its 1900000 ms per-server timeout are the
+    # values checked in tests/test_install.py; the live abort extension is the
+    # operator check tracked by #567.
     assert CLIENT_TIMEOUT_S - (hold + HTTP_MARGIN_S) >= 100
     assert 1_900_000 / 1000 - (hold + HTTP_MARGIN_S) >= 100
 

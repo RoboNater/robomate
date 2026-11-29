@@ -18,6 +18,7 @@ from agent_hub_common import (
     TaskState,
     WorkflowStatus,
 )
+from agent_hub_common.waits import profile_wait_s
 from conftest import SESSION, join_worker, message, rpc
 from delivery_support import finish_run
 from timing import FrozenClock, wait_until
@@ -807,7 +808,7 @@ def test_pause_freezes_existing_stall_episode(hub: HubStore, clock: FakeClock) -
     assert hub.stall_episodes() == before
 
 
-@pytest.mark.parametrize("hold_s", [1500, 1800])
+@pytest.mark.parametrize("hold_s", [int(profile_wait_s("claude-code", "print")), 1800])
 def test_full_profile_hold_preserves_liveness_and_activity(
     store: HubStore, frozen_clock: FrozenClock, hold_s: int
 ) -> None:

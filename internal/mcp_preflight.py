@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Any
 
@@ -21,8 +22,12 @@ _CHECKED_HARNESSES = {"codex", "claude-code", "opencode", "antigravity"}
 
 
 def _required_budget(harness: str, mode: str | None) -> float | None:
-    """The advertised budget a long-hold profile needs, or None for a short hold."""
-    if mode is None:
+    """The budget a headless long-hold profile needs; None for any other launch.
+
+    An interactive launch is never refused for a short budget: the operator is
+    present, and #771 scopes the refusal to headless launches.
+    """
+    if mode is None or mode == "interactive":
         return None
     profile = harness_profile(harness, mode)
     if profile is None or profile.max_hold_s <= FALLBACK_WAIT_S:
@@ -31,11 +36,15 @@ def _required_budget(harness: str, mode: str | None) -> float | None:
 
 
 def _advertised_budget(harness: str, config: Settings) -> float | None:
-    """The largest bridge budget any matching entry names, if it is readable."""
+    """The largest usable bridge budget any matching entry names, if it is readable."""
     candidates = (OPENCODE_V1, OPENCODE_V2) if harness == "opencode" else (server_keys(harness),)
     budgets: list[float] = []
     for keys in candidates:
-        entry = get_node(config, keys)
+        try:
+            entry = get_node(config, keys)
+        except ValueError:
+            # An unusable layout beside a usable one is not this entry's budget.
+            continue
         if not isinstance(entry, dict):
             continue
         env: Any = entry.get("environment" if harness == "opencode" else "env")
@@ -47,7 +56,8 @@ def _advertised_budget(harness: str, config: Settings) -> float | None:
                 continue
         elif isinstance(raw, int | float) and not isinstance(raw, bool):
             budgets.append(float(raw))
-    return max(budgets) if budgets else None
+    usable = [budget for budget in budgets if math.isfinite(budget) and budget > 0]
+    return max(usable) if usable else None
 
 
 def check(harness: str, mode: str | None = None) -> None:

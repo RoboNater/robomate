@@ -2959,8 +2959,14 @@ def test_interactive_start_does_not_resume_but_records_the_session(
     (launch,) = launches(area)
     assert launch["argv"][-3:] == ["--extra", "x y", CLI.join_line("bob", "implementer")]
     # An interactive launch keeps the interactive profile even though its child
-    # inherits the entry's 1900 s budget (#771).
+    # inherits the entry's 1900 s budget (#771), and Codex forwards that mode to
+    # its MCP server on argv because its env allowlist drops everything else.
     assert launch["env"]["HUB_HARNESS_MODE"] == "interactive"
+    assert [
+        word
+        for word in launch["argv"]
+        if word.startswith("mcp_servers.robomate.env.HUB_HARNESS_MODE")
+    ] == ['mcp_servers.robomate.env.HUB_HARNESS_MODE="interactive"']
     assert ("--approve-for-me" in launch["argv"]) is not safe
     assert (launch["argv"][2:4] == ["-a", "on-request"]) is safe
     assert ("safe-mode" in capsys.readouterr().out) is safe
@@ -4900,18 +4906,48 @@ def test_start_refuses_a_budgetless_headless_entry(
     assert not area["sessions"].exists()
 
 
+def _budgetless_entry(harness: str, home: Path) -> None:
+    """Write the harness's user-level robomate entry without a budget."""
+    if harness == "claude-code":
+        path = home / ".claude.json"
+        content = json.dumps(
+            {"mcpServers": {"robomate": {"type": "stdio", "timeout": 1900000, "env": {}}}}
+        )
+    elif harness == "codex":
+        path = home / ".codex" / "config.toml"
+        content = '[mcp_servers.robomate]\ncommand = "uv"\n'
+    elif harness == "opencode":
+        path = home / ".config" / "opencode" / "opencode.json"
+        content = json.dumps({"mcp": {"robomate": {"type": "local", "command": ["uv"]}}})
+    elif harness == "antigravity":
+        path = home / ".gemini" / "config" / "mcp_config.json"
+        content = json.dumps({"mcpServers": {"robomate": {"command": "uv"}}})
+    else:
+        raise AssertionError(harness)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "opencode", "antigravity"])
 def test_interactive_start_needs_no_long_hold_budget(
-    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, harness: str
 ) -> None:
-    """#771: an interactive launch keeps the 100 s profile and passes preflight."""
+    """#771 r1-1: an interactive launch is never refused for a short budget."""
     from mcp_preflight import check
 
     monkeypatch.setattr(CLI, "check_mcp_entry", check)
-    _claude_entry(area, monkeypatch, None)
+    home = area["root"] / f"{harness}-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    _budgetless_entry(harness, home)
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
     hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
     code = invoke(
-        start_words(area, "bob", "implementer", "claude-code", "--interactive"),
+        start_words(area, "bob", "implementer", harness, "--interactive"),
         programs=programs(area),
         reader=hub,
         workspace=workspace_of(area),
@@ -4919,6 +4955,42 @@ def test_interactive_start_needs_no_long_hold_budget(
     assert code == 0
     (launch,) = launches(area)
     assert launch["env"]["HUB_HARNESS_MODE"] == "interactive"
+
+
+def test_headless_resume_needs_the_budget_but_interactive_does_not(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#771 r1-4: resume is a launch, so a stale entry fails headless resume."""
+    from mcp_preflight import check
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", check)
+    _claude_entry(area, monkeypatch, None)
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00003"
+    now = datetime.now(UTC)
+    saved_log(area, conversation, now - timedelta(minutes=10), now - timedelta(minutes=1))
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(area, {"workflow": live, "agents": [agent_row()]})
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    words = ["resume", "bob", "--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
+    assert CLI.main(words, programs=programs(area), reader=FakeHub(answer)) == 2
+    err = capsys.readouterr().err
+    assert "HUB_MCP_TIMEOUT_S" in err and "robomate install claude-code" in err
+    assert launches(area) == []
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
+    code = invoke(
+        [*words, "--interactive"],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )
+    assert code == 0
+    assert launches(area)[0]["env"]["HUB_HARNESS_MODE"] == "interactive"
 
 
 def test_opencode_v2_headless_start_and_resume_use_standalone_and_v2_policy(

@@ -111,7 +111,7 @@ HARNESS_PROFILES: Mapping[tuple[str, str], HarnessProfile] = {
         _CLAUDE_INTERACTIVE,
         max_hold_s=1780.0,
         continuation="Print-mode supervisor and session resume",
-        limits="Observed silent idle abort at 1800 s; a 1900 s entry budget leaves 105 s",
+        limits="Observed silent idle abort at 1800 s",
     ),
     ("codex", "interactive"): _CODEX,
     ("codex", "headless"): _CODEX,
