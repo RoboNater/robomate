@@ -1650,6 +1650,10 @@ class HubStore:
         found = await self._wait_for(TIMELINE_KEY, poll, checked_wait)
         if found is not None:
             return found
+        if last_page is None:
+            # A shutdown can return the hold before its first poll (#522);
+            # read the page once so the caller still gets a normal empty page.
+            poll()
         assert last_page is not None
         return last_page
 
@@ -4679,6 +4683,11 @@ class HubStore:
                 # Clearing before the read means a notification racing the read
                 # is still pending when the wait begins, instead of being lost.
                 woken.clear()
+                # A stopping hub wakes every waiter so it returns its normal
+                # timeout result inside the graceful-shutdown grace period,
+                # rather than being cancelled by the server after it (#522).
+                if self.signals.shutting_down():
+                    return None
                 found = poll()
                 if found is not None:
                     return found
@@ -4692,6 +4701,11 @@ class HubStore:
                         wait_step = min(remaining, dynamic_timeout)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(woken.wait(), wait_step)
+
+    def begin_shutdown(self) -> None:
+        """Wake every `_wait_for` hold so the server can stop within its grace period."""
+
+        self.signals.begin_shutdown()
 
     async def await_assignment(
         self, context_id: str, timeout_s: float, *, worker_instance_id: str | None = None

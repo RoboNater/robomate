@@ -62,6 +62,7 @@ class Signals:
     def __init__(self) -> None:
         self._waiters: dict[str, set[_Waiter]] = {}
         self._lock = Lock()
+        self._shutdown = False
 
     @contextmanager
     def subscribe(self, key: str) -> Iterator[asyncio.Event]:
@@ -74,6 +75,12 @@ class Signals:
         waiter = _Waiter(loop=asyncio.get_running_loop(), event=asyncio.Event())
         with self._lock:
             self._waiters.setdefault(key, set()).add(waiter)
+            shutting_down = self._shutdown
+        if shutting_down:
+            # The caller is on the waiter's own loop, so setting the event
+            # directly is safe. A hold that begins during shutdown returns its
+            # timeout result instead of waiting out a deadline (#522).
+            waiter.event.set()
         try:
             yield waiter.event
         finally:
@@ -98,3 +105,24 @@ class Signals:
 
         with self._lock:
             return len(self._waiters.get(key, ()))
+
+    def begin_shutdown(self) -> None:
+        """Wake every store waiter so a stopping hub ends their holds promptly.
+
+        The process is going away, so each hold returns its normal timeout
+        result to its caller instead of being cancelled by the server after
+        `timeout_graceful_shutdown`, which logs an ASGI traceback (#522).
+        Idempotent: once set, every later waiter also sees `shutting_down`.
+        """
+
+        with self._lock:
+            self._shutdown = True
+            waiters = [waiter for waiters in self._waiters.values() for waiter in waiters]
+        for waiter in waiters:
+            waiter.wake()
+
+    def shutting_down(self) -> bool:
+        """Whether `begin_shutdown` has been called (a hold must return now)."""
+
+        with self._lock:
+            return self._shutdown

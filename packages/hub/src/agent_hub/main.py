@@ -55,6 +55,11 @@ async def serve_http(
             proxy_headers=False,
         )
     )
+    # Wake every long-poll hold in the store as shutdown starts, so it returns
+    # its normal timeout result inside the 2 s grace period instead of being
+    # cancelled after it and logged as an ASGI error (#522). Other waits, such
+    # as the merge gate's forge poll, are not store holds.
+    server.on_shutdown_start = app.state.store.begin_shutdown
     stage("server configured")
     serving = asyncio.create_task(server.serve(sockets=sockets))
     try:
@@ -81,6 +86,15 @@ async def serve_http(
 
 class HubServer(uvicorn.Server):
     """Handle signals while allowing application cleanup."""
+
+    # Set by `serve_http` once the app (and its store) exist. Called before
+    # uvicorn starts its graceful-shutdown wait (#522).
+    on_shutdown_start: Callable[[], None] | None = None
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        if self.on_shutdown_start is not None:
+            self.on_shutdown_start()
+        await super().shutdown(sockets=sockets)
 
     @contextmanager
     def capture_signals(self) -> Iterator[None]:

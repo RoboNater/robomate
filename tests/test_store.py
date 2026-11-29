@@ -722,6 +722,54 @@ async def test_waiting_for_an_event_times_out_on_an_empty_inbox(store: HubStore)
     assert await store.wait_for_event(0.05) is None
 
 
+async def test_begin_shutdown_returns_a_held_event_wait(store: HubStore) -> None:
+    # Long enough that only the shutdown wake can end it: without the fix the
+    # hold would sit until its deadline, and `wait_until` fails at LIVENESS_S.
+    hold = asyncio.create_task(store.wait_for_event(LIVENESS_S * 10))
+    try:
+        await wait_until(
+            lambda: store.signals.waiting(EVENT_KEY) > 0,
+            "Alice's event hold to park",
+        )
+        store.begin_shutdown()
+        await wait_until(hold.done, "the held event wait to return on shutdown")
+    finally:
+        hold.cancel()
+        await asyncio.gather(hold, return_exceptions=True)
+
+    assert hold.result() is None
+
+
+async def test_begin_shutdown_returns_a_held_assignment_wait(store: HubStore) -> None:
+    store.register_worker("bob")
+    agent = store.agent_by_name("bob")
+    assert agent is not None
+    hold = asyncio.create_task(store.await_assignment(agent.context_id, LIVENESS_S * 10))
+    try:
+        await wait_until(
+            lambda: store.signals.waiting(context_key(agent.context_id)) > 0,
+            "bob's assignment hold to park",
+        )
+        store.begin_shutdown()
+        await wait_until(hold.done, "the held assignment wait to return on shutdown")
+    finally:
+        hold.cancel()
+        await asyncio.gather(hold, return_exceptions=True)
+
+    assert hold.result() is None
+
+
+async def test_a_timeline_hold_entered_during_shutdown_returns_its_page(store: HubStore) -> None:
+    # `_wait_for` can return before its first poll, and the timeline caller
+    # needs a page either way (#522 r1-1).
+    expected = store.timeline_page(after_watermarks={})["items"]
+    store.begin_shutdown()
+
+    page = await store.wait_for_timeline(after_watermarks={}, wait_s=LIVENESS_S)
+
+    assert page["items"] == expected
+
+
 def test_history_can_be_trimmed_to_the_most_recent_messages(store: HubStore) -> None:
     store.register_worker("bob")
     task_id = assign(store)

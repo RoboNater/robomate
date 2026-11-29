@@ -47,3 +47,27 @@ async def test_notify_from_another_thread_reaches_the_owning_loop() -> None:
         writer.start()
         await asyncio.wait_for(woken.wait(), LIVENESS_S)
         writer.join()
+
+
+async def test_begin_shutdown_wakes_every_subscriber() -> None:
+    signals = Signals()
+    assert not signals.shutting_down()
+
+    with signals.subscribe("a") as first, signals.subscribe("b") as second:
+        signals.begin_shutdown()
+        await asyncio.wait_for(first.wait(), LIVENESS_S)
+        await asyncio.wait_for(second.wait(), LIVENESS_S)
+
+    assert signals.shutting_down()
+
+
+async def test_a_subscriber_registered_after_shutdown_starts_woken() -> None:
+    signals = Signals()
+    signals.begin_shutdown()
+
+    with signals.subscribe("late") as woken:
+        # A hold that starts while the hub is already stopping must not block;
+        # it sees the flag and returns its timeout result at once (#522).
+        await asyncio.wait_for(woken.wait(), LIVENESS_S)
+
+    assert signals.shutting_down()
