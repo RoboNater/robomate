@@ -88,6 +88,15 @@ test, established with a native Windows run when the log cannot attribute —
 extract the step's pytest summary from the log with the recipe in the doc
 (PowerShell equivalent included).
 
+The "Prove pinned tool install and upgrade" step in `test` and `windows`
+installs the PR head with `scripts/install-tool.py` from its raw URL at the head
+SHA, upgrades from the base, proves a failed upgrade leaves the install intact,
+repairs a bare install, and on Windows also upgrades while `robomate mcp` is
+running. Its local equivalent is `uv run --locked pytest
+tests/test_install_tool.py tests/test_win32_compat.py`, plus a run of the script
+with `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` pointed at a temporary directory (the
+reviewer commands in #762).
+
 ```sh
 uv sync --locked --all-packages --dev
 uv run --locked ruff check .
