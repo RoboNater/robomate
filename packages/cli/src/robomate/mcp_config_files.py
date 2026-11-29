@@ -206,7 +206,7 @@ class Snapshot:
 
 
 def _atomic_write(path: Path, content: bytes, mode: int | None) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".robomate-", delete=False) as stream:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".mcp-install-", delete=False) as stream:
         staged = Path(stream.name)
     try:
         staged.write_bytes(content)
