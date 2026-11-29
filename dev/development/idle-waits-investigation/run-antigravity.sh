@@ -20,7 +20,7 @@ cat > "$h/.gemini/config/mcp_config.json" <<J
   "env": {"ROBOMATE_HUB_URL": "http://127.0.0.1:$port",
           "ROBOMATE_TOKEN_FILE": "$(hub_token "$hub")",
           "SCRATCH_PROGRESS_LOG": "$d/progress.log",
-          "HUB_TELEMETRY_LOG": "$d/bridge-telemetry.jsonl"}$tline}}}
+          "HUB_TELEMETRY_LOG": "$d/bridge-telemetry.jsonl"$(final_wait_env headless)}$tline}}}
 J
 "$HERE/prompt.sh" "$@" > prompt.txt
 echo "start $(date -u +%FT%TZ) timeoutSeconds=$tt" > timing.txt
