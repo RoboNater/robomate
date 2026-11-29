@@ -21,7 +21,7 @@ This is a test of how long one MCP tool call can be held. Use only the robomate 
 1. Call the robomate tool join with name="$name", role="orchestrator" and takeover=true.
 2. Call start_workflow with statement="Smoke workflow for #497 hold trials. No work is to be done." and policy={"max_wall_minutes": 600}. If it reports an error, note it and continue.
 3. Call wait_for_event without timeout_s and wait in the foreground for the result, however long it takes. If the result contains an event, call wait_for_event again without timeout_s and with ack set to that event's delivery_id, until a call returns {"event": null}. Never call any other tool while a wait is running.
-4. Then reply with a short report: for each timeout value, the exact result or error text, and whether anything unusual happened (the call was moved to the background, cancelled, timed out on the client side, or you were asked to do something else). $profile
+4. Then reply with a short report: the exact result or error text of step 3, and whether anything unusual happened (the call was moved to the background, cancelled, timed out on the client side, or you were asked to do something else). $profile
 P
 else cat <<P
 This is a test of how long one MCP tool call can be held. Use only the robomate MCP server's tools; run no shell commands and edit no files.

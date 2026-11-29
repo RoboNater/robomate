@@ -3,13 +3,16 @@
 # Interactive Claude Code in a detached tmux session named TRIAL. The prompt is pasted in after
 # start-up; the pane is captured into pane.log every 15 s for WATCH_S seconds, then the session
 # is killed. CC_ENV as in run-claude-code.sh (for example CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0).
-# CC_SERVER_EXTRA as in run-claude-code.sh. With final settings the entry advertises
-# HUB_MCP_TIMEOUT_S=1900 and no mode, matching the installed entry (interactive, 100 s).
+# CC_SERVER_EXTRA is read only with final settings, where it replaces the generated timeout
+# as in run-claude-code.sh; without them this entry stays as it was. With final settings the
+# entry advertises HUB_MCP_TIMEOUT_S=1900 and no mode, matching the installed entry
+# (interactive, 100 s).
 . "$(dirname "$0")/common.sh"
 trial=$1; hub=$2; port=$3; watch=$4
 shift 4
 trial_dir "$trial"
-tline=$(cc_server_extra)
+tline=
+if [ "${IDLE_WAITS_FINAL_SETTINGS:-0}" = 1 ]; then tline=$(cc_server_extra); fi
 cat > mcp.json <<J
 {"mcpServers": {"robomate": {"command": "uv",
   "args": ["run", "--locked", "--project", "$SMOKE_CLONE", "robomate", "mcp", "--harness", "claude-code"],
