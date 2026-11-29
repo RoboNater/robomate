@@ -307,7 +307,9 @@ def _project_file(path: Path, project: Path | None, scope: str) -> Path:
     return target
 
 
-def _claude_approval(project: Path, user_config: Path) -> tuple[str, tuple[Snapshot, bytes] | None]:
+def _claude_approval(
+    project: Path, user_config: Path
+) -> tuple[str, tuple[Snapshot, bytes] | None, bool]:
     paths = [
         home_dir("CLAUDE_CONFIG_DIR", user_config.parent / ".claude") / "settings.json",
         project / ".claude/settings.json",
@@ -316,19 +318,31 @@ def _claude_approval(project: Path, user_config: Path) -> tuple[str, tuple[Snaps
     local = Snapshot.read(_project_file(paths[-1], project, "project"))
     configs = [Snapshot.read(path).config() for path in paths[:-1]] + [local.config()]
     if any("robomate" in _names(config, "disabledMcpjsonServers") for config in configs):
-        return "project server denied in Claude settings", None
-    if any(
+        return "project server denied in Claude settings", None, False
+    approvals = [
         "robomate" in _names(config, "enabledMcpjsonServers")
         or config.get("enableAllProjectMcpServers") is True
         for config in configs
-    ):
-        return "named project server approved in Claude settings", None
+    ]
+    if any(approvals):
+        return "named project server approved in Claude settings", None, not approvals[0]
     config = configs[-1]
     config.setdefault("enabledMcpjsonServers", []).append("robomate")
-    return "named project server approval added to local Claude settings", (
-        local,
-        local.update(config),
+    return (
+        "named project server approval added to local Claude settings",
+        (local, local.update(config)),
+        True,
     )
+
+
+def _claude_trusted(user_config: Path, project: Path) -> bool:
+    # Claude stores this decision in its user state, alongside local servers.
+    projects = _object(Snapshot.read(user_config).config(), "projects")
+    for directory in (project, *project.parents):
+        project_state = projects.get(directory.as_posix(), {})
+        if isinstance(project_state, dict) and project_state.get("hasTrustDialogAccepted") is True:
+            return True
+    return False
 
 
 def _rule_path(harness: str, path: Path, project: Path | None, scope: str) -> Path | None:
@@ -579,11 +593,13 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
                 for loc in locations(harness, version, cwd, project)
                 if loc.writable_scope == "user" and loc.path is not None
             )
-            status, update = _claude_approval(project, user)
+            status, update, needs_trust = _claude_approval(project, user)
             if update or "denied" in status:
                 problems.append(status.replace("approval added", "approval needed"))
             else:
                 print(f"  approvals: {status}")
+            if needs_trust and version >= (2, 1, 207) and not _claude_trusted(user, project):
+                problems.append("Claude workspace trust is pending; review it in Claude Code")
     if errors:
         return False
     if problems:
@@ -675,8 +691,10 @@ def run_install(
                 for item in entries
                 if item.location.writable_scope == "user" and item.location.path is not None
             )
-            message, approval = _claude_approval(project, user)
+            message, approval, needs_trust = _claude_approval(project, user)
             notices.append(message)
+            if needs_trust and version >= (2, 1, 207) and not _claude_trusted(user, project):
+                notices.append("review workspace trust in Claude Code to activate local approval")
             if approval:
                 updates.append(approval)
         elif harness == "codex" and not _codex_trusted(entries, project):

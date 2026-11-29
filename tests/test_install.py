@@ -330,6 +330,12 @@ def test_claude_named_approval_preserves_denial_and_unrelated_rules(
     assert updated["disabledMcpjsonServers"] == ["other"]
     assert "enableAllProjectMcpServers" not in updated
     assert (project / ".claude/rules/robomate.md").is_file()
+    assert _run("claude-code", "list") == 1
+    _write(
+        Path.home() / ".claude.json",
+        json.dumps({"projects": {project.as_posix(): {"hasTrustDialogAccepted": True}}}),
+    )
+    assert _run("claude-code", "list") == 0
     updated["disabledMcpjsonServers"].append("robomate")
     settings.write_text(json.dumps(updated), encoding="utf-8")
     assert _run("claude-code", scope="project") == 0
