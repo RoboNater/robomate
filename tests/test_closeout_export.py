@@ -209,6 +209,7 @@ def test_untrusted_content_and_colliding_unsafe_author_names(store: HubStore) ->
     assert run_report == store.read_run_report(run_id)
     assert "No typed findings recorded." in run_report
     assert "Disposition ·" not in run_report
+    assert "## Agent retrospectives\n" in run_report
     appendix = run_report.split("## Agent retrospectives\n", 1)[1]
     content_checks.append((appendix, 3))
     for content, expected_reports in content_checks:
@@ -273,16 +274,21 @@ def test_scripted_closeout_real_processes(
         **os.environ,
         "ROBOMATE_HUB_URL": url,
         "ROBOMATE_TOKEN": TOKEN,
-        "ROBOMATE_OPERATOR_TOKEN_FILE": str(operator_file),
         "PYTHONIOENCODING": "utf-8",
     }
+    operator_env = env | {"ROBOMATE_OPERATOR_TOKEN_FILE": str(operator_file)}
     processes: list[subprocess.Popen[str]] = []
     with ExitStack() as stack:
 
-        def launch(label: str, args: list[str]) -> subprocess.Popen[str]:
+        def launch(label: str, args: list[str], *, is_hub: bool = False) -> subprocess.Popen[str]:
             log = stack.enter_context((tmp_path / f"{label}.log").open("w", encoding="utf-8"))
             process = subprocess.Popen(
-                args, env=env, cwd=tmp_path, stdout=log, stderr=subprocess.STDOUT, text=True
+                args,
+                env=operator_env if is_hub else env,
+                cwd=tmp_path,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
             )
             processes.append(process)
             return process
@@ -304,7 +310,7 @@ def test_scripted_closeout_real_processes(
         def cli(*args: str) -> str:
             result = subprocess.run(
                 [sys.executable, "-m", "robomate.cli", *args],
-                env=env,
+                env=operator_env,
                 cwd=tmp_path,
                 capture_output=True,
                 text=True,
@@ -336,6 +342,7 @@ def test_scripted_closeout_real_processes(
                     str(port),
                     frozen_clock().isoformat(),
                 ],
+                is_hub=True,
             )
 
             def serving() -> bool:

@@ -744,10 +744,10 @@ agent retrospectives and any missing authors and reasons. The status headline
 shows the counts without the finding, close-out or retrospective text.
 
 Find the hub's `state_dir` with `robomate status --json` before stopping it.
-You can then open `<state_dir>/runs/<run_id>/report.md` offline. A run exported
-before this command
-was added may have no `report.md`. With the hub running, the command can render
-that run from the database. Treat exported reports as sensitive. Store them under
+You can then open `<state_dir>/runs/<run_id>/report.md` offline. Older exports
+may predate the report or its retrospective appendix. With the hub running,
+`robomate report` renders the available data from the database. Treat exported
+reports as sensitive. Store them under
 a private directory or per-user ACL, and review the contents before sharing.
 Deleting an exported file or run directory leaves the stored data in `hub.db`
 and the hub will respect the deletion once export completed.

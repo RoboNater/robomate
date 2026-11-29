@@ -264,7 +264,9 @@ async def test_worker_waits_and_collection_follow_retention_policy(
     assert "Reports collected · 1" in report and "run_finalized" in report
     directory = run_files(store, run_id)
     assert (directory / "report.md").read_text(encoding="utf-8") == report
-    index = json.loads((directory / "closeout" / "index.json").read_text(encoding="utf-8"))
+    index_file = directory / "closeout" / "index.json"
+    assert index_file.is_file()
+    index = json.loads(index_file.read_text(encoding="utf-8"))
     assert {
         entry["author"]: entry["reason"] for entry in index["authors"] if "reason" in entry
     } == {row["author"]: row["reason"] for row in collected["missing"]}
