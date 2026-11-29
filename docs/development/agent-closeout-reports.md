@@ -1,14 +1,11 @@
 # Decision: per-agent closeout reports belong in the hub
 
 Investigation: [#97](https://github.com/RoboNater/robomate/issues/97).
-Decision: implement **a sibling artifact to `CloseoutResult` in M4**, collected
-before release, and include it in the §7.3 run report. Land the file-path fix
-now. The #215 implementation lands the hub collection contract described here;
-report/status/export presentation remains #216. Worker retrospectives are
-labelled `collected_before_closeout` (one immutable final report), with later
-authoritative `CloseoutResult` dispositions beside them. The
-[MVP spec](../mvp-spec.md) is the design of record; §7.3, §8's tools and §13
-now describe this collection contract together.
+Decision: collect immutable per-agent retrospectives in the hub before worker
+release and show them in the §7.3 run report. #215 introduced collection,
+#356 added status and private per-author exports at done, and #357 added the
+appendix, abandoned-run exports and hub-only reporting. The
+[MVP spec](../mvp-spec.md#73-close-out-14-15-16) is the design of record.
 
 ## Why a separate artifact
 
@@ -38,6 +35,9 @@ across hub/bridge restarts, wake existing waits, and repeated delivery is safe.
 An open task takes precedence; collection is not a new task role. The implementer
 can still receive the §7.3 closeout task after its retrospective is submitted.
 Alice submits her own report after that task, before marking the run done.
+The typed `CloseoutResult` and Alice's `after_closeout` report cover the period
+after workers submit. Workers send a single `collected_before_closeout` report
+and return to the assignment loop until release.
 
 Use a bounded collection period (default 300 seconds, run `closeout_wait_s`, maximum 1800 seconds), measured with the hub's
 pause-aware clock. At expiry, Alice proceeds with explicit missing-report
@@ -119,11 +119,12 @@ are not additional agent calls.
 `robomate status` and its JSON show submitted/expected counts and missing names;
 they need not parse or print report prose. `robomate report [run]` includes an
 attributed per-agent appendix alongside authoritative finding dispositions,
-steps and missing reasons. At `done`/`abandoned`, render the existing planned
-`runs/<id>/report.md`, plus `runs/<id>/closeout/<author>.md`, in the hub state
-directory. Use generated filenames from stored identity, never report-supplied
-paths. Keep the DB and exports with the run's durable state. With the hub
-stopped, the operator can read those files; if deleting that state, copy the
+steps and missing reasons. At done or abandonment the hub writes
+`runs/<id>/report.md`. When collection was requested it also exports
+`runs/<id>/closeout/index.json` and one `report-<ordinal>.md` per submission.
+Ordinals come from the sorted expected-author list. One completion marker
+covers the terminal artifacts and incomplete exports retry on hub startup.
+The operator can read those files with the hub stopped. Before deleting hub state, copy the
 rendered report/closeout directory to an archive outside clones first. A remote
 worker need not share a filesystem with the hub.
 
@@ -150,64 +151,17 @@ Known credential-value detection should reject submissions without echoing the
 secret, including in errors or logs; it cannot guarantee detection of every
 secret. Treat exports as sensitive run artifacts and review before sharing.
 
-## Interim change and counters (historical #218)
+## Launcher handoff and validation
 
-Adopt the small `prepare-run.py` fix now: prompts name absolute
-`RUN_DIR/closeout/{alice,bob,charlie}.md` paths. Preparation creates a private
-directory, rejects a symlink for it and rejects a run directory inside a
-configured hub/worker checkout. Codex config grants writes to only the closeout
-directory in addition to its existing workspace, using `writable_roots` rather
-than another `--add-dir` (see #11). This also applies to worker-only rendering:
-the report path belongs to the worker host's run directory. The operator must
-collect remote files separately until hub collection ships. Current timing
-stays after release; existing prompts and existing reports are not migrated.
+#248 retired `prepare-run.py` and its worker-only bundles. The successor
+agent launcher supplies the join and resume instructions, and served role
+guides supply the hub reporting protocol. Remote workers submit to the same
+hub as local workers. Existing archives and Denise's local consultation
+reports retain their own locations.
 
-The interim PR changed no counters. At that time roadmap #2 recorded **DB v20 shipped;
-next v21**, and **wire `hub.schema_version` 1**. Future report persistence needs
-one DB migration; reserve the then-next value with Alice on #2 at implementation
-time, rather than claiming v21 now. Additive tools/results leave the wire
-version at 1. The implementation must explicitly review that compatibility
-assumption when updating `await_assignment` consumers and protocol tests.
-
-## Follow-up implementation and validation
-
-Track two M4 implementation issues:
-
-1. [#215](https://github.com/RoboNater/robomate/issues/215): hub contract,
-   persistence and pre-release collection: models, A2A and
-   orchestrator operations, retry/identity/size validation, durable request
-   delivery, deadline/missing handling, bridge tool lists and role-guide loop.
-   Run `uv run --locked pytest` and a scripted isolated hub/bridge scenario with
-   Alice plus two workers: submit all reports, then repeat with one worker
-   crashing before submission; finalize/release within the deadline, restart
-   the hub and verify retained reports/missing state. Test post-release rejection,
-   duplicate submission, wrong run/author, oversize and secret-safe errors.
-2. [#216](https://github.com/RoboNater/robomate/issues/216): run-report/status/export
-   integration, after the first issue and §7.3's run
-   report: `robomate report`, status text/JSON, offline exports, safe rendering,
-   generated pre-release prompts and a real operator-run acceptance scenario.
-   Run `uv run --locked pytest`, then in an isolated/operator-owned acceptance
-   run use `uv run --locked robomate status --json` and
-   `uv run --locked robomate report <run>` for all-three and crashed-worker
-   cases. Stop that acceptance hub and read its exported Markdown directly.
-   Live run/agent lifecycle remains operator work, not a worker smoke run.
-
-For this interim implementation, run
-`uv run --locked pytest tests/test_prepare_run.py` (all harnesses, custom
-clones, Windows path rendering, worker-only preparation, report writes followed
-by a clean rerun and nested/symlink rejection), and
-`uv run --locked python scripts/prepare-run.py --help`. Full repository checks
-remain required. Proposed roadmap edits belong in the PR comment for review;
-do not alter roadmap completion/reservations as part of this investigation.
-
-## #215 isolated acceptance command
-
-`uv run --locked pytest tests/test_closeout.py -v` runs real MCP bridge and A2A
-client code against pytest-owned ASGI hub fixtures (no external lifecycle).
-It covers Alice plus two workers, a missing/crashed worker, restart retention,
-request wakeup and redelivery after context loss, task precedence, immutable
-retries, caller/run membership, finalization races, bounded parts/reports,
-known-credential errors, pause-aware expiry, and worker-report timing before
-the later close-out task. The task's existing result storage remains separate;
-`CloseoutResult` validation and run-report rendering belong to the remaining
-M4 issues. This test does not claim real harness or export acceptance (#216).
+The Step 5 commands in the [M4 plan](implementation-plan-mvp-m4.md#step-5--integrate-agent-reports-and-hub-only-reporting-357)
+cover all-three, crashed-worker and abandoned cases through pytest-owned hubs.
+They check the status headline, online report, offline files, restart,
+safe rendering and rejection of late submissions. The launcher suite
+exercises the surviving launch paths. Live harness acceptance is tracked
+in [#359](https://github.com/RoboNater/robomate/issues/359).

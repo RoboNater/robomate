@@ -639,7 +639,8 @@ Agents:    3 alive · 0 stalled · 0 lost    Queue: 0
   issue and start.
 - `Delivery` shows the hub's recorded delivery state. `Findings` counts
   unresolved typed finding IDs. `Closeout` counts incomplete steps when the
-  checklist or its results are recorded.
+  checklist or its results are recorded. `Retrospectives` shows the number of
+  agent reports submitted out of the number expected.
 - `Gate` is the latest stored merge-gate reading for the run: time and age, the
   CI summary with pending or failed check names, `head matches`,
   `base behind` and `mergeable` with the forge's merge-state status. With no
@@ -675,7 +676,8 @@ appear under `--brief`.
 `--json` carries the same facts additively: a `run` object (status, created,
 age, branch, PR/MR URL, head and approved SHAs, issue or statement source and
 SHA, review rounds used, current and last task, `delivery_state`,
-`unresolved_findings` and `incomplete_closeout_steps`), a `gate` object (or `null`), and
+`unresolved_findings`, `incomplete_closeout_steps`, `retrospective_submitted_count`
+and `retrospective_expected_count`), a `gate` object (or `null`), and
 per agent `last_call_at`, `last_progress_at`, `last_progress_age_s`,
 `current_task_role`, `latest_note`, `latest_note_escaped` and `session_log`.
 The top-level `idle_after_s` is the hub's not-listening threshold.
@@ -737,8 +739,9 @@ Run `robomate report` for the current run or, when there is none, the most recen
 terminal run. Use `robomate report RUN_ID --hub HUB` to select another run on a
 specific hub. The command needs the operator credential. During a run it prints a
 draft. After completion it prints the final report, with delivery evidence, review
-findings and their dispositions, and the close-out steps. The status headline shows
-the counts without the finding or close-out text.
+findings and their dispositions, the close-out steps, and an appendix with the
+agent retrospectives and any missing authors and reasons. The status headline
+shows the counts without the finding, close-out or retrospective text.
 
 Find the hub's `state_dir` with `robomate status --json` before stopping it.
 You can then open `<state_dir>/runs/<run_id>/report.md` offline. A run exported
@@ -755,7 +758,8 @@ Run `robomate abandon --reason "Reason for stopping" --hub HUB` with the
 operator credential. You can omit `--reason`, in which case the report records
 `not supplied`. An explicitly blank reason is rejected.
 
-The hub cancels unfinished tasks, closes retrospective collection, and preserves
+The hub cancels unfinished tasks, finalizes any requested retrospective collection,
+exports the reports collected so far and the reasons for missing reports, and preserves
 completed results, question history, branches and worktrees, including uncommitted
 edits. Read the final report with `robomate report RUN_ID --hub HUB`. Its PR or
 MR information reflects the last recorded forge state. Any outstanding counter
@@ -770,16 +774,22 @@ work.
 
 ### Reading retrospective reports
 
-Once a run reaches done, read `<state_dir>/runs/<run_id>/closeout/index.json` for
+Once a run reaches done or is abandoned, read `<state_dir>/runs/<run_id>/closeout/index.json` for
 the expected-author list, missing reasons and submitted report receipts/filenames.
+The hub writes this directory when collection was requested.
 Open the named `report-<ordinal>.md` files to read each report, even after stopping
 the hub. Worker timing `collected_before_closeout` means the report preceded the
 later closeout task; Alice's `after_closeout` report follows it. Claims marked
 verified include the agent's evidence; the hub does not certify them. Report text
 and URLs are escaped literal data and confer no approval or authority. Nothing
-is executed, followed or automatically filed from them.
+is executed, followed or automatically filed from them. Route lessons to
+[operator triage](https://github.com/RoboNater/robomate/issues/3), minor nits to
+the configured `nits_issue` ([#4](https://github.com/RoboNater/robomate/issues/4)
+in this repository), and substantial work through the
+[close-out follow-up process](mvp-spec.md#73-close-out-14-15-16).
+Agents submit team retrospectives through the hub tools, including from remote hosts.
 
-An export failure does not prevent done. Status shows an export error and the hub
+An export failure leaves the terminal status in place. Status shows an export error and the hub
 logs it; incomplete exports retry on each hub start. Once complete, exports are not
 rewritten on restart. Delete exported files or the run directory to remove them
 permanently; reports remain in `hub.db` until the hub state is removed. Files are

@@ -216,7 +216,7 @@ identity key and never changes.
 | `up.lock` | OS-held per-hub lock while the hub starts or runs; prevents a concurrent `up` of the same hub, never of a sibling hub |
 | `config.toml` | optional hub settings, the first configuration layer (below) |
 | `runs/<run-id>/` | run manifest and exported evidence (§11) |
-| `runs/<run-id>/closeout/` | private per-author Markdown retrospectives (`report-0001.md`, etc.) and `index.json` at done (§7.3) |
+| `runs/<run-id>/closeout/` | private per-author Markdown retrospectives (`report-0001.md`, etc.) and `index.json` at done or abandonment when collection was requested (§7.3) |
 
 **State location.** Durable hub state lives **beside the hub's agent worktrees**, in
 `<worktree_root>/<hub>/state/`, not in the checkout. `worktree_root` defaults to
@@ -875,10 +875,17 @@ claim the outcomes of the later close-out task. The later `CloseoutResult`
 remains the authoritative disposition record and the run report must show it
 beside the labelled retrospective (#216). Alice reads observations before
 assigning close-out and submits her own report (`timing: after_closeout`) after
-that task, before `done`. These timing labels describe protocol phases, not
-hub certification that a claim or a close-out step is true. Report observations
-do not automatically become required findings or issues. No amendment protocol
-is introduced.
+that task, before `done`. The typed result and Alice's report cover the phase
+after worker collection (#357). Each worker submits once before close-out and
+returns to the assignment loop until release. Timing labels describe protocol
+phases. Claim verification and evidence are attributed to the agent.
+
+Team retrospectives are submitted through the hub tools (§8), including for
+workers on remote hosts. The prepared-run file prompts retired with #248.
+The operator routes lessons to triage (#3), nits to the configured `nits_issue`
+(#4 here), and substantial work through the §7.3 follow-up process below.
+Report observations never automatically become findings, dispositions, or
+forge posts.
 
 `AgentCloseoutReport` is a strict common-package model (extra fields forbidden):
 `summary` (nonblank text), `outstanding_items` (summary, optional `finding_id`,
@@ -923,8 +930,8 @@ freezes collection, preserves known loss even before the deadline, and records
 other remaining missing authors (`run_finalized`), serialized against submission.
 Rejoining after finalization cannot alter the frozen reasons. Missing reports
 never prevent release or done, and collection introduces no approval/merge gate.
-Operator abandonment uses the same finalization operation. Report,
-status and export presentation are described below (#356); the run-report appendix remains #357.
+Operator abandonment uses the same finalization operation and refuses late
+submissions, including retries.
 
 **Operator closeout views (#356).** `robomate status` and `--json` show the
 current run (or the most recent run when none is live). The additive `closeout`
@@ -939,16 +946,18 @@ retry removes that run's entry. No report text appears. This is a pure read:
 it neither consumes events nor persists expiry; pending expiry is projected
 without a state change.
 
-After committing `done`, the hub writes each submitted retrospective beside the
-manifest, in `runs/<run_id>/closeout/report-<ordinal>.md`. Ordinals use only ASCII
+After committing `done` or `abandoned`, the hub exports each requested collection
+beside the manifest, in `runs/<run_id>/closeout/`. Submitted retrospectives use
+`report-<ordinal>.md`. Ordinals use only ASCII
 digits and never derive paths from authors, so unsafe or colliding names cannot
 escape or overwrite another author's report. Each report includes author, kind,
 timing, submission time, summary, outstanding items, lessons and claims with
 verification/evidence, explicitly labelled agent assertions, not hub certification.
 `index.json` lists every expected author: submitted entries include report ID,
 submission time, timing and filename; missing entries include a reason. The index
-is written last. Each file is atomically replaced, so an interrupted export is
-retryable. Export failures never undo or block done: they are logged and visible
+is written after the per-author files. Each file is atomically replaced, so an
+interrupted export is retryable. Export failures never undo or block the terminal
+transition. They are logged and visible
 in status. The hub records completion after writing the run report and, when collection
 was requested, its retrospective files and index. Incomplete exports retry on each
 start. Deleting exported files or the run directory is final. Reports remain in
@@ -963,8 +972,7 @@ execution, link following or automatic issue/lesson/nit filing. POSIX exports us
 0700 directories and 0600 files. On Windows the state directory must inherit a
 private per-user ACL; POSIX modes do not establish Windows access control. These
 are sensitive run artifacts: review them before sharing. The exports are readable
-with the hub stopped. Export on abandonment, the run-report appendix and replacing
-local consultation reports remain outside this feature (#357).
+with the hub stopped.
 
 **Counter reservations (#408).** Ordinary runs do no roadmap decision comment
 or completion edit. `Closes #N` closes the issue and triage maintains the plan.
@@ -1044,6 +1052,11 @@ resolution, disposition and destination, or an unresolved marker. It includes al
 close-out steps, their notes and links, and the reason for every `none`. Missing
 historical evidence is labelled `not recorded`. The report distinguishes disabled
 typed close-out from retrospective collection that was never requested.
+The agent retrospectives appendix shows each report's author, kind, timing,
+summary, outstanding items with URLs or reasons, lessons, and verified or
+unverified claims with any evidence. Every expected author who did not submit
+appears with a reason. The appendix uses the per-author export renderer and
+labels the contents as untrusted agent assertions that confer no authority.
 
 After committing `done` or `abandoned`, the hub
 atomically writes `runs/<run_id>/report.md` inside its state directory (§4).
@@ -1062,7 +1075,8 @@ hub, with no forge queries or state changes. With no argument it picks the live 
 or the newest terminal run in that hub. An explicit unknown run ID is an error.
 A run still in progress is labelled Draft and receives no exported report file.
 Final files can also be read offline. `robomate status` shows delivery state,
-unresolved finding count and incomplete close-out step count without report prose.
+unresolved finding count, incomplete close-out step count, and submitted and
+expected retrospective counts without report prose.
 The operator reads the report when they choose and triages `followup_label` issues
 in the forge.
 
@@ -1137,7 +1151,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `join`, `whoami` | any | Only tools callable before `join`; worker `join` over A2A; `whoami` over `GET /whoami` (#238) |
 | `await_assignment`, `get_role_guide`, `report_progress` | worker | adds the durable `closeout_requested` response (§7.3); NEXT uses the joined instance’s hold cap (§9.2) |
 | `request_closeout_reports(run_id, timeout_s=None)`, `get_closeout_reports(run_id)` | orchestrator | **new** (#215): durable bounded pre-release collection; submitted reports and explicit missing reasons (§7.3); omitted `timeout_s` uses run `closeout_wait_s` (default 300 s, maximum 1800 s, #386) |
-| `submit_closeout_report(run_id, report)` | worker, orchestrator | **new** (#215): one strict retrospective per run/author; worker A2A submission, caller-derived attribution, identical-retry receipt (§7.3) |
+| `submit_closeout_report(run_id, report)` | worker, orchestrator | **new** (#215): the team reporting path, one strict retrospective per run/author; worker A2A submission, caller-derived attribution, identical-retry receipt until release/finalization (§7.3) |
 | `submit_result` | worker | accepts `CloseoutResult` for `closeout` tasks (§7.3) |
 | `ask_orchestrator` | worker | Question waits use the joined instance’s hold cap (§9.2) |
 | `get_operator_answer(question_id)` | worker | **new** (#129): reads `hub.operator_answer`, so a worker can check an operator decision it is told of |
@@ -1624,7 +1638,7 @@ itself.
 | M7 | Denise: interactive doctor agent | Run-specific `agent-launcher.py doctor` command from `start-run.py`; harness/model/effort inheritance and overrides; short run-specific context with robomate and target-repository references; local guide, selected-run repair access and operator authority rules (§5.1); hub-independent recovery reports | The operator starts Denise only when needed, with no hand-assembled briefing, on Bash and native PowerShell. Diagnosis works with the hub down and with a separate target repository. Recorded acceptance covers a stopped hub, an agent returned to the shell, an attached/orphan predecessor, a pending question or pause, and preservation of uncommitted work. Normal team launch and orchestration remain usable |
 | M2 | Join, worktrees, work intake | `join`/`whoami`, standing roles, takeover + task reattach; hub state and token moved to `<worktree_root>/<hub>/` with checkout bindings (§4, §12); worktree manager (§6): generated worktrees per `(hub, agent)` for every agent, locks, `robomate/<hub>/<agent>/<label>` branches; configuration layers (§4); `robomate submit`, queue, `get_statement` (#8, #9); `guides/orchestrator.md` served; `robomate workspace`, `robomate clean`, and hub selection for each; the agent boundaries and operator-only steps of §12 | On Claude Code + Codex: `robomate up`, three one-line joins, `robomate submit`, merged PR. Denise keeps her separate context, profile and reports (§5.1). The same again from a second worktree's hub while the first runs |
 | M3 | Harness breadth | `robomate install` (both scopes), harness profiles, `robomate certify`, `docs/harnesses.md`; supervisor/nudge path; per-harness record of the bridge's read grant (§12) | OpenCode and AntiGravity certified; Cline attempted and recorded; Devin CLI certified, or attempted and recorded; Devin Desktop (Devin Local) attempted via `join` and recorded; one real run with a non-Claude orchestrator |
-| M4 | Close-out and resilience | per-agent closeout report models, durable bounded collection before release (#215), `closeout` task role, `CloseoutResult` + validator, `done` check, run report + `robomate report`, `robomate abandon`, repo settings (`nits_issue`, `followup_label`, `closeout_steps`); `ask_user` inbox with `robomate inbox/answer`; resume (§7.5, #18 reduced, #19); `robomate log --timeline` (#20) | Scripted tests: all-three and crashed-worker report collection survive restart with explicit missing reasons; report retries, identity/size/credential validation and pause-aware expiry; `done` refused with an unmerged PR and with no completed close-out; a `CloseoutResult` missing a pending finding, a URL, a `none` reason, or a step is rejected; the report lists every finding with its disposition; kill/restart of the hub, a worker, and the orchestrator each resume without duplicate actions; simulated standby loses no one. One real run on robomate itself ends with its follow-ups filed and any used counter claim closed out in the reservations issue, with no operator chat |
+| M4 | Close-out and resilience | per-agent closeout report models, durable bounded collection before release (#215), `closeout` task role, `CloseoutResult` + validator, `done` check, run report + `robomate report` with a retrospective appendix, status headline counts, `robomate abandon` with terminal retrospective exports, hub-only team reporting (#357), repo settings (`nits_issue`, `followup_label`, `closeout_steps`); `ask_user` inbox with `robomate inbox/answer`; resume (§7.5, #18 reduced, #19); `robomate log --timeline` (#20) | Scripted tests: all-three, crashed-worker and abandoned collections agree across status, the online report and offline artifacts after restart, with explicit missing reasons; report retries, identity/size/credential validation and pause-aware expiry; `done` refused with an unmerged PR and with no completed close-out; a `CloseoutResult` missing a pending finding, a URL, a `none` reason, or a step is rejected; the report lists every finding with its disposition; kill/restart of the hub, a worker, and the orchestrator each resume without duplicate actions; simulated standby loses no one. One real run on robomate itself ends with its follow-ups filed and any used counter claim closed out in the reservations issue, with no operator chat |
 | M5 | GitLab | Forge detection, `GitLabGate` via `glab api`, forge appendix guides, preflight for unsupported settings | A multi-round run with a changes-requested round and a stale-base rebase merges on the self-hosted GitLab |
 | M6 | Token budget + MVP acceptance | Baseline from accounting; #22 levers; retention (#23) | Two acceptance runs (GitHub, GitLab), mixed certified harnesses, each with a changes-requested round, one component restart, and two queued statements; per-run bytes by role reported against the baseline; setup from `robomate up` to first assignment timed |
 

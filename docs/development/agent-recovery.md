@@ -79,6 +79,12 @@ example `start (claude-code) pid N, conversation pending; launcher pid M`.
 Starting an agent on a different harness keeps the earlier harness's log
 beside it as `<agent>.<n>.jsonl`.
 
+The served role guides direct agents to submit team retrospectives to the hub.
+When the run finishes or is abandoned, the hub writes the run report and any
+requested collection's per-author exports. Use
+[`robomate report`](../user-guide.md#reading-a-run-report) to read the appendix
+while the hub is running.
+
 ### When the harness exits
 
 The launcher supervises the exact conversation
