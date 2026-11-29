@@ -638,7 +638,8 @@ if "mcp" in argv and "list" in argv and "--json" in argv:
 stdin = sys.stdin.read() if argv and argv[-1] == "-" else None
 keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "ROBOMATE_TOKEN",
         "ROBOMATE_TOKEN_FILE", "ROBOMATE_HUB_ID", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HUB_HARNESS",
-        "HUB_HARNESS_VERSION", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT", "UV_CACHE_DIR",
+        "HUB_HARNESS_VERSION", "HUB_HARNESS_MODE", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT",
+        "UV_CACHE_DIR",
         "PYTEST_XDIST_AUTO_NUM_WORKERS", "HUB_TELEMETRY_LOG", "AGENT_NAME", "AGENT_RUNTIME",
         "PWD", "VIRTUAL_ENV", "PATH", "HOME", "USERPROFILE", "AGY_HOME",
         "OPENCODE_CONFIG", "OPENCODE_PERMISSION", "OPENCODE_DISABLE_PROJECT_CONFIG",
@@ -728,7 +729,7 @@ def git(cwd: Path, *words: str) -> str:
 def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """A hub checkout with legacy state, an agent worktree, and the fake harness outside both."""
 
-    monkeypatch.setattr(CLI, "check_mcp_entry", lambda harness: None)
+    monkeypatch.setattr(CLI, "check_mcp_entry", lambda harness, mode=None: None)
 
     for name in (
         "ROBOMATE_HUB_URL",
@@ -2529,6 +2530,11 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
     telemetry = str((area["sessions"] / "bob-bridge.jsonl").resolve())
     for launch in launches(area):
         assert {key: launch["env"][key] for key in IDENTITY} == expected
+        # A headless launch names its real mode, so the print profile is the one
+        # Claude Code negotiates (#771).
+        assert launch["env"]["HUB_HARNESS_MODE"] == (
+            "print" if harness == "claude-code" else "headless"
+        )
         assert launch["env"]["UV_CACHE_DIR"] == str(cache.resolve())
         assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "3"
         # Every harness's child env carries the launcher's hub-id pin (#511) and
@@ -2916,6 +2922,9 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
     }
     assert launch["env"]["UV_CACHE_DIR"] == str(cache)
     assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"
+    # resume --interactive keeps the interactive label; a headless resume of the
+    # saved Claude Code launch keeps print (#771).
+    assert launch["env"]["HUB_HARNESS_MODE"] == ("interactive" if interactive else "print")
     assert cache.is_dir()
     if os.name != "nt":
         assert cache.stat().st_mode & 0o777 == 0o700
@@ -2949,6 +2958,15 @@ def test_interactive_start_does_not_resume_but_records_the_session(
     assert (area["worktree"] / "interactive-setup").exists()
     (launch,) = launches(area)
     assert launch["argv"][-3:] == ["--extra", "x y", CLI.join_line("bob", "implementer")]
+    # An interactive launch keeps the interactive profile even though its child
+    # inherits the entry's 1900 s budget (#771), and Codex forwards that mode to
+    # its MCP server on argv because its env allowlist drops everything else.
+    assert launch["env"]["HUB_HARNESS_MODE"] == "interactive"
+    assert [
+        word
+        for word in launch["argv"]
+        if word.startswith("mcp_servers.robomate.env.HUB_HARNESS_MODE")
+    ] == ['mcp_servers.robomate.env.HUB_HARNESS_MODE="interactive"']
     assert ("--approve-for-me" in launch["argv"]) is not safe
     assert (launch["argv"][2:4] == ["-a", "on-request"]) is safe
     assert ("safe-mode" in capsys.readouterr().out) is safe
@@ -4299,7 +4317,7 @@ class Reader:
 
 
 cli.sandbox_preflight = lambda *args, **kwargs: None
-cli.check_mcp_entry = lambda harness: None
+cli.check_mcp_entry = lambda harness, mode=None: None
 # The Windows venv python.exe is a trampoline, not the fake harness process.
 # Stopping that wrapper alone leaves its interpreter running. Use the base
 # interpreter directly so the launch row identifies the fake harness itself.
@@ -4839,6 +4857,140 @@ def test_start_refuses_missing_user_mcp_entry(
     assert "codex" in err and "[mcp_servers.robomate]" in err and "user-level" in err
     assert not (area["harness_dir"] / "launches.jsonl").exists()
     assert not area["sessions"].exists()
+
+
+def _claude_entry(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, budget: str | None
+) -> None:
+    """A user-level Claude Code entry whose env names ``budget`` when given."""
+    home = area["root"] / "claude-home"
+    home.mkdir(exist_ok=True)
+    entry: dict[str, Any] = {"type": "stdio", "timeout": 1900000, "env": {}}
+    if budget is not None:
+        entry["env"] = {"HUB_MCP_TIMEOUT_S": budget}
+    (home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"robomate": entry}}), encoding="utf-8"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+
+
+def test_start_refuses_a_budgetless_headless_entry(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#771: a headless print launch must not silently fall back to a 100 s hold."""
+    from mcp_preflight import check
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", check)
+    _claude_entry(area, monkeypatch, None)
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
+    rc = CLI.main(
+        [
+            "start",
+            "bob",
+            "--role",
+            "implementer",
+            "--harness",
+            "claude-code",
+            "--hub",
+            str(area["checkout"]),
+        ],
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "HUB_MCP_TIMEOUT_S" in err and "print" in err
+    assert "robomate install claude-code" in err
+    assert not (area["harness_dir"] / "launches.jsonl").exists()
+    assert not area["sessions"].exists()
+
+
+def _budgetless_entry(harness: str, home: Path) -> None:
+    """Write the harness's user-level robomate entry without a budget."""
+    if harness == "claude-code":
+        path = home / ".claude.json"
+        content = json.dumps(
+            {"mcpServers": {"robomate": {"type": "stdio", "timeout": 1900000, "env": {}}}}
+        )
+    elif harness == "codex":
+        path = home / ".codex" / "config.toml"
+        content = '[mcp_servers.robomate]\ncommand = "uv"\n'
+    elif harness == "opencode":
+        path = home / ".config" / "opencode" / "opencode.json"
+        content = json.dumps({"mcp": {"robomate": {"type": "local", "command": ["uv"]}}})
+    elif harness == "antigravity":
+        path = home / ".gemini" / "config" / "mcp_config.json"
+        content = json.dumps({"mcpServers": {"robomate": {"command": "uv"}}})
+    else:
+        raise AssertionError(harness)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "opencode", "antigravity"])
+def test_interactive_start_needs_no_long_hold_budget(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, harness: str
+) -> None:
+    """#771 r1-1: an interactive launch is never refused for a short budget."""
+    from mcp_preflight import check
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", check)
+    home = area["root"] / f"{harness}-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    _budgetless_entry(harness, home)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
+    code = invoke(
+        start_words(area, "bob", "implementer", harness, "--interactive"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+    assert code == 0
+    (launch,) = launches(area)
+    assert launch["env"]["HUB_HARNESS_MODE"] == "interactive"
+
+
+def test_headless_resume_needs_the_budget_but_interactive_does_not(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#771 r1-4: resume is a launch, so a stale entry fails headless resume."""
+    from mcp_preflight import check
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", check)
+    _claude_entry(area, monkeypatch, None)
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00003"
+    now = datetime.now(UTC)
+    saved_log(area, conversation, now - timedelta(minutes=10), now - timedelta(minutes=1))
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(area, {"workflow": live, "agents": [agent_row()]})
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    words = ["resume", "bob", "--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
+    assert CLI.main(words, programs=programs(area), reader=FakeHub(answer)) == 2
+    err = capsys.readouterr().err
+    assert "HUB_MCP_TIMEOUT_S" in err and "robomate install claude-code" in err
+    assert launches(area) == []
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
+    code = invoke(
+        [*words, "--interactive"],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )
+    assert code == 0
+    assert launches(area)[0]["env"]["HUB_HARNESS_MODE"] == "interactive"
 
 
 def test_opencode_v2_headless_start_and_resume_use_standalone_and_v2_policy(

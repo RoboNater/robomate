@@ -59,7 +59,7 @@ compact state and unacknowledged deliveries. A rejoin in the same bridge session
 returns `unchanged (<hash>)` when the served bytes are identical; retain the
 previous guide. When a workflow is active follow On resume below. Use
 `wait_for_event()` for the event loop: omit timeout_s to use
-`join.wait_profile.default_wait_s`. Claude Code print uses 1500 s,
+`join.wait_profile.default_wait_s`. Claude Code print uses 1780 s,
 Codex/OpenCode/Antigravity 1800 s; interactive Claude, unknown modes and old
 static entries use 100 s. The negotiated `join.wait_profile.max_hold_s` caps
 both omitted and explicit timeouts. The bridge sends heartbeats.

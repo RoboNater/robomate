@@ -247,7 +247,7 @@ def test_real_bridge(
         ("codex", None, 330, True),
         ("opencode", None, 330, True),
         ("antigravity", None, 1900, False),
-        ("claude-code", "print", 1515, False),
+        ("claude-code", "print", 1795, False),
         ("claude-code", "interactive", 330, False),
     ],
 )

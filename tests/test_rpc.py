@@ -2453,7 +2453,7 @@ async def test_inbox_takeover_and_restart_restore_only_the_current_session(
     print_ad = {WAIT_ADVERTISEMENT_HEADER: '{"mode":"print","client_budget_s":1900}'}
     profile = {"harness": "claude-code", "harness_source": "env"}
     old = await call(client, "join", headers=print_ad, name="alice", profile=profile)
-    assert old["result"]["wait_profile"]["max_hold_s"] == 1500
+    assert old["result"]["wait_profile"]["max_hold_s"] == 1780
     new_session = {SESSION_HEADER: "1b1cb203-d9d2-40da-84f1-d11580b1e1bd"}
     low_ad = {WAIT_ADVERTISEMENT_HEADER: '{"mode":"print","client_budget_s":515}'}
     replacement = await call(

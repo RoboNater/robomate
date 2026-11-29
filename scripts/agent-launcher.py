@@ -132,7 +132,12 @@ from agent_sessions import conversation as saved_conversation  # noqa: E402
 from agent_sessions import exact_id  # noqa: E402
 from agent_worker import WorkerLauncher, WorkerReader  # noqa: E402
 from mcp_preflight import check as check_mcp_entry  # noqa: E402
-from run_common import agy_mcp_path, bridge_identity_env, resolve_provider  # noqa: E402
+from run_common import (  # noqa: E402
+    agy_mcp_path,
+    bridge_identity_env,
+    launch_mode,
+    resolve_provider,
+)
 
 ROLES = ("orchestrator", "implementer", "reviewer", "worker")
 LAUNCH_EVENTS = ("start", "resume", "manual_resume")
@@ -440,10 +445,14 @@ class Identity:
     """The bridge's own JSONL (#512): the launcher reads its join rows, and the
     bridge writes no other run data there."""
     workspace_setup: str = common.WORKSPACE_SETUP_AUTO
+    mode: str = ""
+    """The launch's real mode (#771); empty takes the harness's headless default."""
 
     def environment(self) -> dict[str, str]:
         provider = resolve_provider(self.harness, self.model)
-        values = bridge_identity_env(self.harness, self.version, provider, self.model, self.effort)
+        values = bridge_identity_env(
+            self.harness, self.version, provider, self.model, self.effort, self.mode or None
+        )
         if self.telemetry_log is not None:
             values["HUB_TELEMETRY_LOG"] = str(self.telemetry_log)
         if self.uv_cache is not None:
@@ -473,6 +482,7 @@ class Identity:
             resolve_provider(self.harness, self.model),
             self.model,
             self.effort,
+            self.mode or None,
         )
         if self.telemetry_log is not None:
             values["HUB_TELEMETRY_LOG"] = str(self.telemetry_log)
@@ -1971,7 +1981,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         args.harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
     )
     try:
-        check_mcp_entry(args.harness)
+        check_mcp_entry(args.harness, mode=launch_mode(args.harness, interactive=args.interactive))
     except ValueError as exc:
         raise Usage(str(exc)) from exc
     place = resolve_hub_id(locate(args), tools, args.agent, args.role)
@@ -2004,6 +2014,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         Path(args.lane_tmp_dir).resolve() if args.lane_tmp_dir else None,
         bridge_telemetry(place.sessions, args.agent),
         args.workspace_setup,
+        launch_mode(args.harness, interactive=args.interactive),
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, args.harness)
@@ -2113,6 +2124,10 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     log = log_path(place.sessions, args.agent)
     saved = saved_settings(log, args.agent)
     harness, role = str(saved["harness"]), str(saved["role"])
+    try:
+        check_mcp_entry(harness, mode=launch_mode(harness, interactive=args.interactive))
+    except ValueError as exc:
+        raise Usage(str(exc)) from exc
     preflight = sandbox_preflight(
         harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
     )
@@ -2132,6 +2147,7 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     identity = replace(
         saved_identity(saved, harness, model, effort),
         telemetry_log=bridge_telemetry(place.sessions, args.agent),
+        mode=launch_mode(harness, interactive=args.interactive),
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, harness)

@@ -548,10 +548,18 @@ def smoke(tmp_path: Path) -> dict[str, Any]:
     env["PYTHONPATH"] = str(hooks) + os.pathsep + env.get("PYTHONPATH", "")
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
-    write(codex_home / "config.toml", '[mcp_servers.robomate]\ncommand = "uv"\n')
+    write(
+        codex_home / "config.toml",
+        '[mcp_servers.robomate]\ncommand = "uv"\n'
+        '[mcp_servers.robomate.env]\nHUB_MCP_TIMEOUT_S = "1900"\n',
+    )
     home = tmp_path / "home"
     home.mkdir()
-    write(home / ".claude.json", '{"mcpServers":{"robomate":{}}}')
+    write(
+        home / ".claude.json",
+        '{"mcpServers":{"robomate":{"type":"stdio","timeout":1900000,'
+        '"env":{"HUB_MCP_TIMEOUT_S":"1900"}}}}',
+    )
     env.update({"HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(codex_home)})
     config = write(
         tmp_path / "run.toml",
@@ -1035,16 +1043,39 @@ def test_doctor_only_harness_does_not_need_team_mcp(
         "--config", str(smoke["config"]), "--issue", "7", "--charlie-harness", "claude",
         "--denise-harness", "codex",
     )  # fmt: skip
-    checked: list[str] = []
+    checked: list[tuple[str, str | None]] = []
 
     def stop_after_preflight(_: dict[str, Any]) -> None:
         raise RuntimeError("preflight finished")
 
-    monkeypatch.setattr(START, "check_mcp_entry", checked.append)
+    def record(harness: str, mode: str | None = None) -> None:
+        checked.append((harness, mode))
+
+    monkeypatch.setattr(START, "check_mcp_entry", record)
     monkeypatch.setattr(START, "probe_versions", stop_after_preflight)
     with pytest.raises(RuntimeError, match="preflight finished"):
         START.start(values, policy)
-    assert checked == ["claude-code"]
+    assert checked == [("claude-code", "print")]
+
+
+def test_no_auto_start_preflight_keeps_the_presence_only_check(
+    smoke: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#771 r1-3a: printed interactive commands must not need a long-hold budget."""
+    values, policy = settings("--config", str(smoke["config"]), "--issue", "7", "--no-auto-start")
+    checked: list[tuple[str, str | None]] = []
+
+    def stop_after_preflight(_: dict[str, Any]) -> None:
+        raise RuntimeError("preflight finished")
+
+    def record(harness: str, mode: str | None = None) -> None:
+        checked.append((harness, mode))
+
+    monkeypatch.setattr(START, "check_mcp_entry", record)
+    monkeypatch.setattr(START, "probe_versions", stop_after_preflight)
+    with pytest.raises(RuntimeError, match="preflight finished"):
+        START.start(values, policy)
+    assert checked == [("claude-code", None), ("codex", None)]
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "opencode", "antigravity"])
@@ -1291,6 +1322,78 @@ def test_user_level_mcp_presence(
 def test_uncheckable_harness_warns(capsys: pytest.CaptureFixture[str]) -> None:
     START.check_mcp_entry("devin")
     assert "warning" in capsys.readouterr().err
+
+
+def test_headless_long_hold_entry_must_advertise_its_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#771: a headless long-hold launch fails fast instead of falling back to 100 s."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    path = tmp_path / ".claude.json"
+    config = {"mcpServers": {"robomate": {"type": "stdio", "timeout": 1900000, "env": {}}}}
+
+    def write(budget: str | None) -> None:
+        config["mcpServers"]["robomate"]["env"] = (
+            {} if budget is None else {"HUB_MCP_TIMEOUT_S": budget}
+        )
+        path.write_text(json.dumps(config), encoding="utf-8")
+
+    write(None)
+    with pytest.raises(ValueError, match="HUB_MCP_TIMEOUT_S"):
+        START.check_mcp_entry("claude-code", mode="print")
+    write("900")
+    with pytest.raises(ValueError, match="at least 1795"):
+        START.check_mcp_entry("claude-code", mode="print")
+    write("1900")
+    START.check_mcp_entry("claude-code", mode="print")
+    # An interactive launch keeps the 100 s hold and needs no long-hold budget.
+    write(None)
+    START.check_mcp_entry("claude-code", mode="interactive")
+    # A presence-only caller keeps the registration-only check.
+    START.check_mcp_entry("claude-code")
+
+
+def test_headless_codex_entry_must_advertise_its_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    config = tmp_path / "config.toml"
+    config.write_text("[mcp_servers.robomate]\ncommand = 'uv'\n", encoding="utf-8")
+    # Interactive Codex keeps its long profile but is not refused by preflight.
+    START.check_mcp_entry("codex", mode="interactive")
+    with pytest.raises(ValueError, match="at least 1815"):
+        START.check_mcp_entry("codex", mode="headless")
+    config.write_text(
+        "[mcp_servers.robomate]\ncommand = 'uv'\n"
+        '[mcp_servers.robomate.env]\nHUB_MCP_TIMEOUT_S = "1900"\n',
+        encoding="utf-8",
+    )
+    START.check_mcp_entry("codex", mode="headless")
+
+
+def test_non_numeric_and_malformed_budgets_do_not_satisfy_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#771 r1-5: a nan or an unusable sibling layout is not a usable budget."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    path = tmp_path / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True)
+    config: dict[str, Any] = {
+        "mcp": {
+            "servers": "not an object",
+            "robomate": {"environment": {"HUB_MCP_TIMEOUT_S": "nan"}},
+        }
+    }
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="HUB_MCP_TIMEOUT_S"):
+        START.check_mcp_entry("opencode", mode="headless")
+    config["mcp"]["robomate"]["environment"]["HUB_MCP_TIMEOUT_S"] = "1900"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    START.check_mcp_entry("opencode", mode="headless")
 
 
 def test_codex_nested_settings_alone_are_not_a_server(

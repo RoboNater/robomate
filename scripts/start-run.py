@@ -53,7 +53,7 @@ sys.path.insert(0, str(ROOT / "internal"))
 import launcher_common as launcher_defaults  # noqa: E402
 from denise import joined_settings_path, resolve_settings, write_joined_settings  # noqa: E402
 from mcp_preflight import check as check_mcp_entry  # noqa: E402
-from run_common import probe_harness_version  # noqa: E402
+from run_common import launch_mode, probe_harness_version  # noqa: E402
 
 #: The standard team: names and standing roles are fixed; harness, model and effort are set.
 AGENTS = {"alice": "orchestrator", "bob": "implementer", "charlie": "reviewer"}
@@ -1266,7 +1266,10 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     run = Run(values, policy, run_dir, run_dir / name, name)
     harnesses = {harness_of(values, agent) for agent in AGENTS}
     for harness in sorted(harnesses):
-        check_mcp_entry(harness)
+        check_mcp_entry(
+            harness,
+            mode=launch_mode(harness, interactive=False) if values["auto_start"] else None,
+        )
     run.versions = probe_versions(values)
     run_dir.mkdir(parents=True, exist_ok=True)
     previous = signal.getsignal(signal.SIGTERM)
