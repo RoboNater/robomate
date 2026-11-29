@@ -75,9 +75,11 @@ restarts and laptop standby don't strand a run; token usage per run is measured 
 
 ## 2. The MVP experience
 
-Install robomate once per machine from a reviewed Git commit. Both POSIX and
-Windows use the revision's runtime pins. Windows also supplies a pywin32
-exclusion file to the tool resolver. [Tool install and upgrade](user-guide.md#install-robomate-as-a-tool)
+Install or upgrade robomate once per machine with one command that applies the
+revision's locked runtime pins, excludes pywin32 on every platform and verifies
+the tool environment:
+`uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py`.
+[Tool install and upgrade](user-guide.md#install-robomate-as-a-tool)
 
 ```sh
 # Install one static user-level MCP entry per harness (see the user guide).

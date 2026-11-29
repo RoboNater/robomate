@@ -45,7 +45,8 @@ package = false
 # The tested minimum: exclude-dependencies below needs a recent uv. CI pins the same version.
 required-version = ">=0.12.18"
 # #181: pywin32 bundles LGPL-2.1 adodbapi. packages/win32_compat provides the calls mcp makes.
-# This applies to workspace installs. Windows tool installs supply their own excludes file.
+# This applies to workspace installs. scripts/install-tool.py supplies an excludes file on
+# every platform for the tool install.
 exclude-dependencies = ["pywin32"]
 # #647: compile installed distributions' bytecode at sync, so the first process
 # after a fresh sync does not pay the compile cost. Editable workspace members

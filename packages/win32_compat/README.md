@@ -34,9 +34,10 @@ shutdown.
 
 ## Limits
 
-- The workspace excludes pywin32 through the root `[tool.uv]` settings. A
-  Windows tool install passes an explicit `--excludes` file, which removes the
-  upstream requirement during tool resolution. An install without either
+- The workspace excludes pywin32 through the root `[tool.uv]` settings. The
+  install script passes an explicit `--excludes` file on every platform, which
+  removes the upstream requirement during tool resolution and also removes
+  pywin32 from an existing tool environment. An install without either
   exclusion can install both packages, leaving overlapping module names.
   [Tool install instructions](../../docs/user-guide.md#install-robomate-as-a-tool)
 - **A new mcp release may use a call this package lacks.** mcp would then log a

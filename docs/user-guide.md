@@ -11,41 +11,37 @@ Robomate coordinates three agent roles through a local HTTP hub. Alice runs the 
 
 ## Install robomate as a tool
 
-Choose a reviewed Git commit and substitute its full SHA for `<sha>` below.
-From a temporary directory, export the runtime pins for that revision. The tool
-resolver otherwise selects current releases, which can differ from the versions
-covered by the dependency license audit.
+Run one command, the same on POSIX and Windows:
 
 ```sh
-git clone https://github.com/RoboNater/robomate robomate-source
-git -C robomate-source checkout --detach "<sha>"
-uv export --project robomate-source --locked --no-dev --no-emit-workspace --no-hashes -o robomate-constraints.txt
+uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
 ```
 
-On POSIX, pass those pins to the Git-source install through `UV_CONSTRAINT`.
+It installs the tip of `main`, prints the full commit SHA it installed, and
+verifies the result. Pass `--ref <sha|branch|tag>` to install a reviewed
+revision, or `--repository <url|path>` for a fork. From a checkout, run
+`uv run --no-project scripts/install-tool.py`.
 
-```sh
-UV_CONSTRAINT="$PWD/robomate-constraints.txt" uv tool install "git+https://github.com/RoboNater/robomate@<sha>"
-```
+The script exports the revision's locked runtime pins and applies them to the
+tool environment, so the installed versions are the ones the dependency license
+audit covers. It excludes pywin32 on every platform: the compatibility package
+supplies MCP's job object calls without the pywin32 payload. Every install is
+staged in a temporary directory and verified there before the existing tool is
+touched, and the script never passes `--force`, so a failed upgrade leaves the
+working install in place.
 
-On Windows, run the install in PowerShell with a one-line exclusions file. uv
-applies the project's `exclude-dependencies` setting to workspace sync. The tool
-install needs its own exclusion so the compatibility package supplies MCP's job
-object calls without installing the pywin32 payload.
+The same command upgrades and repairs an install. Stop hubs and agents first:
+the script does not stop or detect them, and a tool that is still running can
+make the install fail. A failure names the step, shows uv's or git's own error,
+and says whether the existing install was left alone.
 
-```powershell
-Set-Content -LiteralPath robomate-excludes.txt -Value 'pywin32' -Encoding ascii
-uv tool install --excludes robomate-excludes.txt --constraints robomate-constraints.txt "git+https://github.com/RoboNater/robomate@<sha>"
-```
+`uv tool upgrade robomate` is not the upgrade path: it does not apply the
+locked pins and does not verify the result.
 
 With uv's tool bin directory on `PATH` (`uv tool update-shell`), run
 `robomate --help` and `robomate mcp --help` from outside the tooling checkout.
 The tool includes the CLI, its runtime packages, the role guides and the skills
-and can run after you remove the temporary checkout.
-
-To upgrade, export the constraints for the new reviewed SHA, then repeat the
-same install command with `--force` after `uv tool install` and the new SHA in
-the Git URL.
+and can run after you remove any temporary checkout.
 
 ## Configure the MCP bridge
 
