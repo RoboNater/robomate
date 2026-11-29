@@ -640,6 +640,9 @@ def test_read_only_git_files_are_removed(fakes: FakeTools) -> None:
 )
 def test_sigterm_removes_the_temporary_directory(fakes: FakeTools) -> None:
     fakes.set_uv(export_sleep=30)
+    # getattr keeps mypy's Windows stubs happy; the test is skipped there.
+    killpg = getattr(os, "killpg")  # noqa: B009 (mypy on Windows)
+    sigkill = getattr(signal, "SIGKILL")  # noqa: B009 (mypy on Windows)
     process = subprocess.Popen(
         [sys.executable, str(SCRIPT), "--ref", NEW_SHA],
         cwd=str(fakes.root),
@@ -655,11 +658,11 @@ def test_sigterm_removes_the_temporary_directory(fakes: FakeTools) -> None:
             lambda: any(row["argv"][:1] == ["export"] for row in fakes.calls("uv")),
             "the fake uv export starts",
         )
-        os.killpg(process.pid, signal.SIGTERM)
+        killpg(process.pid, signal.SIGTERM)
         assert process.wait(LIVENESS_S) == 143
     finally:
         if process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
+            killpg(process.pid, sigkill)
             process.wait(LIVENESS_S)
     assert list(fakes.temp.iterdir()) == []
 
