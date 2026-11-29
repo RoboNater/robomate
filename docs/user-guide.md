@@ -27,8 +27,10 @@ tool environment, so the installed versions are the ones the dependency license
 audit covers. It excludes pywin32 on every platform: the compatibility package
 supplies MCP's job object calls without the pywin32 payload. Every install is
 staged in a temporary directory and verified there before the existing tool is
-touched, and the script never passes `--force`, so a failed upgrade leaves the
-working install in place.
+touched, and the script never passes `--force`. A staged failure, including a
+build failure, leaves the existing install unchanged; a failure while replacing
+the real install is reported so you can stop hubs and agents and run the
+command again.
 
 The same command upgrades and repairs an install. Stop hubs and agents first:
 the script does not stop or detect them, and a tool that is still running can

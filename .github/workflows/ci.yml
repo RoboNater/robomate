@@ -139,11 +139,16 @@ jobs:
           Assert-Installed $head
 
           # 3. A failed upgrade exits 1 and leaves the installed tool as it was.
+          Use-ScratchTool 'failed-upgrade'
+          Install-WithScript $head $headSource
           $beforeHelp = (& (Get-ToolExecutable) --help | Out-String)
           $beforeCommit = (Get-InstalledCommit).Trim()
           $failedLog = Join-Path $scratch.FullName failed-upgrade.log
           $code = Invoke-ExpectedFailure $oldSha $baseSource $failedLog
           if ($code -ne 1) { throw "the failed upgrade exited $code, not 1" }
+          if (-not (Select-String -Path $failedLog -SimpleMatch 'step 4 (staged install and verification) failed' -Quiet)) {
+            throw 'the failed upgrade did not name step 4'
+          }
           if ((& (Get-ToolExecutable) --help | Out-String) -ne $beforeHelp) {
             throw 'the failed upgrade changed robomate --help'
           }

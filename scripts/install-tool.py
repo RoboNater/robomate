@@ -19,7 +19,8 @@ then as a tag. The install is first staged in a temporary tool directory and
 verified there, so a failure never touches the existing robomate tool. The real
 install then upgrades in place: this script never passes --force.
 
-Exit codes: 0 installed and verified; 1 a step failed; 2 usage error.
+Exit codes: 0 installed and verified; 1 a step or the temporary-directory
+cleanup failed; 2 usage error.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -169,6 +172,15 @@ class Failure(Exception):
         self.detail = detail
 
 
+class CleanupFailure(Exception):
+    """The temporary directory survived removal after a verified install."""
+
+    def __init__(self, path: Path, cause: str) -> None:
+        super().__init__(cause)
+        self.path = path
+        self.cause = cause
+
+
 def fail(step: int, cause: str, detail: str | None = None) -> None:
     raise Failure(step, cause, detail)
 
@@ -238,8 +250,8 @@ def require_uv_version(uv: str) -> None:
         fail(1, f"uv {found} is too old; robomate needs uv {minimum} or later")
 
 
-def ls_remote(git: str, repository: str, kind: str, pattern: str) -> list[tuple[str, str]]:
-    done = run([git, "ls-remote", kind, repository, pattern], 2)
+def ls_remote(git: str, repository: str, kind: str, *patterns: str) -> list[tuple[str, str]]:
+    done = run([git, "ls-remote", kind, repository, *patterns], 2)
     if done.returncode != 0:
         fail(2, f"git ls-remote failed for {repository}", output_of(done))
     refs = []
@@ -253,12 +265,6 @@ def ls_remote(git: str, repository: str, kind: str, pattern: str) -> list[tuple[
 def resolve_ref(git: str, repository: str, ref: str) -> str:
     if re.fullmatch(r"[0-9a-fA-F]{40}", ref):
         return ref
-    if re.fullmatch(r"[0-9a-fA-F]+", ref):
-        fail(
-            2,
-            f"'{ref}' is an abbreviated commit SHA; pass the full 40-character SHA, "
-            "or a branch or tag name",
-        )
     branch = [
         sha
         for name, sha in ls_remote(git, repository, "--heads", f"refs/heads/{ref}")
@@ -266,13 +272,20 @@ def resolve_ref(git: str, repository: str, ref: str) -> str:
     ]
     if branch:
         return branch[0]
-    tags = ls_remote(git, repository, "--tags", f"refs/tags/{ref}")
+    # The peeled line is returned only when its pattern is requested.
+    tags = ls_remote(git, repository, "--tags", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}")
     peeled = [sha for name, sha in tags if name == f"refs/tags/{ref}^{{}}"]
     if peeled:
         return peeled[0]
     direct = [sha for name, sha in tags if name == f"refs/tags/{ref}"]
     if direct:
         return direct[0]
+    if re.fullmatch(r"[0-9a-fA-F]+", ref):
+        fail(
+            2,
+            f"'{ref}' is an abbreviated commit SHA; pass the full 40-character SHA, "
+            "or a branch or tag name",
+        )
     fail(2, f"no branch or tag named '{ref}' at {repository}")
 
 
@@ -313,16 +326,26 @@ def export_pins(
     return source, constraints, excludes
 
 
-def source_url(repository: str) -> str:
-    """The `git+` source uv accepts: URLs pass through, local paths become file URLs."""
+def repository_location(repository: str) -> str:
+    """Resolve a local path against this process's directory; Git URLs pass through."""
 
     if "://" in repository:
         return repository
     if re.match(r"^[A-Za-z]:[\\/]", repository):
-        return Path(repository).resolve().as_uri()
+        return str(Path(repository).resolve())
     if re.match(r"^[^/\\:]+@[^/\\:]+:", repository) or re.match(r"^[^/\\:]+:[^/\\]", repository):
         return repository
-    return Path(repository).resolve().as_uri()
+    return str(Path(repository).resolve())
+
+
+def source_url(location: str) -> str:
+    """The `git+` source uv accepts: URLs pass through, local paths become file URLs."""
+
+    if "://" in location:
+        return location
+    if re.match(r"^[^/\\:]+@[^/\\:]+:", location) or re.match(r"^[^/\\:]+:[^/\\]", location):
+        return location
+    return Path(location).as_uri()
 
 
 def install_command(
@@ -417,11 +440,30 @@ def uv_tool_dirs(uv: str) -> tuple[Path, Path]:
     done = run([uv, "tool", "dir"], 6, env=uv_environment())
     if done.returncode != 0:
         fail(6, f"uv tool dir exited {done.returncode}", output_of(done))
-    tool_dir = Path(done.stdout.strip())
+    tool_dir = Path(done.stdout.strip()).resolve()
     done = run([uv, "tool", "dir", "--bin"], 6, env=uv_environment())
     if done.returncode != 0:
         fail(6, f"uv tool dir --bin exited {done.returncode}", output_of(done))
-    return tool_dir, Path(done.stdout.strip())
+    return tool_dir, Path(done.stdout.strip()).resolve()
+
+
+def remove_scratch(scratch: Path) -> str | None:
+    """Remove the temporary directory, clearing Windows' read-only Git objects."""
+
+    def make_writable(function, path, exc):
+        os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+        function(path)
+
+    try:
+        # Git marks objects and packs read-only; Windows refuses to unlink them.
+        shutil.rmtree(scratch, onexc=make_writable)
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+def _terminate(signum: int, frame: object) -> None:
+    raise SystemExit(128 + signum)
 
 
 def on_path(directory: Path) -> bool:
@@ -434,22 +476,37 @@ def run_install(ref: str, repository: str) -> None:
     git = find_git()
     uv = find_uv()
     require_uv_version(uv)
-    sha = resolve_ref(git, repository, ref)
-    print(f"Installing robomate {sha} from {repository}", flush=True)
+    location = repository_location(repository)
+    sha = resolve_ref(git, location, ref)
+    print(f"Installing robomate {sha} from {location}", flush=True)
 
     scratch = Path(tempfile.mkdtemp(prefix=f"{PROG}-"))
+    previous = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _terminate)
     try:
-        source, constraints, excludes = export_pins(uv, git, repository, sha, scratch)
+        source, constraints, excludes = export_pins(uv, git, location, sha, scratch)
         staged_tools = scratch / "staged-tools"
         staged_bin = scratch / "staged-bin"
-        install(uv, 4, repository, sha, constraints, excludes, staged_tools, staged_bin)
+        install(uv, 4, location, sha, constraints, excludes, staged_tools, staged_bin)
         verify(4, staged_tools, staged_bin, sha, constraints, source, scratch)
 
-        install(uv, 5, repository, sha, constraints, excludes)
+        install(uv, 5, location, sha, constraints, excludes)
         tool_dir, bin_dir = uv_tool_dirs(uv)
         info = verify(6, tool_dir, bin_dir, sha, constraints, source, scratch)
+    except BaseException:
+        leftover = remove_scratch(scratch)
+        if leftover:
+            print(
+                f"{PROG}: could not remove the temporary directory {scratch}: {leftover}",
+                file=sys.stderr,
+            )
+        raise
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        signal.signal(signal.SIGTERM, previous)
+
+    leftover = remove_scratch(scratch)
+    if leftover:
+        raise CleanupFailure(scratch, leftover)
 
     executable = tool_executable(6, bin_dir)
     print(f"robomate {info['version']}")
@@ -495,6 +552,13 @@ def main(argv: list[str] | None = None) -> int:
         run_install(args.ref, args.repository)
     except Failure as failure:
         report(failure)
+        return 1
+    except CleanupFailure as failure:
+        print(
+            f"{PROG}: could not remove the temporary directory {failure.path}: {failure.cause}",
+            file=sys.stderr,
+        )
+        print("The robomate install was verified; remove that directory yourself.", file=sys.stderr)
         return 1
     return 0
 

@@ -11,17 +11,19 @@ so the script's verification runs against a genuine interpreter.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from timing import LIVENESS_S
+from timing import LIVENESS_S, wait_until_sync
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install-tool.py"
@@ -184,14 +186,34 @@ if argv[:2] == ["tool", "install"]:
         target = site / file_name
         target.mkdir(parents=True, exist_ok=True)
         (target / "__init__.py").write_text("", encoding="utf-8")
+    if os.environ.get("FAKE_UV_ISOLATED_LOG"):
+        # A .pth line still runs under `python -I`, so it records sys.flags.isolated.
+        (site / "fake_uv_probe.pth").write_text(
+            r'import os, sys; open(os.environ["FAKE_UV_ISOLATED_LOG"], "a", encoding="utf-8")'
+            r'.write(str(int(sys.flags.isolated)) + "\n")'
+            + "\n",
+            encoding="utf-8",
+        )
     Path(bin_dir).mkdir(parents=True, exist_ok=True)
     exit_code = config.get("help_exit", 0)
+    mcp_exit = config.get("mcp_help_exit", 0)
     if os.name == "nt":
         script = Path(bin_dir) / "robomate.cmd"
-        script.write_text("@exit /b " + str(exit_code) + "\r\n", encoding="utf-8")
+        script.write_text(
+            '@if "%1"=="mcp" if "%2"=="--help" exit /b ' + str(mcp_exit) + "\r\n"
+            "@exit /b " + str(exit_code) + "\r\n",
+            encoding="utf-8",
+        )
     else:
         script = Path(bin_dir) / "robomate"
-        script.write_text("#!/bin/sh\nexit " + str(exit_code) + "\n", encoding="utf-8")
+        script.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "mcp" ] && [ "$2" = "--help" ]; then exit '
+            + str(mcp_exit)
+            + "; fi\n"
+            "exit " + str(exit_code) + "\n",
+            encoding="utf-8",
+        )
         script.chmod(0o755)
     raise SystemExit(0)
 
@@ -199,6 +221,11 @@ if argv[:1] == ["export"]:
     if config.get("fail_export"):
         stop(config["fail_export"], 1)
     sys.stdout.write(config.get("export", ""))
+    sys.stdout.flush()
+    if config.get("export_sleep"):
+        import time
+
+        time.sleep(config["export_sleep"])
     raise SystemExit(0)
 
 stop("fake uv: unsupported call " + repr(argv), 2)
@@ -250,6 +277,12 @@ if words[:1] == ["fetch"]:
             '[project]\nname = "' + name + '"\n', encoding="utf-8"
         )
     (repository / "fetched.txt").write_text(sha, encoding="utf-8")
+    # Git writes objects and packs read-only; Windows needs rmtree to clear that.
+    pack = repository / ".git" / "objects" / "pack"
+    pack.mkdir(parents=True, exist_ok=True)
+    read_only = pack / "pack-test.pack"
+    read_only.write_text("read only\n", encoding="utf-8")
+    read_only.chmod(0o444)
     raise SystemExit(0)
 
 if words[:1] == ["checkout"]:
@@ -263,17 +296,17 @@ if words[:1] == ["ls-remote"]:
     if config.get("ls_remote_failure"):
         stop(config["ls_remote_failure"])
     kind = words[1] if len(words) > 1 else ""
-    pattern = words[3] if len(words) > 3 else ""
+    patterns = words[3:]
     if kind == "--heads":
         for name, sha in config.get("heads", {}).items():
-            if pattern == "refs/heads/" + name:
+            if "refs/heads/" + name in patterns:
                 print(sha + "\trefs/heads/" + name)
     elif kind == "--tags":
         for name, refs in config.get("tags", {}).items():
-            if pattern == "refs/tags/" + name:
+            if "refs/tags/" + name in patterns:
                 print(refs["object"] + "\trefs/tags/" + name)
-                if refs.get("peeled"):
-                    print(refs["peeled"] + "\trefs/tags/" + name + "^{}")
+            if refs.get("peeled") and "refs/tags/" + name + "^{}" in patterns:
+                print(refs["peeled"] + "\trefs/tags/" + name + "^{}")
     raise SystemExit(0)
 
 stop("fake git: unsupported call " + repr(argv))
@@ -457,6 +490,8 @@ def test_script_is_one_stdlib_file_with_a_pep_723_header() -> None:
         "pathlib",
         "re",
         "shutil",
+        "signal",
+        "stat",
         "subprocess",
         "sys",
         "tempfile",
@@ -592,6 +627,43 @@ def test_temporary_directory_is_removed_after_failure(fakes: FakeTools) -> None:
     assert list(fakes.temp.iterdir()) == []
 
 
+def test_read_only_git_files_are_removed(fakes: FakeTools) -> None:
+    # The fake git writes a 0444 pack file, as git does; Windows refuses to
+    # unlink it until rmtree's onexc handler clears the attribute.
+    result = fakes.run("--ref", NEW_SHA)
+    assert result.returncode == 0, result.stderr
+    assert list(fakes.temp.iterdir()) == []
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows terminates a process instead of delivering SIGTERM"
+)
+def test_sigterm_removes_the_temporary_directory(fakes: FakeTools) -> None:
+    fakes.set_uv(export_sleep=30)
+    process = subprocess.Popen(
+        [sys.executable, str(SCRIPT), "--ref", NEW_SHA],
+        cwd=str(fakes.root),
+        env=fakes.environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        start_new_session=True,
+    )
+    try:
+        wait_until_sync(
+            lambda: any(row["argv"][:1] == ["export"] for row in fakes.calls("uv")),
+            "the fake uv export starts",
+        )
+        os.killpg(process.pid, signal.SIGTERM)
+        assert process.wait(LIVENESS_S) == 143
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(LIVENESS_S)
+    assert list(fakes.temp.iterdir()) == []
+
+
 def test_full_sha_is_used_as_given(fakes: FakeTools) -> None:
     result = fakes.run("--ref", NEW_SHA)
     assert result.returncode == 0, result.stderr
@@ -618,8 +690,23 @@ def test_annotated_tag_uses_the_peeled_commit(fakes: FakeTools) -> None:
     assert result.returncode == 0, result.stderr
     remote = [row for row in fakes.calls("git") if row["argv"][:1] == ["ls-remote"]]
     assert [row["argv"][1] for row in remote] == ["--heads", "--tags"]
+    # Real git returns the peeled line only when its own pattern is requested.
+    assert remote[1]["argv"] == [
+        "ls-remote",
+        "--tags",
+        "https://github.com/RoboNater/robomate",
+        "refs/tags/v1.0",
+        "refs/tags/v1.0^{}",
+    ]
     assert install_source(fakes).endswith(f"@{NEW_SHA}")
     assert TAG_OBJECT not in install_source(fakes)
+
+
+def test_hex_named_branch_is_installed(fakes: FakeTools) -> None:
+    fakes.set_git(heads={"beef": NEW_SHA})
+    result = fakes.run("--ref", "beef")
+    assert result.returncode == 0, result.stderr
+    assert install_source(fakes).endswith(f"@{NEW_SHA}")
 
 
 def test_lightweight_tag_uses_the_tag_commit(fakes: FakeTools) -> None:
@@ -644,7 +731,8 @@ def test_abbreviated_sha_is_refused(fakes: FakeTools) -> None:
     assert "step 2 (resolve ref) failed" in result.stderr
     assert "abbreviated commit SHA" in result.stderr
     assert "full 40-character SHA" in result.stderr
-    assert [row for row in fakes.calls("git") if row["argv"][:1] == ["ls-remote"]] == []
+    # It is looked up as a branch and a tag before it is refused.
+    assert len([row for row in fakes.calls("git") if row["argv"][:1] == ["ls-remote"]]) == 2
     assert install_calls(fakes) == []
 
 
@@ -663,6 +751,19 @@ def test_local_repository_becomes_a_file_url(fakes: FakeTools) -> None:
     assert result.returncode == 0, result.stderr
     assert install_source(fakes) == f"git+{local.resolve().as_uri()}@{NEW_SHA}"
     assert f"from {local}" in result.stdout
+
+
+def test_relative_repository_is_resolved_before_git_uses_it(fakes: FakeTools) -> None:
+    local = fakes.root / "local repository"
+    local.mkdir()
+    result = fakes.run("--ref", "main", "--repository", "local repository")
+    assert result.returncode == 0, result.stderr
+    adds = [row["argv"] for row in fakes.calls("git") if row["argv"][2:4] == ["remote", "add"]]
+    assert adds and adds[0][5] == str(local.resolve())
+    lookups = [row["argv"] for row in fakes.calls("git") if row["argv"][:1] == ["ls-remote"]]
+    assert lookups[0][2] == str(local.resolve())
+    assert install_source(fakes) == f"git+{local.resolve().as_uri()}@{NEW_SHA}"
+    assert f"from {local.resolve()}" in result.stdout
 
 
 def test_uv_environment_is_cleared_but_tool_and_index_settings_are_kept(fakes: FakeTools) -> None:
@@ -711,6 +812,15 @@ def test_uv_tool_dirs_are_asked_for_when_the_environment_names_none(fakes: FakeT
     dirs = [row["argv"] for row in fakes.calls("uv") if row["argv"][:2] == ["tool", "dir"]]
     assert dirs == [["tool", "dir"], ["tool", "dir", "--bin"]]
     assert str(fakes.default_bin / fakes.executable_name) in result.stdout
+
+
+def test_relative_tool_directories_are_made_absolute(fakes: FakeTools) -> None:
+    env = fakes.environment()
+    env["UV_TOOL_DIR"] = "relative/tools"
+    env["UV_TOOL_BIN_DIR"] = "relative/bin"
+    result = fakes.run("--ref", NEW_SHA, env=env)
+    assert result.returncode == 0, result.stderr
+    assert f"Executable: {fakes.root / 'relative' / 'bin' / fakes.executable_name}" in result.stdout
 
 
 def test_the_uv_variable_is_used_before_path(fakes: FakeTools) -> None:
@@ -786,6 +896,22 @@ def test_failing_help_fails_verification(fakes: FakeTools) -> None:
     assert_staged_verification_failure(fakes, result, "`robomate --help` exited 3")
 
 
+def test_failing_mcp_help_fails_verification(fakes: FakeTools) -> None:
+    fakes.set_uv(mcp_help_exit=4)
+    result = fakes.run("--ref", NEW_SHA)
+    assert_staged_verification_failure(fakes, result, "`robomate mcp --help` exited 4")
+
+
+def test_verification_runs_the_installed_interpreter_isolated(fakes: FakeTools) -> None:
+    log = fakes.root / "isolated.log"
+    env = fakes.environment()
+    env["FAKE_UV_ISOLATED_LOG"] = str(log)
+    result = fakes.run("--ref", NEW_SHA, env=env)
+    assert result.returncode == 0, result.stderr
+    flags = log.read_text(encoding="utf-8").split()
+    assert flags and set(flags) == {"1"}
+
+
 def test_the_script_runs_from_a_copy_in_an_empty_directory(
     fakes: FakeTools, tmp_path: Path
 ) -> None:
@@ -800,3 +926,27 @@ def test_the_script_runs_from_a_copy_in_an_empty_directory(
     result = fakes.run("--ref", NEW_SHA, env=env, cwd=elsewhere, script=copy)
     assert result.returncode == 0, result.stderr
     assert "robomate 0.1.0" in result.stdout
+
+
+def _load_script() -> Any:
+    spec = importlib.util.spec_from_file_location("install_tool_under_test", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_failed_temporary_directory_removal_is_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = _load_script()
+
+    def refuse(ref: str, repository: str) -> None:
+        raise module.CleanupFailure(tmp_path / "scratch", "permission denied")
+
+    monkeypatch.setattr(module, "run_install", refuse)
+    assert module.main(["--ref", NEW_SHA]) == 1
+    captured = capsys.readouterr()
+    assert "could not remove the temporary directory" in captured.err
+    assert "permission denied" in captured.err
+    assert "robomate install was verified" in captured.err
