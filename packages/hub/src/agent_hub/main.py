@@ -55,9 +55,10 @@ async def serve_http(
             proxy_headers=False,
         )
     )
-    # Wake every held request as shutdown starts, so it returns its normal
-    # timeout result inside the 2 s grace period instead of being cancelled
-    # after it and logged as an ASGI error (#522).
+    # Wake every long-poll hold in the store as shutdown starts, so it returns
+    # its normal timeout result inside the 2 s grace period instead of being
+    # cancelled after it and logged as an ASGI error (#522). Other waits, such
+    # as the merge gate's forge poll, are not store holds.
     server.on_shutdown_start = app.state.store.begin_shutdown
     stage("server configured")
     serving = asyncio.create_task(server.serve(sockets=sockets))

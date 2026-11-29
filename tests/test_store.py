@@ -759,6 +759,17 @@ async def test_begin_shutdown_returns_a_held_assignment_wait(store: HubStore) ->
     assert hold.result() is None
 
 
+async def test_a_timeline_hold_entered_during_shutdown_returns_its_page(store: HubStore) -> None:
+    # `_wait_for` can return before its first poll, and the timeline caller
+    # needs a page either way (#522 r1-1).
+    expected = store.timeline_page(after_watermarks={})["items"]
+    store.begin_shutdown()
+
+    page = await store.wait_for_timeline(after_watermarks={}, wait_s=LIVENESS_S)
+
+    assert page["items"] == expected
+
+
 def test_history_can_be_trimmed_to_the_most_recent_messages(store: HubStore) -> None:
     store.register_worker("bob")
     task_id = assign(store)

@@ -107,11 +107,11 @@ class Signals:
             return len(self._waiters.get(key, ()))
 
     def begin_shutdown(self) -> None:
-        """Wake every waiter so a stopping hub ends holds inside its grace period.
+        """Wake every store waiter so a stopping hub ends their holds promptly.
 
-        The process is going away, so each held request returns its normal
-        timeout result to its caller instead of being cancelled by the server
-        after `timeout_graceful_shutdown`, which logs an ASGI traceback (#522).
+        The process is going away, so each hold returns its normal timeout
+        result to its caller instead of being cancelled by the server after
+        `timeout_graceful_shutdown`, which logs an ASGI traceback (#522).
         Idempotent: once set, every later waiter also sees `shutting_down`.
         """
 
