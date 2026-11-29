@@ -400,6 +400,7 @@ def test_scripted_closeout_real_processes(
                     lambda: s if (s := status())["closeout"]["submitted_count"] == 1 else None,
                     "Bob's report arrives while Charlie is silent",
                 )
+                assert before is not None
                 assert before["closeout"]["state"] == "collecting"
                 assert before["closeout"]["expected_count"] == 3
                 assert "awaiting_report" in cli("report", run_id)
@@ -415,7 +416,7 @@ def test_scripted_closeout_real_processes(
             for name, process in (("alice", alice), ("bob", bob), ("charlie", charlie)):
                 if name == "charlie" and name in missing:
                     continue
-                wait_until_sync(lambda process=process: process.poll() is not None, f"{name} exits")
+                process.wait(timeout=LIVENESS_S)
                 log = (tmp_path / f"{name}.log").read_text(encoding="utf-8")
                 assert process.returncode == 0, log
                 if name != "alice":
