@@ -462,6 +462,25 @@ def main(argv: list[str]) -> int:
     if harness == "codex":
         # Codex prints its session ID; the launcher records it for resume.
         print(f"session id: {uuid.uuid4()}", flush=True)
+    if harness == "claude-code" and "--verbose" in words and "stream-json" in words:
+        # A headless Claude Code launch prints one JSON event per line as it
+        # happens (#770); the launcher relays each line to the agent's log.
+        session = ""
+        for flag in ("--session-id", "--resume"):
+            if flag in words:
+                session = words[words.index(flag) + 1]
+                break
+        print(
+            json.dumps(
+                {
+                    "type": "system",
+                    "subtype": "init",
+                    "session_id": session,
+                    "tools": ["mcp__robomate__await_assignment"],
+                }
+            ),
+            flush=True,
+        )
     try:
         asyncio.run(play(harness, words, line))
     except Exception as exc:
