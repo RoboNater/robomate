@@ -39,7 +39,7 @@ Settings that unattended runs need. Harness config formats change, so confirm th
 |---|---|---|---|
 | Claude Code | `~/.claude.json`, or `.claude.json` in `CLAUDE_CONFIG_DIR` | `"type": "stdio"` and per-server `"timeout": 1900000` (milliseconds). Update the named server in the config because `claude mcp add` cannot set its timeout. | `"1900"` in `env`. |
 | Codex CLI | `~/.codex/config.toml` (`%USERPROFILE%\.codex\config.toml` on Windows; `$CODEX_HOME/config.toml` if `CODEX_HOME` is set), table `[mcp_servers.robomate]` | `command`, `args`, `startup_timeout_sec = 120`, `tool_timeout_sec = 1900` (an idle call holds 1800 s plus 15 s HTTP margin). Approve every bridge tool, because unattended runs can't answer approval prompts: one `[mcp_servers.robomate.tools.<tool>]` table with `approval_mode = "approve"` for each tool name from step 4. | `"1900"` in `env`. |
-| OpenCode | Global config: `~/.config/opencode/opencode.json` or `opencode.jsonc` (confirm the Windows location). **2.x:** key `mcp.servers.robomate`. **1.x (deprecated):** key `mcp.robomate`. | **2.x (recommended):** `"type": "local"`, `"command": ["uv", "run", …]` (the whole command as one array), `"disabled": false`, `"codemode": false` (exposes direct `robomate_*` tools instead of Code Mode), `"timeout": {"startup": 1900000, "catalog": 1900000, "execution": 1900000}` (milliseconds). **1.x (deprecated):** `"enabled": true`, scalar `"timeout": 1900000`. | `"1900"` in `environment`. |
+| OpenCode | Global config: `~/.config/opencode/opencode.json` or `opencode.jsonc`. Native Windows 2.4.2 uses `%USERPROFILE%\.config\opencode` by default and honors `XDG_CONFIG_HOME`. **2.x:** key `mcp.servers.robomate`. **1.x (deprecated):** key `mcp.robomate`. | **2.x (recommended):** `"type": "local"`, `"command": ["uv", "run", …]` (the whole command as one array), `"disabled": false`, `"codemode": false` (exposes direct `robomate_*` tools instead of Code Mode), `"timeout": {"startup": 1900000, "catalog": 1900000, "execution": 1900000}` (milliseconds). **1.x (deprecated):** `"enabled": true`, scalar `"timeout": 1900000`. | `"1900"` in `environment`. |
 | Antigravity (`agy`) | The user-level MCP config `agy` reads. robomate's launcher has used `<home>/.gemini/config/mcp_config.json`; confirm against current docs. Key `mcpServers.robomate` | `command`, `args`, `"timeoutSeconds": 1900`. If `agy` requires an `enabledTools` allow-list, list every tool from step 4. | `"1900"` in `env`. |
 
 **OpenCode 1.x is deprecated:** kept in the code but not tested, not fixed,
@@ -62,7 +62,7 @@ tracked by the operator check in #567. A headless long-profile launch whose
 entry advertises no sufficient budget now fails its MCP preflight instead of
 silently holding for 100 s.
 
-OpenCode 2.x (verified on `2.4.1` on Linux) uses the `mcp.servers.<name>`
+OpenCode 2.x (verified on `2.4.1` on Linux and `2.4.2` on native Windows) uses the `mcp.servers.<name>`
 layout, object timeouts (`startup`, `catalog`, `execution` in milliseconds),
 and `"codemode": false` to expose `robomate_*` tools directly rather than
 through the Code Mode `execute` sandbox. **OpenCode 1.x is deprecated:** kept
