@@ -21,7 +21,7 @@ import heapq
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from sqlite3 import Connection, Row
 from typing import Any
@@ -92,15 +92,14 @@ _MESSAGE_KINDS = frozenset(
         "closeout_report",
     }
 )
-_HUB_SCOPED_MESSAGE_KINDS = frozenset({"join", "check_in", "checkin"})
+# Only records whose NULL run always means hub-level keep the `hub` scope:
+# host pauses are always written without a run, and `agent_released` arrived
+# with run attribution (#723), so no earlier rows can exist. Every other
+# record without a stored run is labelled `no_run` (#759).
 _HUB_SCOPED_EVENT_KINDS = frozenset(
     {
         EventKind.HOST_PAUSED.value,
-        EventKind.AGENT_CHECKED_IN.value,
         EventKind.AGENT_RELEASED.value,
-        EventKind.AGENT_LOST.value,
-        EventKind.AGENT_STALLED.value,
-        EventKind.STALL_ACTION.value,
     }
 )
 _CLOSEOUT_TIMINGS = frozenset({"collected_before_closeout", "after_closeout"})
@@ -132,7 +131,9 @@ _PR_URL_RE = re.compile(
 _MR_URL_RE = re.compile(
     r"^https://[A-Za-z0-9.-]+/(?:[A-Za-z0-9._-]+/)+-/merge_requests/([1-9][0-9]*)$"
 )
-_ISO_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})")
+# ASCII digits only: a date line is built from these validated digits and never
+# from raw stored text.
+_ISO_TIMESTAMP_RE = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})")
 
 # Fixed SQL table and row-id/timestamp columns per source.
 _SOURCE_SPECS: dict[str, tuple[str, str, str, bool]] = {
@@ -346,7 +347,7 @@ def _scope_fields(
         return "run", workflow_runs.get(workflow_id)
     if is_hub_scoped:
         return "hub", None
-    return "legacy_unscoped", None
+    return "no_run", None
 
 
 def _project_workflow(row: Row, workflow_runs: Mapping[str, str]) -> dict[str, Any]:
@@ -637,8 +638,7 @@ def _project_decision(row: Row, workflow_runs: Mapping[str, str]) -> dict[str, A
 def _project_message(row: Row, workflow_runs: Mapping[str, str]) -> dict[str, Any]:
     workflow_id = str(row["workflow_id"]) if row["workflow_id"] is not None else None
     msg_kind = _extract_message_kind(row["parts_json"])
-    is_hub = workflow_id is None and msg_kind in _HUB_SCOPED_MESSAGE_KINDS
-    scope, run_id = _scope_fields(workflow_id, workflow_runs, is_hub_scoped=is_hub)
+    scope, run_id = _scope_fields(workflow_id, workflow_runs)
     record: dict[str, Any] = {
         "ts": str(row["ts"]),
         "source": "message",
@@ -831,8 +831,8 @@ def _project_row(
     raise ValueError(f"unknown timeline source {source!r}")
 
 
-def _count_legacy_unscoped(connection: Connection) -> int:
-    """Count legacy records with NULL workflow_id that are not hub-scoped."""
+def _count_no_run(connection: Connection) -> int:
+    """Count records with NULL workflow_id that are not hub-scoped."""
 
     total = 0
     total += int(
@@ -852,11 +852,9 @@ def _count_legacy_unscoped(connection: Connection) -> int:
             hub_kinds,
         ).fetchone()[0]
     )
-    for row in connection.execute(
-        "SELECT parts_json FROM message WHERE workflow_id IS NULL"
-    ).fetchall():
-        if _extract_message_kind(row["parts_json"]) not in _HUB_SCOPED_MESSAGE_KINDS:
-            total += 1
+    total += int(
+        connection.execute("SELECT COUNT(*) FROM message WHERE workflow_id IS NULL").fetchone()[0]
+    )
     return total
 
 
@@ -976,9 +974,9 @@ def read_timeline_page(
         str(r["id"]): str(r["role"])
         for r in connection.execute("SELECT id, role FROM task").fetchall()
     }
-    legacy_unscoped = _count_legacy_unscoped(connection)
-    historical_unavailable = legacy_unscoped > 0
-    excluded_legacy = legacy_unscoped if target_workflow_id is not None else 0
+    no_run_count = _count_no_run(connection)
+    run_attribution_unavailable = no_run_count > 0
+    excluded_no_run = no_run_count if target_workflow_id is not None else 0
 
     if watermarks_in is None:
         merged: list[dict[str, Any]] = []
@@ -1068,17 +1066,37 @@ def read_timeline_page(
         "has_more": has_more,
         "next_cursor": next_cursor,
         "watermarks": watermarks,
-        "excluded_legacy_unscoped": excluded_legacy,
-        "historical_attribution_unavailable": historical_unavailable,
+        "excluded_no_run": excluded_no_run,
+        "run_attribution_unavailable": run_attribution_unavailable,
     }
 
 
-def _short_time(ts: object) -> str:
+def _timestamp_match(ts: object) -> re.Match[str] | None:
     if isinstance(ts, str):
-        match = _ISO_TIME_RE.match(ts)
-        if match:
-            return match.group(1)
-    return "??:??:??"
+        return _ISO_TIMESTAMP_RE.match(ts)
+    return None
+
+
+def _utc_date(ts: object) -> str | None:
+    match = _timestamp_match(ts)
+    return match.group(1) if match is not None else None
+
+
+def _short_time(ts: object) -> str:
+    match = _timestamp_match(ts)
+    return match.group(2) if match is not None else "??:??:??"
+
+
+def _short_snapshot_time(ts: object, row_date: str | None) -> str:
+    """Render a snapshot time, adding its date when it differs from the row's."""
+
+    match = _timestamp_match(ts)
+    if match is None:
+        return "??:??:??"
+    date, time = match.group(1), match.group(2)
+    if row_date is not None and date != row_date:
+        return f"{date}T{time}Z"
+    return time
 
 
 def _short_id(value: object) -> str:
@@ -1096,13 +1114,14 @@ def _short_sha(value: object) -> str | None:
 def format_timeline_record(record: Mapping[str, Any], *, scoped_to_run: bool = False) -> str:
     """Render one timeline record as a readable, single-line operator row."""
 
+    row_date = _utc_date(record.get("ts"))
     parts: list[str] = [_short_time(record.get("ts"))]
     if not scoped_to_run:
         scope = record.get("scope")
         if scope == "hub":
             parts.append("[hub]")
-        elif scope == "legacy_unscoped":
-            parts.append("[legacy-unscoped]")
+        elif scope == "no_run":
+            parts.append("[no run]")
         elif scope == "run" and isinstance(record.get("run_id"), str):
             parts.append(f"[run:{record['run_id']}]")
 
@@ -1144,7 +1163,7 @@ def format_timeline_record(record: Mapping[str, Any], *, scoped_to_run: bool = F
             if snap.get("state"):
                 snap_parts.append(f"state={snap['state']}")
             if snap.get("as_of"):
-                snap_parts.append(f"as_of={_short_time(snap['as_of'])}")
+                snap_parts.append(f"as_of={_short_snapshot_time(snap['as_of'], row_date)}")
             if snap.get("verdict"):
                 snap_parts.append(f"verdict={snap['verdict']}")
             elif snap.get("outcome"):
@@ -1324,3 +1343,28 @@ def format_timeline_record(record: Mapping[str, Any], *, scoped_to_run: bool = F
         parts.append(f"{label}: {untrusted['text']}")
 
     return " ".join(parts)
+
+
+def format_timeline_lines(
+    records: Iterable[Mapping[str, Any]],
+    *,
+    scoped_to_run: bool = False,
+    previous_date: str | None = None,
+) -> tuple[list[str], str | None]:
+    """Render text rows with a UTC date line before the first row and each date change.
+
+    `previous_date` is the last date printed before these records, so `--follow`
+    can carry it across pages and holds. A record whose timestamp cannot be
+    parsed prints no date line and keeps the previous one; its row still shows
+    `??:??:??`.
+    """
+
+    lines: list[str] = []
+    last_date = previous_date
+    for record in records:
+        date = _utc_date(record.get("ts"))
+        if date is not None and date != last_date:
+            lines.append(f"-- {date} (UTC) --")
+            last_date = date
+        lines.append(format_timeline_record(record, scoped_to_run=scoped_to_run))
+    return lines, last_date

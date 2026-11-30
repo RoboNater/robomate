@@ -427,7 +427,7 @@ operator through Alice before implementing it.
 | §7.3, §11 | Report source fields, missing historical evidence, active draft/default selection, headline, private post-commit export/retry using #423 semantics | 3 |
 | §7.2, §7.3, §7.4, §7.5, §8, §11 | Abandon audit/cancellation; existing `on_done` retention; scoped notification, Alice queue start/exit/standby, terminal-question refusal and late-event isolation. §7.2's “the second starts only after the first is `done`” also covers `abandoned`, where Alice starts it and nothing starts it automatically | 4 |
 | §7.3, §8, §13; closeout/recovery/user docs | #357 appendix, abandoned per-author export, launcher handoff, accepted post-closeout gap and operator routing | 5 |
-| §8, §11, §12 | Persist workflow attribution for events/decisions/messages; bounded read-only timeline, legacy unscoped handling and additive event metadata; no prose by default; opt-in escaped progress notes and titles; hub-only `agent_released` record; notes view inert and operator-only | 6 |
+| §8, §11, §12 | Persist workflow attribution for events/decisions/messages; bounded read-only timeline, `[no run]` labels and a neutral excluded count, UTC date lines in text output and additive event metadata; no prose by default; opt-in escaped progress notes and titles; hub-only `agent_released` record; notes view inert and operator-only | 6 |
 | §7.5; recovery and role guides | Closeout/done/abandon recovery examples; successor launcher commands and live evidence limits | 7 |
 | §13 | Link verified acceptance evidence; retain milestone order | 8 |
 | §7.3 / tool window and missing semantics | Owned by #386/#424; consume their final contract, do not edit it concurrently | Their own PRs, before 5/7 |
@@ -722,11 +722,16 @@ only in the timeline (and the audit database). It remains distinct from §7.3's
 with no live run is stored hub-scoped and labelled as such, like other hub-level records.
 
 Timeline `--run` selects matching attributed records and reports a count of excluded
-legacy unscoped records; the unfiltered view labels those and hub-scoped records
-explicitly. The report/evidence records that historical attribution is unavailable.
-New decisions and taskless run messages are included in the correct run. Add source-event
-attribution to the existing task-assignment consistency checks so Step 4 can reject a
-terminal/other-run event as the source of new work without guessing from its payload.
+records with no recorded run, worded without claiming they are old; the unfiltered view
+labels those `[no run]` and hub-scoped records `[hub]` explicitly. Only host pauses and
+agent releases with no live run are hub-scoped. Text output prints UTC `HH:MM:SS` rows
+with a `-- YYYY-MM-DD (UTC) --` date line before the first row and at each change of UTC
+date, in either direction and carried across `--follow` pages and holds, and a dated
+`as_of` when a snapshot date differs from its row (#759 replaced the earlier separate
+legacy label and count). New decisions and taskless run messages are included in the
+correct run. Add source-event attribution to the existing task-assignment consistency
+checks so Step 4 can reject a terminal/other-run event as the source of new work without
+guessing from its payload.
 This does not make hub diagnostics a source of workflow authority.
 
 Use a bounded paginated projection with stable cursor and deterministic ordering

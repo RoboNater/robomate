@@ -42,9 +42,9 @@ full hub, workflow and agent detail follows the headline, and
 `robomate log` (or `robomate log --timeline`) prints a read-only, payload-free
 operator timeline of runs, events, tasks, decisions, messages, gate readings,
 operator questions and closeout reports using closed-set labels and validated
-IDs/SHAs/PR references only. `--run RUN` scopes to one run and reports any
-excluded legacy unscoped records; `--follow` streams new records via per-source
-ID watermarks; `--json` emits structured JSON. Opt-in `--notes` adds only
+IDs/SHAs/PR references only. `--run RUN` scopes to one run and reports how
+many records with no recorded run were excluded; `--follow` streams new records
+via per-source ID watermarks; `--json` emits structured JSON. Opt-in `--notes` adds only
 `task_progress` notes and task titles, rendered control-escaped, single-line,
 capped at 160 columns with `...` and labelled `untrusted agent text` (in
 `--json`, under a separate `untrusted` object). Question/answer text, decision
