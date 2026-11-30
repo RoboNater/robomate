@@ -117,16 +117,17 @@ for the project's required CI checks by default. Say in the review comment and
 result whether CI was pending or passed at submission; the merge gate owns CI
 and requires the required checks green on the approved head. A robomate
 reviewer waits for CI only when the change is material to a platform the
-project supports but the reviewer can't run locally: for robomate, that
-CI-only platform is native Windows, run by the `windows` job, and the reviewer
-confirms from CI that the relevant tests ran rather than skipped using the
-project's documented method — the recipe in
+project supports but the reviewer can't run locally. For robomate, that
+CI-only platform is native Windows, run by the `windows` job: the change touches
+subprocess, file-locking, path or encoding behaviour there, and a guide-only
+change never waits. The reviewer confirms from CI that the relevant tests ran
+rather than skipped using the project's documented method — the recipe in
 [`docs/development/ci-windows-step-logs.md`](docs/development/ci-windows-step-logs.md).
-Run a full local suite for review only when CI is absent on that head or the
-change risks the test harness itself. A clean rebase without hand resolutions
-relies on CI for the full suite; hand resolutions require a local full run too.
-Other validation and touched entry points still run. See the role guides for
-details.
+Run a full local suite for review only when CI is absent on that head (pending
+CI is not absent) or the change risks the test harness itself. A clean rebase
+without hand resolutions relies on CI for the full suite; hand resolutions
+require a local full run too. Other validation and touched entry points still
+run. See the role guides for details.
 
 `-n auto` respects each run's `PYTEST_XDIST_AUTO_NUM_WORKERS`. Don't unset it
 unless the statement names a worker count. Set

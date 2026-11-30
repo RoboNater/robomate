@@ -1013,6 +1013,10 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "a platform the project supports",
         "the project's documented method",
         "the relevant tests ran rather than skipped",
+        "Wait for CI only when the change is material to",
+        "approve only after the relevant checks have passed on that platform at the reviewed head",
+        "CI failure after approval takes the existing CI-REPAIR route and a "
+        "re-review of the new head",
         "Cite the CI result or the native validation command and outcome",
         "passed while they skipped, is not a pass",
     ):
@@ -1036,6 +1040,8 @@ def test_served_orchestrator_guide_triages_ci_failures_before_repair(forge: str)
         "reproduce it on the base under comparable conditions",
         "A passing same-head re-run alone leaves the cause unresolved",
         "say so in the log",
+        "CI failure after approval takes the existing CI-REPAIR route and a "
+        "re-review of the new head",
     ):
         assert fragment in text
 

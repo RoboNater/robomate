@@ -118,10 +118,13 @@ change request, or merge it.
    [testing-patterns](https://github.com/RoboNater/robomate/blob/main/docs/development/testing-patterns.md).
    These recipes apply on every platform, because the test also runs in the
    required `windows` job.
-   Before submitting, run the full `uv run --locked pytest -n auto` suite once,
-   the issue's named acceptance commands, other repository validation, and every
-   touched entry point. Re-read each edited function in final form. Record the
-   exact commands and outcomes.
+   Push and open (or update) the change request as soon as the work is committed
+   and the targeted tests pass, so the project's required CI checks run alongside
+   the remaining validation. Before submitting, run the full
+   `uv run --locked pytest -n auto` suite once, the issue's named acceptance
+   commands, other repository validation, and every touched entry point; the
+   full local suite still runs before `submit_result`. Re-read each edited
+   function in final form. Record the exact commands and outcomes.
 
 <!-- Progress visibility: #170. -->
 
@@ -134,10 +137,6 @@ half is a good interval): the hub's `agent_stalled` diagnostic fires on
 silence, not on busyness, so a timely report keeps it from opening while you
 are actively validating or waiting. Keep `agent_stalled` diagnostic only.
 
-Push and open (or update) the change request as soon as the work is committed
-and the targeted tests pass. That starts the project's required CI checks
-early, so they run alongside the remaining validation; the full local suite
-still runs before `submit_result` (the operator's decision); do not drop it.
 Do not wait for forge CI before `submit_result`: Alice's merge gate checks CI
 anyway, so submit once the work is ready. If you wait for CI anyway, report
 progress when the wait starts and keep the same cadence while waiting.

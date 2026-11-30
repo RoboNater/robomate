@@ -1182,6 +1182,53 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         ),
     )
 
+    # Effective pins: each rule is pinned where it is stated (review r1-1/r1-2),
+    # so a fine-grained deletion of any one statement fails a #736 pin.
+    step4 = section(
+        reviewer, "4. Run tests for the changed code", "<!-- Progress visibility: #170. -->"
+    )
+    approve = section(
+        reviewer, "Use `approved` only when", "Use `changes_requested` when blocking findings"
+    )
+    ci_repair = (
+        "CI failure after approval takes the existing CI-REPAIR route and a "
+        "re-review of the new head"
+    )
+    assert_fragments(step4, (ci_repair, "Wait for CI only when the change is material to"))
+    assert_fragments(orchestrator, (ci_repair,))
+    assert_fragments(
+        approve,
+        (
+            "Wait for CI only when the change is material to",
+            "approve only after the relevant checks have passed on that platform "
+            "at the reviewed head",
+            "confirming from CI that the relevant tests ran rather than skipped "
+            "using the project's documented method",
+        ),
+    )
+    assert_fragments(
+        worker,
+        (
+            "push and open (or update) the change request as soon as the work is committed",
+            "so the project's required CI checks run alongside the remaining validation",
+            "still run the full `uv run --locked pytest -n auto` suite once before submitting",
+        ),
+    )
+    assert_fragments(
+        agents,
+        (
+            "that CI-only platform is native Windows, run by the `windows` job",
+            "[`docs/development/ci-windows-step-logs.md`]"
+            "(docs/development/ci-windows-step-logs.md)",
+            "subprocess",
+            "file-locking",
+            "path or encoding behaviour",
+            "a guide-only change never waits",
+        ),
+    )
+    for text in (reviewer, worker, agents):
+        assert normalize("pending CI is not absent") in normalize(text)
+
 
 def test_linux_ci_logs_pwsh_version_once() -> None:
     """#643: the Linux test job logs pwsh --version once before pytest runs."""
