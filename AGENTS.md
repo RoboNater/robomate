@@ -118,10 +118,11 @@ result whether CI was pending or passed at submission; the merge gate owns CI
 and requires the required checks green on the approved head. A robomate
 reviewer waits for CI only when the change is material to a platform the
 project supports but the reviewer can't run locally. For robomate, that
-CI-only platform is native Windows, run by the `windows` job: the change touches
-subprocess, file-locking, path or encoding behaviour there, and a guide-only
-change never waits. The reviewer confirms from CI that the relevant tests ran
-rather than skipped using the project's documented method — the recipe in
+CI-only platform is native Windows, run by the `windows` job. A change is
+material to it when it touches subprocess, file-locking, path or encoding
+behaviour there; a guide-only change never waits. The reviewer confirms from
+CI that the relevant tests ran rather than skipped using the project's
+documented method — the recipe in
 [`docs/development/ci-windows-step-logs.md`](docs/development/ci-windows-step-logs.md).
 Run a full local suite for review only when CI is absent on that head (pending
 CI is not absent) or the change risks the test harness itself. A clean rebase
