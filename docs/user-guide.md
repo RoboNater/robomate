@@ -732,8 +732,9 @@ Records are paginated with a stable cursor in deterministic
 `(timestamp, source, row_id)` order from a single read snapshot. `--run RUN`
 scopes to one run and reports the count of excluded records that have no
 recorded run, with neutral wording: some may belong to a run that was never
-recorded. The unfiltered view labels `[hub]` and `[no run]` records explicitly. Only hub-level records — host pauses, and agent releases
-with no live run — are labelled `[hub]`; every other record without a recorded
+recorded. The unfiltered view labels `[hub]` and `[no run]` records
+explicitly. Only hub-level records — host pauses, and agent releases with no
+live run — are labelled `[hub]`; every other record without a recorded
 run, including agents that joined before a run existed, is labelled
 `[no run]` and appears only in the unfiltered view (without `--run`).
 `--follow` holds for new records using per-source ID watermarks so backward

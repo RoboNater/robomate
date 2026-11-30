@@ -1034,6 +1034,19 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         )
         store.release_agent("bob", actor="alice")
 
+        # One record with no run exercises the neutral `--run` exclusion notice
+        # in both the one-page and --follow paths.
+        with sqlite3.connect(store.path) as conn:
+            conn.execute(
+                "INSERT INTO decision (ts, summary, rationale, key, actor, session, workflow_id)"
+                " VALUES ('2020-01-01T00:00:05.000Z', 'No run decision',"
+                " 'No run rationale', NULL, 'alice', 's1', NULL)"
+            )
+        notice = (
+            "Note: 1 record(s) with no run excluded"
+            " (some may belong to a run that was never recorded)."
+        )
+
         def run_log(*args: str) -> subprocess.CompletedProcess[str]:
             return _run_cli([CLI, "log", *args], cwd=repo, env=env, capture_output=True)
 
@@ -1046,6 +1059,7 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         first_line = bare.stdout.splitlines()[0]
         assert first_line.startswith("-- ")
         assert first_line.endswith(" (UTC) --")
+        assert bare.stdout.splitlines()[-1] == notice
         assert "reviewer charlie task completed verdict=approved PR #699 @ 3d1b242" in bare.stdout
         assert "event agent_released agent=bob by=alice" in bare.stdout
         for hidden in (
@@ -1074,6 +1088,7 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         assert len(parsed["items"]) == 2
         assert parsed["has_more"] is True
         assert isinstance(parsed["next_cursor"], str)
+        assert parsed["excluded_no_run"] == 1
         assert not any(line.startswith("-- ") for line in as_json.stdout.splitlines())
 
         # `--notes --json` carries untrusted object with escaped single-line text.
@@ -1148,6 +1163,54 @@ def test_cli_log_timeline_flags_against_pytest_hub(
             follow_proc.wait(timeout=CLI_COMMAND_TIMEOUT_S)
             reader.join(timeout=CLI_COMMAND_TIMEOUT_S)
 
+        # Text `--follow` carries the last printed date from catch-up into the
+        # watermark hold: a new row on that same date must print no date line.
+        hold_follow = subprocess.Popen(
+            [CLI, "log", "--timeline", "--follow", "--run", run_id],
+            cwd=repo,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        hold_q: queue.Queue[str] = queue.Queue()
+
+        def _pump_hold_stdout() -> None:
+            assert hold_follow.stdout is not None
+            for raw_line in hold_follow.stdout:
+                hold_q.put(raw_line)
+
+        hold_reader = threading.Thread(target=_pump_hold_stdout, daemon=True)
+        hold_reader.start()
+        try:
+            catchup: list[str] = []
+            while True:
+                line = hold_q.get(timeout=LIVENESS_S).rstrip("\n")
+                catchup.append(line)
+                if line.startswith("Note: "):
+                    break
+            assert catchup[-1] == notice
+            assert catchup[0].startswith("-- ")
+            date_headers = [line for line in catchup if line.startswith("-- ")]
+            assert date_headers
+            last_date = date_headers[-1].split()[1]
+            with sqlite3.connect(store.path) as conn:
+                conn.execute(
+                    "INSERT INTO decision (ts, summary, rationale, key, actor, session,"
+                    " workflow_id) VALUES (?, 'Hold decision', 'Hold rationale', NULL,"
+                    " 'alice', 's1', ?)",
+                    (f"{last_date}T12:00:00.000Z", wf_id),
+                )
+            # The hold poll times out after _TIMELINE_FOLLOW_WAIT_S (15 s).
+            hold_line = hold_q.get(timeout=LIVENESS_S).rstrip("\n")
+            assert not hold_line.startswith("-- ")
+            assert hold_line.startswith("12:00:00 decision ")
+        finally:
+            hold_follow.terminate()
+            hold_follow.wait(timeout=CLI_COMMAND_TIMEOUT_S)
+            hold_reader.join(timeout=CLI_COMMAND_TIMEOUT_S)
+
         # Text `--follow` prints UTC date lines and carries the last printed date
         # across pages. Seed a queued second run with fixed dates so 2020-01-01
         # spans a page boundary under `--limit 2`.
@@ -1192,7 +1255,7 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         date_reader = threading.Thread(target=_pump_date_stdout, daemon=True)
         date_reader.start()
         try:
-            date_lines = [date_q.get(timeout=LIVENESS_S).rstrip("\n") for _ in range(8)]
+            date_lines = [date_q.get(timeout=LIVENESS_S).rstrip("\n") for _ in range(9)]
         finally:
             date_follow.terminate()
             date_follow.wait(timeout=CLI_COMMAND_TIMEOUT_S)
@@ -1205,6 +1268,7 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         assert date_lines[5].startswith("00:00:30 decision ")
         assert date_lines[6] == "-- 2021-03-04 (UTC) --"
         assert date_lines[7].startswith("00:00:40 decision ")
+        assert date_lines[8] == notice
         assert date_lines.count("-- 2020-01-01 (UTC) --") == 1
         assert date_lines.count("-- 2020-01-02 (UTC) --") == 1
         assert date_lines.count("-- 2021-03-04 (UTC) --") == 1
