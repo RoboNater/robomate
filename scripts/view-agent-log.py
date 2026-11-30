@@ -63,28 +63,6 @@ _CODEX_HEADER_RE = re.compile(r"^OpenAI Codex v\S+")
 _CODEX_MCP_RE = re.compile(r"^mcp:\s+(\S+)\s+(started|\(completed\)|\(failed\))(.*)$")
 _CODEX_EXEC_RESULT_RE = re.compile(r"^ (?:succeeded in (\S+):|exited (-?\d+) in (\S+):)$")
 _CODEX_TOKENS_COUNT_RE = re.compile(r"^[\d,]+$")
-_CODEX_DIFF_LINE_PREFIXES = (
-    "diff --git ",
-    "index ",
-    "new file mode ",
-    "deleted file mode ",
-    "old mode ",
-    "new mode ",
-    "rename from ",
-    "rename to ",
-    "copy from ",
-    "copy to ",
-    "similarity index ",
-    "dissimilarity index ",
-    "Binary files ",
-    "--- ",
-    "+++ ",
-    "@@ ",
-    "+",
-    "-",
-    " ",
-    "\\ No newline",
-)
 
 _CLAUDE_QUIET_SYSTEM_SUBTYPES = frozenset(
     {
@@ -283,6 +261,10 @@ class HarnessParser:
         if not line.strip():
             return []
         return [Entry(kind="RAW", text=line)]
+
+    def feed_split(self, line: str) -> tuple[list[Entry], list[Entry]]:
+        """Feed ``line``, separating flushed prior-block entries from new entries."""
+        return [], self.feed(line)
 
     @property
     def has_idle_pending(self) -> bool:
@@ -796,8 +778,8 @@ class CodexParser(HarnessParser):
         self._patch_status: str | None = None
         self._patch_target: str | None = None
         self._patch_confirmed = False
-        self._patch_in_diff = False
         self._patch_extra_lines: list[str] = []
+        self._flushed_on_feed = 0
 
     @property
     def in_exec_output(self) -> bool:
@@ -830,6 +812,11 @@ class CodexParser(HarnessParser):
         return line in ("user", "codex", "exec", "apply patch") or bool(_CODEX_MCP_RE.match(line))
 
     def _flush_state(self) -> list[Entry]:
+        entries = self._flush_state_inner()
+        self._flushed_on_feed += len(entries)
+        return entries
+
+    def _flush_state_inner(self) -> list[Entry]:
         state = self._state
         self._state = "idle"
         self._last_line_was_blank = False
@@ -903,7 +890,6 @@ class CodexParser(HarnessParser):
             self._patch_status = None
             self._patch_target = None
             self._patch_confirmed = False
-            self._patch_in_diff = False
             self._patch_extra_lines = []
             if not confirmed:
                 return [Entry(kind="RAW", text="apply patch")]
@@ -991,7 +977,6 @@ class CodexParser(HarnessParser):
             self._patch_status = None
             self._patch_target = None
             self._patch_confirmed = False
-            self._patch_in_diff = False
             self._patch_extra_lines = []
             return entries
 
@@ -1122,14 +1107,8 @@ class CodexParser(HarnessParser):
             ):
                 return self._start_exec_result(res_match)
             if line.startswith("diff --git "):
-                self._patch_in_diff = True
                 if self._patch_target is None:
                     self._patch_target = line.removeprefix("diff --git ").strip()
-                return []
-            if self._patch_in_diff:
-                if not line.strip() or line.startswith(_CODEX_DIFF_LINE_PREFIXES):
-                    return []
-                self._patch_in_diff = False
                 self._patch_extra_lines.append(line)
                 return []
             if not line.strip():
@@ -1164,6 +1143,12 @@ class CodexParser(HarnessParser):
             return []
 
         return self._dispatch_top_level(line)
+
+    def feed_split(self, line: str) -> tuple[list[Entry], list[Entry]]:
+        self._flushed_on_feed = 0
+        entries = self.feed(line)
+        split = min(self._flushed_on_feed, len(entries))
+        return entries[:split], entries[split:]
 
     def flush(self) -> list[Entry]:
         return self._flush_state()
@@ -1307,26 +1292,32 @@ class LogStreamProcessor:
         return [entry for entry in entries if not entry.is_wait]
 
     def feed_line(self, line: str) -> list[Entry]:
+        flushed, new = self.feed_line_split(line)
+        return [*flushed, *new]
+
+    def feed_line_split(self, line: str) -> tuple[list[Entry], list[Entry]]:
         if _is_genuine_launcher_line(line, self._parser):
             # A mid-stream conversation line is injected while the current harness
             # process is still running (e.g. inside Codex's startup header), so do
             # not flush or reset the active parser state for it.
             if line.startswith("agent-launcher: conversation "):
-                return [Entry(kind="LAUNCH", text=line.removeprefix(_LAUNCHER_PREFIX))]
-            entries = self._parser.flush()
+                return [], [Entry(kind="LAUNCH", text=line.removeprefix(_LAUNCHER_PREFIX))]
+            flushed = self._parser.flush()
             launch_match = _LAUNCH_ACTION_RE.match(line)
             if launch_match and self._harness_override is None:
                 detected = launch_match.group(2)
                 self._parser = make_parser(detected)
-            entries.append(Entry(kind="LAUNCH", text=line.removeprefix(_LAUNCHER_PREFIX)))
-            return self._filter(entries)
+            return self._filter(flushed), [
+                Entry(kind="LAUNCH", text=line.removeprefix(_LAUNCHER_PREFIX))
+            ]
 
         if self._harness_override is None and self._parser.name == "unknown":
             guessed = sniff_harness(line)
             if guessed is not None:
                 self._parser = make_parser(guessed)
 
-        return self._filter(self._parser.feed(line))
+        flushed, new = self._parser.feed_split(line)
+        return self._filter(flushed), self._filter(new)
 
     @property
     def has_idle_pending(self) -> bool:
@@ -1421,6 +1412,7 @@ def stream_log(
 
     processor = LogStreamProcessor(harness_override=harness, hide_waits=hide_waits)
     tail_buffer: deque[str] | None = deque(maxlen=tail) if tail is not None else None
+    reached_first_eof = False
     emitted_initial = False
     saw_post_tail_bytes = False
     pending_bytes = b""
@@ -1451,7 +1443,18 @@ def stream_log(
         while b"\n" in pending_bytes:
             raw_line, pending_bytes = pending_bytes.split(b"\n", 1)
             line = raw_line.rstrip(b"\r").decode("utf-8", errors="replace")
-            emit(processor.feed_line(line))
+            if reached_first_eof and not emitted_initial:
+                flushed, new = processor.feed_line_split(line)
+                if flushed:
+                    emit(flushed)
+                    flush_tail_buffer()
+                if new:
+                    flush_tail_buffer()
+                    emit(new)
+                elif not processor.has_idle_pending:
+                    flush_tail_buffer()
+            else:
+                emit(processor.feed_line(line))
 
     with path.open("rb") as handle:
         try:
@@ -1460,7 +1463,7 @@ def stream_log(
                 if chunk:
                     idle_since = None
                     offset += len(chunk)
-                    if emitted_initial:
+                    if reached_first_eof:
                         saw_post_tail_bytes = True
                     process_bytes(chunk)
                     continue
@@ -1474,6 +1477,7 @@ def stream_log(
                     flush_tail_buffer()
                     return 0
 
+                reached_first_eof = True
                 if not pending_bytes and processor.has_idle_pending:
                     now = time.monotonic()
                     if idle_since is None:

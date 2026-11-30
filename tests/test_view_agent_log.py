@@ -151,7 +151,13 @@ def test_codex_fixture_expected_output() -> None:
         "rg: packages: No such file or directory",
         "CALL apply_patch /home/USER/run/hub.robomate/hub/bob/"
         "packages/hub/src/agent_hub/closeout_export.py",
-        "ok [apply_patch] completed",
+        "ok [apply_patch] completed diff --git "
+        "a/packages/hub/src/agent_hub/closeout_export.py "
+        "b/packages/hub/src/agent_hub/closeout_export.py "
+        "index 00000000..00000000 100644 "
+        "--- a/packages/hub/src/agent_hub/closeout_export.py "
+        "+++ b/packages/hub/src/agent_hub/closeout_export.py "
+        "@@ -99,5 +99,5 @@ -def render(row: Row) -> s...",
         "TEXT Implemented RoboNater/robomate#357 and completed close-out. "
         "The hub returned `release: true` for Bob.",
         "LAUNCH bob was released by the hub, so this supervisor is finished.",
@@ -1277,6 +1283,39 @@ def test_codex_confirmed_patch_like_command_output_preserves_all_lines(tmp_path:
     assert "command output two" in joined
     assert "TEXT Read the notes." in lines
 
+    # Diff-shaped payload below apply patch + patch: completed is also preserved in --full mode.
+    diff_log = tmp_path / "codex_confirmed_patch_diff_in_output.log"
+    diff_log.write_text(
+        "\n".join(
+            [
+                "exec",
+                "/bin/bash -lc 'cat report.txt' in /home/USER/work",
+                " succeeded in 12ms:",
+                "report contents",
+                "",
+                "apply patch",
+                "patch: completed",
+                "diff --git a/f b/f",
+                "--- a/f",
+                "+++ b/f",
+                "@@ -1 +1 @@",
+                "-old payload",
+                "+new payload",
+                "",
+                "codex",
+                "Read the notes.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    diff_lines = _render_file(diff_log, harness="codex", full=True)
+    diff_joined = "\n".join(diff_lines)
+    assert "report contents" in diff_joined
+    assert "-old payload" in diff_joined
+    assert "+new payload" in diff_joined
+    assert "TEXT Read the notes." in diff_lines
+
 
 def test_codex_follow_internal_blank_between_writes_never_emits_raw(tmp_path: Path) -> None:
     """r2-2: EOF after an internal blank line must not split second paragraph into RAW."""
@@ -1471,3 +1510,89 @@ def test_codex_follow_single_newline_tail_and_ctrl_c_shutdown(
     monkeypatch.setattr(VIEWER.time, "sleep", interrupt_sleep)
     assert VIEWER.main(["--follow", "--tail", "1", str(log_path)]) == 0
     assert cli_out.getvalue().splitlines() == ["ok [exec: printf hi] (1ms) hi"]
+
+
+def test_codex_follow_tail_zero_preserves_events_appended_during_settle_window(
+    tmp_path: Path,
+) -> None:
+    """r4-1: events appended after first EOF must not be evicted by --tail 0 during settle."""
+    initial = (
+        "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000\n"
+        "exec\n"
+        "printf hi in /tmp\n"
+        " succeeded in 1ms:\n"
+        "hi\n"
+    )
+    appended = (
+        b"\nmcp: robomate/report_progress started\nmcp: robomate/report_progress (completed)\n"
+    )
+
+    # 1. --tail 0: prints ONLY the two post-EOF MCP events, even during the settle window.
+    log_zero = tmp_path / "codex_tail_zero.log"
+    log_zero.write_text(initial, encoding="utf-8")
+    out0 = _ThreadSafeBuffer()
+    err0 = _ThreadSafeBuffer()
+    eof_calls_zero = 0
+
+    def should_stop_zero() -> bool:
+        nonlocal eof_calls_zero
+        eof_calls_zero += 1
+        if eof_calls_zero == 1:
+            with log_zero.open("ab") as handle:
+                handle.write(appended)
+            return False
+        # Second EOF occurs after the appended bytes have been fully read.
+        return True
+
+    assert (
+        VIEWER.stream_log(
+            log_zero,
+            output=out0,
+            err=err0,
+            follow=True,
+            tail=0,
+            poll_interval=0.01,
+            idle_flush_s=LIVENESS_S,
+            should_stop=should_stop_zero,
+        )
+        == 0
+    )
+    assert out0.getvalue().splitlines() == [
+        "CALL robomate/report_progress",
+        "ok [robomate/report_progress] completed",
+    ]
+
+    # 2. --tail 1: prints the 1 historical ok result followed by both post-EOF MCP events.
+    log_one = tmp_path / "codex_tail_one.log"
+    log_one.write_text(initial, encoding="utf-8")
+    out1 = _ThreadSafeBuffer()
+    err1 = _ThreadSafeBuffer()
+    eof_calls_one = 0
+
+    def should_stop_one() -> bool:
+        nonlocal eof_calls_one
+        eof_calls_one += 1
+        if eof_calls_one == 1:
+            with log_one.open("ab") as handle:
+                handle.write(appended)
+            return False
+        return True
+
+    assert (
+        VIEWER.stream_log(
+            log_one,
+            output=out1,
+            err=err1,
+            follow=True,
+            tail=1,
+            poll_interval=0.01,
+            idle_flush_s=LIVENESS_S,
+            should_stop=should_stop_one,
+        )
+        == 0
+    )
+    assert out1.getvalue().splitlines() == [
+        "ok [exec: printf hi] (1ms) hi",
+        "CALL robomate/report_progress",
+        "ok [robomate/report_progress] completed",
+    ]
