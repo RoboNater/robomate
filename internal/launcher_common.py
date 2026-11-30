@@ -49,7 +49,9 @@ WORKSPACE_SETUP_AUTO = "auto"
 #: ``workspace_setup``'s sentinel: turn setup off (#682).
 WORKSPACE_SETUP_NONE = "none"
 #: What the ``auto`` sentinel runs, one definition shared with ``start-run.py``.
-DEFAULT_WORKSPACE_SETUP = "uv sync --locked --all-packages --dev"
+#: ``--compile-bytecode`` keeps #647's fast first launch at sync now that the
+#: project setting is gone (#694): it must not run on every ``uv run``.
+DEFAULT_WORKSPACE_SETUP = "uv sync --locked --all-packages --dev --compile-bytecode"
 # Workers tolerate a hub restart without exhausting the short Alice read window (#165 r1-1).
 DEFAULT_WORKER_READ_RETRIES = 60
 DEFAULT_READ_RETRY_DELAY_S = 2.0

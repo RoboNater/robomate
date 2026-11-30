@@ -108,7 +108,7 @@ step and report the operation, path if applicable, and error or denial.
 
 1. **Check for active runs.** Ask the operator, unless they've already said, whether any robomate run is in progress on this machine. A user-level entry is loaded by every session of that harness, including a running agent's next resume. OpenCode also merges its global config into the `OPENCODE_CONFIG` file that older prepared runs pass. If a run is active, stop and confirm before changing anything.
 2. **Take inventory.** Work out the environment: Linux, macOS, native Windows or WSL. Treat WSL as a separate machine here. Configure only the harnesses installed inside it, with a Linux path to a checkout on the WSL filesystem. Never share one checkout's `.venv` between Windows and WSL. For each harness, record whether its CLI (`claude`, `codex`, `opencode`, `agy`) is on `PATH`, and its `--version`. Skip MCP setup for absent harnesses and report them. Confirm `uv` is on `PATH`.
-3. **Prepare the checkout.** In ROBOMATE_CHECKOUT, run `uv sync --locked --all-packages` so the bridge starts quickly on first launch. Don't edit, pull or switch branches in the checkout.
+3. **Prepare the checkout.** In ROBOMATE_CHECKOUT, run `uv sync --locked --all-packages --compile-bytecode` so the bridge starts quickly on first launch. Don't edit, pull or switch branches in the checkout.
 
    If the error is anything other than a cache-permission failure, stop and
    report it immediately. This includes a lockfile mismatch, a dependency
@@ -116,7 +116,7 @@ step and report the operation, path if applicable, and error or denial.
 
    For a cache-permission failure, create a writable temporary directory, set
    `UV_CACHE_DIR` to its absolute path for the command, and retry the same
-   `uv sync --locked --all-packages`. An empty cache may require downloads. If
+   `uv sync --locked --all-packages --compile-bytecode`. An empty cache may require downloads. If
    the retry fails, including if the network blocks downloads, stop and report
    the error. Reuse the cache for the probe and baseline save as needed. Keep
    `UV_CACHE_DIR` in the command environment and out of the static harness
