@@ -1150,6 +1150,92 @@ def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
     assert "- *changed-tests" in ci
 
 
+def test_ci_overlap_rules_are_generic_across_guides() -> None:
+    """#736: no CI wait by default, CI-only-platform exception, and an early PR."""
+    reviewer = read("guides/reviewer.md")
+    implementer = read("guides/implementer.md")
+    worker = read("guides/worker.md")
+    orchestrator = read("guides/orchestrator.md")
+    agents = read("AGENTS.md")
+
+    no_ci_wait = (
+        "the project's required CI checks",
+        "the merge gate owns CI",
+        "do not wait for the project's required CI checks by default",
+        "whether CI was pending or passed at submission",
+    )
+    ci_only_platform = (
+        "a platform the project supports",
+        "the project's documented method",
+        "the relevant tests ran rather than skipped",
+    )
+    for text in (reviewer, worker, orchestrator, agents):
+        assert_fragments(text, (*no_ci_wait, *ci_only_platform))
+    assert_fragments(
+        implementer,
+        (
+            "open (or update) the change request as soon as the work is committed",
+            "the targeted tests pass",
+            "run alongside the remaining validation",
+            "the full local suite still runs before `submit_result`",
+            "Do not wait for forge CI before `submit_result`",
+        ),
+    )
+
+    # Effective pins: state each rule where it is stated, per section, so a
+    # fine-grained single-copy deletion fails a #736 pin (r1-1/r1-2/r2-2).
+    step4 = section(
+        reviewer, "4. Run tests for the changed code", "<!-- Progress visibility: #170. -->"
+    )
+    approve = section(
+        reviewer, "Use `approved` only when", "Use `changes_requested` when blocking findings"
+    )
+    ci_repair = (
+        "CI failure after approval takes the existing CI-REPAIR route and a "
+        "re-review of the new head"
+    )
+    per_section = (
+        *no_ci_wait,
+        *ci_only_platform,
+        "Wait for CI only when the change is material to",
+    )
+    assert_fragments(step4, (*per_section, ci_repair))
+    assert_fragments(orchestrator, (ci_repair,))
+    assert_fragments(
+        approve,
+        (
+            *per_section,
+            "approve only after the relevant checks have passed on that platform "
+            "at the reviewed head",
+            "confirming from CI that the relevant tests ran rather than skipped "
+            "using the project's documented method",
+        ),
+    )
+    assert_fragments(
+        worker,
+        (
+            "A reviewer waits for CI only when the change is material to",
+            "push and open (or update) the change request as soon as the work is committed",
+            "so the project's required CI checks run alongside the remaining validation",
+            "still run the full `uv run --locked pytest -n auto` suite once before submitting",
+        ),
+    )
+    assert_fragments(
+        agents,
+        (
+            "that CI-only platform is native Windows, run by the `windows` job",
+            "[`docs/development/ci-windows-step-logs.md`]"
+            "(docs/development/ci-windows-step-logs.md)",
+            "subprocess",
+            "file-locking",
+            "path or encoding behaviour",
+            "a guide-only change never waits",
+        ),
+    )
+    for text in (reviewer, worker, agents):
+        assert normalize("pending CI is not absent") in normalize(text)
+
+
 def test_linux_ci_logs_pwsh_version_once() -> None:
     """#643: the Linux test job logs pwsh --version once before pytest runs."""
     ci = read(".github/workflows/ci.yml")

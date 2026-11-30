@@ -524,6 +524,17 @@ the approval record. The typed `ReviewerResult.verdict` plus
 `reviewed_head_sha` is authoritative. `check_merge_gate` deliberately does not
 read native forge review state.
 
+CI belongs to the merge gate, not the review round: the merge gate owns CI and
+requires the project's required CI checks green on the approved head; a review
+assignment does not ask the reviewer to wait for CI, and reviewers do not wait
+for the project's required CI checks by default. The reviewer's comment and
+result say whether CI was pending or passed at submission. Only when the change
+is material to a platform the project supports but the reviewer can't run
+locally may a review need CI evidence, and the reviewer confirms from CI that
+the relevant tests ran rather than skipped using the project's documented
+method; say so in the assignment. A CI failure after approval takes the
+existing CI-REPAIR route and a re-review of the new head.
+
 For `changes_requested`, assign the implementer an ADDRESS task containing the
 PR URL, verified current head, acceptance criteria, and the blocking finding
 IDs/text. Tell the implementer to adjudicate each item, respond on the PR, push

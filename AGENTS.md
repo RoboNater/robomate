@@ -108,12 +108,27 @@ with `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` pointed at a temporary directory (the
 reviewer commands in #762).
 
 During implementation, run affected test files while iterating and the full
-`pytest -n auto` suite once before submitting. Reviewers run changed-code tests
-and issue acceptance commands; rely on CI's full Linux and Windows runs on the
-reviewed head unless CI is absent or the test harness itself is at risk. A
-clean rebase without hand resolutions relies on CI for the full suite; hand
-resolutions require a local full run too. Other validation and touched entry
-points still run. See the role guides for details.
+`pytest -n auto` suite once before submitting. Push and open (or update) the
+change request as soon as the work is committed and the targeted tests pass, so
+the required checks run alongside the remaining validation; the full local
+suite still runs before submission. Reviewers run changed-code tests and issue
+acceptance commands and submit the verdict from those checks: they do not wait
+for the project's required CI checks by default. Say in the review comment and
+result whether CI was pending or passed at submission; the merge gate owns CI
+and requires the required checks green on the approved head. A robomate
+reviewer waits for CI only when the change is material to a platform the
+project supports but the reviewer can't run locally. For robomate, that
+CI-only platform is native Windows, run by the `windows` job. A change is
+material to it when it touches subprocess, file-locking, path or encoding
+behaviour there; a guide-only change never waits. The reviewer confirms from
+CI that the relevant tests ran rather than skipped using the project's
+documented method — the recipe in
+[`docs/development/ci-windows-step-logs.md`](docs/development/ci-windows-step-logs.md).
+Run a full local suite for review only when CI is absent on that head (pending
+CI is not absent) or the change risks the test harness itself. A clean rebase
+without hand resolutions relies on CI for the full suite; hand resolutions
+require a local full run too. Other validation and touched entry points still
+run. See the role guides for details.
 
 `-n auto` respects each run's `PYTEST_XDIST_AUTO_NUM_WORKERS`. Don't unset it
 unless the statement names a worker count. Set

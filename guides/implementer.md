@@ -118,10 +118,13 @@ change request, or merge it.
    [testing-patterns](https://github.com/RoboNater/robomate/blob/main/docs/development/testing-patterns.md).
    These recipes apply on every platform, because the test also runs in the
    required `windows` job.
-   Before submitting, run the full `uv run --locked pytest -n auto` suite once,
-   the issue's named acceptance commands, other repository validation, and every
-   touched entry point. Re-read each edited function in final form. Record the
-   exact commands and outcomes.
+   Push and open (or update) the change request as soon as the work is committed
+   and the targeted tests pass, so the project's required CI checks run alongside
+   the remaining validation. Before submitting, run the full
+   `uv run --locked pytest -n auto` suite once, the issue's named acceptance
+   commands, other repository validation, and every touched entry point; the
+   full local suite still runs before `submit_result`. Re-read each edited
+   function in final form. Record the exact commands and outcomes.
 
 <!-- Progress visibility: #170. -->
 
