@@ -1,0 +1,8 @@
+agent-launcher: start (devin) pid 1000, conversation pending; launcher pid 1000
+Starting Devin session in workspace
+{"type":"text","text":"Checking files before editing."}
+{"type":"tool_use","name":"shell","input":{"command":"pytest"}}
+{"type":"tool_result","content":"2 passed","is_error":false}
+{"type":"tool_result","content":"AssertionError","is_error":true}
+{"type":"unknown_devin_event","payload":123}
+agent-launcher: bob was released by the hub, so this supervisor is finished.

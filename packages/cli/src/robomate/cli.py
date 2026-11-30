@@ -12,7 +12,6 @@ import re
 import socket
 import sys
 import tomllib
-import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -88,7 +87,7 @@ from agent_hub_common.relocation import relocate_hub, relocation_targets
 from agent_hub_common.sharing import SHARING_RETRY_DELAYS_S, retry_sharing_violation
 from agent_hub_common.startup import stage
 from agent_hub_common.startup import stages as startup_stages
-from agent_hub_common.stdio import escape_unencodable_output
+from agent_hub_common.stdio import escape_terminal_controls, escape_unencodable_output
 from agent_hub_common.workspace import create_clone
 
 if TYPE_CHECKING:
@@ -2159,12 +2158,7 @@ def _printable(text: str) -> str:
     must not be able to rewrite what the operator sees.
     """
 
-    return "".join(
-        char
-        if char in "\n\t" or not unicodedata.category(char).startswith("C")
-        else char.encode("unicode_escape").decode("ascii")
-        for char in text
-    )
+    return escape_terminal_controls(text)
 
 
 def _open_questions(url: str, token: str) -> list[dict[str, Any]]:
