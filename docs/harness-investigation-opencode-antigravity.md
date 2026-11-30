@@ -91,7 +91,7 @@ Key findings that directly shape both early `scripts/prepare-run.py` support and
 
 ## 5. OpenCode 2.x Migration Findings (#518 / M3 Step 3)
 
-Verified live on Linux against **`opencode v2.4.1`** (`@opencode/cli@2.4.1`, upgraded from `opencode-ai@1.19.3` via `opencode upgrade --major`; native Windows live checks deferred to a follow-up issue):
+Verified live on Linux against **`opencode v2.4.1`** (`@opencode/cli@2.4.1`, upgraded from `opencode-ai@1.19.3` via `opencode upgrade --major`):
 
 | Check | OpenCode 1.x (`1.19.3` / `1.19.5`) | OpenCode 2.x (`2.4.1`) |
 |---|---|---|
@@ -105,3 +105,10 @@ Verified live on Linux against **`opencode v2.4.1`** (`@opencode/cli@2.4.1`, upg
 | JSON session ID & provider errors | `"sessionID": "ses_…"`, `error.name == "APIError"` + `error.data.{statusCode,isRetryable,responseBody}` | Same `"sessionID": "ses_…"`; error event uses `error.{type, status, response.body}` (both shapes handled in `provider_error()`). |
 | Skill discovery roots | `~/.config/opencode/skills`, `~/.agents/skills`, `~/.claude/skills` | Same user roots (plus singular `skill/`) and project `.opencode/skills`, `.agents/skills`, `.claude/skills` (project root resolved from `PWD`). |
 | Rollback | N/A | `opencode service stop && npm uninstall -g @opencode/cli && npm install -g opencode-ai@1.19.3` (plus restoring `~/.config/opencode` and `~/.local/share/opencode` backups). Tested live; 1.19.3 reads both the backed-up 1.x DB and the 2.4.1-migrated DB. |
+
+Native Windows follow-up on `@opencode/cli@2.4.2`:
+
+- The npm `opencode.cmd` shim forwards to the bundled `opencode.exe`. The CLI reports `opencode v2.4.2`. A localhost model fixture received a single-line prompt containing spaces and an apostrophe through the shim.
+- The default config root was `%USERPROFILE%\.config\opencode`. Separate `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_CONTENT` values reached their respective `--standalone` processes. The user and project skill fixtures appeared once each isolated server had finished discovery.
+- The headless launcher policy allowed relative and absolute worktree reads and denied both spellings for outside-worktree reads and reads of a synthetic token directory inside an allowed root.
+- Windows PowerShell 5.1 stripped double quotes from JSON passed as a native argument, as in [#287](https://github.com/RoboNater/robomate/issues/287). The current `agent-launcher.py ask` transports the configuration in the environment and opened the saved session under PowerShell 5.1. The OpenCode MCP panel showed `robomate` disabled, and `--safe-mode` prompted before reading a file in the checkout. See [#711](https://github.com/RoboNater/robomate/issues/711) for the Windows checks.
