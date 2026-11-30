@@ -1245,3 +1245,229 @@ def test_stderr_diagnostics_sanitize_terminal_escape_sequences(
     assert "\x07" not in w_msg
     assert "[31m" not in w_msg
     assert "0;title" not in w_msg
+
+
+def test_codex_confirmed_patch_like_command_output_preserves_all_lines(tmp_path: Path) -> None:
+    """r1-2: blank line + apply patch + patch: completed + output lines keeps all payload."""
+    log = tmp_path / "codex_confirmed_patch_in_output.log"
+    log.write_text(
+        "\n".join(
+            [
+                "exec",
+                "/bin/bash -lc 'cat report.txt' in /home/USER/work",
+                " succeeded in 12ms:",
+                "report contents",
+                "",
+                "apply patch",
+                "patch: completed",
+                "command output one",
+                "command output two",
+                "",
+                "codex",
+                "Read the notes.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    lines = _render_file(log, harness="codex", full=True)
+    joined = "\n".join(lines)
+    assert "report contents" in joined
+    assert "command output one" in joined
+    assert "command output two" in joined
+    assert "TEXT Read the notes." in lines
+
+
+def test_codex_follow_internal_blank_between_writes_never_emits_raw(tmp_path: Path) -> None:
+    """r2-2: EOF after an internal blank line must not split second paragraph into RAW."""
+    # (a) Short producer pause (within idle_flush_s): both paragraphs stay in one ok entry.
+    short_log = tmp_path / "codex_internal_blank_short.log"
+    short_log.write_text(
+        "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000\n"
+        "exec\n"
+        "printf 'first\\n\\nsecond\\n' in /tmp\n"
+        " succeeded in 1ms:\n"
+        "first paragraph\n"
+        "\n",
+        encoding="utf-8",
+    )
+    out = _ThreadSafeBuffer()
+    err = _ThreadSafeBuffer()
+    reached_eof = threading.Event()
+    stop = threading.Event()
+    rc_box: list[int] = []
+
+    def should_stop() -> bool:
+        reached_eof.set()
+        return stop.is_set()
+
+    def run_short() -> None:
+        rc_box.append(
+            VIEWER.stream_log(
+                short_log,
+                output=out,
+                err=err,
+                follow=True,
+                poll_interval=0.01,
+                idle_flush_s=LIVENESS_S,
+                should_stop=should_stop,
+            )
+        )
+
+    thread = threading.Thread(target=run_short, daemon=True)
+    thread.start()
+    try:
+        wait_until_sync(
+            reached_eof.is_set,
+            "Codex follower to reach EOF after internal blank line",
+            timeout_s=LIVENESS_S,
+        )
+        assert out.getvalue().splitlines() == [
+            "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+            "CALL exec printf 'first\\n\\nsecond\\n' in /tmp",
+        ]
+        with short_log.open("ab") as handle:
+            handle.write(b"second paragraph\n\ncodex\nReady.\n")
+
+        wait_until_sync(
+            lambda: "first paragraph second paragraph" in out.getvalue(),
+            "Codex follower to emit unified exec result when codex header arrives",
+            timeout_s=LIVENESS_S,
+        )
+    finally:
+        stop.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert not thread.is_alive()
+    assert rc_box == [0]
+    assert out.getvalue().splitlines() == [
+        "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+        "CALL exec printf 'first\\n\\nsecond\\n' in /tmp",
+        "ok [exec: printf 'first\\n\\nsecond\\n'] (1ms) first paragraph second paragraph",
+        "TEXT Ready.",
+    ]
+
+    # (b) Long producer pause (exceeding idle_flush_s): continuation still stays ok, not RAW.
+    long_log = tmp_path / "codex_internal_blank_long.log"
+    long_log.write_text(
+        "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000\n"
+        "exec\n"
+        "printf 'first\\n\\nsecond\\n' in /tmp\n"
+        " succeeded in 1ms:\n"
+        "first paragraph\n"
+        "\n",
+        encoding="utf-8",
+    )
+    out2 = _ThreadSafeBuffer()
+    err2 = _ThreadSafeBuffer()
+    stop2 = threading.Event()
+    rc_box2: list[int] = []
+
+    def run_long() -> None:
+        rc_box2.append(
+            VIEWER.stream_log(
+                long_log,
+                output=out2,
+                err=err2,
+                follow=True,
+                poll_interval=0.01,
+                idle_flush_s=0.02,
+                should_stop=stop2.is_set,
+            )
+        )
+
+    thread2 = threading.Thread(target=run_long, daemon=True)
+    thread2.start()
+    try:
+        wait_until_sync(
+            lambda: "first paragraph" in out2.getvalue(),
+            "Codex follower to settle first paragraph after idle window",
+            timeout_s=LIVENESS_S,
+        )
+        with long_log.open("ab") as handle:
+            handle.write(b"second paragraph\n\ncodex\nReady.\n")
+
+        wait_until_sync(
+            lambda: "TEXT Ready." in out2.getvalue(),
+            "Codex follower to emit continuation paragraph and Ready text",
+            timeout_s=LIVENESS_S,
+        )
+        lines2 = out2.getvalue().splitlines()
+        assert not any(line.startswith("RAW ") for line in lines2)
+        assert lines2 == [
+            "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+            "CALL exec printf 'first\\n\\nsecond\\n' in /tmp",
+            "ok [exec: printf 'first\\n\\nsecond\\n'] (1ms) first paragraph",
+            "ok [exec: printf 'first\\n\\nsecond\\n'] second paragraph",
+            "TEXT Ready.",
+        ]
+    finally:
+        stop2.set()
+        thread2.join(timeout=LIVENESS_S)
+
+    assert not thread2.is_alive()
+    assert rc_box2 == [0]
+
+
+def test_codex_follow_single_newline_tail_and_ctrl_c_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """r1-3 / r2-2: single-newline quiet Codex result appears in --follow --tail 1 and on Ctrl-C."""
+    log_path = tmp_path / "codex_single_nl.log"
+    log_path.write_text(
+        "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000\n"
+        "exec\n"
+        "printf hi in /tmp\n"
+        " succeeded in 1ms:\n"
+        "hi\n",
+        encoding="utf-8",
+    )
+
+    # 1. Idle settle prints the completed ok result (not the older CALL).
+    out = _ThreadSafeBuffer()
+    err = _ThreadSafeBuffer()
+    stop = threading.Event()
+    rc_box: list[int] = []
+
+    def runner() -> None:
+        rc_box.append(
+            VIEWER.stream_log(
+                log_path,
+                output=out,
+                err=err,
+                follow=True,
+                tail=1,
+                poll_interval=0.01,
+                idle_flush_s=0.02,
+                should_stop=stop.is_set,
+            )
+        )
+
+    thread = threading.Thread(target=runner, daemon=True)
+    thread.start()
+    try:
+        wait_until_sync(
+            lambda: len(out.getvalue().splitlines()) >= 1,
+            "Codex follower to settle single-newline result in tail",
+            timeout_s=LIVENESS_S,
+        )
+        assert out.getvalue().splitlines() == ["ok [exec: printf hi] (1ms) hi"]
+    finally:
+        stop.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert not thread.is_alive()
+    assert rc_box == [0]
+
+    # 2. Ordinary Ctrl-C (KeyboardInterrupt) through main() flushes buffered result in tail.
+    cli_out = io.StringIO()
+    cli_err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", cli_out)
+    monkeypatch.setattr(sys, "stderr", cli_err)
+
+    def interrupt_sleep(_seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(VIEWER.time, "sleep", interrupt_sleep)
+    assert VIEWER.main(["--follow", "--tail", "1", str(log_path)]) == 0
+    assert cli_out.getvalue().splitlines() == ["ok [exec: printf hi] (1ms) hi"]
