@@ -24,7 +24,7 @@ jobs:
           # The minimum in pyproject.toml's required-version (#181).
           version: "0.12.18"
           enable-cache: true
-      - run: uv sync --locked --all-packages --dev
+      - run: uv sync --locked --all-packages --dev --compile-bytecode
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy
@@ -239,7 +239,7 @@ jobs:
           # The minimum in pyproject.toml's required-version (#181).
           version: "0.12.18"
           enable-cache: true
-      - run: uv sync --locked --all-packages --dev
+      - run: uv sync --locked --all-packages --dev --compile-bytecode
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy
@@ -259,7 +259,7 @@ jobs:
           # The minimum in pyproject.toml's required-version (#181).
           version: "0.12.18"
           enable-cache: true
-      - run: uv sync --locked --all-packages --dev
+      - run: uv sync --locked --all-packages --dev --compile-bytecode
       - run: uv run --locked pytest -n auto
         env:
           ROBOMATE_TEST_DB_LATENCY_MS: "50"
@@ -274,7 +274,7 @@ jobs:
           # The minimum in pyproject.toml's required-version (#181).
           version: "0.12.18"
           enable-cache: true
-      - run: uv sync --locked --all-packages --dev
+      - run: uv sync --locked --all-packages --dev --compile-bytecode
       - run: uv run --locked pytest -n auto
         env:
           ROBOMATE_TEST_DB_LATENCY_MS: "100"

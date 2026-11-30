@@ -2650,7 +2650,7 @@ def test_workspace_setup_default_syncs_a_uv_project(
 
     assert uv_calls(log) == [
         {
-            "argv": ["sync", "--locked", "--all-packages", "--dev"],
+            "argv": ["sync", "--locked", "--all-packages", "--dev", "--compile-bytecode"],
             "cwd": str(area["worktree"]),
             "cache": str(cache),
         }
@@ -2741,7 +2741,7 @@ def test_resume_keeps_the_recorded_workspace_setup(
     assert code == 0
     assert len(uv_calls(log)) == expected
     assert [call["argv"] for call in uv_calls(log)] == [
-        ["sync", "--locked", "--all-packages", "--dev"]
+        ["sync", "--locked", "--all-packages", "--dev", "--compile-bytecode"]
     ] * expected
 
 

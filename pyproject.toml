@@ -48,10 +48,9 @@ required-version = ">=0.12.18"
 # This applies to workspace installs. scripts/install-tool.py supplies an excludes file on
 # every platform for the tool install.
 exclude-dependencies = ["pywin32"]
-# #647: compile installed distributions' bytecode at sync, so the first process
-# after a fresh sync does not pay the compile cost. Editable workspace members
-# are compiled when they are first imported, not at sync.
-compile-bytecode = true
+# #694: compile bytecode with `uv sync --compile-bytecode` only where
+# environments are created (worktree setup, CI, MCP-setup sync), not on every
+# `uv run`, whose compile pass cost ~150 ms per launch (#647 r1-1, #694).
 
 [tool.uv.sources]
 agent-hub = { workspace = true }
