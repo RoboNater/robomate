@@ -63,6 +63,20 @@ WORKFLOW = "wf-1"
 HARNESSES = ("claude-code", "codex", "opencode", "antigravity", "devin")
 
 
+def assert_streaming_claude_argv(
+    argv: list[str], *, session: str | None = None, resume: str | None = None
+) -> None:
+    """#770: Claude Code streams one JSON event per line, and ``-p`` still takes the prompt."""
+
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in argv
+    assert argv[-2] == "-p"
+    if session is not None:
+        assert argv[argv.index("--session-id") + 1] == session
+    if resume is not None:
+        assert argv[argv.index("--resume") + 1] == resume
+
+
 REAL_SANDBOX_PREFLIGHT = CLI.sandbox_preflight
 
 
@@ -457,6 +471,35 @@ def test_claude_headless_permission_prompts_capability(
     if supported:
         assert argv[argv.index("--permission-prompts") + 1] == "none"
     assert argv[argv.index("--permission-mode") + 1] == "auto"
+
+
+def test_claude_code_start_and_resume_stream_their_output(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#770: both launches print stream-json events, and the prompt stays the -p word."""
+
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    active = {"workflow": workflow(), "agents": [agent_row(context="c1")]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, active, active, released))
+
+    assert (
+        invoke(
+            start_words(area, "bob", "implementer", "claude-code"),
+            programs=programs(area),
+            reader=hub,
+            workspace=workspace_of(area),
+        )
+        == 0
+    )
+
+    first, second = launches(area)
+    conversation = first["argv"][first["argv"].index("--session-id") + 1]
+    assert_streaming_claude_argv(first["argv"], session=conversation)
+    assert first["argv"][-1].startswith("Join robomate as bob, implementer.")
+    assert_streaming_claude_argv(second["argv"], resume=conversation)
+    assert second["argv"][-1] == CLI.continuation("bob", "implementer", joined=True)
 
 
 def test_hanging_opencode_reports_pending_before_exit(
@@ -1312,7 +1355,8 @@ def test_kill_mid_task_resumes_the_same_conversation_with_backoff(
     assert code == 0
     first, second = launches(area)
     conversation = first["argv"][first["argv"].index("--session-id") + 1]
-    assert second["argv"][-4:-2] == ["--resume", conversation]
+    assert_streaming_claude_argv(first["argv"], session=conversation)
+    assert_streaming_claude_argv(second["argv"], resume=conversation)
     assert second["argv"][-1] == CLI.continuation("bob", "implementer", joined=True)
     log = rows(area)
     assert [row["event"] for row in log] == [
@@ -2398,7 +2442,8 @@ def test_resume_of_a_log_from_before_the_workflow_takes_the_run_from_the_hub(
     # No joined row was recorded for this conversation, so the resume asks for
     # the plain join line rather than a takeover (#512).
     text = CLI.continuation("bob", "implementer", joined=False)
-    assert launch["argv"][-4:] == ["--resume", conversation, "-p", text]
+    assert_streaming_claude_argv(launch["argv"], resume=conversation)
+    assert launch["argv"][-1] == text
     assert "Join robomate as bob, implementer." in text
     assert "takeover=true" not in text and "task you still hold" not in text
     assert Path(launch["cwd"]).resolve() == area["worktree"].resolve()
@@ -2470,7 +2515,8 @@ def test_manual_resume_join_text_matches_the_recorded_conversation(
     assert code == 0
     (launch,) = launches(area)
     text = CLI.continuation("bob", "implementer", joined=joined)
-    assert launch["argv"][-4:] == ["--resume", conversation, "-p", text]
+    assert_streaming_claude_argv(launch["argv"], resume=conversation)
+    assert launch["argv"][-1] == text
     assert ('join(name="bob", role="implementer", takeover=true)' in text) == joined
     record = (area["sessions"] / "bob-resume.md").read_text(encoding="utf-8")
     assert f"Sent to the agent: {text}" in record
