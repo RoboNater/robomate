@@ -730,12 +730,23 @@ summaries or rationales, task titles or instructions, question/answer/withdrawal
 text, worker progress notes, closeout report prose, or raw event payloads.
 Records are paginated with a stable cursor in deterministic
 `(timestamp, source, row_id)` order from a single read snapshot. `--run RUN`
-scopes to one run and reports the count of any excluded legacy unscoped records
-(where historical attribution is unavailable); the unfiltered view labels
-`[hub]` and `[legacy-unscoped]` records explicitly. Agents that joined before a
-run existed are stored as hub-scoped records, so pre-run joins appear only in
-the unfiltered view (without `--run`). `--follow` holds for new
-records using per-source ID watermarks so backward clock steps never skip rows.
+scopes to one run and reports the count of excluded records that have no
+recorded run, with neutral wording: some may belong to a run that was never
+recorded. The unfiltered view labels `[hub]` and `[no run]` records explicitly. Only hub-level records — host pauses, and agent releases
+with no live run — are labelled `[hub]`; every other record without a recorded
+run, including agents that joined before a run existed, is labelled
+`[no run]` and appears only in the unfiltered view (without `--run`).
+`--follow` holds for new records using per-source ID watermarks so backward
+clock steps never skip rows.
+
+Text output prints each row's `HH:MM:SS` in UTC. It prints a date line such as
+`-- 2026-11-28 (UTC) --` before the first row and whenever the UTC date differs
+from the previous row, in either direction, so a backward clock step under
+`--follow` is visible; `--follow` keeps the last printed date across pages and
+holds. When a task snapshot's `as_of` falls on a different UTC date from its
+row, its date is shown too, for example `as_of=2026-11-29T00:40:00Z`. A row
+whose timestamp cannot be parsed prints no date line and keeps `??:??:??`.
+`--json` output does not change: it carries records, not date lines.
 
 Opt-in `--notes` adds only `task_progress` notes at their event records and
 task titles at their task records. Both are rendered inert: control characters

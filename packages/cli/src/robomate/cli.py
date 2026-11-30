@@ -2253,7 +2253,7 @@ def _log(
     selector: str | None,
 ) -> None:
     """Read the selected hub's payload-free operator timeline (M4 Step 6b, #724)."""
-    from agent_hub.timeline import format_timeline_record
+    from agent_hub.timeline import format_timeline_lines
 
     escape_unencodable_output()
     operator_token = read_token_file(operator_token_path(), "operator token")
@@ -2290,13 +2290,14 @@ def _log(
         if as_json:
             print(json.dumps(page))
             return
-        for record in page.get("items", []):
-            print(format_timeline_record(record, scoped_to_run=run_id is not None))
-        excluded = int(page.get("excluded_legacy_unscoped", 0) or 0)
+        lines, _ = format_timeline_lines(page.get("items", []), scoped_to_run=run_id is not None)
+        for line in lines:
+            print(line)
+        excluded = int(page.get("excluded_no_run", 0) or 0)
         if run_id is not None and excluded > 0:
             print(
-                f"Note: {excluded} legacy unscoped record(s) excluded"
-                " (historical attribution unavailable)."
+                f"Note: {excluded} record(s) with no run excluded"
+                " (some may belong to a run that was never recorded)."
             )
         if page.get("has_more") and isinstance(page.get("next_cursor"), str):
             print(f"... more records available (--cursor {page['next_cursor']})")
@@ -2304,22 +2305,26 @@ def _log(
 
     try:
         page_cursor = cursor
+        last_date: str | None = None
         while True:
             page = fetch(page_cursor=page_cursor)
-            for record in page.get("items", []):
-                if as_json:
+            if as_json:
+                for record in page.get("items", []):
                     print(json.dumps(record), flush=True)
-                else:
-                    print(
-                        format_timeline_record(record, scoped_to_run=run_id is not None),
-                        flush=True,
-                    )
+            else:
+                lines, last_date = format_timeline_lines(
+                    page.get("items", []),
+                    scoped_to_run=run_id is not None,
+                    previous_date=last_date,
+                )
+                for line in lines:
+                    print(line, flush=True)
             if not page.get("has_more"):
-                excluded = int(page.get("excluded_legacy_unscoped", 0) or 0)
+                excluded = int(page.get("excluded_no_run", 0) or 0)
                 if not as_json and run_id is not None and excluded > 0:
                     print(
-                        f"Note: {excluded} legacy unscoped record(s) excluded"
-                        " (historical attribution unavailable).",
+                        f"Note: {excluded} record(s) with no run excluded"
+                        " (some may belong to a run that was never recorded).",
                         flush=True,
                     )
                 watermarks = dict(page["watermarks"])
@@ -2331,14 +2336,17 @@ def _log(
             wait_s = 0.0 if catching_up else _TIMELINE_FOLLOW_WAIT_S
             page = fetch(watermarks=watermarks, wait_s=wait_s)
             watermarks = dict(page["watermarks"])
-            for record in page.get("items", []):
-                if as_json:
+            if as_json:
+                for record in page.get("items", []):
                     print(json.dumps(record), flush=True)
-                else:
-                    print(
-                        format_timeline_record(record, scoped_to_run=run_id is not None),
-                        flush=True,
-                    )
+            else:
+                lines, last_date = format_timeline_lines(
+                    page.get("items", []),
+                    scoped_to_run=run_id is not None,
+                    previous_date=last_date,
+                )
+                for line in lines:
+                    print(line, flush=True)
             catching_up = bool(page.get("has_more"))
     except KeyboardInterrupt:
         return
@@ -2857,7 +2865,7 @@ def main() -> None:
         "--run",
         dest="run_id",
         metavar="RUN",
-        help="scope timeline to one run ID and report excluded legacy unscoped records",
+        help="scope timeline to one run ID and report records with no run that are excluded",
     )
     log_cmd.add_argument(
         "--notes",

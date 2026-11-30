@@ -32,6 +32,7 @@ from agent_hub.timeline import (
     UNTRUSTED_LABEL,
     decode_cursor,
     encode_cursor,
+    format_timeline_lines,
     format_timeline_record,
     format_untrusted_text,
 )
@@ -165,11 +166,12 @@ def test_same_time_rows_all_sources_deterministic_order_and_pagination(
     assert paged == items
 
 
-def test_run_scoping_two_runs_hub_scoped_and_legacy_unscoped(
+def test_run_scoping_two_runs_hub_scoped_and_no_run(
     fresh_store: HubStore, frozen_clock: FrozenClock
 ) -> None:
     store = fresh_store
-    # Hub-scoped record with no live run.
+    # Hub-scoped records with no live run: the check-in event is not hub-scoped
+    # under #759, but the release is. The worker's join message also has no run.
     store.register_worker("solo", AgentProfile(harness="codex"))
     store.release_agent("solo", actor="alice")
 
@@ -208,7 +210,7 @@ def test_run_scoping_two_runs_hub_scoped_and_legacy_unscoped(
     run2 = store.get_workflow(wf2)["run_id"]
     store.log_decision("Run 2 decision", "Rationale 2", actor="alice", session="s1")
 
-    # Seed true hub-scoped host_paused and legacy unscoped decision + event.
+    # Seed true hub-scoped host_paused and no-run decision + event.
     with sqlite3.connect(store.path) as conn:
         conn.execute(
             "INSERT INTO event (kind, payload_json, workflow_id, state, ts)"
@@ -220,7 +222,7 @@ def test_run_scoping_two_runs_hub_scoped_and_legacy_unscoped(
         )
         conn.execute(
             "INSERT INTO decision (ts, summary, rationale, key, actor, session, workflow_id)"
-            " VALUES (?, 'Legacy dec', 'Legacy rat', 'legacy-k', 'alice', 's0', NULL)",
+            " VALUES (?, 'No-run dec', 'No-run rat', 'no-run-k', 'alice', 's0', NULL)",
             (to_iso(frozen_clock()),),
         )
         conn.execute(
@@ -229,11 +231,18 @@ def test_run_scoping_two_runs_hub_scoped_and_legacy_unscoped(
             (to_iso(frozen_clock()),),
         )
 
-    # Scoped to run1: only run1 records, plus exact excluded legacy count (2).
+    # The four no-run records are the solo check-in event, the pre-run join
+    # message, the decision and the work_submitted event; host_paused and the
+    # release are the two hub-scoped ones.
+    no_run_count = 4
+
+    # Scoped to run1: only run1 records, plus the exact no-run count.
     page1 = store.timeline_page(run_id=run1, limit=500)
     assert page1["run_id"] == run1
-    assert page1["excluded_legacy_unscoped"] == 2
-    assert page1["historical_attribution_unavailable"] is True
+    assert page1["excluded_no_run"] == no_run_count
+    assert page1["run_attribution_unavailable"] is True
+    assert "excluded_legacy_unscoped" not in page1
+    assert "historical_attribution_unavailable" not in page1
     assert all(item["scope"] == "run" and item["run_id"] == run1 for item in page1["items"])
     assert any(item["source"] == "decision" for item in page1["items"])
     assert any(item["source"] == "message" and "task_id" not in item for item in page1["items"])
@@ -241,26 +250,193 @@ def test_run_scoping_two_runs_hub_scoped_and_legacy_unscoped(
 
     # Scoped to run2: only run2 records.
     page2 = store.timeline_page(run_id=run2, limit=500)
-    assert page2["excluded_legacy_unscoped"] == 2
+    assert page2["excluded_no_run"] == no_run_count
     assert all(item["scope"] == "run" and item["run_id"] == run2 for item in page2["items"])
 
-    # Unfiltered view labels hub-scoped and legacy unscoped explicitly.
+    # Unfiltered view labels hub-scoped and no-run records explicitly.
     all_page = store.timeline_page(limit=500)
-    assert all_page["excluded_legacy_unscoped"] == 0
-    assert all_page["historical_attribution_unavailable"] is True
+    assert all_page["excluded_no_run"] == 0
+    assert all_page["run_attribution_unavailable"] is True
     scopes = {item["scope"] for item in all_page["items"]}
-    assert scopes == {"run", "hub", "legacy_unscoped"}
+    assert scopes == {"run", "hub", "no_run"}
 
     hub_items = [i for i in all_page["items"] if i["scope"] == "hub"]
+    assert len(hub_items) == 2
     assert any(i["kind"] == "host_paused" and i["run_id"] is None for i in hub_items)
     assert any(i["kind"] == "agent_released" and i["run_id"] is None for i in hub_items)
     for item in hub_items:
         assert "[hub]" in format_timeline_record(item, scoped_to_run=False)
 
-    legacy_items = [i for i in all_page["items"] if i["scope"] == "legacy_unscoped"]
-    assert len(legacy_items) == 2
-    for item in legacy_items:
-        assert "[legacy-unscoped]" in format_timeline_record(item, scoped_to_run=False)
+    no_run_items = [i for i in all_page["items"] if i["scope"] == "no_run"]
+    assert len(no_run_items) == no_run_count
+    assert any(i["kind"] == "join" and i["source"] == "message" for i in no_run_items)
+    assert any(i["kind"] == EventKind.AGENT_CHECKED_IN.value for i in no_run_items)
+    assert any(i["kind"] == EventKind.WORK_SUBMITTED.value for i in no_run_items)
+    assert any(i["source"] == "decision" for i in no_run_items)
+    for item in no_run_items:
+        line = format_timeline_record(item, scoped_to_run=False)
+        assert "[no run]" in line
+        assert "[legacy-unscoped]" not in line
+
+
+def _decision_record(ts: str, decision_id: int) -> dict[str, Any]:
+    return {
+        "ts": ts,
+        "source": "decision",
+        "row_id": decision_id,
+        "kind": "decision",
+        "scope": "run",
+        "run_id": "20261128_abcdef01",
+        "decision_id": decision_id,
+        "actor": "alice",
+    }
+
+
+def test_fresh_database_never_reports_records_as_legacy_or_historical(
+    fresh_store: HubStore,
+) -> None:
+    """A no-run decision on a fresh database is `no_run`, never legacy (#759)."""
+
+    store = fresh_store
+    store.log_decision("Fresh decision", "Fresh rationale", actor="alice", session="s1")
+    wf_id = store.start_workflow("Fresh run")
+    run_id = str(store.get_workflow(wf_id)["run_id"])
+
+    scoped = store.timeline_page(run_id=run_id, limit=500)
+    assert scoped["excluded_no_run"] == 1
+    assert scoped["run_attribution_unavailable"] is True
+    assert "excluded_legacy_unscoped" not in scoped
+    assert "historical_attribution_unavailable" not in scoped
+    rendered = json.dumps(scoped).lower()
+    assert "legacy" not in rendered
+    assert "historical" not in rendered
+
+    unfiltered = store.timeline_page(limit=500)
+    decision_items = [i for i in unfiltered["items"] if i["source"] == "decision"]
+    assert len(decision_items) == 1
+    assert decision_items[0]["scope"] == "no_run"
+    assert decision_items[0]["run_id"] is None
+    line = format_timeline_record(decision_items[0], scoped_to_run=False)
+    assert "[no run]" in line
+    assert "legacy" not in line
+    assert "historical" not in line
+
+
+def test_text_date_lines_one_page() -> None:
+    records = [
+        _decision_record("2026-11-27T23:59:59.000Z", 1),
+        _decision_record("2026-11-28T00:00:00.000Z", 2),
+        _decision_record("2026-11-28T12:00:00.000Z", 3),
+        _decision_record("2026-12-01T08:00:00.000Z", 4),
+        # A backward clock step prints the earlier date again.
+        _decision_record("2026-11-29T07:00:00.000Z", 5),
+        _decision_record("2026-11-29T09:00:00.000Z", 6),
+    ]
+
+    lines, last_date = format_timeline_lines(records)
+
+    assert [line for line in lines if line.startswith("-- ")] == [
+        "-- 2026-11-27 (UTC) --",
+        "-- 2026-11-28 (UTC) --",
+        "-- 2026-12-01 (UTC) --",
+        "-- 2026-11-29 (UTC) --",
+    ]
+    assert lines[0] == "-- 2026-11-27 (UTC) --"
+    assert lines[1].startswith("23:59:59 ")
+    assert lines[2] == "-- 2026-11-28 (UTC) --"
+    # Same-date rows have no date line between them.
+    assert lines[3].startswith("00:00:00 ")
+    assert lines[4].startswith("12:00:00 ")
+    assert lines[-1].startswith("09:00:00 ")
+    assert last_date == "2026-11-29"
+
+
+def test_text_date_lines_follow_carry_date_across_pages_and_holds() -> None:
+    page1 = [
+        _decision_record("2026-11-28T23:59:58.000Z", 1),
+        _decision_record("2026-11-28T23:59:59.000Z", 2),
+        _decision_record("2026-11-29T00:00:00.000Z", 3),
+    ]
+    lines1, last_date = format_timeline_lines(page1)
+    assert lines1[0] == "-- 2026-11-28 (UTC) --"
+    assert lines1[-2] == "-- 2026-11-29 (UTC) --"
+    assert lines1[-1].startswith("00:00:00 ")
+
+    # A new page that starts on the last printed date prints no duplicate line.
+    page2 = [_decision_record("2026-11-29T00:00:01.000Z", 4)]
+    lines2, last_date = format_timeline_lines(page2, previous_date=last_date)
+    assert lines2 == [format_timeline_record(page2[0])]
+    assert last_date == "2026-11-29"
+
+    # A backward clock step delivered after a hold prints the earlier date again.
+    page3 = [_decision_record("2026-11-28T22:00:00.000Z", 5)]
+    lines3, last_date = format_timeline_lines(page3, previous_date=last_date)
+    assert lines3[0] == "-- 2026-11-28 (UTC) --"
+    assert lines3[1].startswith("22:00:00 ")
+    assert last_date == "2026-11-28"
+
+
+def test_task_snapshot_as_of_shows_date_only_when_it_differs(
+    fresh_store: HubStore, frozen_clock: FrozenClock
+) -> None:
+    store = fresh_store
+    frozen_clock.start = datetime(2026, 11, 28, 23, 50, 0, tzinfo=UTC)
+    frozen_clock.elapsed = 0.0
+    wf_id = store.start_workflow("As-of statement")
+    run_id = str(store.get_workflow(wf_id)["run_id"])
+    store.register_worker("bob", AgentProfile(harness="codex"))
+    task = store.assign_task("bob", "implementer", "Task", "Instr")
+
+    def task_line() -> str:
+        page = store.timeline_page(run_id=run_id, limit=500)
+        item = next(i for i in page["items"] if i["source"] == "task")
+        return format_timeline_record(item, scoped_to_run=True)
+
+    assert "as_of=23:50:00" in task_line()
+
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE task SET updated = ? WHERE id = ?",
+            ("2026-11-29T00:40:00.000Z", task.id),
+        )
+    assert "as_of=2026-11-29T00:40:00Z" in task_line()
+
+
+def test_unparseable_timestamp_prints_no_date_line_or_raw_text(
+    fresh_store: HubStore,
+) -> None:
+    store = fresh_store
+    wf_id = store.start_workflow("Bad timestamp")
+    run_id = str(store.get_workflow(wf_id)["run_id"])
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "INSERT INTO decision (ts, summary, rationale, key, actor, session, workflow_id)"
+            " VALUES (?, 'Bad dec', 'Bad rat', NULL, 'alice', 's1', ?)",
+            ("not-a-timestamp", wf_id),
+        )
+
+    page = store.timeline_page(run_id=run_id, limit=500)
+    item = next(i for i in page["items"] if i["source"] == "decision")
+    line = format_timeline_record(item, scoped_to_run=True)
+    assert line.startswith("??:??:?? ")
+    assert "not-a-timestamp" not in line
+    lines, last_date = format_timeline_lines([item], scoped_to_run=True)
+    assert lines == [line]
+    assert last_date is None
+
+    # Non-ASCII digits are not validated digits, so they cannot reach a date line.
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE decision SET ts = ? WHERE summary = 'Bad dec'",
+            ("\u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0668T10:00:00.000Z",),
+        )
+    page = store.timeline_page(run_id=run_id, limit=500)
+    item = next(i for i in page["items"] if i["source"] == "decision")
+    line = format_timeline_record(item, scoped_to_run=True)
+    assert line.startswith("??:??:?? ")
+    lines, last_date = format_timeline_lines([item], scoped_to_run=True)
+    assert lines == [line]
+    assert last_date is None
 
 
 def test_payload_exclusion_default_and_notes_opt_in_text_and_json(
@@ -867,6 +1043,9 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         assert bare.returncode == 0, bare.stderr
         assert timeline.returncode == 0, timeline.stderr
         assert bare.stdout == timeline.stdout
+        first_line = bare.stdout.splitlines()[0]
+        assert first_line.startswith("-- ")
+        assert first_line.endswith(" (UTC) --")
         assert "reviewer charlie task completed verdict=approved PR #699 @ 3d1b242" in bare.stdout
         assert "event agent_released agent=bob by=alice" in bare.stdout
         for hidden in (
@@ -895,6 +1074,7 @@ def test_cli_log_timeline_flags_against_pytest_hub(
         assert len(parsed["items"]) == 2
         assert parsed["has_more"] is True
         assert isinstance(parsed["next_cursor"], str)
+        assert not any(line.startswith("-- ") for line in as_json.stdout.splitlines())
 
         # `--notes --json` carries untrusted object with escaped single-line text.
         notes_json = run_log("--timeline", "--notes", "--run", run_id, "--json")
@@ -967,6 +1147,67 @@ def test_cli_log_timeline_flags_against_pytest_hub(
             follow_proc.terminate()
             follow_proc.wait(timeout=CLI_COMMAND_TIMEOUT_S)
             reader.join(timeout=CLI_COMMAND_TIMEOUT_S)
+
+        # Text `--follow` prints UTC date lines and carries the last printed date
+        # across pages. Seed a queued second run with fixed dates so 2020-01-01
+        # spans a page boundary under `--limit 2`.
+        wf2 = store.start_workflow("Follow date lines")
+        run2 = store.get_workflow(wf2)["run_id"]
+        with sqlite3.connect(store.path) as conn:
+            conn.execute(
+                "UPDATE workflow SET created = ? WHERE id = ?",
+                ("2020-01-01T00:00:00.000Z", wf2),
+            )
+            for index, ts in enumerate(
+                (
+                    "2020-01-01T00:00:10.000Z",
+                    "2020-01-01T00:00:20.000Z",
+                    "2020-01-02T00:00:30.000Z",
+                    "2021-03-04T00:00:40.000Z",
+                ),
+                start=1,
+            ):
+                conn.execute(
+                    "INSERT INTO decision (ts, summary, rationale, key, actor, session,"
+                    " workflow_id) VALUES (?, ?, 'Fixed rationale', NULL, 'alice', 's1', ?)",
+                    (ts, f"Fixed decision {index}", wf2),
+                )
+
+        date_follow = subprocess.Popen(
+            [CLI, "log", "--timeline", "--follow", "--run", run2, "--limit", "2"],
+            cwd=repo,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        date_q: queue.Queue[str] = queue.Queue()
+
+        def _pump_date_stdout() -> None:
+            assert date_follow.stdout is not None
+            for raw_line in date_follow.stdout:
+                date_q.put(raw_line)
+
+        date_reader = threading.Thread(target=_pump_date_stdout, daemon=True)
+        date_reader.start()
+        try:
+            date_lines = [date_q.get(timeout=LIVENESS_S).rstrip("\n") for _ in range(8)]
+        finally:
+            date_follow.terminate()
+            date_follow.wait(timeout=CLI_COMMAND_TIMEOUT_S)
+            date_reader.join(timeout=CLI_COMMAND_TIMEOUT_S)
+        assert date_lines[0] == "-- 2020-01-01 (UTC) --"
+        assert date_lines[1] == f"00:00:00 run {run2} created [snapshot: status=queued]"
+        assert date_lines[2].startswith("00:00:10 decision ")
+        assert date_lines[3].startswith("00:00:20 decision ")
+        assert date_lines[4] == "-- 2020-01-02 (UTC) --"
+        assert date_lines[5].startswith("00:00:30 decision ")
+        assert date_lines[6] == "-- 2021-03-04 (UTC) --"
+        assert date_lines[7].startswith("00:00:40 decision ")
+        assert date_lines.count("-- 2020-01-01 (UTC) --") == 1
+        assert date_lines.count("-- 2020-01-02 (UTC) --") == 1
+        assert date_lines.count("-- 2021-03-04 (UTC) --") == 1
     finally:
         _run_cli([CLI, "down"], cwd=repo, env=env, capture_output=True)
         process.wait(timeout=CLI_COMMAND_TIMEOUT_S)
