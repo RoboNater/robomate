@@ -89,7 +89,7 @@ extract the step's pytest summary from the log with the recipe in the doc
 (PowerShell equivalent included).
 
 ```sh
-uv sync --locked --all-packages --dev
+uv sync --locked --all-packages --dev --compile-bytecode
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy
