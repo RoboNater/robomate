@@ -669,6 +669,9 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
             assert f"model_reasoning_effort={values['charlie_effort']}" in argv
         else:
             assert argv[-2] == "-p"
+            # #770: Claude Code prints one JSON event per line as it happens.
+            assert argv[argv.index("--output-format") + 1] == "stream-json"
+            assert "--verbose" in argv
             join_line = f"Join robomate as {agent}, {START.AGENTS[agent]}."
             if agent == "alice":
                 assert argv[-1].startswith(join_line)
@@ -752,6 +755,11 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
     for worker in ("bob", "charlie"):
         output = (run_dir / "logs" / f"{worker}.log").read_text(encoding="utf-8")
         assert f"mock-harness: {worker} released" in output
+
+    # #770: Claude Code's stream-json events reach the agent's log as they happen.
+    for agent in ("alice", "bob"):
+        output = (run_dir / "logs" / f"{agent}.log").read_text(encoding="utf-8")
+        assert '"subtype": "init"' in output, output[-2000:]
 
     # Persisted Denise settings carry source, effective values and the log directory (#623).
     denise_settings = json.loads(

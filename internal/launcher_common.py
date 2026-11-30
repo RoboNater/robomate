@@ -231,7 +231,22 @@ def text_launch(harness: str, base: list[str], text: str, session_id: str) -> La
     """
 
     if harness == "claude-code":
-        return Launch([*base, "--session-id", session_id, "-p", text], None)
+        # stream-json makes Claude Code print one JSON event per line as it
+        # happens, so logs/<agent>.log follows the run; --verbose is required
+        # with --print (checked with 2.1.332) (#770).
+        return Launch(
+            [
+                *base,
+                "--session-id",
+                session_id,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "-p",
+                text,
+            ],
+            None,
+        )
     if harness == "codex":
         return Launch([*base, "-"], text)
     if harness == "opencode":
@@ -245,7 +260,20 @@ def resume_launch(harness: str, base: list[str], conversation: str, text: str) -
     """A resume of ``conversation``; ``text`` is a one-line instruction or the continuation."""
 
     if harness == "claude-code":
-        return Launch([*base, "--resume", conversation, "-p", text], None)
+        # Same streaming output as a first launch, for the same reason (#770).
+        return Launch(
+            [
+                *base,
+                "--resume",
+                conversation,
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "-p",
+                text,
+            ],
+            None,
+        )
     if harness == "codex":
         return Launch([*base, "resume", conversation, "-"], text)
     if harness == "opencode":
