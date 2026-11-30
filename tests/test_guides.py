@@ -675,6 +675,25 @@ def test_served_guides_name_progress_milestones_and_stall_cadence() -> None:
     assert "Do not wait for forge CI before `submit_result`" in implementer
 
 
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_implementer_guide_opens_the_pr_early(forge: str) -> None:
+    """#736: open the PR when targeted tests pass so CI overlaps remaining validation."""
+
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    for fragment in (
+        "open (or update) the change request as soon as the work is committed",
+        "the targeted tests pass",
+        "run alongside the remaining validation",
+        "the full local suite still runs before `submit_result`",
+        "Do not wait for forge CI before `submit_result`",
+    ):
+        assert fragment in text
+
+
 def test_no_served_worker_guide_contains_a_merge_command() -> None:
     """Appendices are worker-only: no served role guide merges, on either forge."""
 
@@ -979,8 +998,8 @@ def test_served_mutation_recipe_runs_the_copy_sources(role: str, forge: str) -> 
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
-def test_served_reviewer_guide_requires_native_windows_evidence(forge: str) -> None:
-    """#588: native-Windows paths are approved only on passing evidence at the head."""
+def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) -> None:
+    """#736: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
 
     text = " ".join(
         bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body)
@@ -988,8 +1007,12 @@ def test_served_reviewer_guide_requires_native_windows_evidence(forge: str) -> N
         .split()
     )
     for fragment in (
-        "When a material path requires native Windows",
-        "approve only after the relevant checks have passed on native Windows at the reviewed head",
+        "do not wait for the project's required CI checks by default",
+        "whether CI was pending or passed at submission",
+        "the merge gate owns CI",
+        "a platform the project supports",
+        "the project's documented method",
+        "the relevant tests ran rather than skipped",
         "Cite the CI result or the native validation command and outcome",
         "passed while they skipped, is not a pass",
     ):

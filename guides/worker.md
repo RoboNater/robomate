@@ -152,12 +152,20 @@ starting the wait again.
 
 <!-- Validation cadence: #264. -->
 
-While implementing, run the affected test files during iteration, then the full
-`uv run --locked pytest -n auto` suite once before submitting. Reviewers run
-changed-code tests, the issue's acceptance commands and touched entry points;
-CI supplies the full Linux and Windows runs on the reviewed head. Run a full
-local suite for review only when CI is absent on that head or the change risks
-the test harness itself. A clean rebase with no hand resolutions relies on CI;
+While implementing, run the affected test files during iteration, then push
+and open (or update) the change request as soon as the work is committed and
+the targeted tests pass, so the project's required CI checks run alongside the
+remaining validation; still run the full `uv run --locked pytest -n auto`
+suite once before submitting. Reviewers do not wait for the project's required
+CI checks by default: they submit the verdict from changed-code tests, the
+issue's acceptance commands and touched entry points, and say in the comment
+and result whether CI was pending or passed at submission; the merge gate
+owns CI and requires the required checks green on the approved head. A reviewer
+waits for CI only when the change is material to a platform the project
+supports but you can't run locally, confirming from CI that the relevant tests
+ran rather than skipped using the project's documented method. Run a full local
+suite for review only when CI is absent on that head or the change risks the
+test harness itself. A clean rebase with no hand resolutions relies on CI;
 a rebase with hand resolutions also runs the full suite locally.
 
 `-n auto` uses `PYTEST_XDIST_AUTO_NUM_WORKERS` from the run's launch/resume

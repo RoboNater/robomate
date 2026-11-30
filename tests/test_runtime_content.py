@@ -1150,6 +1150,39 @@ def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
     assert "- *changed-tests" in ci
 
 
+def test_ci_overlap_rules_are_generic_across_guides() -> None:
+    """#736: no CI wait by default, CI-only-platform exception, and an early PR."""
+    reviewer = read("guides/reviewer.md")
+    implementer = read("guides/implementer.md")
+    worker = read("guides/worker.md")
+    orchestrator = read("guides/orchestrator.md")
+    agents = read("AGENTS.md")
+
+    no_ci_wait = (
+        "the project's required CI checks",
+        "the merge gate owns CI",
+        "do not wait for the project's required CI checks by default",
+        "whether CI was pending or passed at submission",
+    )
+    ci_only_platform = (
+        "a platform the project supports",
+        "the project's documented method",
+        "the relevant tests ran rather than skipped",
+    )
+    for text in (reviewer, worker, orchestrator, agents):
+        assert_fragments(text, (*no_ci_wait, *ci_only_platform))
+    assert_fragments(
+        implementer,
+        (
+            "open (or update) the change request as soon as the work is committed",
+            "the targeted tests pass",
+            "run alongside the remaining validation",
+            "the full local suite still runs before `submit_result`",
+            "Do not wait for forge CI before `submit_result`",
+        ),
+    )
+
+
 def test_linux_ci_logs_pwsh_version_once() -> None:
     """#643: the Linux test job logs pwsh --version once before pytest runs."""
     ci = read(".github/workflows/ci.yml")

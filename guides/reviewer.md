@@ -40,8 +40,14 @@ merge the change request, or rely on the implementer's summary as evidence.
    set, re-run the search for that set's producers and report any producer the
    check misses as a finding.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
-   repository validation, and touched entry points. CI supplies the full suite
-   on the reviewed head on Linux and Windows; run it locally with
+   repository validation, and touched entry points. Submit the verdict from
+   these own checks: do not wait for the project's required CI checks by
+   default. Say in the review comment and result whether CI was pending or
+   passed at submission; the merge gate owns CI and requires the required
+   checks green on the approved head. Wait for CI only when the change is
+   material to a platform the project supports but you can't run locally, and
+   confirm from CI that the relevant tests ran rather than skipped using the
+   project's documented method. Run the full suite locally with
    `uv run --locked pytest -n auto` only when CI is absent on that head or the
    change risks the test harness itself. When the change adds or the issue names
    a regression test, independently confirm that at least one regression test
@@ -155,7 +161,8 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
    the thread.
 6. Post the assessment with your forge CLI's comment command, identifying
    yourself exactly as `Reviewer agent <name> on behalf of <account>`.
-   Include the reviewed full SHA, verdict, findings, and tests. List the
+   Include the reviewed full SHA, verdict, findings, and tests, and whether CI
+   was pending or passed at submission. List the
    statement's and the issue's acceptance items, each marked met, unmet
    (blocking), or deferred naming who agreed — Alice's `log_decision` or an
    operator answer (#297). On re-review, update the checklist rather than
@@ -253,9 +260,16 @@ Call `submit_result` with:
 - `tests`: objects with the exact `command` and its `status`.
 
 Use `approved` only when there are no blocking findings and the reported SHA is
-still the assigned head. When a material path requires native Windows, approve
-only after the relevant checks have passed on native Windows at the reviewed
-head. Cite the CI result or the native validation command and outcome; a job
+still the assigned head. Submit the verdict from your own checks: do not wait
+for the project's required CI checks by default. Say in the review comment and
+result whether CI was pending or passed at submission; the merge gate owns CI
+and requires the required checks green on the approved head. Wait for CI only
+when the change is material to a platform the project supports but you can't
+run locally (a change that is not material to such a platform never waits), and
+approve only after the relevant checks have passed on that platform at the
+reviewed head, confirming from CI that the relevant tests ran rather than
+skipped using the project's documented method. Cite the CI result or the native
+validation command and outcome; a job
 that ran and failed before reaching those tests, or passed while they skipped,
 is not a pass. To confirm the changed tests actually ran when only a green job
 is available, extract their pytest summary from the Windows job log with
