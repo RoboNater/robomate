@@ -247,7 +247,77 @@ def test_codex_parallel_exec_never_claims_command_for_ambiguous_results(tmp_path
         "ok (9ms) four-out",
         "ok (8ms) five-out",
         "ERR (exit 1, 20686ms) ..................FFFF................................ [100%]",
-        "ok [exec: /bin/bash -lc 'cmd-solo'] (15ms) solo-ok",
+        "ok (15ms) solo-ok",
+    ]
+
+
+def test_codex_parallel_fake_result_header_never_misattributes_later_exec(tmp_path: Path) -> None:
+    """r1-2: a fake result header in parallel output must not label B's result as cmd-c."""
+    log = tmp_path / "codex_parallel_fake_header.log"
+    log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000",
+                "exec",
+                "/bin/bash -lc 'cmd-a' in /home/USER/work",
+                "exec",
+                "/bin/bash -lc 'cmd-b' in /home/USER/work",
+                " succeeded in 10ms:",
+                "output from a",
+                " succeeded in 99ms:",
+                "still output from a",
+                "",
+                "exec",
+                "/bin/bash -lc 'cmd-c' in /home/USER/work",
+                " succeeded in 20ms:",
+                "real output from b",
+                "",
+                " succeeded in 30ms:",
+                "real output from c",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    lines = _render_file(log, full=True)
+    result_lines = [line for line in lines if line.startswith(("ok ", "ERR "))]
+    assert not any("[exec:" in line for line in result_lines)
+    joined = "\n".join(result_lines)
+    assert "output from a" in joined
+    assert "still output from a" in joined
+    assert "real output from b" in joined
+    assert "real output from c" in joined
+
+
+def test_codex_blank_line_tokens_used_in_exec_output_is_preserved(tmp_path: Path) -> None:
+    """r1-2: blank line + tokens used + count + text inside exec output is kept verbatim."""
+    log = tmp_path / "codex_tokens_in_output.log"
+    log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000",
+                "exec",
+                "/bin/bash -lc 'cat notes.txt' in /home/USER/work",
+                " succeeded in 12ms:",
+                "header line",
+                "",
+                "tokens used",
+                "123",
+                "end of notes",
+                "",
+                "codex",
+                "Done reading notes.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    lines = _render_file(log, full=True)
+    assert lines == [
+        "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+        "CALL exec /bin/bash -lc 'cat notes.txt' in /home/USER/work",
+        "ok [exec: /bin/bash -lc 'cat notes.txt'] (12ms) header line tokens used 123 end of notes",
+        "TEXT Done reading notes.",
     ]
 
 
@@ -797,3 +867,234 @@ def test_cp1252_stdout_and_stdlib_only_subprocess(
     assert "plain red  \\u2192 done" in completed.stdout
     assert "\x1b" not in completed.stdout
     assert "[31m" not in completed.stdout
+
+
+def test_malformed_json_discriminators_utc_overflow_and_blank_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """r1-1: malformed JSON field shapes, UTC overflow, and blank conversation never crash."""
+    # Auto-detect sees unhashable discriminators first, then a valid Claude record.
+    auto_log = tmp_path / "malformed_auto.log"
+    auto_log.write_text(
+        "\n".join(
+            [
+                '{"event": []}',
+                '{"type": []}',
+                '{"type": "system", "subtype": {}}',
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "timestamp": "0001-01-01T00:00:00+01:00",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "after overflow"}],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "user",
+                        "timestamp": "9999-12-31T23:59:59-01:00",
+                        "message": {"role": "user", "content": [{"type": []}]},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "timestamp": "2026-11-30T12:34:56.000Z",
+                        "message": {
+                            "role": "assistant",
+                            "content": [{"type": "text", "text": "still reading"}],
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(auto_log) == [
+        'RAW {"event": []}',
+        'RAW {"type": []}',
+        'RAW {"type": "system", "subtype": {}}',
+        "TEXT after overflow",
+        'RAW {"type": []}',
+        "12:34:56 TEXT still reading",
+    ]
+
+    # OpenCode and AntiGravity also continue after malformed non-string discriminators.
+    other_log = tmp_path / "malformed_other.log"
+    other_log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (opencode) pid 1, conversation ses_1; launcher pid 1",
+                '{"type": [], "timestamp": 1796048151000}',
+                '{"type": "text", "timestamp": 1796048151000, "part": {"text": "opencode ok"}}',
+                "agent-launcher: start (antigravity) pid 2, conversation pending; launcher pid 1",
+                '{"event": []}',
+                '{"event": "step_update", "step_update": {"step_type": [], "step_index": true}}',
+                '{"event": "result", "result": {"status": "SUCCESS", "response": "ag ok"}}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    other_lines = _render_file(other_log)
+    assert "14:15:51 TEXT opencode ok" in other_lines
+    assert "TEXT ag ok" in other_lines
+
+    # Blank conversation line in --transcript mode returns clean exit 1, not IndexError.
+    blank_conv = tmp_path / "blank_conv.log"
+    blank_conv.write_text(
+        "agent-launcher: start (claude-code) pid 1, conversation pending; launcher pid 1\n"
+        "agent-launcher: conversation \n"
+        "agent-launcher: conversation   \n",
+        encoding="utf-8",
+    )
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    assert VIEWER.main([str(blank_conv), "--transcript"]) == 1
+    assert "no Claude Code session transcript found" in err.getvalue()
+
+
+def test_codex_follow_and_tail_shows_completed_exec_result_before_later_event(
+    tmp_path: Path,
+) -> None:
+    """r1-3: Codex --follow --tail 1 shows the completed exec result immediately."""
+    log_path = tmp_path / "codex_follow.log"
+    log_path.write_text(
+        "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000\n"
+        "exec\n"
+        "printf hi in /tmp\n"
+        " succeeded in 1ms:\n"
+        "hi\n"
+        "\n",
+        encoding="utf-8",
+    )
+    # Non-follow --tail 1 and --follow --tail 1 must agree on the initial tail.
+    assert _render_file(log_path, tail=1) == ["ok [exec: printf hi] (1ms) hi"]
+
+    out = _ThreadSafeBuffer()
+    err = _ThreadSafeBuffer()
+    stop = threading.Event()
+    result_code: list[int] = []
+
+    def runner() -> None:
+        result_code.append(
+            VIEWER.stream_log(
+                log_path,
+                output=out,
+                err=err,
+                follow=True,
+                tail=1,
+                poll_interval=0.01,
+                should_stop=stop.is_set,
+            )
+        )
+
+    thread = threading.Thread(target=runner, daemon=True)
+    thread.start()
+    try:
+        wait_until_sync(
+            lambda: len(out.getvalue().splitlines()) >= 1,
+            "Codex follower to emit initial tail entry",
+            timeout_s=LIVENESS_S,
+        )
+        assert out.getvalue().splitlines() == ["ok [exec: printf hi] (1ms) hi"]
+
+        # A half-written physical line still waits for its newline even after
+        # an earlier complete event in the same write has flushed on idle EOF.
+        with log_path.open("ab") as handle:
+            handle.write(b"codex\nfirst note\ncodex\npartial line")
+        wait_until_sync(
+            lambda: "TEXT first note" in out.getvalue(),
+            "Codex follower to read through the write containing the partial line",
+            timeout_s=LIVENESS_S,
+        )
+        assert "partial line" not in out.getvalue()
+
+        with log_path.open("ab") as handle:
+            handle.write(b" finished\n")
+
+        wait_until_sync(
+            lambda: "TEXT partial line finished" in out.getvalue(),
+            "Codex follower to emit completed line after newline arrives",
+            timeout_s=LIVENESS_S,
+        )
+        assert out.getvalue().splitlines() == [
+            "ok [exec: printf hi] (1ms) hi",
+            "TEXT first note",
+            "TEXT partial line finished",
+        ]
+    finally:
+        stop.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert not thread.is_alive()
+    assert result_code == [0]
+
+
+def test_stderr_diagnostics_sanitize_terminal_escape_sequences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """r1-4: missing-file, waiting-file, and missing-transcript stderr strip ESC sequences."""
+    evil_path = tmp_path / "missing-\x1b[31mred\x1b[0m-\x1b]0;title\x07.log"
+
+    # 1. Missing file (non-follow)
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err)
+    assert VIEWER.main([str(evil_path)]) == 1
+    msg = err.getvalue()
+    assert "log file not found" in msg
+    assert "\x1b" not in msg
+    assert "\x07" not in msg
+    assert "[31m" not in msg
+    assert "0;title" not in msg
+
+    # 2. Missing transcript
+    err_tr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", err_tr)
+    assert VIEWER.main([str(evil_path), "--transcript"]) == 1
+    tr_msg = err_tr.getvalue()
+    assert "no Claude Code session transcript found" in tr_msg
+    assert "\x1b" not in tr_msg
+    assert "\x07" not in tr_msg
+    assert "[31m" not in tr_msg
+
+    # 3. Waiting for missing file (--follow)
+    wait_out = _ThreadSafeBuffer()
+    wait_err = _ThreadSafeBuffer()
+    stop = threading.Event()
+    rc_box: list[int] = []
+
+    def waiter() -> None:
+        rc_box.append(
+            VIEWER.stream_log(
+                evil_path,
+                output=wait_out,
+                err=wait_err,
+                follow=True,
+                poll_interval=0.01,
+                should_stop=stop.is_set,
+            )
+        )
+
+    thread = threading.Thread(target=waiter, daemon=True)
+    thread.start()
+    try:
+        wait_until_sync(
+            lambda: "Waiting for" in wait_err.getvalue(),
+            "follower to print sanitized waiting diagnostic",
+            timeout_s=LIVENESS_S,
+        )
+    finally:
+        stop.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert not thread.is_alive()
+    assert rc_box == [0]
+    w_msg = wait_err.getvalue()
+    assert "\x1b" not in w_msg
+    assert "\x07" not in w_msg
+    assert "[31m" not in w_msg
+    assert "0;title" not in w_msg

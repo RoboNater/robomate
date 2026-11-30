@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -47,7 +48,8 @@ HUB_WAIT_TOOLS = frozenset({"await_assignment", "wait_for_event"})
 _LAUNCHER_PREFIX = "agent-launcher: "
 _LAUNCH_ACTION_RE = re.compile(r"^agent-launcher:\s+(start|resume)\s+\(([a-z0-9-]+)\)\s+(.*)$")
 _LAUNCHER_PID_RE = re.compile(r";\s*launcher pid\s+\d+\s*$")
-_LAUNCHER_CONVERSATION_RE = re.compile(r"\bconversation\s+([A-Za-z0-9_-]+)")
+_LAUNCHER_CONVERSATION_RE = re.compile(r"\bconversation\s+([A-Za-z0-9_.-]+)")
+_SAFE_CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _LAUNCHER_SUPERVISOR_PREFIXES = (
     "agent-launcher: supervising workflow ",
     "agent-launcher: workflow ",
@@ -186,16 +188,21 @@ def iso_to_hms(value: Any) -> str | None:
     text = value.strip()
     try:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        if moment.tzinfo is not None:
+            moment = moment.astimezone(UTC)
+    except (ValueError, OverflowError, OSError):
         return None
-    if moment.tzinfo is not None:
-        moment = moment.astimezone(UTC)
     return moment.strftime("%H:%M:%S")
 
 
 def ms_to_hms(value: Any) -> str | None:
     """Convert epoch milliseconds into UTC ``HH:MM:SS``, or None if absent/invalid."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
         return None
     try:
         moment = datetime.fromtimestamp(value / 1000.0, tz=UTC)
@@ -259,6 +266,10 @@ class HarnessParser:
     def flush(self) -> list[Entry]:
         return []
 
+    def flush_idle(self) -> list[Entry]:
+        """Flush buffered events that are complete at a quiet --follow EOF."""
+        return []
+
 
 class ClaudeCodeParser(HarnessParser):
     """Parser for Claude Code ``--output-format stream-json`` and session transcripts."""
@@ -305,13 +316,15 @@ class ClaudeCodeParser(HarnessParser):
 
         record_type = obj.get("type")
         ts = iso_to_hms(obj.get("timestamp"))
+        if not isinstance(record_type, str):
+            return [Entry(kind="RAW", text=line, timestamp=ts)]
 
         if record_type in _CLAUDE_QUIET_TYPES:
             return []
 
         if record_type == "system":
             subtype = obj.get("subtype")
-            if subtype in _CLAUDE_QUIET_SYSTEM_SUBTYPES:
+            if isinstance(subtype, str) and subtype in _CLAUDE_QUIET_SYSTEM_SUBTYPES:
                 return []
             return [Entry(kind="RAW", text=line, timestamp=ts)]
 
@@ -362,6 +375,9 @@ class ClaudeCodeParser(HarnessParser):
                     entries.append(Entry(kind="RAW", text=str(block), timestamp=ts))
                     continue
                 btype = block.get("type")
+                if not isinstance(btype, str):
+                    entries.append(Entry(kind="RAW", text=format_result_value(block), timestamp=ts))
+                    continue
                 if btype in ("thinking", "redacted_thinking"):
                     continue
                 if btype == "text":
@@ -371,7 +387,8 @@ class ClaudeCodeParser(HarnessParser):
                         entries.append(Entry(kind="TEXT", text=text, timestamp=ts))
                 elif btype == "tool_use":
                     call_id = block.get("id")
-                    name = str(block.get("name") or "unknown")
+                    raw_name = block.get("name")
+                    name = raw_name if isinstance(raw_name, str) and raw_name else "unknown"
                     tool_input = block.get("input")
                     is_wait = is_hub_wait_tool(name, tool_input)
                     if isinstance(call_id, str) and call_id:
@@ -467,6 +484,8 @@ class OpenCodeParser(HarnessParser):
 
         record_type = obj.get("type")
         top_ts = ms_to_hms(obj.get("timestamp"))
+        if not isinstance(record_type, str):
+            return [Entry(kind="RAW", text=line, timestamp=top_ts)]
 
         if record_type in ("step_start", "step_finish"):
             return []
@@ -486,7 +505,8 @@ class OpenCodeParser(HarnessParser):
             part = obj.get("part")
             if not isinstance(part, dict):
                 return [Entry(kind="RAW", text=line, timestamp=top_ts)]
-            tool_name = str(part.get("tool") or "unknown")
+            raw_tool = part.get("tool")
+            tool_name = raw_tool if isinstance(raw_tool, str) and raw_tool else "unknown"
             state = _as_dict(part.get("state"))
             timing = _as_dict(state.get("time"))
             call_ts = ms_to_hms(timing.get("start")) or top_ts
@@ -504,7 +524,8 @@ class OpenCodeParser(HarnessParser):
                 )
             ]
 
-            status = state.get("status")
+            raw_status = state.get("status")
+            status = raw_status if isinstance(raw_status, str) else None
             exit_code = self._extract_exit_code(state)
             is_error = (status == "error") or (exit_code is not None and exit_code != 0)
             if is_error:
@@ -587,6 +608,8 @@ class AntiGravityParser(HarnessParser):
             return [Entry(kind="RAW", text=line)]
 
         event = obj.get("event")
+        if not isinstance(event, str):
+            return [Entry(kind="RAW", text=line)]
         if event == "init":
             return []
 
@@ -595,23 +618,30 @@ class AntiGravityParser(HarnessParser):
             if not isinstance(step, dict):
                 return [Entry(kind="RAW", text=line)]
             step_type = step.get("step_type")
-            state = str(step.get("state") or "")
-            step_index = step.get("step_index")
-            idx_key = step_index if isinstance(step_index, int) else -1
+            if not isinstance(step_type, str):
+                return [Entry(kind="RAW", text=line)]
+            raw_state = step.get("state")
+            state = raw_state if isinstance(raw_state, str) else ""
+            raw_index = step.get("step_index")
+            step_index = (
+                raw_index
+                if isinstance(raw_index, int) and not isinstance(raw_index, bool)
+                else None
+            )
+            idx_key = step_index if step_index is not None else -1
 
             if step_type == "tool":
                 tool_info = _as_dict(step.get("tool_info"))
-                tool_name = str(step.get("tool_name") or tool_info.get("name") or "unknown")
+                raw_name = step.get("tool_name") or tool_info.get("name")
+                tool_name = raw_name if isinstance(raw_name, str) and raw_name else "unknown"
                 params = tool_info.get("parameters")
                 is_wait = is_hub_wait_tool(tool_name, params)
                 entries: list[Entry] = []
 
-                unseen_call = (
-                    not isinstance(step_index, int) or step_index not in self._emitted_tool_steps
-                )
+                unseen_call = step_index is None or step_index not in self._emitted_tool_steps
                 if state == "ACTIVE":
                     if unseen_call:
-                        if isinstance(step_index, int):
+                        if step_index is not None:
                             self._emitted_tool_steps.add(step_index)
                         entries.append(
                             Entry(
@@ -625,7 +655,7 @@ class AntiGravityParser(HarnessParser):
 
                 if state in ("DONE", "ERROR", "FAILED", "CANCELLED"):
                     if unseen_call:
-                        if isinstance(step_index, int):
+                        if step_index is not None:
                             self._emitted_tool_steps.add(step_index)
                         entries.append(
                             Entry(
@@ -680,7 +710,8 @@ class AntiGravityParser(HarnessParser):
         if event == "result":
             entries = self._flush_text_buffers()
             res = _as_dict(obj.get("result"))
-            status = str(res.get("status") or "")
+            raw_status = res.get("status")
+            status = raw_status if isinstance(raw_status, str) else ""
             response = res.get("response")
             if status.upper() not in ("", "SUCCESS", "OK"):
                 err_text = format_result_value(res.get("error") or response or status)
@@ -726,12 +757,14 @@ class CodexParser(HarnessParser):
         self._buffer: list[str] = []
         self._open_exec_count = 0
         self._sole_open_exec: str | None = None
+        self._parallel_unsettled = False
         self._exec_res_is_error = False
         self._exec_res_meta = ""
         self._exec_res_tool: str | None = None
         self._exec_res_lines: list[str] = []
         self._last_line_was_blank = False
         self._last_codex_text: str | None = None
+        self._tokens_raw: list[str] = []
         self._patch_status: str | None = None
         self._patch_target: str | None = None
 
@@ -743,6 +776,20 @@ class CodexParser(HarnessParser):
     def _is_top_level_header(line: str) -> bool:
         return (
             line in ("user", "codex", "exec", "apply patch", "tokens used")
+            or bool(_CODEX_HEADER_RE.match(line))
+            or bool(_CODEX_MCP_RE.match(line))
+        )
+
+    @staticmethod
+    def _is_exec_exit_header(line: str) -> bool:
+        """Top-level headers allowed to end ``exec_output`` after a blank line.
+
+        Excludes ``tokens used`` so command output containing ``tokens used``
+        and a number after a blank line is preserved verbatim rather than
+        dropped or reclassified as agent text.
+        """
+        return (
+            line in ("user", "codex", "exec", "apply patch")
             or bool(_CODEX_HEADER_RE.match(line))
             or bool(_CODEX_MCP_RE.match(line))
         )
@@ -765,15 +812,28 @@ class CodexParser(HarnessParser):
             self._last_codex_text = sanitize_single_line(text)
             return [Entry(kind="TEXT", text=text)]
 
+        if state == "tokens_count":
+            raw_lines = self._tokens_raw
+            self._tokens_raw = []
+            return [Entry(kind="RAW", text=item) for item in raw_lines if item.strip()]
+
         if state == "after_tokens":
             text = "\n".join(self._buffer).strip()
+            raw_lines = self._tokens_raw
             self._buffer = []
+            self._tokens_raw = []
             if not text:
-                return []
+                if self._last_codex_text is not None:
+                    return []
+                return [Entry(kind="RAW", text=item) for item in raw_lines if item.strip()]
             if self._last_codex_text and sanitize_single_line(text) == self._last_codex_text:
                 return []
+            entries: list[Entry] = []
+            if self._last_codex_text is None:
+                entries.extend(Entry(kind="RAW", text=item) for item in raw_lines if item.strip())
             self._last_codex_text = sanitize_single_line(text)
-            return [Entry(kind="TEXT", text=text)]
+            entries.append(Entry(kind="TEXT", text=text))
+            return entries
 
         if state == "exec_output":
             body = "\n".join(self._exec_res_lines).strip()
@@ -806,12 +866,17 @@ class CodexParser(HarnessParser):
             return entries
 
         self._buffer = []
+        self._tokens_raw = []
         return []
 
     def _start_exec_result(self, match: re.Match[str]) -> list[Entry]:
         entries = self._flush_state()
         succeeded_dur, exit_code, exited_dur = match.groups()
-        if self._open_exec_count == 1 and self._sole_open_exec is not None:
+        if (
+            not self._parallel_unsettled
+            and self._open_exec_count == 1
+            and self._sole_open_exec is not None
+        ):
             tool_label: str | None = f"exec: {self._sole_open_exec}"
         else:
             tool_label = None
@@ -864,6 +929,7 @@ class CodexParser(HarnessParser):
         if line == "tokens used":
             entries = self._flush_state()
             self._state = "tokens_count"
+            self._tokens_raw = [line]
             return entries
 
         mcp_match = _CODEX_MCP_RE.match(line)
@@ -918,10 +984,11 @@ class CodexParser(HarnessParser):
         if self._state == "exec_cmd":
             if not line.strip():
                 return []
-            if self._open_exec_count == 0:
+            if self._open_exec_count == 0 and not self._parallel_unsettled:
                 self._sole_open_exec = _short_codex_command(line)
             else:
                 self._sole_open_exec = None
+                self._parallel_unsettled = True
             self._open_exec_count += 1
             self._state = "idle"
             return [Entry(kind="CALL", tool="exec", text=line)]
@@ -931,9 +998,12 @@ class CodexParser(HarnessParser):
                 self._last_line_was_blank = True
                 return []
             res_match = _CODEX_EXEC_RESULT_RE.match(line)
-            if res_match and self._open_exec_count > 0:
+            if res_match and (
+                self._open_exec_count > 0
+                or (self._last_line_was_blank and self._parallel_unsettled)
+            ):
                 return self._start_exec_result(res_match)
-            if self._last_line_was_blank and self._is_top_level_header(line):
+            if self._last_line_was_blank and self._is_exec_exit_header(line):
                 return self._dispatch_top_level(line)
             self._last_line_was_blank = False
             self._exec_res_lines.append(line)
@@ -946,7 +1016,10 @@ class CodexParser(HarnessParser):
             if self._is_top_level_header(line):
                 return self._dispatch_top_level(line)
             res_match = _CODEX_EXEC_RESULT_RE.match(line)
-            if res_match and self._open_exec_count > 0:
+            if res_match and (
+                self._open_exec_count > 0
+                or (self._last_line_was_blank and self._parallel_unsettled)
+            ):
                 return self._start_exec_result(res_match)
             if (
                 self._patch_target is None
@@ -962,11 +1035,13 @@ class CodexParser(HarnessParser):
             if not line.strip():
                 return []
             if _CODEX_TOKENS_COUNT_RE.fullmatch(line.strip()):
+                self._tokens_raw.append(line)
                 self._state = "after_tokens"
                 self._buffer = []
                 return []
-            self._state = "idle"
-            return self._dispatch_top_level(line)
+            entries = self._flush_state()
+            entries.extend(self._dispatch_top_level(line))
+            return entries
 
         if self._state in ("user", "codex", "after_tokens"):
             if self._is_top_level_header(line):
@@ -982,6 +1057,16 @@ class CodexParser(HarnessParser):
     def flush(self) -> list[Entry]:
         return self._flush_state()
 
+    def flush_idle(self) -> list[Entry]:
+        """Flush completed Codex blocks on quiet --follow EOF without breaking pending headers."""
+        if self._state == "exec_output":
+            return self._flush_state()
+        if self._state in ("codex", "user", "after_tokens") and self._buffer:
+            return self._flush_state()
+        if self._state == "apply_patch" and (self._patch_status or self._patch_target):
+            return self._flush_state()
+        return []
+
 
 class DevinParser(HarnessParser):
     """Best-effort parser for Devin logs (JSONL if present, otherwise raw text)."""
@@ -996,6 +1081,8 @@ class DevinParser(HarnessParser):
             return [Entry(kind="RAW", text=line)]
         ts = iso_to_hms(obj.get("timestamp")) or ms_to_hms(obj.get("timestamp"))
         record_type = obj.get("type")
+        if not isinstance(record_type, str):
+            return [Entry(kind="RAW", text=line, timestamp=ts)]
         if record_type == "text" and isinstance(obj.get("text"), str) and obj["text"].strip():
             return [Entry(kind="TEXT", text=obj["text"], timestamp=ts)]
         if record_type == "tool_use" and isinstance(obj.get("name"), str):
@@ -1044,13 +1131,21 @@ def sniff_harness(line: str) -> str | None:
     parsed, obj = _try_parse_json(line)
     if not parsed or not isinstance(obj, dict):
         return None
-    if obj.get("event") in _ANTIGRAVITY_DETECT_EVENTS:
+    event = obj.get("event")
+    if isinstance(event, str) and event in _ANTIGRAVITY_DETECT_EVENTS:
         return "antigravity"
+    record_type = obj.get("type")
     if "sessionID" in obj or (
-        obj.get("type") in _OPENCODE_DETECT_TYPES and isinstance(obj.get("part"), dict)
+        isinstance(record_type, str)
+        and record_type in _OPENCODE_DETECT_TYPES
+        and isinstance(obj.get("part"), dict)
     ):
         return "opencode"
-    if obj.get("type") in _CLAUDE_DETECT_TYPES or "session_id" in obj or "sessionId" in obj:
+    if (
+        (isinstance(record_type, str) and record_type in _CLAUDE_DETECT_TYPES)
+        or "session_id" in obj
+        or "sessionId" in obj
+    ):
         return "claude-code"
     return None
 
@@ -1117,6 +1212,17 @@ class LogStreamProcessor:
     def flush(self) -> list[Entry]:
         return self._filter(self._parser.flush())
 
+    def flush_idle(self) -> list[Entry]:
+        return self._filter(self._parser.flush_idle())
+
+
+def _valid_conversation_id(value: str) -> bool:
+    return (
+        bool(value)
+        and value not in ("pending", ".", "..")
+        and bool(_SAFE_CONVERSATION_ID_RE.fullmatch(value))
+    )
+
 
 def resolve_claude_transcript(
     log_path: Path,
@@ -1136,13 +1242,13 @@ def resolve_claude_transcript(
                 in_claude = launch_match.group(2) == "claude-code"
                 if in_claude:
                     conv = _LAUNCHER_CONVERSATION_RE.search(launch_match.group(3))
-                    if conv and conv.group(1) != "pending":
+                    if conv and _valid_conversation_id(conv.group(1)):
                         conversation_id = conv.group(1)
                 continue
             if in_claude and line.startswith("agent-launcher: conversation "):
-                candidate = line.removeprefix("agent-launcher: conversation ").strip().split()[0]
-                if candidate and candidate != "pending":
-                    conversation_id = candidate
+                parts = line.removeprefix("agent-launcher: conversation ").strip().split()
+                if parts and _valid_conversation_id(parts[0]):
+                    conversation_id = parts[0]
 
     if not conversation_id:
         return None
@@ -1175,11 +1281,12 @@ def stream_log(
     def stopping() -> bool:
         return bool(should_stop and should_stop())
 
+    safe_path = sanitize_single_line(str(path))
     if not path.exists():
         if not follow:
-            print(f"error: log file not found: {path}", file=err, flush=True)
+            print(f"error: log file not found: {safe_path}", file=err, flush=True)
             return 1
-        print(f"Waiting for {path}...", file=err, flush=True)
+        print(f"Waiting for {safe_path}...", file=err, flush=True)
         while not path.exists():
             if stopping():
                 return 0
@@ -1234,6 +1341,8 @@ def stream_log(
                 flush_tail_buffer()
                 return 0
 
+            if not pending_bytes:
+                emit(processor.flush_idle())
             flush_tail_buffer()
             if stopping():
                 return 0
@@ -1335,7 +1444,7 @@ def resolve_target_path(args: argparse.Namespace, parser: argparse.ArgumentParse
             or "\\" in agent
             or agent in (".", "..")
         ):
-            parser.error(f"invalid agent name: {agent!r}")
+            parser.error(f"invalid agent name: {sanitize_single_line(agent)!r}")
         return Path(run_dir) / "logs" / f"{agent}.log"
     return Path(args.log_file)
 
@@ -1351,7 +1460,8 @@ def main(argv: list[str] | None = None) -> int:
         transcript = resolve_claude_transcript(target)
         if transcript is None:
             print(
-                f"error: no Claude Code session transcript found for {target}",
+                f"error: no Claude Code session transcript found for "
+                f"{sanitize_single_line(str(target))}",
                 file=sys.stderr,
                 flush=True,
             )
