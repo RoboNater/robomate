@@ -316,7 +316,7 @@ user-facing docs link back to this single statement.
 | Claude Code and Codex | Use the operator's login by default. Choose `--clean-login` for a separate per-run profile. The launcher passes selected directories, disables MCP and requests interactive permissions. Actual Claude Code shell containment on Windows depends on the installation. |
 | OpenCode 1.x (**deprecated**: kept in the code but not tested, not fixed, and not covered by acceptance runs; use OpenCode 2.x — see [OpenCode version support](#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518)) | Uses a separate per-run profile. Use `/connect` if the provider needs login. The launcher checks `opencode debug config` for enabled MCP, approves the selected external directories at the tool layer and asks for other external access. Shell commands retain OS access. Use on a trusted host. |
 | AntiGravity (`agy`) | Uses a separate per-run home; follow the sign-in prompt there. The launcher configures an empty MCP profile, review prompts and scoped workspace directories. Terminal containment depends on the installed CLI and host. Treat it as trusted-only where the terminal sandbox is unavailable. |
-| OpenCode 2.x | Doctor verified on Linux (`2.4.1`) and native Windows (`2.4.2`). Uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with read-only access on the selected roots, and passes `model` (with `#variant` when set) via `OPENCODE_CONFIG_CONTENT`. The startup-file read can prompt for external-directory approval. Shell commands retain OS access. Use on a trusted host. |
+| OpenCode 2.x | An isolated doctor consultation completed on native Windows (`2.4.2`) after manual model selection and startup-file approval. The earlier `2.4.1` doctor checks on Linux and native Windows were a partial pass because OpenCode repeatedly prompted on granted run roots ([#740](https://github.com/RoboNater/robomate/issues/740)). Doctor uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with read-only access on the selected roots, and passes `model` via `OPENCODE_CONFIG_CONTENT`. The startup-file read can prompt for external-directory approval. Shell commands retain OS access. Use on a trusted host. |
 | Devin and a doctor terminal on a worker-only host | Deferred. Run the doctor on the hub host with a supported harness. |
 
 With OpenCode, a team effort setting is printed in a note and omitted from the
@@ -324,9 +324,12 @@ doctor command. The consultation uses the harness default. If the opening prompt
 fails with an unavailable model, select the intended model with `/models` and
 resend the startup prompt. If the effective MCP check fails, check the OpenCode
 version and the generated or managed config, or select another doctor harness.
-The required Windows CI job covers the commands
-with fake harnesses in PowerShell and Git Bash. Live OpenCode and AntiGravity
-access and interactive startup are tracked in [#254](https://github.com/RoboNater/robomate/issues/254).
+The required Windows CI job covers the commands with fake harnesses in
+PowerShell and Git Bash. The [M7 acceptance record](evidence/m7-20261127.md)
+documents live OpenCode and AntiGravity access and interactive startup.
+OpenCode doctor permissions and effort are tracked in
+[#740](https://github.com/RoboNater/robomate/issues/740) and
+[#741](https://github.com/RoboNater/robomate/issues/741).
 
 For a remote worker, add `--remote-worker bob=worker-host` to the doctor command
 on the hub host. The index attributes remote workspace evidence to that host
