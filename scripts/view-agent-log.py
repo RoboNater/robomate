@@ -197,15 +197,13 @@ def iso_to_hms(value: Any) -> str | None:
 
 def ms_to_hms(value: Any) -> str | None:
     """Convert epoch milliseconds into UTC ``HH:MM:SS``, or None if absent/invalid."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value <= 0
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
-        moment = datetime.fromtimestamp(value / 1000.0, tz=UTC)
+        seconds = float(value) / 1000.0
+        if not math.isfinite(seconds) or seconds <= 0:
+            return None
+        moment = datetime.fromtimestamp(seconds, tz=UTC)
     except (OSError, OverflowError, ValueError):
         return None
     return moment.strftime("%H:%M:%S")
@@ -753,7 +751,9 @@ class CodexParser(HarnessParser):
 
     def __init__(self) -> None:
         self._state = "idle"
+        self._at_launch_start = True
         self._header_dashes = 0
+        self._header_banner: str | None = None
         self._buffer: list[str] = []
         self._open_exec_count = 0
         self._sole_open_exec: str | None = None
@@ -767,16 +767,17 @@ class CodexParser(HarnessParser):
         self._tokens_raw: list[str] = []
         self._patch_status: str | None = None
         self._patch_target: str | None = None
+        self._patch_confirmed = False
 
     @property
     def in_exec_output(self) -> bool:
         return self._state == "exec_output"
 
     @staticmethod
-    def _is_top_level_header(line: str) -> bool:
+    def _is_top_level_header(line: str, *, allow_banner: bool = False) -> bool:
         return (
             line in ("user", "codex", "exec", "apply patch", "tokens used")
-            or bool(_CODEX_HEADER_RE.match(line))
+            or (allow_banner and bool(_CODEX_HEADER_RE.match(line)))
             or bool(_CODEX_MCP_RE.match(line))
         )
 
@@ -784,20 +785,28 @@ class CodexParser(HarnessParser):
     def _is_exec_exit_header(line: str) -> bool:
         """Top-level headers allowed to end ``exec_output`` after a blank line.
 
-        Excludes ``tokens used`` so command output containing ``tokens used``
-        and a number after a blank line is preserved verbatim rather than
-        dropped or reclassified as agent text.
+        Excludes ``tokens used`` and the ``OpenAI Codex v...`` startup banner so
+        command output containing those lines after a blank line is preserved
+        verbatim rather than dropped or consumed by metadata/header states.
         """
-        return (
-            line in ("user", "codex", "exec", "apply patch")
-            or bool(_CODEX_HEADER_RE.match(line))
-            or bool(_CODEX_MCP_RE.match(line))
-        )
+        return line in ("user", "codex", "exec", "apply patch") or bool(_CODEX_MCP_RE.match(line))
 
     def _flush_state(self) -> list[Entry]:
         state = self._state
         self._state = "idle"
         self._last_line_was_blank = False
+
+        if state == "header":
+            banner = self._header_banner
+            dashes = self._header_dashes
+            self._header_banner = None
+            self._header_dashes = 0
+            if dashes == 0 and banner:
+                return [Entry(kind="RAW", text=banner)]
+            return []
+
+        if state == "exec_cmd":
+            return [Entry(kind="RAW", text="exec")]
 
         if state == "user":
             text = "\n".join(self._buffer).strip()
@@ -851,8 +860,12 @@ class CodexParser(HarnessParser):
         if state == "apply_patch":
             status = self._patch_status or ""
             target = self._patch_target or ""
+            confirmed = self._patch_confirmed
             self._patch_status = None
             self._patch_target = None
+            self._patch_confirmed = False
+            if not confirmed:
+                return [Entry(kind="RAW", text="apply patch")]
             entries = [Entry(kind="CALL", tool="apply_patch", text=target)]
             if status:
                 is_err = "fail" in status.lower() or "error" in status.lower()
@@ -871,6 +884,7 @@ class CodexParser(HarnessParser):
 
     def _start_exec_result(self, match: re.Match[str]) -> list[Entry]:
         entries = self._flush_state()
+        self._at_launch_start = False
         succeeded_dur, exit_code, exited_dur = match.groups()
         if (
             not self._parallel_unsettled
@@ -896,38 +910,45 @@ class CodexParser(HarnessParser):
         return entries
 
     def _dispatch_top_level(self, line: str) -> list[Entry]:
-        if _CODEX_HEADER_RE.match(line):
+        if self._at_launch_start and _CODEX_HEADER_RE.match(line):
             entries = self._flush_state()
             self._state = "header"
             self._header_dashes = 0
+            self._header_banner = line
             return entries
 
         if line == "user":
             entries = self._flush_state()
+            self._at_launch_start = False
             self._state = "user"
             self._buffer = []
             return entries
 
         if line == "codex":
             entries = self._flush_state()
+            self._at_launch_start = False
             self._state = "codex"
             self._buffer = []
             return entries
 
         if line == "exec":
             entries = self._flush_state()
+            self._at_launch_start = False
             self._state = "exec_cmd"
             return entries
 
         if line == "apply patch":
             entries = self._flush_state()
+            self._at_launch_start = False
             self._state = "apply_patch"
             self._patch_status = None
             self._patch_target = None
+            self._patch_confirmed = False
             return entries
 
         if line == "tokens used":
             entries = self._flush_state()
+            self._at_launch_start = False
             self._state = "tokens_count"
             self._tokens_raw = [line]
             return entries
@@ -935,6 +956,7 @@ class CodexParser(HarnessParser):
         mcp_match = _CODEX_MCP_RE.match(line)
         if mcp_match:
             entries = self._flush_state()
+            self._at_launch_start = False
             tool_name, action, rest = mcp_match.groups()
             is_wait = is_hub_wait_tool(tool_name)
             detail = rest.strip()
@@ -975,10 +997,14 @@ class CodexParser(HarnessParser):
                 self._header_dashes += 1
                 if self._header_dashes >= 2:
                     self._state = "idle"
+                    self._header_banner = None
+                    self._at_launch_start = False
                 return []
-            if self._header_dashes == 0 and self._is_top_level_header(line):
-                self._state = "idle"
-                return self._dispatch_top_level(line)
+            if self._header_dashes == 0:
+                entries = self._flush_state()
+                self._at_launch_start = False
+                entries.extend(self._dispatch_top_level(line))
+                return entries
             return []
 
         if self._state == "exec_cmd":
@@ -1010,6 +1036,14 @@ class CodexParser(HarnessParser):
             return []
 
         if self._state == "apply_patch":
+            if not self._patch_confirmed:
+                if line.startswith("patch:"):
+                    self._patch_confirmed = True
+                    self._patch_status = line.removeprefix("patch:").strip()
+                    return []
+                entries = self._flush_state()
+                entries.extend(self._dispatch_top_level(line))
+                return entries
             if line.startswith("patch:"):
                 self._patch_status = line.removeprefix("patch:").strip()
                 return []
@@ -1058,12 +1092,10 @@ class CodexParser(HarnessParser):
         return self._flush_state()
 
     def flush_idle(self) -> list[Entry]:
-        """Flush completed Codex blocks on quiet --follow EOF without breaking pending headers."""
-        if self._state == "exec_output":
+        """Flush completed Codex blocks on quiet --follow EOF without splitting live results."""
+        if self._state == "exec_output" and self._last_line_was_blank:
             return self._flush_state()
         if self._state in ("codex", "user", "after_tokens") and self._buffer:
-            return self._flush_state()
-        if self._state == "apply_patch" and (self._patch_status or self._patch_target):
             return self._flush_state()
         return []
 
@@ -1295,6 +1327,7 @@ def stream_log(
     processor = LogStreamProcessor(harness_override=harness, hide_waits=hide_waits)
     tail_buffer: deque[str] | None = deque(maxlen=tail) if tail is not None else None
     emitted_initial = False
+    saw_post_tail_bytes = False
     pending_bytes = b""
     offset = 0
 
@@ -1329,6 +1362,8 @@ def stream_log(
             chunk = handle.read(65536)
             if chunk:
                 offset += len(chunk)
+                if emitted_initial:
+                    saw_post_tail_bytes = True
                 process_bytes(chunk)
                 continue
 
@@ -1345,6 +1380,8 @@ def stream_log(
                 emit(processor.flush_idle())
             flush_tail_buffer()
             if stopping():
+                if not pending_bytes and (tail != 0 or saw_post_tail_bytes):
+                    emit(processor.flush())
                 return 0
 
             time.sleep(poll_interval)

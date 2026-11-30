@@ -321,6 +321,63 @@ def test_codex_blank_line_tokens_used_in_exec_output_is_preserved(tmp_path: Path
     ]
 
 
+def test_codex_blank_line_banner_and_apply_patch_in_exec_output_are_preserved(
+    tmp_path: Path,
+) -> None:
+    """r1-2: banner-like and non-patch lines after a blank line in exec output are kept."""
+    banner_log = tmp_path / "codex_banner_in_output.log"
+    banner_log.write_text(
+        "\n".join(
+            [
+                "exec",
+                "/bin/bash -lc 'cat report.txt' in /home/USER/work",
+                " succeeded in 12ms:",
+                "report contents",
+                "",
+                "OpenAI Codex v1.0",
+                "line in report",
+                "",
+                "codex",
+                "Read the notes.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(banner_log, harness="codex", full=True) == [
+        "CALL exec /bin/bash -lc 'cat report.txt' in /home/USER/work",
+        "ok [exec: /bin/bash -lc 'cat report.txt'] (12ms) "
+        "report contents OpenAI Codex v1.0 line in report",
+        "TEXT Read the notes.",
+    ]
+
+    patch_text_log = tmp_path / "codex_fake_apply_patch.log"
+    patch_text_log.write_text(
+        "\n".join(
+            [
+                "exec",
+                "/bin/bash -lc 'cat report.txt' in /home/USER/work",
+                " succeeded in 12ms:",
+                "report contents",
+                "",
+                "apply patch",
+                "line in report",
+                "",
+                "codex",
+                "Read the notes.",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    patch_lines = _render_file(patch_text_log, harness="codex", full=True)
+    joined = "\n".join(patch_lines)
+    assert "report contents" in joined
+    assert "apply patch" in joined
+    assert "line in report" in joined
+    assert "TEXT Read the notes." in patch_lines
+
+
 def test_codex_output_with_header_like_lines_keeps_all_content(tmp_path: Path) -> None:
     log = tmp_path / "codex_headers_in_output.log"
     log.write_text(
@@ -955,6 +1012,96 @@ def test_malformed_json_discriminators_utc_overflow_and_blank_conversation(
     monkeypatch.setattr(sys, "stderr", err)
     assert VIEWER.main([str(blank_conv), "--transcript"]) == 1
     assert "no Claude Code session transcript found" in err.getvalue()
+
+
+def test_opencode_oversized_integer_timestamp_continues_without_crashing(tmp_path: Path) -> None:
+    """r2-1: a 400-digit integer timestamp omits time and keeps reading subsequent lines."""
+    huge_ts = "9" * 400
+    log = tmp_path / "opencode_huge_ts.log"
+    log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (opencode) pid 1, conversation ses_1; launcher pid 1",
+                f'{{"type":"text","timestamp":{huge_ts},"sessionID":"ses_1",'
+                '"part":{"type":"text","text":"first after huge ts"}}',
+                '{"type":"text","timestamp":1796048151066,"sessionID":"ses_1",'
+                '"part":{"type":"text","text":"second valid line"}}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(log) == [
+        "LAUNCH start (opencode) pid 1, conversation ses_1; launcher pid 1",
+        "TEXT first after huge ts",
+        "14:15:51 TEXT second valid line",
+    ]
+
+
+def test_codex_follow_preserves_exec_result_split_across_writes(tmp_path: Path) -> None:
+    """r2-2: a Codex exec result header at EOF waits for its output instead of splitting."""
+    log_path = tmp_path / "codex_split_write.log"
+    log_path.write_text(
+        "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000\n"
+        "exec\n"
+        "printf hi in /tmp\n"
+        " succeeded in 1ms:\n",
+        encoding="utf-8",
+    )
+    out = _ThreadSafeBuffer()
+    err = _ThreadSafeBuffer()
+    reached_eof = threading.Event()
+    stop = threading.Event()
+    result_code: list[int] = []
+
+    def should_stop() -> bool:
+        reached_eof.set()
+        return stop.is_set()
+
+    def runner() -> None:
+        result_code.append(
+            VIEWER.stream_log(
+                log_path,
+                output=out,
+                err=err,
+                follow=True,
+                poll_interval=0.01,
+                should_stop=should_stop,
+            )
+        )
+
+    thread = threading.Thread(target=runner, daemon=True)
+    thread.start()
+    try:
+        wait_until_sync(
+            reached_eof.is_set,
+            "Codex follower to reach initial EOF after exec status header",
+            timeout_s=LIVENESS_S,
+        )
+        assert out.getvalue().splitlines() == [
+            "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+            "CALL exec printf hi in /tmp",
+        ]
+        with log_path.open("ab") as handle:
+            handle.write(b"hi\n\ncodex\nReady.\n")
+
+        wait_until_sync(
+            lambda: "TEXT Ready." in out.getvalue(),
+            "Codex follower to emit complete exec result and following text",
+            timeout_s=LIVENESS_S,
+        )
+        assert out.getvalue().splitlines() == [
+            "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+            "CALL exec printf hi in /tmp",
+            "ok [exec: printf hi] (1ms) hi",
+            "TEXT Ready.",
+        ]
+    finally:
+        stop.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert not thread.is_alive()
+    assert result_code == [0]
 
 
 def test_codex_follow_and_tail_shows_completed_exec_result_before_later_event(
