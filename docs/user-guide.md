@@ -233,7 +233,8 @@ to the run directory's name and appears in branch names
 agents' worktrees beside the clone, in `<hub_name>.robomate/<hub_name>/`. An
 existing clone is reused only if its origin is `repository`; a live hub of
 that clone is reused and left running, and a hub with a live or queued run is
-refused. Each agent's launcher writes to `<run_dir>/logs/<agent>.log`, and
+refused. Each agent's launcher writes to `<run_dir>/logs/<agent>.log` (view or
+follow it with `python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`), and
 the hub's log is `logs/hub.log`. Once all agents have joined, the command prints
 Denise's consultation command so you can start a doctor session while the run is
 still live. The command stays in the foreground until the
