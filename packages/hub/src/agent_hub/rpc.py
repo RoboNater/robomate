@@ -308,18 +308,33 @@ class RpcDispatcher:
         if method == "hub.timeline":
             require_operator(headers, self.operator_token)
             params = payload.get("params", {})
-            allowed_keys = {"run_id", "cursor", "after_watermarks", "limit", "notes", "wait_s"}
+            allowed_keys = {
+                "run_id",
+                "cursor",
+                "after_watermarks",
+                "tail",
+                "limit",
+                "notes",
+                "wait_s",
+            }
             if not isinstance(params, dict) or params.keys() - allowed_keys:
                 raise RpcError(
                     INVALID_PARAMS,
                     "hub.timeline accepts only run_id, cursor, after_watermarks,"
-                    " limit, notes, wait_s",
+                    " tail, limit, notes, wait_s",
                 )
-            from .timeline import validate_limit, validate_wait_s, validate_watermarks
+            from .timeline import (
+                validate_limit,
+                validate_tail,
+                validate_wait_s,
+                validate_watermarks,
+            )
 
             run_id = params.get("run_id")
             cursor = params.get("cursor")
             raw_watermarks = params.get("after_watermarks")
+            raw_tail = params.get("tail")
+            tail = validate_tail(raw_tail) if raw_tail is not None else None
             page_limit = validate_limit(params.get("limit"))
             notes = params.get("notes", False)
             if not isinstance(notes, bool):
@@ -329,6 +344,8 @@ class RpcDispatcher:
                 raise RpcError(INVALID_PARAMS, "wait_s requires after_watermarks")
             if raw_watermarks is not None and cursor is not None:
                 raise RpcError(INVALID_PARAMS, "give either cursor or after_watermarks, not both")
+            if tail is not None and (cursor is not None or raw_watermarks is not None):
+                raise RpcError(INVALID_PARAMS, "give tail without cursor or after_watermarks")
             watermarks = validate_watermarks(raw_watermarks) if raw_watermarks is not None else None
             if wait_s > 0 and watermarks is not None:
                 return await self._run_timeline_hold(
@@ -343,6 +360,7 @@ class RpcDispatcher:
                 run_id=run_id,
                 cursor=cursor,
                 after_watermarks=watermarks,
+                tail=tail,
                 limit=page_limit,
                 notes=notes,
             )

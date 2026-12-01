@@ -1595,6 +1595,7 @@ class HubStore:
         run_id: str | None = None,
         cursor: str | None = None,
         after_watermarks: dict[str, int] | None = None,
+        tail: int | None = None,
         limit: int | None = None,
         notes: bool = False,
     ) -> dict[str, Any]:
@@ -1609,6 +1610,7 @@ class HubStore:
                 run_id=run_id,
                 cursor=cursor,
                 after_watermarks=after_watermarks,
+                tail=tail,
                 limit=DEFAULT_TIMELINE_LIMIT if limit is None else limit,
                 notes=notes,
             )

@@ -22,7 +22,7 @@ robomate up --agents alice,bob,charlie  # in the target checkout, in its own ter
 #   "Join robomate as charlie, reviewer."
 robomate submit sow.md            # or: robomate submit --issue 42
 robomate status                   # run headline: state, step, PR, gate; then agents and detail
-robomate log --timeline           # payload-free run timeline (--follow, --run RUN, --json, --notes)
+robomate log --timeline           # payload-free run timeline (--follow, --tail N, --run RUN, --json, --notes)
 robomate report                   # merged SHA, review findings and where each one went
 ```
 
@@ -44,7 +44,12 @@ operator timeline of runs, events, tasks, decisions, messages, gate readings,
 operator questions and closeout reports using closed-set labels and validated
 IDs/SHAs/PR references only. `--run RUN` scopes to one run and reports how
 many records with no recorded run were excluded; `--follow` streams new records
-via per-source ID watermarks; `--json` emits structured JSON. Opt-in `--notes` adds only
+via per-source ID watermarks taken in its first page's read snapshot, so a
+record written while it is still paging through history is neither missed nor
+repeated; `--tail N` prints only the last N matching records (1-500), and
+`--follow --tail N` prints those and then follows from that same snapshot
+without replaying earlier history; `--json` emits structured JSON. Opt-in
+`--notes` adds only
 `task_progress` notes and task titles, rendered control-escaped, single-line,
 capped at 160 columns with `...` and labelled `untrusted agent text` (in
 `--json`, under a separate `untrusted` object). Question/answer text, decision

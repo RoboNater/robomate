@@ -9,13 +9,19 @@ import queue
 import sqlite3
 import subprocess
 import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
-from agent_hub.database import initialize_database
+from agent_hub.database import database, initialize_database
 from agent_hub.merge_gate import Check, CiStatus, GateReport, Mergeable, PrState
 from agent_hub.rpc import (
     INVALID_PARAMS,
@@ -35,6 +41,7 @@ from agent_hub.timeline import (
     format_timeline_lines,
     format_timeline_record,
     format_untrusted_text,
+    read_timeline_page,
 )
 from agent_hub_common import AgentProfile, EventKind, TaskState
 from agent_hub_common.clock import to_iso
@@ -863,6 +870,185 @@ async def test_follow_watermarks_backward_clock_reconnect_and_readonly(
     assert event_states() == before_events
 
 
+def test_tail_returns_last_n_in_order_from_one_bounded_snapshot(
+    fresh_store: HubStore,
+) -> None:
+    store = fresh_store
+    run_id = _seed_all_sources_same_time(store, "2026-11-28T10:00:00.000Z")
+
+    full = store.timeline_page(run_id=run_id, limit=500)
+    assert full["has_more"] is False
+    ordered = full["items"]
+    assert len(ordered) > 8
+
+    for n in (1, 3, 5):
+        page = store.timeline_page(run_id=run_id, tail=n)
+        assert page["items"] == ordered[-n:]
+        assert page["has_more"] is False
+        assert page["next_cursor"] is None
+        assert page["run_id"] == run_id
+        assert page["excluded_no_run"] == full["excluded_no_run"]
+        snapshot = page["start_watermarks"]
+        assert isinstance(snapshot, dict)
+        assert page["watermarks"] == snapshot
+
+    # N larger than the history returns all of it, not an error.
+    assert store.timeline_page(run_id=run_id, tail=500)["items"] == ordered
+
+    # The page is bounded in SQL: one descending per-source query limited to N,
+    # not a full-history read sliced afterwards.
+    statements: list[str] = []
+    with database(store.path) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute("BEGIN")
+        connection.set_trace_callback(statements.append)
+        traced = read_timeline_page(connection, run_id=run_id, tail=4)
+    assert traced["items"] == ordered[-4:]
+    bounded = [statement for statement in statements if " DESC, " in statement]
+    assert len(bounded) == len(TIMELINE_SOURCES)
+    for statement in bounded:
+        assert "LIMIT 4" in statement
+
+    # Cursor pages keep `watermarks` null while more remain and expose their own
+    # read snapshot as `start_watermarks`; a watermark page exposes neither.
+    first = store.timeline_page(run_id=run_id, limit=2)
+    assert first["has_more"] is True
+    assert first["watermarks"] is None
+    assert isinstance(first["start_watermarks"], dict)
+    second = store.timeline_page(run_id=run_id, cursor=first["next_cursor"], limit=2)
+    assert second["watermarks"] is None
+    assert isinstance(second["start_watermarks"], dict)
+    follow = store.timeline_page(
+        run_id=run_id, after_watermarks=first["start_watermarks"], limit=500
+    )
+    assert follow["items"] == []
+    assert follow["start_watermarks"] is None
+
+
+def _insert_decision_at(store: HubStore, workflow_id: str, ts: str) -> tuple[str, int]:
+    """Insert a decision attributed to `workflow_id`, stamped `ts`."""
+
+    with sqlite3.connect(store.path) as conn:
+        cursor = conn.execute(
+            "INSERT INTO decision (ts, summary, rationale, key, actor, session, workflow_id)"
+            " VALUES (?, 'Catch-up decision', 'r', NULL, 'alice', 's1', ?)",
+            (ts, workflow_id),
+        )
+        row_id = cursor.lastrowid
+        assert row_id is not None
+        return "decision", int(row_id)
+
+
+@pytest.mark.parametrize("case", ["backward", "same_millisecond_earlier_source", "later"])
+def test_record_written_during_catch_up_is_printed_exactly_once(
+    fresh_store: HubStore, frozen_clock: FrozenClock, case: str
+) -> None:
+    """Following from the first page's snapshot never misses or repeats a write.
+
+    The cursor pages and the follow-from-watermarks phase are the CLI's startup
+    sequence (#758); a later null-clock write that sorts before the cursor is
+    skipped by the pages, so only the starting snapshot can return it.
+    """
+
+    store = fresh_store
+    frozen_clock.start = datetime(2026, 11, 28, 9, 0, 0, tzinfo=UTC)
+    frozen_clock.elapsed = 0.0
+    wf_id = store.start_workflow("Catch-up statement")
+    run_id = str(store.get_workflow(wf_id)["run_id"])
+    store.register_worker("bob", AgentProfile(harness="codex"))
+    store.assign_task("bob", "implementer", "Catch-up task", "Instr")
+    for index, ts in enumerate(
+        (
+            "2026-11-28T10:00:01.000Z",
+            "2026-11-28T10:00:02.000Z",
+            "2026-11-28T10:00:03.000Z",
+            "2026-11-28T10:00:05.000Z",
+            "2026-11-28T10:00:06.000Z",
+        ),
+        start=1,
+    ):
+        decision_id = store.log_decision(f"Catch-up {index}", "r", actor="alice", session="s1")
+        with sqlite3.connect(store.path) as conn:
+            conn.execute("UPDATE decision SET ts = ? WHERE id = ?", (ts, decision_id))
+    question_id = store.ask_user("Catch-up question", ["Yes"], actor="alice", session="s1")
+    with sqlite3.connect(store.path) as conn:
+        conn.execute(
+            "UPDATE operator_question SET asked = ? WHERE id = ?",
+            ("2026-11-28T10:00:04.000Z", question_id),
+        )
+        conn.execute(
+            "UPDATE workflow SET created = ? WHERE id = ?",
+            ("2026-11-28T09:00:00.000Z", wf_id),
+        )
+        conn.execute(
+            "UPDATE event SET ts = ? WHERE workflow_id = ?",
+            ("2026-11-28T09:00:00.000Z", wf_id),
+        )
+        conn.execute(
+            "UPDATE task SET created = ?, updated = ? WHERE workflow_id = ?",
+            ("2026-11-28T09:00:00.000Z", "2026-11-28T09:00:00.000Z", wf_id),
+        )
+
+    page = store.timeline_page(run_id=run_id, limit=2)
+    start_watermarks = page.get("start_watermarks")
+    assert isinstance(start_watermarks, dict), (
+        "the starting page must expose the watermarks snapshot it read"
+    )
+    paged: list[tuple[str, int]] = []
+    printed_above: set[tuple[str, int]] = set()
+
+    def absorb(current: dict[str, Any]) -> None:
+        for item in current["items"]:
+            key = (str(item["source"]), int(item["row_id"]))
+            paged.append(key)
+            if key[1] > int(start_watermarks[key[0]]):
+                printed_above.add(key)
+
+    absorb(page)
+    inserted: tuple[str, int] | None = None
+    if case == "backward":
+        inserted = _insert_decision_at(store, wf_id, "2000-01-01T00:00:00.000Z")
+    elif case == "later":
+        inserted = _insert_decision_at(store, wf_id, "2030-01-01T00:00:00.000Z")
+
+    while page["has_more"]:
+        page = store.timeline_page(run_id=run_id, cursor=page["next_cursor"], limit=2)
+        if (
+            case == "same_millisecond_earlier_source"
+            and inserted is None
+            and any(item["source"] == "operator_question" for item in page["items"])
+        ):
+            # Same millisecond as the cursor row, from a source that sorts
+            # earlier: the next page's `ts > cursor` clause skips it.
+            inserted = _insert_decision_at(store, wf_id, "2026-11-28T10:00:04.000Z")
+        absorb(page)
+    assert inserted is not None, "catch-up history never reached the operator question"
+
+    printed = list(paged)
+    watermarks = dict(start_watermarks)
+    followed: list[tuple[str, int]] = []
+    while True:
+        following = store.timeline_page(run_id=run_id, after_watermarks=watermarks, limit=2)
+        watermarks = dict(following["watermarks"])
+        for item in following["items"]:
+            key = (str(item["source"]), int(item["row_id"]))
+            followed.append(key)
+            if key in printed_above:
+                printed_above.discard(key)
+                continue
+            printed.append(key)
+        if not following["has_more"]:
+            break
+
+    assert printed.count(inserted) == 1
+    assert len(printed) == len(set(printed))
+    if case != "later":
+        # The cursor pages skipped the write, so only follow-from-the-first-page
+        # can return it; the old last-page watermarks would hide it forever.
+        assert inserted not in paged
+        assert inserted in followed
+
+
 def test_cursor_and_input_validation(hub_store: HubStore) -> None:
     good = encode_cursor("2026-11-28T10:00:00.000Z", "event", 7)
     assert decode_cursor(good) == ("2026-11-28T10:00:00.000Z", "event", 7)
@@ -888,6 +1074,14 @@ def test_cursor_and_input_validation(hub_store: HubStore) -> None:
         hub_store.timeline_page(after_watermarks={"bogus": 1})
     with pytest.raises(ValueError, match="either cursor or after_watermarks"):
         hub_store.timeline_page(cursor=good, after_watermarks={"event": 0})
+    with pytest.raises(ValueError, match="tail"):
+        hub_store.timeline_page(tail=0)
+    with pytest.raises(ValueError, match="tail"):
+        hub_store.timeline_page(tail=501)
+    with pytest.raises(ValueError, match="tail without cursor or after_watermarks"):
+        hub_store.timeline_page(tail=2, cursor=good)
+    with pytest.raises(ValueError, match="tail without cursor or after_watermarks"):
+        hub_store.timeline_page(tail=2, after_watermarks={"event": 0})
 
 
 @pytest.mark.asyncio
@@ -935,6 +1129,26 @@ async def test_hub_timeline_rpc_auth_and_validation(
         "/rpc", json=rpc("hub.timeline", {"wait_s": 1.0}), headers=OPERATOR
     )
     assert bad_wait.json()["error"]["code"] == INVALID_PARAMS
+
+    # `tail` is additive: it returns the newest records with the page snapshot,
+    # and is refused with a cursor, a watermark, or outside 1-500.
+    tail_page = await client.post(
+        "/rpc", json=rpc("hub.timeline", {"run_id": run_id, "tail": 1}), headers=OPERATOR
+    )
+    body = tail_page.json()
+    assert "result" in body, body
+    assert len(body["result"]["items"]) == 1
+    assert isinstance(body["result"]["start_watermarks"], dict)
+    assert body["result"]["watermarks"] == body["result"]["start_watermarks"]
+    for bad in (
+        {"tail": 0},
+        {"tail": 501},
+        {"tail": "2"},
+        {"tail": 2, "cursor": "e30="},
+        {"tail": 2, "after_watermarks": {}},
+    ):
+        refused = await client.post("/rpc", json=rpc("hub.timeline", bad), headers=OPERATOR)
+        assert refused.json()["error"]["code"] == INVALID_PARAMS, bad
 
 
 def test_cli_log_timeline_flags_against_pytest_hub(
@@ -1275,3 +1489,544 @@ def test_cli_log_timeline_flags_against_pytest_hub(
     finally:
         _run_cli([CLI, "down"], cwd=repo, env=env, capture_output=True)
         process.wait(timeout=CLI_COMMAND_TIMEOUT_S)
+
+
+@dataclass
+class _CliTimelineHub:
+    """An isolated pytest-owned hub and the test-side store on its database."""
+
+    repo: Path
+    env: dict[str, str]
+    info: dict[str, Any]
+    token_file: Path
+    store: HubStore
+
+
+@contextmanager
+def _cli_timeline_hub(tmp_path: Path) -> Iterator[_CliTimelineHub]:
+    """Start a hub with origin/HEAD for real `robomate log` subprocesses."""
+
+    from test_cli import (
+        CLI,
+        CLI_COMMAND_TIMEOUT_S,
+        _run_cli,
+        await_hub,
+        hub_state,
+        hub_token,
+        start,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/RoboNater/robomate.git"],
+        cwd=repo,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+        cwd=repo,
+        check=True,
+    )
+    state_home = tmp_path / "xdg-state"
+    config_home = tmp_path / "xdg-config"
+    op_token = tmp_path / "operator-token"
+    env = {
+        **os.environ,
+        "XDG_STATE_HOME": str(state_home),
+        "XDG_CONFIG_HOME": str(config_home),
+        "LOCALAPPDATA": str(state_home),
+        "APPDATA": str(config_home),
+        "ROBOMATE_OPERATOR_TOKEN_FILE": str(op_token),
+    }
+    for key in list(env):
+        if key in (
+            "ROBOMATE_HUB_URL",
+            "ROBOMATE_HUB_ID",
+            "ROBOMATE_TOKEN",
+            "ROBOMATE_TOKEN_FILE",
+            "ROBOMATE_LAUNCH_HUB_CHECKOUT",
+            "AGENT_NAME",
+            "OPENCODE_CONFIG_CONTENT",
+        ) or key.startswith("HUB_"):
+            env.pop(key, None)
+
+    process = start(repo, env)
+    try:
+        info = await_hub(repo, process)
+        yield _CliTimelineHub(
+            repo=repo,
+            env=env,
+            info=info,
+            token_file=hub_token(repo),
+            store=HubStore(hub_state(repo) / "hub.db"),
+        )
+    finally:
+        _run_cli([CLI, "down"], cwd=repo, env=env, capture_output=True)
+        process.wait(timeout=CLI_COMMAND_TIMEOUT_S)
+
+
+def _pin_run_rows(store: HubStore, wf_id: str, *, created: str, rest: str) -> None:
+    """Stamp a run's non-decision rows so a test controls its full ordering."""
+
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("UPDATE workflow SET created = ? WHERE id = ?", (created, wf_id))
+        conn.execute("UPDATE event SET ts = ? WHERE workflow_id = ?", (rest, wf_id))
+        conn.execute(
+            "UPDATE task SET created = ?, updated = ? WHERE workflow_id = ?",
+            (rest, rest, wf_id),
+        )
+        conn.execute("UPDATE message SET ts = ? WHERE workflow_id = ?", (rest, wf_id))
+        conn.execute("UPDATE gate_reading SET ts = ? WHERE workflow_id = ?", (rest, wf_id))
+        conn.execute("UPDATE operator_question SET asked = ? WHERE workflow_id = ?", (rest, wf_id))
+        conn.execute(
+            "UPDATE agent_closeout_report SET submitted_at = ? WHERE workflow_id = ?",
+            (rest, wf_id),
+        )
+
+
+def test_cli_log_tail_against_pytest_hub(tmp_path: Path) -> None:
+    """`--tail N` prints the last N in order, scoped, with the shared payload rules."""
+
+    from test_cli import CLI, _run_cli
+
+    with _cli_timeline_hub(tmp_path) as hub:
+        store = hub.store
+        wf1 = store.start_workflow("Tail run MARKER-TAIL-GOAL")
+        run1 = str(store.get_workflow(wf1)["run_id"])
+        store.register_worker("bob", AgentProfile(harness="codex"))
+        task = store.assign_task(
+            "bob", "implementer", "Tail task MARKER-TAIL-TITLE", "MARKER-TAIL-INSTR"
+        )
+        store.record_progress(task.id, "bob", "Tail note MARKER-TAIL-NOTE")
+        decision_ids = [
+            store.log_decision(f"Tail decision {index}", "r", actor="alice", session="s1")
+            for index in range(1, 6)
+        ]
+        _pin_run_rows(
+            store, wf1, created="2026-11-28T23:59:00.000Z", rest="2026-11-28T23:59:10.000Z"
+        )
+        with sqlite3.connect(store.path) as conn:
+            for decision_id, ts in zip(
+                decision_ids,
+                (
+                    "2026-11-28T23:59:30.000Z",
+                    "2026-11-29T00:00:10.000Z",
+                    "2026-11-29T00:00:20.000Z",
+                    "2026-11-29T00:00:20.000Z",
+                    "2026-11-30T00:00:00.000Z",
+                ),
+                strict=True,
+            ):
+                conn.execute("UPDATE decision SET ts = ? WHERE id = ?", (ts, decision_id))
+        # Another run and a no-run record exercise `--run` scoping and its notice.
+        wf2 = store.start_workflow("Other run")
+        run2 = str(store.get_workflow(wf2)["run_id"])
+        with sqlite3.connect(store.path) as conn:
+            conn.execute(
+                "UPDATE workflow SET created = ? WHERE id = ?",
+                ("2025-01-01T00:00:00.000Z", wf2),
+            )
+            conn.execute(
+                "INSERT INTO decision (ts, summary, rationale, key, actor, session, workflow_id)"
+                " VALUES ('2025-01-01T00:00:01.000Z', 'Other run decision', 'r', NULL,"
+                " 'alice', 's1', ?)",
+                (wf2,),
+            )
+            conn.execute(
+                "INSERT INTO decision (ts, summary, rationale, key, actor, session, workflow_id)"
+                " VALUES ('2025-01-01T00:00:02.000Z', 'No run decision', 'r', NULL,"
+                " 'alice', 's1', NULL)"
+            )
+
+        full = store.timeline_page(run_id=run1, limit=500)
+        assert full["has_more"] is False
+        ordered = full["items"]
+        assert len(ordered) >= 9
+        assert all(item.get("run_id") == run1 for item in ordered)
+        notice = (
+            "Note: 1 record(s) with no run excluded"
+            " (some may belong to a run that was never recorded)."
+        )
+
+        def run_log(*args: str) -> subprocess.CompletedProcess[str]:
+            return _run_cli([CLI, "log", *args], cwd=hub.repo, env=hub.env, capture_output=True)
+
+        # `--json --tail N` is exactly the last N of the full ordered list.
+        tail_json = run_log("--run", run1, "--json", "--tail", "5")
+        assert tail_json.returncode == 0, tail_json.stderr
+        page = json.loads(tail_json.stdout)
+        assert page["items"] == ordered[-5:]
+        assert page["has_more"] is False
+        assert page["next_cursor"] is None
+        assert page["run_id"] == run1
+        assert page["excluded_no_run"] == 1
+        assert isinstance(page["start_watermarks"], dict)
+        assert page["watermarks"] == page["start_watermarks"]
+        assert not any(record.get("run_id") == run2 for record in page["items"])
+
+        # N larger than the history prints it all, in the same order.
+        everything = run_log("--run", run1, "--json", "--tail", "500")
+        assert everything.returncode == 0, everything.stderr
+        assert json.loads(everything.stdout)["items"] == ordered
+
+        # Text output prints the UTC date line before the first row and at each
+        # date change, including the two equal-timestamp rows and midnight.
+        expected_lines, _ = format_timeline_lines(ordered[-5:], scoped_to_run=True)
+        tail_text = run_log("--run", run1, "--tail", "5")
+        assert tail_text.returncode == 0, tail_text.stderr
+        assert tail_text.stdout.splitlines() == [*expected_lines, notice]
+        assert [line for line in expected_lines if line.startswith("-- ")] == [
+            "-- 2026-11-28 (UTC) --",
+            "-- 2026-11-29 (UTC) --",
+            "-- 2026-11-30 (UTC) --",
+        ]
+        midnight_lines, _ = format_timeline_lines(ordered[-3:], scoped_to_run=True)
+        midnight = run_log("--run", run1, "--tail", "3")
+        assert midnight.returncode == 0, midnight.stderr
+        assert midnight.stdout.splitlines() == [*midnight_lines, notice]
+        assert [line for line in midnight_lines if line.startswith("-- ")] == [
+            "-- 2026-11-29 (UTC) --",
+            "-- 2026-11-30 (UTC) --",
+        ]
+
+        # Payload markers stay excluded unless `--notes` opts in.
+        without_notes = run_log("--run", run1, "--tail", "500")
+        assert without_notes.returncode == 0, without_notes.stderr
+        for hidden in (
+            "MARKER-TAIL-GOAL",
+            "MARKER-TAIL-TITLE",
+            "MARKER-TAIL-NOTE",
+            "MARKER-TAIL-INSTR",
+        ):
+            assert hidden not in without_notes.stdout
+        with_notes = run_log("--run", run1, "--tail", "500", "--notes")
+        assert with_notes.returncode == 0, with_notes.stderr
+        assert f"{UNTRUSTED_LABEL}: Tail task MARKER-TAIL-TITLE" in with_notes.stdout
+        assert f"{UNTRUSTED_LABEL}: Tail note MARKER-TAIL-NOTE" in with_notes.stdout
+        for hidden in ("MARKER-TAIL-GOAL", "MARKER-TAIL-INSTR"):
+            assert hidden not in with_notes.stdout
+
+        # Refused combinations and out-of-range values are clear; non-integers
+        # are rejected by argument parsing.
+        refused_cursor = run_log("--tail", "2", "--cursor", "e30=")
+        assert refused_cursor.returncode == 1
+        assert "--tail cannot be combined with --cursor" in refused_cursor.stderr
+        refused_limit = run_log("--tail", "2", "--limit", "2")
+        assert refused_limit.returncode == 1
+        assert "--tail cannot be combined with --limit" in refused_limit.stderr
+        for bad in ("0", "501"):
+            refused_range = run_log("--tail", bad)
+            assert refused_range.returncode == 1
+            assert "tail must be an integer between 1 and 500" in refused_range.stderr
+        refused_type = run_log("--tail", "many")
+        assert refused_type.returncode == 2
+        assert "invalid int value" in refused_type.stderr
+
+
+class _TimelineRpcProxy:
+    """Forward `/rpc` to a running hub and fire hooks at catch-up boundaries.
+
+    A first-page hook runs after the hub answered that page's read snapshot and
+    before the CLI can request the next page; a first-follow hook runs before
+    its hold is forwarded, so the record it writes arrives at once. A test can
+    therefore write records inside a real `robomate log --follow` startup at
+    deterministic points (#758).
+    """
+
+    def __init__(
+        self,
+        upstream: str,
+        *,
+        on_first_page: Callable[[], None],
+        on_first_follow: Callable[[], None] | None = None,
+    ) -> None:
+        self.upstream = upstream.rstrip("/")
+        self._on_first_page = on_first_page
+        self._on_first_follow = on_first_follow
+        self._page_fired = threading.Event()
+        self._follow_fired = threading.Event()
+        proxy = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length)
+                try:
+                    payload = json.loads(body)
+                except ValueError:
+                    payload = {}
+                params = payload.get("params") if isinstance(payload, dict) else None
+                if not isinstance(params, dict):
+                    params = {}
+                page_hook: Callable[[], None] | None = None
+                follow_hook: Callable[[], None] | None = None
+                if isinstance(payload, dict) and payload.get("method") == "hub.timeline":
+                    if "after_watermarks" in params and not proxy._follow_fired.is_set():
+                        proxy._follow_fired.set()
+                        follow_hook = proxy._on_first_follow
+                    elif "cursor" not in params and not proxy._page_fired.is_set():
+                        proxy._page_fired.set()
+                        page_hook = proxy._on_first_page
+                # A follow write lands before its hold is read, so the hub
+                # returns it at once. A first-page write lands after the page's
+                # read snapshot and before the CLI can ask for the next page,
+                # which is the #758 catch-up window.
+                if follow_hook is not None:
+                    follow_hook()
+                forwarded = {
+                    key: value
+                    for key, value in self.headers.items()
+                    if key.lower() in {"authorization", "content-type", "x-robomate-operator"}
+                }
+                request = urllib.request.Request(
+                    proxy.upstream + self.path, data=body, headers=forwarded, method="POST"
+                )
+                try:
+                    with urllib.request.urlopen(request, timeout=LIVENESS_S) as response:
+                        status = response.status
+                        answer = response.read()
+                except urllib.error.HTTPError as exc:
+                    status = exc.code
+                    answer = exc.read()
+                if page_hook is not None:
+                    page_hook()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _start_proxied_log(
+    hub: _CliTimelineHub, proxy: _TimelineRpcProxy, *args: str
+) -> tuple[subprocess.Popen[str], queue.Queue[str]]:
+    from test_cli import CLI
+
+    process = subprocess.Popen(
+        [CLI, "log", *args],
+        cwd=hub.repo,
+        env={
+            **hub.env,
+            "ROBOMATE_HUB_URL": proxy.url,
+            "ROBOMATE_TOKEN_FILE": str(hub.token_file),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    lines: queue.Queue[str] = queue.Queue()
+
+    def pump() -> None:
+        assert process.stdout is not None
+        for raw_line in process.stdout:
+            lines.put(raw_line)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return process, lines
+
+
+def _stop_follow(process: subprocess.Popen[str]) -> None:
+    from test_cli import CLI_COMMAND_TIMEOUT_S
+
+    process.terminate()
+    process.wait(timeout=CLI_COMMAND_TIMEOUT_S)
+
+
+def test_cli_log_follow_startup_and_tail_start_from_one_snapshot(tmp_path: Path) -> None:
+    """A real `--follow` startup returns writes made during catch-up exactly once.
+
+    The proxy writes after the hub answered the first page and before it answers
+    the first watermark request, which reproduces #758 deterministically: a
+    backward-stamped row is skipped by the cursor pages, and only following from
+    the first page's snapshot returns it. A later-stamped row is printed by a
+    cursor page and must be dropped from follow instead of repeated. `--tail`
+    then starts from its own snapshot without replaying earlier history.
+    """
+
+    with _cli_timeline_hub(tmp_path) as hub:
+        store = hub.store
+        wf = store.start_workflow("Follow run")
+        run_id = str(store.get_workflow(wf)["run_id"])
+        store.register_worker("bob", AgentProfile(harness="codex"))
+        store.assign_task("bob", "implementer", "Follow task", "Instr")
+        for index in range(1, 7):
+            decision_id = store.log_decision(
+                f"Follow decision {index}", "r", actor="alice", session="s1"
+            )
+            with sqlite3.connect(store.path) as conn:
+                conn.execute(
+                    "UPDATE decision SET ts = ? WHERE id = ?",
+                    (f"2026-12-01T10:00:0{index}.000Z", decision_id),
+                )
+        _pin_run_rows(
+            store, wf, created="2026-12-01T09:00:00.000Z", rest="2026-12-01T09:00:00.000Z"
+        )
+
+        # Cursor pages print the later write and skip the backward one; follow
+        # from the first page's snapshot must return each exactly once.
+        full = store.timeline_page(run_id=run_id, limit=500)["items"]
+        assert len(full) >= 8
+        inserted: dict[str, tuple[str, int]] = {}
+
+        def catch_up_writes() -> None:
+            inserted["later"] = _insert_decision_at(store, wf, "2999-01-01T00:00:00.000Z")
+            inserted["backward"] = _insert_decision_at(store, wf, "1970-01-01T00:00:00.000Z")
+
+        def follow_write() -> None:
+            inserted["sentinel"] = _insert_decision_at(store, wf, "2999-12-31T00:00:00.000Z")
+
+        proxy = _TimelineRpcProxy(
+            str(hub.info["url"]),
+            on_first_page=catch_up_writes,
+            on_first_follow=follow_write,
+        )
+        try:
+            process, lines = _start_proxied_log(
+                hub, proxy, "--follow", "--run", run_id, "--json", "--limit", "2"
+            )
+            try:
+                records: list[dict[str, Any]] = []
+                while True:
+                    record = json.loads(lines.get(timeout=LIVENESS_S))
+                    records.append(record)
+                    if (record["source"], int(record["row_id"])) == inserted.get("sentinel"):
+                        break
+            finally:
+                _stop_follow(process)
+        finally:
+            proxy.close()
+
+        keys = [(str(record["source"]), int(record["row_id"])) for record in records]
+        assert len(keys) == len(set(keys)), f"duplicate timeline records: {keys}"
+        expected = {(str(item["source"]), int(item["row_id"])) for item in full}
+        expected |= set(inserted.values())
+        assert set(keys) == expected
+        assert keys.count(inserted["backward"]) == 1
+        assert keys.count(inserted["later"]) == 1
+        assert keys.count(inserted["sentinel"]) == 1
+
+        # `--follow --tail N` prints exactly the last N, then follows from that
+        # same snapshot: no earlier record is replayed.
+        tail_full = store.timeline_page(run_id=run_id, limit=500)["items"]
+        tail_expected = [(str(item["source"]), int(item["row_id"])) for item in tail_full[-2:]]
+        tail_inserted: dict[str, tuple[str, int]] = {}
+
+        def tail_backward() -> None:
+            tail_inserted["backward"] = _insert_decision_at(store, wf, "1970-01-01T00:00:00.000Z")
+
+        def tail_sentinel() -> None:
+            tail_inserted["sentinel"] = _insert_decision_at(store, wf, "2999-12-31T00:00:00.000Z")
+
+        tail_proxy = _TimelineRpcProxy(
+            str(hub.info["url"]),
+            on_first_page=tail_backward,
+            on_first_follow=tail_sentinel,
+        )
+        try:
+            process, lines = _start_proxied_log(
+                hub, tail_proxy, "--follow", "--run", run_id, "--json", "--tail", "2"
+            )
+            try:
+                tail_records: list[dict[str, Any]] = []
+                while True:
+                    record = json.loads(lines.get(timeout=LIVENESS_S))
+                    tail_records.append(record)
+                    if (record["source"], int(record["row_id"])) == tail_inserted.get("sentinel"):
+                        break
+            finally:
+                _stop_follow(process)
+        finally:
+            tail_proxy.close()
+        tail_keys = [(str(record["source"]), int(record["row_id"])) for record in tail_records]
+        assert tail_keys == [
+            *tail_expected,
+            tail_inserted["backward"],
+            tail_inserted["sentinel"],
+        ], f"{tail_keys=} {tail_expected=} {tail_inserted=}"
+        assert len(tail_keys) == len(set(tail_keys))
+
+        # Text: the tail page carries its date into follow. A backward row on a
+        # different date prints one date line before it.
+        date_full = store.timeline_page(run_id=run_id, limit=500)["items"]
+        tail_lines, carried_date = format_timeline_lines(date_full[-2:], scoped_to_run=True)
+        assert carried_date == date_full[-1]["ts"][:10]
+        date_inserted: dict[str, tuple[str, int]] = {}
+
+        def backward_day() -> None:
+            date_inserted["backward"] = _insert_decision_at(store, wf, "1970-01-02T00:00:00.000Z")
+
+        date_proxy = _TimelineRpcProxy(str(hub.info["url"]), on_first_page=backward_day)
+        try:
+            process, lines = _start_proxied_log(
+                hub, date_proxy, "--follow", "--run", run_id, "--tail", "2"
+            )
+            try:
+                # The backward row is on a different date, so it prints one date
+                # line and one row after the tail's lines.
+                text_lines = [
+                    lines.get(timeout=LIVENESS_S).rstrip("\n") for _ in range(len(tail_lines) + 2)
+                ]
+            finally:
+                _stop_follow(process)
+        finally:
+            date_proxy.close()
+        backward_item = next(
+            item
+            for item in store.timeline_page(run_id=run_id, limit=500)["items"]
+            if int(item["row_id"]) == date_inserted["backward"][1]
+        )
+        backward_lines, _ = format_timeline_lines(
+            [backward_item], scoped_to_run=True, previous_date=carried_date
+        )
+        assert backward_lines[0] == "-- 1970-01-02 (UTC) --"
+        assert text_lines == [*tail_lines, *backward_lines]
+
+        # Text: a follow row on the carried date prints no repeated date line.
+        same_date = store.timeline_page(run_id=run_id, limit=500)["items"]
+        same_lines, same_carried = format_timeline_lines(same_date[-2:], scoped_to_run=True)
+        same_inserted: dict[str, tuple[str, int]] = {}
+
+        def same_day() -> None:
+            same_inserted["row"] = _insert_decision_at(store, wf, f"{same_carried}T23:59:59.000Z")
+
+        same_proxy = _TimelineRpcProxy(str(hub.info["url"]), on_first_page=same_day)
+        try:
+            process, lines = _start_proxied_log(
+                hub, same_proxy, "--follow", "--run", run_id, "--tail", "2"
+            )
+            try:
+                same_text = [
+                    lines.get(timeout=LIVENESS_S).rstrip("\n") for _ in range(len(same_lines) + 1)
+                ]
+            finally:
+                _stop_follow(process)
+        finally:
+            same_proxy.close()
+        same_item = next(
+            item
+            for item in store.timeline_page(run_id=run_id, limit=500)["items"]
+            if int(item["row_id"]) == same_inserted["row"][1]
+        )
+        assert same_text == [
+            *same_lines,
+            format_timeline_record(same_item, scoped_to_run=True),
+        ]

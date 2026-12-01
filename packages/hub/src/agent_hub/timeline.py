@@ -227,6 +227,12 @@ def validate_limit(limit: object) -> int:
     return limit
 
 
+def validate_tail(tail: object) -> int:
+    if not isinstance(tail, int) or isinstance(tail, bool) or not 1 <= tail <= MAX_TIMELINE_LIMIT:
+        raise ValueError(f"tail must be an integer between 1 and {MAX_TIMELINE_LIMIT}")
+    return tail
+
+
 def validate_wait_s(wait_s: object) -> float:
     if wait_s is None:
         return 0.0
@@ -933,20 +939,61 @@ def _query_source_watermarks(
     return [_project_row(source, row, workflow_runs, task_roles, notes=notes) for row in rows]
 
 
+def _query_source_tail(
+    connection: Connection,
+    source: str,
+    *,
+    workflow_id: str | None,
+    limit: int,
+    workflow_runs: Mapping[str, str],
+    task_roles: Mapping[str, str],
+    notes: bool,
+) -> list[dict[str, Any]]:
+    """Read at most `limit` newest rows from one source, without a full-history scan."""
+
+    table, id_col, ts_col, _ = _SOURCE_SPECS[source]
+    cols = _select_columns(source)
+    clauses: list[str] = []
+    params: list[Any] = []
+    if workflow_id is not None:
+        if source == "workflow":
+            clauses.append("id = ?")
+        else:
+            clauses.append("workflow_id = ?")
+        params.append(workflow_id)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"SELECT {cols} FROM {table}{where} ORDER BY {ts_col} DESC, {id_col} DESC LIMIT ?"
+    params.append(limit)
+    rows = connection.execute(sql, params).fetchall()
+    return [_project_row(source, row, workflow_runs, task_roles, notes=notes) for row in rows]
+
+
 def read_timeline_page(
     connection: Connection,
     *,
     run_id: str | None = None,
     cursor: str | None = None,
     after_watermarks: dict[str, int] | None = None,
+    tail: int | None = None,
     limit: int = DEFAULT_TIMELINE_LIMIT,
     notes: bool = False,
 ) -> dict[str, Any]:
-    """Read one bounded timeline page inside the caller's read snapshot transaction."""
+    """Read one bounded timeline page inside the caller's read snapshot transaction.
+
+    `cursor` pages walk history forward, `after_watermarks` pages return records
+    written after a prior `watermarks` snapshot, and `tail=N` returns the last N
+    matching records. Cursor and tail reads also report `start_watermarks`, the
+    per-source ID snapshot of this page's read, so a follower starts there
+    instead of at the last catch-up page's watermarks (#758); `watermarks`
+    stays null on `has_more` cursor pages.
+    """
 
     if cursor is not None and after_watermarks is not None:
         raise ValueError("give either cursor or after_watermarks, not both")
+    if tail is not None and (cursor is not None or after_watermarks is not None):
+        raise ValueError("give tail without cursor or after_watermarks")
     checked_limit = validate_limit(limit)
+    checked_tail = validate_tail(tail) if tail is not None else None
     if not isinstance(notes, bool):
         raise ValueError("notes must be a boolean")
 
@@ -978,7 +1025,35 @@ def read_timeline_page(
     run_attribution_unavailable = no_run_count > 0
     excluded_no_run = no_run_count if target_workflow_id is not None else 0
 
-    if watermarks_in is None:
+    start_watermarks: dict[str, int] | None = None
+    watermarks: dict[str, int] | None
+
+    if checked_tail is not None:
+        tail_merged: list[dict[str, Any]] = []
+        for source in TIMELINE_SOURCES:
+            tail_merged.extend(
+                _query_source_tail(
+                    connection,
+                    source,
+                    workflow_id=target_workflow_id,
+                    limit=checked_tail,
+                    workflow_runs=workflow_runs,
+                    task_roles=task_roles,
+                    notes=notes,
+                )
+            )
+        # Each source's newest N contain the global newest N (a row outside its
+        # source's top N has N newer source rows, hence N newer rows overall).
+        tail_merged.sort(key=lambda r: (r["ts"], r["source"], r["row_id"]))
+        items = tail_merged[-checked_tail:]
+        has_more = False
+        next_cursor = None
+        start_watermarks = _snapshot_watermarks(connection)
+        watermarks = dict(start_watermarks)
+    elif watermarks_in is None:
+        # The caller's first page: this snapshot is the safe place to start
+        # follow from once every cursor page has been printed (#758).
+        start_watermarks = _snapshot_watermarks(connection)
         merged: list[dict[str, Any]] = []
         for source in TIMELINE_SOURCES:
             merged.extend(
@@ -1001,9 +1076,7 @@ def read_timeline_page(
             if has_more and items
             else None
         )
-        watermarks: dict[str, int] | None = (
-            _snapshot_watermarks(connection) if not has_more else None
-        )
+        watermarks = _snapshot_watermarks(connection) if not has_more else None
     else:
         by_source: dict[str, list[dict[str, Any]]] = {}
         total_new = 0
@@ -1066,6 +1139,7 @@ def read_timeline_page(
         "has_more": has_more,
         "next_cursor": next_cursor,
         "watermarks": watermarks,
+        "start_watermarks": start_watermarks,
         "excluded_no_run": excluded_no_run,
         "run_attribution_unavailable": run_attribution_unavailable,
     }
