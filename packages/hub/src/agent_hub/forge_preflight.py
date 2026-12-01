@@ -22,6 +22,7 @@ from .gitlab_gate import (
     is_definite_ci_absence,
     run_glab,
 )
+from .merge_gate import _communicate
 
 
 @dataclass(frozen=True)
@@ -427,10 +428,8 @@ async def run_gh(args: Sequence[str]) -> GhResult:
         env=env,
     )
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), GH_TIMEOUT_S)
+        stdout, stderr = await _communicate(process, GH_TIMEOUT_S)
     except TimeoutError:
-        process.kill()
-        await process.wait()
         raise TimeoutError(f"gh {' '.join(args[:2])} timed out after {GH_TIMEOUT_S:g} s") from None
     return GhResult(
         returncode=process.returncode if process.returncode is not None else -1,

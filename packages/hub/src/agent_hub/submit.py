@@ -16,6 +16,7 @@ from .forge_preflight import (
     run_gh,
 )
 from .gitlab_gate import GlabRunner, run_glab
+from .signals import Stopped, wait_or_stop
 from .store import ConflictError, HubStore, PayloadTooLargeError
 
 
@@ -152,39 +153,46 @@ async def submit_statement(
     # Runners resolve here (not in defaults) so tests can monkeypatch them (r1-4).
     resolved_glab: GlabRunner = glab_runner if glab_runner is not None else run_glab
     resolved_gh: GhRunner = gh_runner if gh_runner is not None else run_gh
-    ci_status: str | None = None
-    if forge == "gitlab":
-        base_checks = await gitlab_preflight(origin, runner=resolved_glab)
-        for check in base_checks:
-            if check.status == "refuse":
-                raise ConflictError(f"{check.name}: {check.detail}")
-        policy_checks = await gitlab_policy_checks(
-            origin,
-            merge_method=merge_method,
-            allow_no_ci=allow_no_ci_input,
-            runner=resolved_glab,
-        )
+
+    async def preflight() -> str | None:
+        """Run the forge checks and return the CI configuration status, if read."""
+
+        if forge == "gitlab":
+            base_checks = await gitlab_preflight(origin, runner=resolved_glab)
+            for check in base_checks:
+                if check.status == "refuse":
+                    raise ConflictError(f"{check.name}: {check.detail}")
+            policy_checks = await gitlab_policy_checks(
+                origin,
+                merge_method=merge_method,
+                allow_no_ci=allow_no_ci_input,
+                runner=resolved_glab,
+            )
+        else:
+            policy_checks = await github_policy_checks(
+                origin,
+                merge_method=merge_method,
+                allow_no_ci=allow_no_ci_input,
+                runner=resolved_gh,
+            )
         for check in policy_checks:
             if check.status == "refuse":
                 raise ConflictError(f"{check.name}: {check.detail}")
         for check in policy_checks:
             if check.name == "CI configuration":
-                ci_status = check.status
-                break
-    else:
-        policy_checks = await github_policy_checks(
-            origin,
-            merge_method=merge_method,
-            allow_no_ci=allow_no_ci_input,
-            runner=resolved_gh,
+                return check.status
+        return None
+
+    # The checks can run for tens of seconds per forge call; a stop during them
+    # must end the request inside the server's grace period, and nothing is
+    # queued until they pass, so an interrupted submit reports no queued work
+    # (#764).
+    ci_status = await wait_or_stop(store.signals, preflight())
+    if isinstance(ci_status, Stopped):
+        raise ConflictError(
+            "the hub is shutting down before the forge preflight finished; "
+            "the statement was not queued"
         )
-        for check in policy_checks:
-            if check.status == "refuse":
-                raise ConflictError(f"{check.name}: {check.detail}")
-        for check in policy_checks:
-            if check.name == "CI configuration":
-                ci_status = check.status
-                break
     # Resolve `auto` to bool for storage (typed status, not detail text).
     if allow_no_ci_input == "auto":
         if ci_status == "pass":

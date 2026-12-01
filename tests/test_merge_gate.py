@@ -27,6 +27,7 @@ from agent_hub.merge_gate import (
     run_gh,
 )
 from agent_hub.orchestrator import OrchestratorOps
+from agent_hub.signals import Signals
 from agent_hub.store import HubStore
 from agent_hub.sweeper import CI_WATCH_INTERVAL_S, poll_ci_watches
 from agent_hub_common import EventKind, WorkflowPolicy, to_iso
@@ -520,6 +521,66 @@ async def test_polling_stops_at_sixty_seconds(fixture: GhResult) -> None:
     assert clock.now == 60
     # Reads at 0, 10, ... 60 s: one every `--watch` interval, then give up.
     assert gh.count("checks") == 7
+
+
+# -- a stopping hub ends the wait inside the grace period (#764) -------------
+
+
+async def test_a_stopping_hub_ends_a_first_read_as_gate_unavailable() -> None:
+    """A shutdown cancels a forge read that never finished, as the holds do (#522)."""
+
+    signals = Signals()
+    started = asyncio.Event()
+
+    async def holding(args: Sequence[str]) -> GhResult:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    merge_gate = MergeGate(runner=holding, signals=signals)
+    query = asyncio.create_task(merge_gate.check(PR, HEAD))
+    await asyncio.wait_for(started.wait(), LIVENESS_S)
+    signals.begin_shutdown()
+
+    with pytest.raises(MergeGateError, match="shutting down"):
+        await asyncio.wait_for(query, LIVENESS_S)
+
+
+async def test_a_stopping_hub_returns_the_last_unsettled_report() -> None:
+    """A shutdown during the poll sleep returns the pending report already read."""
+
+    signals = Signals()
+    gh = FakeGh(checks=checks("pending"))
+    sleeping = asyncio.Event()
+
+    async def sleep(seconds: float) -> None:
+        sleeping.set()
+        await asyncio.Event().wait()
+
+    merge_gate = MergeGate(runner=gh, signals=signals, sleep=sleep)
+    query = asyncio.create_task(merge_gate.check(PR, HEAD))
+    await asyncio.wait_for(sleeping.wait(), LIVENESS_S)
+    signals.begin_shutdown()
+
+    report = await asyncio.wait_for(query, LIVENESS_S)
+    assert report.ci is CiStatus.PENDING
+    assert report.head_matches
+
+
+async def test_a_stopping_hub_never_starts_a_read_after_shutdown() -> None:
+    signals = Signals()
+    signals.begin_shutdown()
+    calls: list[Sequence[str]] = []
+
+    async def runner(args: Sequence[str]) -> GhResult:
+        calls.append(args)
+        raise AssertionError("the gate read after shutdown began")
+
+    merge_gate = MergeGate(runner=runner, signals=signals)
+
+    with pytest.raises(MergeGateError, match="shutting down"):
+        await merge_gate.check(PR, HEAD)
+    assert calls == []
 
 
 async def test_a_superseding_run_replaces_a_cancelled_one() -> None:

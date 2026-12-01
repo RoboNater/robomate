@@ -1,7 +1,14 @@
 import asyncio
 from threading import Thread
 
-from agent_hub.signals import EVENT_KEY, Signals, context_key, task_key
+from agent_hub.signals import (
+    EVENT_KEY,
+    STOPPED,
+    Signals,
+    context_key,
+    task_key,
+    wait_or_stop,
+)
 from timing import LIVENESS_S
 
 
@@ -71,3 +78,50 @@ async def test_a_subscriber_registered_after_shutdown_starts_woken() -> None:
         await asyncio.wait_for(woken.wait(), LIVENESS_S)
 
     assert signals.shutting_down()
+
+
+# -- work that has no timeout result to return (#764) ------------------------
+
+
+async def test_wait_or_stop_returns_the_works_result() -> None:
+    signals = Signals()
+
+    async def work() -> str:
+        return "done"
+
+    assert await wait_or_stop(signals, work()) == "done"
+
+
+async def test_wait_or_stop_cancels_work_when_shutdown_begins() -> None:
+    signals = Signals()
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def work() -> str:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        raise AssertionError("unreachable")
+
+    waiting = asyncio.create_task(wait_or_stop(signals, work()))
+    await asyncio.wait_for(started.wait(), LIVENESS_S)
+    signals.begin_shutdown()
+
+    assert await asyncio.wait_for(waiting, LIVENESS_S) is STOPPED
+    assert cancelled.is_set()
+
+
+async def test_wait_or_stop_never_starts_work_after_shutdown() -> None:
+    signals = Signals()
+    signals.begin_shutdown()
+    ran = False
+
+    async def work() -> None:
+        nonlocal ran
+        ran = True
+
+    assert await wait_or_stop(signals, work()) is STOPPED
+    assert not ran

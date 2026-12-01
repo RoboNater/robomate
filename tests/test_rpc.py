@@ -2116,6 +2116,44 @@ async def test_hub_submit_github_runs_no_glab(
     assert "result" in body, body
 
 
+async def test_hub_submit_shutdown_during_preflight_queues_nothing(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#764: a stop during the preflight aborts the submit before anything is queued."""
+
+    from agent_hub.forge_preflight import GhRunner, PreflightCheck
+
+    await _submit_hub_info(app)
+    started = asyncio.Event()
+
+    async def holding_github(
+        origin: str,
+        merge_method: str = "squash",
+        allow_no_ci: str = "true",
+        runner: GhRunner | None = None,
+    ) -> list[PreflightCheck]:
+        started.set()
+        await asyncio.Event().wait()
+        return []
+
+    monkeypatch.setattr("agent_hub.submit.github_policy_checks", holding_github)
+    submitting = asyncio.create_task(
+        bare_call(app, "hub.submit", OPERATOR, statement="Hi", policy={}, source="file")
+    )
+    await asyncio.wait_for(started.wait(), LIVENESS_S)
+    hub_store.begin_shutdown()
+
+    body = await asyncio.wait_for(submitting, LIVENESS_S)
+    code, message = error_of(body)
+    assert code == CONFLICT
+    assert "not queued" in message
+    # The forge checks ran before the stop, and nothing was queued behind them.
+    assert hub_store.get_state()["queue"] == []
+
+
 async def test_submit_resolves_auto_and_explicit_skips_probe(tmp_path: Path) -> None:
     """r1-4: submit resolves auto; explicit skips probe."""
 

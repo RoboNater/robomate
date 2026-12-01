@@ -30,6 +30,8 @@ from urllib.parse import quote, urlsplit
 
 from agent_hub_common import SHA_HEX_40_RE
 
+from .signals import Signals, Stopped, wait_or_stop
+
 POLL_TIMEOUT_S = 60.0
 # Matches `gh pr checks --watch`'s own default `--interval`.
 POLL_INTERVAL_S = 10.0
@@ -401,6 +403,52 @@ def _settled(report: GateReport) -> bool:
     return report.ci not in _POLLED_CI and report.mergeable is not Mergeable.UNKNOWN
 
 
+async def _poll_gate(
+    snapshot: Callable[[], Awaitable[GateReport]],
+    *,
+    signals: Signals | None,
+    sleep: Callable[[float], Awaitable[Any]],
+    clock: Callable[[], float],
+    poll_timeout_s: float,
+    poll_interval_s: float,
+    wait: bool,
+) -> GateReport:
+    """Read until the answer settles, the deadline passes, or the hub stops.
+
+    A stopping hub ends a forge read inside the server's short graceful-shutdown
+    grace period (#764), as the store's holds do (#522). The last report is
+    returned when there is one; it is always unsettled, because a settled one
+    returns at once, so a stopped wait can never read as permission to merge. A
+    first read that never finished raises `MergeGateError`, which the
+    transports report as gate-unavailable.
+    """
+
+    start = clock()
+    deadline = start + poll_timeout_s
+    report: GateReport | None = None
+    while True:
+        if signals is None:
+            current = await snapshot()
+        else:
+            read = await wait_or_stop(signals, snapshot())
+            if isinstance(read, Stopped):
+                if report is None:
+                    raise MergeGateError(
+                        "the hub is shutting down; the merge gate was not evaluated"
+                    )
+                return replace(report, elapsed_s=round(clock() - start, 3))
+            current = read
+        report = current
+        remaining = deadline - clock()
+        if not wait or _settled(current) or remaining <= 0:
+            return replace(current, elapsed_s=round(clock() - start, 3))
+        step = min(poll_interval_s, remaining)
+        if signals is None:
+            await sleep(step)
+        elif isinstance(await wait_or_stop(signals, sleep(step)), Stopped):
+            return replace(current, elapsed_s=round(clock() - start, 3))
+
+
 class ForgeGate(Protocol):
     """Protocol for forge-specific merge gate evaluations (spec §10)."""
 
@@ -422,6 +470,9 @@ class MergeGate:
     clock: Callable[[], float] = monotonic
     sleep: Callable[[float], Awaitable[Any]] = field(default=asyncio.sleep)
     project: GitHubProject | None = None
+    # When the hub's signals are wired in, a stop ends the wait inside the
+    # server's graceful-shutdown grace period (#764).
+    signals: Signals | None = None
 
     async def check(self, pr_url: str, expected_head_sha: str, *, wait: bool = True) -> GateReport:
         """Report head, CI, base freshness and mergeability for a PR.
@@ -443,14 +494,15 @@ class MergeGate:
         else:
             ref = PullRequestRef.parse(pr_url)
         expected = expected_head_sha.lower()
-        start = self.clock()
-        deadline = start + self.poll_timeout_s
-        while True:
-            report = await self._snapshot(ref, expected)
-            remaining = deadline - self.clock()
-            if not wait or _settled(report) or remaining <= 0:
-                return replace(report, elapsed_s=round(self.clock() - start, 3))
-            await self.sleep(min(self.poll_interval_s, remaining))
+        return await _poll_gate(
+            lambda: self._snapshot(ref, expected),
+            signals=self.signals,
+            sleep=self.sleep,
+            clock=self.clock,
+            poll_timeout_s=self.poll_timeout_s,
+            poll_interval_s=self.poll_interval_s,
+            wait=wait,
+        )
 
     async def _snapshot(self, ref: PullRequestRef, expected: str) -> GateReport:
         view = await self._json(

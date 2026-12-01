@@ -9,7 +9,7 @@ SQLite on a timer.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from threading import Lock
@@ -32,6 +32,13 @@ EVENT_KEY = "events"
 
 TIMELINE_KEY = "timeline"
 """Wakeup key for read-only operator timeline followers."""
+
+STOP_KEY = "shutdown"
+"""Wakeup key for a wait that only needs to end when the hub starts stopping.
+
+`begin_shutdown` wakes every waiter whatever its key. This key keeps such a
+wait apart from the store's own keys, which are notified for other reasons.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,3 +133,56 @@ class Signals:
 
         with self._lock:
             return self._shutdown
+
+
+class Stopped:
+    """`wait_or_stop`'s answer when shutdown began before the work finished."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "STOPPED"
+
+
+STOPPED = Stopped()
+
+
+async def wait_or_stop[T](
+    signals: Signals, work: Awaitable[T], *, key: str = STOP_KEY
+) -> T | Stopped:
+    """Await `work`, or cancel it and return `STOPPED` when the hub starts stopping.
+
+    `HubStore._wait_for` can return its normal timeout result on shutdown
+    because a hold has one (#522). Work that has no such result, such as a
+    forge query, ends here instead: the server's graceful-shutdown grace period
+    is short, and a task still running when it expires is cancelled and logged
+    as an ASGI error. The caller decides what a stopped wait means for it
+    (#764).
+
+    The work runs in its own task, so stopping cancels it and its own cleanup
+    (for example killing a `gh` child) runs before this returns.
+    """
+
+    task = asyncio.ensure_future(work)
+    with signals.subscribe(key) as woken:
+        if signals.shutting_down():
+            # The task has not run yet; cancel it before its first step so no
+            # work starts while the hub is stopping.
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            return STOPPED
+        stopper = asyncio.ensure_future(woken.wait())
+        try:
+            done, _ = await asyncio.wait((task, stopper), return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            task.cancel()
+            stopper.cancel()
+            await asyncio.gather(task, stopper, return_exceptions=True)
+            raise
+        stopper.cancel()
+        await asyncio.gather(stopper, return_exceptions=True)
+        if task in done:
+            return task.result()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return STOPPED

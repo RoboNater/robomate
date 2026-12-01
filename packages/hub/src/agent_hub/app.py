@@ -81,17 +81,18 @@ async def _initialize_store(store: HubStore, settings: HubSettings) -> None:
     await asyncio.wrap_future(result)
 
 
-def select_gate(hub_info: Mapping[str, Any] | None) -> ForgeGate:
+def select_gate(hub_info: Mapping[str, Any] | None, signals: Signals | None = None) -> ForgeGate:
     """Choose the merge gate from the forge `robomate up` detected (§8, §10).
 
     `gitlab` gets a GitLabGate bound to the origin's project; `github` gets a
     MergeGate bound to the origin's repository; anything else, and a hub
     without hub_info, gets the unbound GitHub gate. `up` detects the forge
-    again on every start, so a restart chooses the same gate.
+    again on every start, so a restart chooses the same gate. A gate built with
+    `signals` ends an in-flight forge read when the hub starts stopping (#764).
     """
 
     if hub_info is None:
-        return MergeGate()
+        return MergeGate(signals=signals)
     if hub_info.get("forge") == "gitlab":
         try:
             project = GitLabProject.from_origin(str(hub_info.get("origin") or ""))
@@ -99,7 +100,7 @@ def select_gate(hub_info: Mapping[str, Any] | None) -> ForgeGate:
             logger.warning("check_merge_gate will fail closed: %s", exc)
             return UnboundGitLabGate(str(exc))
         logger.info("check_merge_gate reads GitLab project %s", project.web_url)
-        return GitLabGate(project)
+        return GitLabGate(project, signals=signals)
     if hub_info.get("forge") == "github":
         try:
             github_project = GitHubProject.from_origin(str(hub_info.get("origin") or ""))
@@ -107,8 +108,8 @@ def select_gate(hub_info: Mapping[str, Any] | None) -> ForgeGate:
             logger.warning("check_merge_gate will fail closed: %s", exc)
             return UnboundGitHubGate(str(exc))
         logger.info("check_merge_gate reads GitHub repository %s", github_project.web_url)
-        return MergeGate(project=github_project)
-    return MergeGate()
+        return MergeGate(project=github_project, signals=signals)
+    return MergeGate(signals=signals)
 
 
 def _issue_url_base(gate: ForgeGate) -> str | None:
@@ -142,10 +143,11 @@ def create_app(
     hub_name_for_branches = (
         str(hub_info.get("name") or hub_info.get("hub_name") or "") if hub_info is not None else ""
     ) or None
-    gate = select_gate(hub_info)
+    signals = Signals()
+    gate = select_gate(hub_info, signals)
     store = HubStore(
         path=resolved.database_path,
-        signals=Signals(),
+        signals=signals,
         default_event_lease_s=resolved.event_lease_s,
         state_dir=resolved.state_dir,
         hub_name=hub_name_for_branches,
