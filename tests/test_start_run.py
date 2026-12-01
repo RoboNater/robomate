@@ -351,6 +351,40 @@ def test_harness_aliases_and_the_hub_name(tmp_path: Path) -> None:
     assert START.hub_name(named | {"hub_name": "chosen"}) == "chosen"
 
 
+def test_a_long_claude_lane_tmp_is_reported_before_anything_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#769: refuse before the hub, checkout, submission or any agent starts."""
+
+    monkeypatch.setattr(START.sys, "platform", "linux")
+    run_dir = Path(START.canonical_path(str(tmp_path / ("long-" * 12)), tmp_path))
+    lane_tmp = run_dir / "tmp" / "bob"
+
+    def reached(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("reached the harness preflight")
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("started work before refusing the lane tmp directory")
+
+    monkeypatch.setattr(START, "check_mcp_entry", reached)
+    for name in ("probe_versions", "ensure_checkout", "start_hub", "start_agents"):
+        monkeypatch.setattr(START, name, unexpected)
+
+    code = START.main(
+        [
+            "--run-dir", str(run_dir), "--repository", "https://github.com/o/r.git",
+            "--account", "bot", "--issue", "1",
+            "--alice-harness", "codex", "--charlie-harness", "codex",
+        ]
+    )  # fmt: skip
+
+    assert code == 1
+    error = capsys.readouterr().err
+    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} bytes" in error
+    assert "at most 72" in error
+    assert not run_dir.exists()
+
+
 # -- what a start derives -----------------------------------------------------------
 
 
@@ -517,7 +551,10 @@ def smoke(tmp_path: Path) -> dict[str, Any]:
         "PYTHONIOENCODING": "utf-8",
     }
     # Child launchers are real processes, with a local origin. Stub forge delivery
-    # for that origin and sandbox availability on the CI host.
+    # for that origin and sandbox availability on the CI host. The scripted run
+    # lives under pytest's own (possibly long) temporary root, so the start-run
+    # and launcher lane tmp check is neutralised here (#769); its limit and real
+    # socket are covered by their own tests.
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     write(
@@ -533,6 +570,9 @@ def smoke(tmp_path: Path) -> dict[str, Any]:
         "        print('test trace: start-run called robomate down', flush=True)\n"
         "    return _run(args, *a, **kw)\n"
         "subprocess.run = run\n"
+        "if sys.argv[0].endswith(('start-run.py', 'agent-launcher.py')):\n"
+        "    import launcher_common\n"
+        "    launcher_common.claude_lane_tmp_problem = lambda *a, **k: None\n"
         "if sys.argv[1:2] == ['up']:\n"
         "    from agent_hub import app\n"
         "    from agent_hub.merge_gate import CiStatus, GateReport, Mergeable, PrState\n"
@@ -545,7 +585,9 @@ def smoke(tmp_path: Path) -> dict[str, Any]:
         ", 'main', head, head, False, Mergeable.CLEAN, 'clean', merged_sha=merged)\n"
         "    app.select_gate = lambda _: ScriptedForge()\n",
     )
-    env["PYTHONPATH"] = str(hooks) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(
+        (str(hooks), str(ROOT / "internal"), env.get("PYTHONPATH", ""))
+    ).rstrip(os.pathsep)
     codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
     write(
@@ -1059,6 +1101,9 @@ def test_doctor_only_harness_does_not_need_team_mcp(
     def record(harness: str, mode: str | None = None) -> None:
         checked.append((harness, mode))
 
+    # The run dir is pytest's own (possibly long) temporary root; this test
+    # verifies the MCP preflight order, not the lane tmp check (#769).
+    monkeypatch.setattr(START, "check_lane_tmp", lambda values: None)
     monkeypatch.setattr(START, "check_mcp_entry", record)
     monkeypatch.setattr(START, "probe_versions", stop_after_preflight)
     with pytest.raises(RuntimeError, match="preflight finished"):
@@ -1079,6 +1124,9 @@ def test_no_auto_start_preflight_keeps_the_presence_only_check(
     def record(harness: str, mode: str | None = None) -> None:
         checked.append((harness, mode))
 
+    # The run dir is pytest's own (possibly long) temporary root; this test
+    # verifies the presence-only preflight, not the lane tmp check (#769).
+    monkeypatch.setattr(START, "check_lane_tmp", lambda values: None)
     monkeypatch.setattr(START, "check_mcp_entry", record)
     monkeypatch.setattr(START, "probe_versions", stop_after_preflight)
     with pytest.raises(RuntimeError, match="preflight finished"):

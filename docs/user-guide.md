@@ -388,7 +388,14 @@ Each agent also gets an owner-only `UV_CACHE_DIR=<run_dir>/tmp/<agent>/uv-cache`
 (#285), granted to its sandbox, and the run's `PYTEST_XDIST_AUTO_NUM_WORKERS`.
 The launcher sets them in the harness's environment directly, with the
 host's own path spelling, so no shell needs an export line. Its launch rows
-record them, and `agent-launcher.py resume` applies them again.
+record them, and `agent-launcher.py resume` applies them again. The cache's
+parent, `<run_dir>/tmp/<agent>`, is the agent's lane tmp directory exported as
+`TMPDIR`, `TEMP` and `TMP`. On Linux, Claude Code's bridge sockets
+(`claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock`) allow that
+directory at most 72 bytes: `start-run.py` reports an over-long one and
+refuses it before any agent starts, and `agent-launcher.py start` and `resume`
+refuse it too. Pick a shorter `run_parent_dir`/`run_dir`, or repair a saved
+value with `agent-launcher.py resume <agent> --lane-tmp-dir <shorter directory>`.
 
 Key run options
 

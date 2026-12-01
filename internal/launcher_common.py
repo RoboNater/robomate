@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -76,6 +77,61 @@ HARNESSES = ("claude-code", "codex", "opencode", "antigravity", "devin")
 SANDBOX_CHECK_HARNESSES = ("codex", "claude-code")
 #: Verifier script relative to ``scripts/`` (#498, #554).
 VERIFY_SANDBOXES_REL = Path("host-setup/ubuntu-24.04/verify-sandboxes.sh")
+#: Claude Code's longer Linux bridge socket name (#769). The name after its
+#: lane tmp directory is 34 bytes; with the separator and a Unix socket
+#: path's 107, the directory may be at most 72.
+CLAUDE_SOCKET_PREFIX = "claude-socks-"
+CLAUDE_SOCKET_NAME = f"{CLAUDE_SOCKET_PREFIX}<16 hex>.sock"
+CLAUDE_SOCKET_NAME_BYTES = len(CLAUDE_SOCKET_PREFIX) + 16 + len(".sock")
+UNIX_SOCKET_PATH_LIMIT = 107
+CLAUDE_LANE_TMP_LIMIT = UNIX_SOCKET_PATH_LIMIT - 1 - CLAUDE_SOCKET_NAME_BYTES
+
+
+def claude_lane_tmp_problem(
+    harness: str, lane_tmp: Path | None, *, probe: bool = True
+) -> str | None:
+    """Why Claude Code on Linux cannot place its bridge sockets under ``lane_tmp`` (#769).
+
+    Claude Code creates ``claude-http-<16 hex>.sock`` and, when its HTTP and
+    SOCKS ports differ, ``claude-socks-<16 hex>.sock``. The byte length is
+    checked first so a refusal names the fix; then a real socket with that
+    name pattern proves the directory can hold it, and a failure there is
+    reported as the OS error it is. Returns None when usable, or when the
+    check does not apply: not Linux, not Claude Code, no assigned directory.
+    Without an assigned directory the harness uses an ambient temporary root
+    this cannot see. ``probe=False`` is for a caller that must not create the
+    directory yet; it still refuses an over-long one.
+    """
+
+    if not sys.platform.startswith("linux") or harness != "claude-code" or lane_tmp is None:
+        return None
+    length = len(os.fsencode(str(lane_tmp)))
+    if length > CLAUDE_LANE_TMP_LIMIT:
+        return _claude_lane_tmp_length_message(lane_tmp, length)
+    if not probe:
+        return None
+    probe_path = lane_tmp / f"{CLAUDE_SOCKET_PREFIX}{uuid.uuid4().hex[:16]}.sock"
+    try:
+        lane_tmp.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as test:
+            test.bind(str(probe_path))
+    except OSError as exc:
+        return (
+            f"lane tmp directory {lane_tmp} cannot hold Claude Code's "
+            f"{CLAUDE_SOCKET_NAME} bridge socket: {exc}"
+        )
+    finally:
+        with contextlib.suppress(OSError):
+            probe_path.unlink()
+    return None
+
+
+def _claude_lane_tmp_length_message(lane_tmp: Path, length: int) -> str:
+    return (
+        f"lane tmp directory {lane_tmp} is {length} bytes; Claude Code on Linux allows "
+        f"at most {CLAUDE_LANE_TMP_LIMIT} for its {CLAUDE_SOCKET_NAME} socket: a Unix socket "
+        f"path holds {UNIX_SOCKET_PATH_LIMIT} bytes"
+    )
 
 
 def sandbox_override_warning(overrides: Mapping[str, tuple[str, str]]) -> str:

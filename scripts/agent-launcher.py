@@ -502,8 +502,10 @@ class Identity:
         }
 
     def prepare(self) -> None:
-        """Create the isolated uv cache owner-only (#285)."""
+        """Create the isolated uv cache owner-only and ensure the lane tmp root (#285, #769)."""
 
+        if self.lane_tmp is not None:
+            self.lane_tmp.mkdir(parents=True, mode=0o700, exist_ok=True)
         if self.uv_cache is None:
             return
         for directory in (self.uv_cache.parent, self.uv_cache):
@@ -1942,6 +1944,18 @@ def warn_windows_sandbox(agent: str, harness: str) -> None:
         )
 
 
+def check_lane_tmp(harness: str, lane_tmp: Path | None) -> None:
+    """Refuse a lane tmp directory Claude Code on Linux cannot socket into (#769)."""
+
+    problem = common.claude_lane_tmp_problem(harness, lane_tmp)
+    if problem:
+        raise Usage(
+            f"{problem}.\nChoose another lane tmp directory, for example a shorter run "
+            "directory or --lane-tmp-dir; an already started agent can move with "
+            "`resume <agent> --lane-tmp-dir <shorter directory>`."
+        )
+
+
 def workspace_setup_command(setting: str, workdir: Path) -> str:
     """The setup command for this worktree; ``auto`` means the default for a uv project.
 
@@ -1977,6 +1991,8 @@ def setup_workspace(setting: str, workdir: Path, env: Mapping[str, str]) -> None
 
 
 def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    lane_tmp = Path(args.lane_tmp_dir).resolve() if args.lane_tmp_dir else None
+    check_lane_tmp(args.harness, lane_tmp)
     preflight = sandbox_preflight(
         args.harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
     )
@@ -2011,7 +2027,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         args.harness_version,
         Path(args.uv_cache_dir).resolve() if args.uv_cache_dir else None,
         args.pytest_workers,
-        Path(args.lane_tmp_dir).resolve() if args.lane_tmp_dir else None,
+        lane_tmp,
         bridge_telemetry(place.sessions, args.agent),
         args.workspace_setup,
         launch_mode(args.harness, interactive=args.interactive),
@@ -2124,6 +2140,10 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     log = log_path(place.sessions, args.agent)
     saved = saved_settings(log, args.agent)
     harness, role = str(saved["harness"]), str(saved["role"])
+    model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+    recorded = saved_identity(saved, harness, model, effort)
+    lane_tmp = Path(args.lane_tmp_dir).resolve() if args.lane_tmp_dir else recorded.lane_tmp
+    check_lane_tmp(harness, lane_tmp)
     try:
         check_mcp_entry(harness, mode=launch_mode(harness, interactive=args.interactive))
     except ValueError as exc:
@@ -2132,7 +2152,6 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
     )
     place = resolve_hub_id(place, tools, args.agent, role)
-    model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
     workdir = Path(saved["workdir"])
     if not workdir.is_dir():
         raise common.Stop(
@@ -2145,9 +2164,10 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     oc_v2 = harness == "opencode" and is_opencode_v2(program, os.environ, workdir)
     flags = model_flags(harness, model, effort, interactive=args.interactive, opencode_v2=oc_v2)
     identity = replace(
-        saved_identity(saved, harness, model, effort),
+        recorded,
         telemetry_log=bridge_telemetry(place.sessions, args.agent),
         mode=launch_mode(harness, interactive=args.interactive),
+        lane_tmp=lane_tmp,
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, harness)
@@ -2899,7 +2919,11 @@ def parser() -> argparse.ArgumentParser:
         help="shell command to prepare the worktree before launch; 'auto' (the default, "
         "as is '') syncs a uv project, 'none' disables setup",
     )
-    begin.add_argument("--lane-tmp-dir", help="the agent's explicitly assigned temporary root")
+    begin.add_argument(
+        "--lane-tmp-dir",
+        help="the agent's explicitly assigned temporary root; Claude Code on Linux allows "
+        f"at most {common.CLAUDE_LANE_TMP_LIMIT} bytes",
+    )
     begin.add_argument(
         "--pytest-workers",
         type=int,
@@ -2922,6 +2946,11 @@ def parser() -> argparse.ArgumentParser:
     again.add_argument("--stopped-at", help="known old process stop time, ISO 8601 with timezone")
     again.add_argument("--confirm-stopped", action="store_true")
     again.add_argument("--force", action="store_true", help="override advisories only")
+    again.add_argument(
+        "--lane-tmp-dir",
+        help="replace the saved lane tmp directory; Claude Code on Linux allows at most "
+        f"{common.CLAUDE_LANE_TMP_LIMIT} bytes",
+    )
     again.add_argument(
         "--allow-unsandboxed",
         action="store_true",
