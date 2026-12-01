@@ -583,7 +583,7 @@ def smoke(tmp_path: Path) -> dict[str, Any]:
         "            merged = None if state == PrState.OPEN else 'a' * 40\n"
         "            return GateReport(url, state, head, head, True, CiStatus.PASS, []"
         ", 'main', head, head, False, Mergeable.CLEAN, 'clean', merged_sha=merged)\n"
-        "    app.select_gate = lambda _: ScriptedForge()\n",
+        "    app.select_gate = lambda *_: ScriptedForge()\n",
     )
     env["PYTHONPATH"] = os.pathsep.join(
         (str(hooks), str(ROOT / "internal"), env.get("PYTHONPATH", ""))
