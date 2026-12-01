@@ -2922,7 +2922,7 @@ def parser() -> argparse.ArgumentParser:
     begin.add_argument(
         "--lane-tmp-dir",
         help="the agent's explicitly assigned temporary root; Claude Code on Linux allows "
-        f"at most {common.CLAUDE_LANE_TMP_LIMIT} characters",
+        f"at most {common.CLAUDE_LANE_TMP_LIMIT} bytes",
     )
     begin.add_argument(
         "--pytest-workers",
@@ -2949,7 +2949,7 @@ def parser() -> argparse.ArgumentParser:
     again.add_argument(
         "--lane-tmp-dir",
         help="replace the saved lane tmp directory; Claude Code on Linux allows at most "
-        f"{common.CLAUDE_LANE_TMP_LIMIT} characters",
+        f"{common.CLAUDE_LANE_TMP_LIMIT} bytes",
     )
     again.add_argument(
         "--allow-unsandboxed",

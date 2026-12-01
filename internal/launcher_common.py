@@ -78,13 +78,13 @@ SANDBOX_CHECK_HARNESSES = ("codex", "claude-code")
 #: Verifier script relative to ``scripts/`` (#498, #554).
 VERIFY_SANDBOXES_REL = Path("host-setup/ubuntu-24.04/verify-sandboxes.sh")
 #: Claude Code's longer Linux bridge socket name (#769). The name after its
-#: lane tmp directory is 34 characters; with the separator and a Unix socket
+#: lane tmp directory is 34 bytes; with the separator and a Unix socket
 #: path's 107, the directory may be at most 72.
 CLAUDE_SOCKET_PREFIX = "claude-socks-"
 CLAUDE_SOCKET_NAME = f"{CLAUDE_SOCKET_PREFIX}<16 hex>.sock"
-CLAUDE_SOCKET_NAME_CHARS = len(CLAUDE_SOCKET_PREFIX) + 16 + len(".sock")
+CLAUDE_SOCKET_NAME_BYTES = len(CLAUDE_SOCKET_PREFIX) + 16 + len(".sock")
 UNIX_SOCKET_PATH_LIMIT = 107
-CLAUDE_LANE_TMP_LIMIT = UNIX_SOCKET_PATH_LIMIT - 1 - CLAUDE_SOCKET_NAME_CHARS
+CLAUDE_LANE_TMP_LIMIT = UNIX_SOCKET_PATH_LIMIT - 1 - CLAUDE_SOCKET_NAME_BYTES
 
 
 def claude_lane_tmp_problem(

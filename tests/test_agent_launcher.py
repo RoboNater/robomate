@@ -2418,7 +2418,7 @@ def saved_log(
 def short_lane_tmp() -> Iterator[Path]:
     """A short writable root for a real Unix socket bind, or a skip with the reason (#769)."""
 
-    # The boundary needs a root of at most 30 characters. Only a few system
+    # The boundary needs a root of at most 30 bytes. Only a few system
     # roots are that short, and a worker sandbox can mount /tmp read-only, so
     # probe writability rather than require it.
     for candidate in (Path("/tmp"),):
