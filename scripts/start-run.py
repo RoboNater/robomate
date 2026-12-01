@@ -407,7 +407,7 @@ def check_lane_tmp(values: Mapping[str, Any]) -> None:
         if problem:
             raise ValueError(
                 f"{problem}.\nChoose a shorter run_parent_dir or run_dir: {agent}'s lane tmp "
-                f"directory must be at most {launcher_defaults.CLAUDE_LANE_TMP_LIMIT} characters."
+                f"directory must be at most {launcher_defaults.CLAUDE_LANE_TMP_LIMIT} bytes."
             )
 
 

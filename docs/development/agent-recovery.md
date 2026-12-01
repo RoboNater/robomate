@@ -68,7 +68,7 @@ sandboxing and may not work at all (Claude Code keeps `failIfUnavailable: true`
 and may stop at startup), and records `sandbox_check: "overridden"` and
 `sandbox_check_failure` on its launch rows. On Linux, Claude Code's
 `claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock` bridge sockets
-limit the `--lane-tmp-dir` entry of the harness's `TMPDIR` to 72 characters;
+limit the `--lane-tmp-dir` entry of the harness's `TMPDIR` to 72 bytes;
 `start` refuses a longer one and names its length. The run's permission flags
 are those of the run; extra harness words go after `--harness-args`.
 
@@ -165,7 +165,7 @@ Linux. A sandbox override is never inherited from the saved start row: `resume`
 re-runs the sandbox preflight for Claude Code and Codex and refuses on failure
 unless `--allow-unsandboxed` is passed again explicitly. On Linux,
 `--lane-tmp-dir` replaces a saved lane tmp directory that is too long for
-Claude Code's bridge sockets (72 characters); the new directory is used, checked
+Claude Code's bridge sockets (72 bytes); the new directory is used, checked
 and recorded for later resumes. What recovery captured is
 kept for the operator in `sessions/<agent>-resume.md`; the agent receives
 only the fixed continuation, never a path into the hub's state. After the

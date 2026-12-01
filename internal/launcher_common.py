@@ -93,21 +93,21 @@ def claude_lane_tmp_problem(
     """Why Claude Code on Linux cannot place its bridge sockets under ``lane_tmp`` (#769).
 
     Claude Code creates ``claude-http-<16 hex>.sock`` and, when its HTTP and
-    SOCKS ports differ, ``claude-socks-<16 hex>.sock``. The length is checked
-    first so a refusal names the fix; then a real socket with that name
-    pattern proves the directory can hold it. Returns None when usable, or
-    when the check does not apply: not Linux, not Claude Code, no assigned
-    directory. Without an assigned directory the harness uses an ambient
-    temporary root this cannot see. ``probe=False`` is for a caller that must
-    not create the directory yet; it still refuses an over-long one.
+    SOCKS ports differ, ``claude-socks-<16 hex>.sock``. The byte length is
+    checked first so a refusal names the fix; then a real socket with that
+    name pattern proves the directory can hold it, and a failure there is
+    reported as the OS error it is. Returns None when usable, or when the
+    check does not apply: not Linux, not Claude Code, no assigned directory.
+    Without an assigned directory the harness uses an ambient temporary root
+    this cannot see. ``probe=False`` is for a caller that must not create the
+    directory yet; it still refuses an over-long one.
     """
 
     if not sys.platform.startswith("linux") or harness != "claude-code" or lane_tmp is None:
         return None
-    text = str(lane_tmp)
-    problem = _claude_lane_tmp_message(lane_tmp, len(text))
-    if len(text) > CLAUDE_LANE_TMP_LIMIT:
-        return problem
+    length = len(os.fsencode(str(lane_tmp)))
+    if length > CLAUDE_LANE_TMP_LIMIT:
+        return _claude_lane_tmp_length_message(lane_tmp, length)
     if not probe:
         return None
     probe_path = lane_tmp / f"{CLAUDE_SOCKET_PREFIX}{uuid.uuid4().hex[:16]}.sock"
@@ -116,18 +116,21 @@ def claude_lane_tmp_problem(
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as test:
             test.bind(str(probe_path))
     except OSError as exc:
-        return f"{problem}; binding a test socket there failed: {exc}"
+        return (
+            f"lane tmp directory {lane_tmp} cannot hold Claude Code's "
+            f"{CLAUDE_SOCKET_NAME} bridge socket: {exc}"
+        )
     finally:
         with contextlib.suppress(OSError):
             probe_path.unlink()
     return None
 
 
-def _claude_lane_tmp_message(lane_tmp: Path, length: int) -> str:
+def _claude_lane_tmp_length_message(lane_tmp: Path, length: int) -> str:
     return (
-        f"lane tmp directory {lane_tmp} is {length} characters; Claude Code on Linux allows "
+        f"lane tmp directory {lane_tmp} is {length} bytes; Claude Code on Linux allows "
         f"at most {CLAUDE_LANE_TMP_LIMIT} for its {CLAUDE_SOCKET_NAME} socket: a Unix socket "
-        f"path holds {UNIX_SOCKET_PATH_LIMIT} characters"
+        f"path holds {UNIX_SOCKET_PATH_LIMIT} bytes"
     )
 
 

@@ -2416,20 +2416,28 @@ def saved_log(
 
 @pytest.fixture
 def short_lane_tmp() -> Iterator[Path]:
-    """A lane tmp directory short enough for Claude Code's Linux bridge sockets (#769)."""
+    """A short writable root for a real Unix socket bind, or a skip with the reason (#769)."""
 
-    # pytest's temporary root can be longer than the 72-character limit, so the
-    # short system root is used where that limit applies.
-    root = Path("/tmp") if sys.platform.startswith("linux") and Path("/tmp").is_dir() else None
-    path = Path(tempfile.mkdtemp(prefix="lane-", dir=root)).resolve()
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
+    # The boundary needs a root of at most 30 characters. Only a few system
+    # roots are that short, and a worker sandbox can mount /tmp read-only, so
+    # probe writability rather than require it.
+    for candidate in (Path("/tmp"),):
+        if len(str(candidate)) > 30:
+            continue
+        try:
+            path = Path(tempfile.mkdtemp(prefix="lane-", dir=candidate)).resolve()
+        except OSError:
+            continue
+        yield path
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    pytest.skip("no short writable temporary root; the real bind runs in CI on Linux")
 
 
 def test_claude_lane_tmp_limit_is_72_and_only_checked_for_linux_claude(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#769: 72 is the length limit, and other harnesses or platforms are out of scope."""
+    """#769: 72 is the byte limit, and other harnesses or platforms are out of scope."""
 
     monkeypatch.setattr(CLI.sys, "platform", "linux")
     assert CLI.common.CLAUDE_LANE_TMP_LIMIT == 72
@@ -2438,9 +2446,15 @@ def test_claude_lane_tmp_limit_is_72_and_only_checked_for_linux_claude(
     assert CLI.common.claude_lane_tmp_problem("claude-code", within, probe=False) is None
     problem = CLI.common.claude_lane_tmp_problem("claude-code", over, probe=False)
     assert problem is not None
-    assert f"is {len(str(over))} characters" in problem
+    assert f"is {len(str(over))} bytes" in problem
     assert "at most 72" in problem
     assert CLI.common.claude_lane_tmp_problem("codex", over, probe=False) is None
+    # The kernel limit is bytes: 61 characters can be 121 bytes.
+    wide = Path("/" + "é" * 60)
+    assert len(str(wide)) == 61 and len(os.fsencode(str(wide))) == 121
+    wide_problem = CLI.common.claude_lane_tmp_problem("claude-code", wide, probe=False)
+    assert wide_problem is not None
+    assert "is 121 bytes" in wide_problem
     monkeypatch.setattr(CLI.sys, "platform", "win32")
     assert CLI.common.claude_lane_tmp_problem("claude-code", over, probe=False) is None
 
@@ -2460,8 +2474,24 @@ def test_claude_lane_tmp_real_socket_binds_at_the_limit(short_lane_tmp: Path) ->
     assert len(str(over)) == 73
     problem = CLI.common.claude_lane_tmp_problem("claude-code", over)
     assert problem is not None
-    assert "is 73 characters" in problem
+    assert "is 73 bytes" in problem
     assert "at most 72" in problem
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses /proc")
+def test_claude_lane_tmp_reports_a_bind_failure_as_its_own_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#769: an OS error at an acceptable length is not blamed on the length."""
+
+    monkeypatch.setattr(CLI.sys, "platform", "linux")
+    problem = CLI.common.claude_lane_tmp_problem(
+        "claude-code", Path("/proc/robomate-lane-tmp-missing")
+    )
+
+    assert problem is not None
+    assert "cannot hold Claude Code's" in problem
+    assert "at most 72" not in problem and "is 7" not in problem
 
 
 def test_claude_start_refuses_a_lane_tmp_over_the_linux_socket_limit(
@@ -2485,20 +2515,23 @@ def test_claude_start_refuses_a_lane_tmp_over_the_linux_socket_limit(
 
     assert code == 2
     problem = capsys.readouterr().err
-    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} characters" in problem
+    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} bytes" in problem
     assert "at most 72" in problem
     assert launches(area) == []
     assert hub.methods == []
     assert not (area["sessions"] / "bob.jsonl").exists()
 
 
-def test_claude_start_with_a_lane_tmp_within_the_limit_starts(
+def test_claude_start_with_an_accepted_lane_tmp_starts(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
-    short_lane_tmp: Path,
 ) -> None:
-    """#769: the same check admits a directory where its real socket binds."""
+    """#769: a lane tmp directory the check accepts reaches the env and the launch row."""
 
+    # This test is about the start path, not the bind; the boundary test above
+    # owns the real socket, so no writable short root is needed here.
+    monkeypatch.setattr(CLI.common, "claude_lane_tmp_problem", lambda *args, **kwargs: None)
+    lane_tmp = (area["root"] / "lane tmp").resolve()
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     active = {"workflow": workflow(), "agents": [agent_row()]}
@@ -2506,9 +2539,7 @@ def test_claude_start_with_a_lane_tmp_within_the_limit_starts(
     hub = FakeHub(after_launches(area, active, active, released))
 
     code = invoke(
-        start_words(
-            area, "bob", "implementer", "claude-code", "--lane-tmp-dir", str(short_lane_tmp)
-        ),
+        start_words(area, "bob", "implementer", "claude-code", "--lane-tmp-dir", str(lane_tmp)),
         programs=programs(area),
         reader=hub,
         workspace=workspace_of(area),
@@ -2518,8 +2549,8 @@ def test_claude_start_with_a_lane_tmp_within_the_limit_starts(
     started = launches(area)
     assert started
     for launch in started:
-        assert launch["env"]["TMPDIR"] == str(short_lane_tmp)
-    assert rows(area)[0]["lane_tmp_dir"] == str(short_lane_tmp)
+        assert launch["env"]["TMPDIR"] == str(lane_tmp)
+    assert rows(area)[0]["lane_tmp_dir"] == str(lane_tmp)
 
 
 def test_claude_resume_refuses_a_saved_lane_tmp_over_the_linux_socket_limit(
@@ -2563,18 +2594,22 @@ def test_claude_resume_refuses_a_saved_lane_tmp_over_the_linux_socket_limit(
 
     assert code == 2
     problem = capsys.readouterr().err
-    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} characters" in problem
+    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} bytes" in problem
     assert "at most 72" in problem
     assert launches(area) == []
     assert hub.methods == []
 
 
 def test_claude_resume_lane_tmp_override_is_used_and_recorded(
-    area: dict[str, Path], short_lane_tmp: Path
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#769: resume can move a saved over-long directory without editing the log."""
 
+    # The override mechanics are the subject; the real socket is the boundary
+    # test's job, so a short writable root is not needed here.
+    monkeypatch.setattr(CLI.common, "claude_lane_tmp_problem", lambda *args, **kwargs: None)
     long_lane = area["root"] / ("saved-" * 20)
+    new_lane = (area["root"] / "new lane tmp").resolve()
     conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00770"
     now = datetime.now(UTC)
     saved_log(
@@ -2603,7 +2638,7 @@ def test_claude_resume_lane_tmp_override_is_used_and_recorded(
             "resume", "bob", "--hub", str(area["checkout"]),
             "--read-retry-delay-s", "0",
             "--resume-session", conversation,
-            "--lane-tmp-dir", str(short_lane_tmp),
+            "--lane-tmp-dir", str(new_lane),
         ],
         programs=programs(area),
         reader=FakeHub(answer),
@@ -2611,9 +2646,60 @@ def test_claude_resume_lane_tmp_override_is_used_and_recorded(
 
     assert code == 0
     (launch,) = launches(area)
-    assert launch["env"]["TMPDIR"] == str(short_lane_tmp)
+    assert launch["env"]["TMPDIR"] == str(new_lane)
     manual = next(row for row in rows(area) if row["event"] == "manual_resume")
-    assert manual["lane_tmp_dir"] == str(short_lane_tmp)
+    assert manual["lane_tmp_dir"] == str(new_lane)
+
+
+def test_resume_lane_tmp_dir_creates_the_new_directory_for_another_harness(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#769 r1-4: --lane-tmp-dir itself creates the replacement, not only the probe."""
+
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00771"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=1),
+        harness="codex",
+        lane_tmp_dir=str(area["root"] / "old lane tmp"),
+    )
+    lane_tmp = (area["root"] / "new lane tmp").resolve()
+    assert not lane_tmp.exists()
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [agent_row()]},
+        {"workflow": live, "agents": [agent_row("released", context="c2")]},
+    )
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    code = invoke(
+        [
+            "resume", "bob", "--hub", str(area["checkout"]),
+            "--read-retry-delay-s", "0",
+            "--resume-session", conversation,
+            "--lane-tmp-dir", str(lane_tmp),
+        ],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )  # fmt: skip
+
+    assert code == 0
+    assert lane_tmp.is_dir()
+    (launch,) = launches(area)
+    assert launch["env"]["TMPDIR"] == str(lane_tmp)
+    manual = next(row for row in rows(area) if row["event"] == "manual_resume")
+    assert manual["lane_tmp_dir"] == str(lane_tmp)
 
 
 def test_resume_of_a_log_from_before_the_workflow_takes_the_run_from_the_hub(
@@ -2996,14 +3082,12 @@ def test_resume_keeps_the_recorded_workspace_setup(
 
 
 def test_workspace_setup_runs_per_start_and_failure_is_isolated(
-    area: dict[str, Path],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    short_lane_tmp: Path,
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The lane tmp directory is the assigned one, and Claude Code's Linux
-    # socket limit requires a short root (#769).
-    cache = short_lane_tmp / "uv-cache"
+    # The setup receives the assigned lane tmp as TMPDIR; the boundary test owns
+    # the real socket bind, so this path does not need a writable short root.
+    monkeypatch.setattr(CLI.common, "claude_lane_tmp_problem", lambda *args, **kwargs: None)
+    cache = area["root"] / "tmp" / "bob" / "uv-cache"
     command = setup_command(
         "import json, os; from pathlib import Path; "
         "Path('setup.json').write_text(json.dumps([os.getcwd(), os.environ['UV_CACHE_DIR'], "

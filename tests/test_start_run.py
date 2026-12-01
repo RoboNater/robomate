@@ -16,12 +16,10 @@ import importlib.util
 import json
 import os
 import shlex
-import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -382,7 +380,7 @@ def test_a_long_claude_lane_tmp_is_reported_before_anything_starts(
 
     assert code == 1
     error = capsys.readouterr().err
-    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} characters" in error
+    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} bytes" in error
     assert "at most 72" in error
     assert not run_dir.exists()
 
@@ -514,27 +512,19 @@ def git(*words: str, cwd: Path | None = None) -> str:
 
 
 @pytest.fixture
-def smoke(tmp_path: Path, request: pytest.FixtureRequest) -> dict[str, Any]:
+def smoke(tmp_path: Path) -> dict[str, Any]:
     """The isolated smoke environment (#145) with a local origin and harness shims."""
 
-    # Claude Code on Linux allows its lane tmp directory at most 72 characters
-    # (#769), and pytest's temporary root can be longer; the scripted run needs
-    # a short root where that limit applies.
-    root = tmp_path
-    if sys.platform.startswith("linux") and Path("/tmp").is_dir():
-        root = Path(tempfile.mkdtemp(prefix="rn-", dir="/tmp"))
-        request.addfinalizer(lambda: shutil.rmtree(root, ignore_errors=True))
-
-    source = root / "source"
+    source = tmp_path / "source"
     source.mkdir()
     git("init", "-q", "-b", "main", cwd=source)
     git(
         "-c", "user.name=t", "-c", "user.email=t@example.com",
         "commit", "-q", "--allow-empty", "-m", "start", cwd=source,
     )  # fmt: skip
-    origin = root / "origin.git"
+    origin = tmp_path / "origin.git"
     git("clone", "-q", "--bare", str(source), str(origin))
-    shims = root / "bin"
+    shims = tmp_path / "bin"
     HARNESS.install(shims)
     env = {
         key: value
@@ -549,20 +539,23 @@ def smoke(tmp_path: Path, request: pytest.FixtureRequest) -> dict[str, Any]:
         and not key.startswith(("ROBOMATE_TOKEN", "HUB_"))
     } | {
         "PATH": str(shims) + os.pathsep + os.environ.get("PATH", ""),
-        "XDG_STATE_HOME": str(root / "xdg-state"),
-        "XDG_CONFIG_HOME": str(root / "xdg-config"),
-        "LOCALAPPDATA": str(root / "localappdata"),
-        "APPDATA": str(root / "appdata"),
-        "ROBOMATE_OPERATOR_TOKEN_FILE": str(root / "operator-token"),
+        "XDG_STATE_HOME": str(tmp_path / "xdg-state"),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg-config"),
+        "LOCALAPPDATA": str(tmp_path / "localappdata"),
+        "APPDATA": str(tmp_path / "appdata"),
+        "ROBOMATE_OPERATOR_TOKEN_FILE": str(tmp_path / "operator-token"),
         "ROBOMATE_BASE_PORT": str(reserve_port_block()),
-        "MOCK_HARNESS_LOG": str(root / "harness.jsonl"),
+        "MOCK_HARNESS_LOG": str(tmp_path / "harness.jsonl"),
         # Hang bounds for the stand-ins, not budgets.
         "MOCK_HARNESS_DEADLINE_S": str(4 * LIVENESS_S),
         "PYTHONIOENCODING": "utf-8",
     }
     # Child launchers are real processes, with a local origin. Stub forge delivery
-    # for that origin and sandbox availability on the CI host.
-    hooks = root / "hooks"
+    # for that origin and sandbox availability on the CI host. The scripted run
+    # lives under pytest's own (possibly long) temporary root, so the start-run
+    # and launcher lane tmp check is neutralised here (#769); its limit and real
+    # socket are covered by their own tests.
+    hooks = tmp_path / "hooks"
     hooks.mkdir()
     write(
         hooks / "sitecustomize.py",
@@ -577,6 +570,9 @@ def smoke(tmp_path: Path, request: pytest.FixtureRequest) -> dict[str, Any]:
         "        print('test trace: start-run called robomate down', flush=True)\n"
         "    return _run(args, *a, **kw)\n"
         "subprocess.run = run\n"
+        "if sys.argv[0].endswith(('start-run.py', 'agent-launcher.py')):\n"
+        "    import launcher_common\n"
+        "    launcher_common.claude_lane_tmp_problem = lambda *a, **k: None\n"
         "if sys.argv[1:2] == ['up']:\n"
         "    from agent_hub import app\n"
         "    from agent_hub.merge_gate import CiStatus, GateReport, Mergeable, PrState\n"
@@ -589,15 +585,17 @@ def smoke(tmp_path: Path, request: pytest.FixtureRequest) -> dict[str, Any]:
         ", 'main', head, head, False, Mergeable.CLEAN, 'clean', merged_sha=merged)\n"
         "    app.select_gate = lambda _: ScriptedForge()\n",
     )
-    env["PYTHONPATH"] = str(hooks) + os.pathsep + env.get("PYTHONPATH", "")
-    codex_home = root / "codex-home"
+    env["PYTHONPATH"] = os.pathsep.join(
+        (str(hooks), str(ROOT / "internal"), env.get("PYTHONPATH", ""))
+    ).rstrip(os.pathsep)
+    codex_home = tmp_path / "codex-home"
     codex_home.mkdir()
     write(
         codex_home / "config.toml",
         '[mcp_servers.robomate]\ncommand = "uv"\n'
         '[mcp_servers.robomate.env]\nHUB_MCP_TIMEOUT_S = "1900"\n',
     )
-    home = root / "home"
+    home = tmp_path / "home"
     home.mkdir()
     write(
         home / ".claude.json",
@@ -606,16 +604,16 @@ def smoke(tmp_path: Path, request: pytest.FixtureRequest) -> dict[str, Any]:
     )
     env.update({"HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(codex_home)})
     config = write(
-        root / "run.toml",
+        tmp_path / "run.toml",
         f"repository = {json.dumps(str(origin))}\n"
-        f"run_parent_dir = {json.dumps(str(root / 'runs'))}\n"
+        f"run_parent_dir = {json.dumps(str(tmp_path / 'runs'))}\n"
         'run_dir = "scripted"\naccount = "example-bot"\nforge = "github"\n'
         'alice_model = "claude-opus-5-5"\nalice_effort = "high"\n'
         'bob_model = "claude-sonnet-5-5"\nbob_effort = "max"\n'
         'charlie_model = "gpt-5.6-sol"\ncharlie_effort = "medium"\n'
         "pytest_workers = 3\nmax_resumes = 0\n\n[policy]\nmax_review_rounds = 2\n",
     )
-    return {"root": root, "env": env, "config": config, "origin": origin}
+    return {"root": tmp_path, "env": env, "config": config, "origin": origin}
 
 
 def agent_rows(database: Path) -> dict[str, dict[str, Any]]:
@@ -1103,6 +1101,9 @@ def test_doctor_only_harness_does_not_need_team_mcp(
     def record(harness: str, mode: str | None = None) -> None:
         checked.append((harness, mode))
 
+    # The run dir is pytest's own (possibly long) temporary root; this test
+    # verifies the MCP preflight order, not the lane tmp check (#769).
+    monkeypatch.setattr(START, "check_lane_tmp", lambda values: None)
     monkeypatch.setattr(START, "check_mcp_entry", record)
     monkeypatch.setattr(START, "probe_versions", stop_after_preflight)
     with pytest.raises(RuntimeError, match="preflight finished"):
@@ -1123,6 +1124,9 @@ def test_no_auto_start_preflight_keeps_the_presence_only_check(
     def record(harness: str, mode: str | None = None) -> None:
         checked.append((harness, mode))
 
+    # The run dir is pytest's own (possibly long) temporary root; this test
+    # verifies the presence-only preflight, not the lane tmp check (#769).
+    monkeypatch.setattr(START, "check_lane_tmp", lambda values: None)
     monkeypatch.setattr(START, "check_mcp_entry", record)
     monkeypatch.setattr(START, "probe_versions", stop_after_preflight)
     with pytest.raises(RuntimeError, match="preflight finished"):

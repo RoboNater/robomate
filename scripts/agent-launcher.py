@@ -502,8 +502,10 @@ class Identity:
         }
 
     def prepare(self) -> None:
-        """Create the isolated uv cache owner-only (#285)."""
+        """Create the isolated uv cache owner-only and ensure the lane tmp root (#285, #769)."""
 
+        if self.lane_tmp is not None:
+            self.lane_tmp.mkdir(parents=True, mode=0o700, exist_ok=True)
         if self.uv_cache is None:
             return
         for directory in (self.uv_cache.parent, self.uv_cache):
@@ -1948,9 +1950,8 @@ def check_lane_tmp(harness: str, lane_tmp: Path | None) -> None:
     problem = common.claude_lane_tmp_problem(harness, lane_tmp)
     if problem:
         raise Usage(
-            f"{problem}.\nChoose a lane tmp directory of at most "
-            f"{common.CLAUDE_LANE_TMP_LIMIT} characters, for example a shorter run directory "
-            "or --lane-tmp-dir; an already started agent can move with "
+            f"{problem}.\nChoose another lane tmp directory, for example a shorter run "
+            "directory or --lane-tmp-dir; an already started agent can move with "
             "`resume <agent> --lane-tmp-dir <shorter directory>`."
         )
 
