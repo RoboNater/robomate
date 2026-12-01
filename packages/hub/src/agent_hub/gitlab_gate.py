@@ -17,7 +17,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -35,9 +35,10 @@ from .merge_gate import (
     PrState,
     _communicate,
     _merged_sha,
-    _settled,
+    _poll_gate,
     classify_checks,
 )
+from .signals import Signals
 
 GLAB_TIMEOUT_S = 30.0
 _STDERR_LIMIT = 500
@@ -362,6 +363,9 @@ class GitLabGate:
     poll_interval_s: float = POLL_INTERVAL_S
     clock: Callable[[], float] = monotonic
     sleep: Callable[[float], Awaitable[Any]] = field(default=asyncio.sleep)
+    # When the hub's signals are wired in, a stop ends the wait inside the
+    # server's graceful-shutdown grace period (#764).
+    signals: Signals | None = None
 
     async def check(self, pr_url: str, expected_head_sha: str, *, wait: bool = True) -> GateReport:
         """Report head, CI, base freshness and mergeability for a GitLab MR."""
@@ -371,15 +375,15 @@ class GitLabGate:
 
         ref = self.project.parse_mr_url(pr_url)
         expected = expected_head_sha.lower()
-        start = self.clock()
-        deadline = start + self.poll_timeout_s
-
-        while True:
-            report = await self._snapshot(ref, expected)
-            remaining = deadline - self.clock()
-            if not wait or _settled(report) or remaining <= 0:
-                return replace(report, elapsed_s=round(self.clock() - start, 3))
-            await self.sleep(min(self.poll_interval_s, remaining))
+        return await _poll_gate(
+            lambda: self._snapshot(ref, expected),
+            signals=self.signals,
+            sleep=self.sleep,
+            clock=self.clock,
+            poll_timeout_s=self.poll_timeout_s,
+            poll_interval_s=self.poll_interval_s,
+            wait=wait,
+        )
 
     async def _snapshot(self, ref: MergeRequestRef, expected: str) -> GateReport:
         mr_data = await self._json(

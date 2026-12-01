@@ -1,5 +1,6 @@
 """Unit tests for GitLabGate adapter using recorded and mocked glab api fixtures."""
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Sequence
@@ -19,10 +20,11 @@ from agent_hub.gitlab_gate import (
 )
 from agent_hub.merge_gate import CiStatus, Mergeable, MergeGateError, PrState
 from agent_hub.orchestrator import OrchestratorOps
+from agent_hub.signals import Signals
 from agent_hub.store import HubStore
 from agent_hub.sweeper import CI_WATCH_INTERVAL_S, poll_ci_watches
 from agent_hub_common import EventKind
-from timing import FrozenClock
+from timing import LIVENESS_S, FrozenClock
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "gitlab"
 
@@ -115,10 +117,10 @@ class FakeClock:
 
 
 def make_gate(
-    runner: FakeGlab, project: GitLabProject = PROJECT, **kwargs: float
+    runner: FakeGlab, project: GitLabProject = PROJECT, **kwargs: Any
 ) -> tuple[GitLabGate, FakeClock]:
     clock = FakeClock()
-    options: dict[str, float] = {"poll_interval_s": 5.0} | kwargs
+    options: dict[str, Any] = {"poll_interval_s": 5.0} | kwargs
     return (
         GitLabGate(project, runner=runner, clock=clock, sleep=clock.sleep, **options),
         clock,
@@ -714,6 +716,26 @@ async def test_pending_ci_polls_until_settled() -> None:
     assert report.ci == CiStatus.PASS
     assert clock.now == 5.0
     assert report.elapsed_s == 5.0
+
+
+async def test_a_stopping_hub_ends_the_gitlab_read_as_gate_unavailable() -> None:
+    """#764: a stop cancels a first GitLab read instead of outliving the grace."""
+
+    signals = Signals()
+    started = asyncio.Event()
+
+    async def holding(args: Sequence[str]) -> GlabResult:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    gate = GitLabGate(PROJECT, runner=holding, signals=signals)
+    query = asyncio.create_task(gate.check(MR_URL, HEAD_SHA))
+    await asyncio.wait_for(started.wait(), LIVENESS_S)
+    signals.begin_shutdown()
+
+    with pytest.raises(MergeGateError, match="shutting down"):
+        await asyncio.wait_for(query, LIVENESS_S)
 
 
 async def test_failed_ci_stops_immediately() -> None:

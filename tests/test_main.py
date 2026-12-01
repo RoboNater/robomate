@@ -15,7 +15,7 @@ import threading
 import time
 import urllib.request
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
@@ -25,12 +25,13 @@ import pytest
 import uvicorn
 from agent_hub import main
 from agent_hub.app import create_app
-from agent_hub.rpc_errors import OPERATOR_REQUIRED
+from agent_hub.merge_gate import GhResult, MergeGate
+from agent_hub.rpc_errors import MERGE_GATE_UNAVAILABLE, OPERATOR_REQUIRED
 from agent_hub.signals import EVENT_KEY, context_key
 from agent_hub.store import HubStore
 from agent_hub_common import SCHEMA_VERSION, HubSettings, MetaKeys
 from agent_hub_common.logging_setup import clear_hub_logging
-from conftest import reserve_port_block
+from conftest import CALLER_HEADERS, reserve_port_block
 from timing import LIVENESS_S, wait_until_sync
 
 
@@ -704,4 +705,176 @@ def test_shutdown_returns_in_flight_holds_without_an_asgi_error(
             thread.join(LIVENESS_S)
         for holder in holders:
             holder.join(LIVENESS_S)
+        sock.close()
+
+
+# A stop ends an in-flight check_merge_gate wait too (#764).
+
+_GATE_PR = "https://github.com/octo/sandbox/pull/7"
+_GATE_HEAD = "0123456789abcdef0123456789abcdef01234567"
+_GATE_MAIN = "fedcba9876543210fedcba9876543210fedcba98"
+
+
+async def _pending_gh(args: Sequence[str]) -> GhResult:
+    """A complete snapshot whose CI is still pending, so the gate polls."""
+
+    if args[:2] == ["pr", "view"]:
+        return GhResult(
+            0,
+            json.dumps(
+                {
+                    "state": "OPEN",
+                    "headRefOid": _GATE_HEAD,
+                    "baseRefName": "main",
+                    "mergeable": "MERGEABLE",
+                    "mergeStateStatus": "BLOCKED",
+                    "mergeCommit": None,
+                }
+            ),
+            "",
+        )
+    if args[:2] == ["pr", "checks"]:
+        return GhResult(0, json.dumps([{"name": "test", "bucket": "pending", "link": ""}]), "")
+    return GhResult(
+        0,
+        json.dumps({"behind_by": 0, "base_commit": _GATE_MAIN, "merge_base_commit": _GATE_MAIN}),
+        "",
+    )
+
+
+@pytest.mark.parametrize("shape", ["holding_read", "poll_sleep"])
+def test_merge_gate_shutdown_ends_an_in_flight_wait_without_an_asgi_error(
+    settings: HubSettings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+) -> None:
+    """#764: a stop ends check_merge_gate inside the grace period, without an ASGI error."""
+
+    port = reserve_port_block(1)
+    operator_file = tmp_path / "operator-token"
+    operator_file.write_text("operator-secret\n", encoding="utf-8")
+    operator_file.chmod(0o600)
+    token = settings.token
+    assert token is not None
+    configured = replace(
+        settings,
+        port=port,
+        public_url=f"http://127.0.0.1:{port}",
+        operator_token_file=operator_file,
+    )
+
+    # Capture the app `serve_http` builds so the test can reach its gate; the
+    # requests themselves still go over real HTTP.
+    apps: list[Any] = []
+    real_create_app = create_app
+
+    def capture_app(*args: Any, **kwargs: Any) -> Any:
+        app = real_create_app(*args, **kwargs)
+        apps.append(app)
+        return app
+
+    monkeypatch.setattr(main, "create_app", capture_app)
+    sock = socket.create_server(("127.0.0.1", port))
+    started = threading.Event()
+    failures: list[BaseException] = []
+
+    def serve() -> None:
+        try:
+            asyncio.run(
+                main.serve_http(
+                    configured,
+                    [sock],
+                    {
+                        "hub_id": "gate-shutdown-test",
+                        "forge": "github",
+                        "origin": "git@github.com:octo/sandbox.git",
+                    },
+                    started.set,
+                )
+            )
+        except BaseException as exc:
+            failures.append(exc)
+
+    thread = threading.Thread(target=serve, name="hub-gate-shutdown-test")
+    outcomes: dict[str, Any] = {}
+    rpc_url = f"http://127.0.0.1:{port}/rpc"
+    operator = {"X-Robomate-Operator": "operator-secret"}
+    recorder = _RecordingHandler()
+    parked = threading.Event()
+    try:
+        thread.start()
+        assert started.wait(LIVENESS_S), "the hub never started"
+        # Uvicorn's log config clears existing root handlers, so attach after
+        # the server has configured logging.
+        logging.getLogger().addHandler(recorder)
+        gate = cast(Any, apps[0].state.orchestrator.gate)
+        assert isinstance(gate, MergeGate)
+        if shape == "holding_read":
+
+            async def holding(args: Sequence[str]) -> GhResult:
+                parked.set()
+                await asyncio.Event().wait()
+                raise AssertionError("unreachable")
+
+            gate.runner = holding
+        else:
+
+            async def sleeping(seconds: float) -> None:
+                parked.set()
+                await asyncio.Event().wait()
+
+            gate.runner = _pending_gh
+            gate.sleep = sleeping
+
+        request = urllib.request.Request(
+            rpc_url,
+            data=json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "check_merge_gate",
+                    "params": {"pr_url": _GATE_PR, "expected_head_sha": _GATE_HEAD},
+                }
+            ).encode(),
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                **CALLER_HEADERS,
+            },
+        )
+        holder = threading.Thread(target=_hold, args=(request, outcomes, "gate"))
+        holder.start()
+        assert parked.wait(LIVENESS_S), "the gate wait never parked"
+
+        stopped = _request(rpc_url, token, "hub.shutdown", headers=operator)
+        assert stopped["result"] == {"stopping": True}
+        thread.join(LIVENESS_S)
+        assert not thread.is_alive(), "the hub did not finish shutting down"
+        holder.join(LIVENESS_S)
+        assert not holder.is_alive(), "the gate call outlived the stopped hub"
+        assert failures == []
+
+        outcome = outcomes["gate"]
+        assert isinstance(outcome, tuple), f"the gate call did not answer: {outcome!r}"
+        status, body = outcome
+        assert status == 200
+        payload = json.loads(body)
+        if shape == "holding_read":
+            assert payload["error"]["code"] == MERGE_GATE_UNAVAILABLE
+            assert "shutting down" in payload["error"]["message"]
+        else:
+            assert payload["result"]["ci"] == "pending"
+
+        messages = [record.getMessage() for record in recorder.records]
+        assert not any("Exception in ASGI application" in message for message in messages)
+        assert not any("timeout graceful shutdown exceeded" in message for message in messages)
+        errors = [record for record in recorder.records if record.levelno >= logging.ERROR]
+        assert errors == []
+    finally:
+        logging.getLogger().removeHandler(recorder)
+        if thread.is_alive():
+            with suppress(Exception):
+                _request(rpc_url, token, "hub.shutdown", headers=operator)
+            thread.join(LIVENESS_S)
         sock.close()

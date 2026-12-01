@@ -33,7 +33,7 @@ async def test_app_start_resumes_persisted_ci_watch(
     await OrchestratorOps(store, PendingForge(PrState.OPEN)).check_merge_gate(PR, HEAD)
     assert len(store.active_ci_watches()) == 1
     frozen_clock.advance(CI_WATCH_INTERVAL_S)
-    monkeypatch.setattr("agent_hub.app.select_gate", lambda _: DeliveredForge(PrState.OPEN))
+    monkeypatch.setattr("agent_hub.app.select_gate", lambda *_: DeliveredForge(PrState.OPEN))
     restarted_app = create_app(settings)
     restarted_store = cast(HubStore, restarted_app.state.store)
     frozen_clock.install(restarted_store)
