@@ -2242,12 +2242,20 @@ def _log(
     notes: bool,
     as_json: bool,
     follow: bool,
+    tail: int | None,
     limit: int | None,
     cursor: str | None,
     selector: str | None,
 ) -> None:
     """Read the selected hub's payload-free operator timeline (M4 Step 6b, #724)."""
-    from agent_hub.timeline import format_timeline_lines
+    from agent_hub.timeline import format_timeline_lines, validate_tail
+
+    if tail is not None:
+        if cursor is not None:
+            raise ValueError("--tail cannot be combined with --cursor")
+        if limit is not None:
+            raise ValueError("--tail cannot be combined with --limit")
+        tail = validate_tail(tail)
 
     escape_unencodable_output()
     operator_token = read_token_file(operator_token_path(), "operator token")
@@ -2257,6 +2265,7 @@ def _log(
         *,
         page_cursor: str | None = None,
         watermarks: dict[str, int] | None = None,
+        page_tail: int | None = None,
         wait_s: float = 0.0,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"notes": notes}
@@ -2266,6 +2275,8 @@ def _log(
             params["limit"] = limit
         if page_cursor is not None:
             params["cursor"] = page_cursor
+        if page_tail is not None:
+            params["tail"] = page_tail
         if watermarks is not None:
             params["after_watermarks"] = watermarks
             if wait_s > 0:
@@ -2280,7 +2291,7 @@ def _log(
         )
 
     if not follow:
-        page = fetch(page_cursor=cursor)
+        page = fetch(page_cursor=cursor, page_tail=tail)
         if as_json:
             print(json.dumps(page))
             return
@@ -2298,16 +2309,33 @@ def _log(
         return
 
     try:
-        page_cursor = cursor
         last_date: str | None = None
+        # Rows above the starting snapshot that the catch-up pages already
+        # printed. Follow returns every later row by ID, so these come back
+        # once more; dropping them before formatting keeps their date lines and
+        # carried date out of the output (#758).
+        printed_above: set[tuple[str, int]] = set()
+
+        page = fetch(page_cursor=cursor, page_tail=tail)
+        start_watermarks = page.get("start_watermarks")
+        if not isinstance(start_watermarks, dict):
+            raise RuntimeError(
+                "hub did not report timeline start watermarks; restart the hub from this checkout"
+            )
         while True:
-            page = fetch(page_cursor=page_cursor)
+            items = page.get("items", [])
+            for record in items:
+                source = record.get("source")
+                if isinstance(source, str) and int(record["row_id"]) > int(
+                    start_watermarks.get(source, 0)
+                ):
+                    printed_above.add((source, int(record["row_id"])))
             if as_json:
-                for record in page.get("items", []):
+                for record in items:
                     print(json.dumps(record), flush=True)
             else:
                 lines, last_date = format_timeline_lines(
-                    page.get("items", []),
+                    items,
                     scoped_to_run=run_id is not None,
                     previous_date=last_date,
                 )
@@ -2321,21 +2349,28 @@ def _log(
                         " (some may belong to a run that was never recorded).",
                         flush=True,
                     )
-                watermarks = dict(page["watermarks"])
+                watermarks = dict(start_watermarks)
                 break
-            page_cursor = page.get("next_cursor")
+            page = fetch(page_cursor=page.get("next_cursor"))
 
         catching_up = False
         while True:
             wait_s = 0.0 if catching_up else _TIMELINE_FOLLOW_WAIT_S
             page = fetch(watermarks=watermarks, wait_s=wait_s)
             watermarks = dict(page["watermarks"])
+            items = []
+            for record in page.get("items", []):
+                key = (record.get("source"), int(record["row_id"]))
+                if key in printed_above:
+                    printed_above.discard(key)
+                    continue
+                items.append(record)
             if as_json:
-                for record in page.get("items", []):
+                for record in items:
                     print(json.dumps(record), flush=True)
             else:
                 lines, last_date = format_timeline_lines(
-                    page.get("items", []),
+                    items,
                     scoped_to_run=run_id is not None,
                     previous_date=last_date,
                 )
@@ -2834,7 +2869,9 @@ def main() -> None:
             "(interleaved runs, events, tasks, decisions, messages, gate readings, "
             "operator questions and closeout reports). Bare `robomate log` uses the "
             "same safe view as `--timeline`. By default, no untrusted prose is "
-            "printed. Opt-in `--notes` adds only escaped, single-line, 160-column "
+            "printed. `--tail N` prints only the last N matching records (1-500) "
+            "in ascending order and, with `--follow`, continues from that "
+            "snapshot. Opt-in `--notes` adds only escaped, single-line, 160-column "
             "capped task_progress notes and task titles labelled `untrusted agent "
             "text`; question/answer/decision/result/withdrawal/report prose and raw "
             "payloads stay excluded even with `--notes`."
@@ -2876,6 +2913,16 @@ def main() -> None:
         default=None,
         metavar="N",
         help="maximum records per page (1-500, default 100)",
+    )
+    log_cmd.add_argument(
+        "--tail",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "print the last N matching records (1-500) in ascending order; with"
+            " --follow, print them and then follow from that same snapshot"
+        ),
     )
     log_cmd.add_argument(
         "--cursor",
@@ -3050,6 +3097,7 @@ def main() -> None:
                 notes=args.notes,
                 as_json=args.json,
                 follow=args.follow,
+                tail=args.tail,
                 limit=args.limit,
                 cursor=args.cursor,
                 selector=args.hub,

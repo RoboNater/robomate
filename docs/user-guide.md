@@ -729,7 +729,8 @@ becomes current. Each successful retry removes its run from that list.
 Run `robomate log` or `robomate log --timeline` to view the selected hub's
 read-only, payload-free operator timeline (both forms use the same safe view).
 The command requires the operator credential and accepts `--run RUN`,
-`--follow`, `--json`, `--notes`, `--limit N`, `--cursor CURSOR` and `--hub HUB`.
+`--follow`, `--tail N`, `--json`, `--notes`, `--limit N`, `--cursor CURSOR` and
+`--hub HUB`.
 
 By default, the timeline prints only closed-set labels (event kinds/states,
 task roles/states, outcomes/verdicts, gate statuses, question states) and
@@ -746,7 +747,14 @@ live run — are labelled `[hub]`; every other record without a recorded
 run, including agents that joined before a run existed, is labelled
 `[no run]` and appears only in the unfiltered view (without `--run`).
 `--follow` holds for new records using per-source ID watermarks so backward
-clock steps never skip rows.
+clock steps never skip rows. It takes those watermarks from its first page's
+read snapshot and follows from them after the page sequence, dropping any row
+it already printed above that snapshot, so a record written while it is still
+paging through history is neither missed nor repeated. `--tail N` prints the
+last N matching records (1-500) in the same ascending order from one read
+snapshot, without reading the full history; with `--follow` it prints those N
+and then follows from that same snapshot, so no earlier record is replayed.
+`--tail` cannot be combined with `--cursor` or `--limit`.
 
 Text output prints each row's `HH:MM:SS` in UTC. It prints a date line such as
 `-- 2026-11-28 (UTC) --` before the first row and whenever the UTC date differs

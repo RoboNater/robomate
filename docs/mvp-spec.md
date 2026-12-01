@@ -92,7 +92,7 @@ robomate submit sow.md     # or: robomate submit --issue 42 ; further submits qu
 robomate status            # hub name, checkout, repo, URL, agents, phase, PR/MR, gate, open questions
 robomate report            # current draft or latest final report
 robomate inbox             # questions for you; answer with: robomate answer 3 "yes, file it"
-robomate log --timeline [--notes]  # drill down; --notes shows labelled agent text
+robomate log --timeline [--notes]  # drill down; --notes shows labelled agent text; --tail N shows the newest
 ```
 
 Alice's join response supplies the next steps for starting a queued run. The
@@ -1508,8 +1508,13 @@ remedies; real harness grants and versions stay with Steps 8–9.
 - `robomate status`: one screen — repo, URL, forge, agents (role, harness, model, alive/listening),
   workflow phase and round, run ID and queue length, PR/MR and last gate result, close-out
   status, inbox count.
-- `robomate log [--timeline] [--follow] [--notes]`: interleaved events, decisions, and results
-  using closed-set labels. By default it never prints untrusted payload text (#20). The
+- `robomate log [--timeline] [--follow] [--tail N] [--notes]`: interleaved events, decisions, and results
+  using closed-set labels. By default it never prints untrusted payload text (#20). `--follow` holds
+  for new records using per-source ID watermarks taken in its first page's read snapshot, dropping
+  rows already printed above that snapshot, so a record written during its initial catch-up is neither
+  missed nor repeated. `--tail N` prints the last N matching records (1-500) in ascending order from
+  one read snapshot without loading the full history; `--follow --tail N` prints those and then follows
+  from that same snapshot, and `--tail` is refused with `--cursor` or `--limit`. The
   opt-in `--notes` adds only each `task_progress` note and task title at its record,
   rendered inert: literal/control-escaped, flattened to one line, visibly labelled as
   untrusted agent text, and capped at the default `status` note width of 160 columns with
