@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from agent_hub.database import initialize_database
+from agent_hub.forge_preflight import run_gh as preflight_run_gh
 from agent_hub.gitlab_gate import run_glab
 from agent_hub.mcp import create_mcp
 from agent_hub.merge_gate import (
@@ -960,7 +961,9 @@ async def test_a_gh_failure_names_the_call_and_its_error() -> None:
 # -- the real runner ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("run", [run_gh, run_glab])
+@pytest.mark.parametrize(
+    "run", [run_gh, run_glab, preflight_run_gh], ids=["merge-gate-gh", "gitlab-glab", "submit-gh"]
+)
 async def test_cancelled_gate_query_kills_and_reaps_its_cli(
     monkeypatch: pytest.MonkeyPatch, run: Any
 ) -> None:
