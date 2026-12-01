@@ -17,12 +17,14 @@ import io
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2412,6 +2414,208 @@ def saved_log(
     )
 
 
+@pytest.fixture
+def short_lane_tmp() -> Iterator[Path]:
+    """A lane tmp directory short enough for Claude Code's Linux bridge sockets (#769)."""
+
+    # pytest's temporary root can be longer than the 72-character limit, so the
+    # short system root is used where that limit applies.
+    root = Path("/tmp") if sys.platform.startswith("linux") and Path("/tmp").is_dir() else None
+    path = Path(tempfile.mkdtemp(prefix="lane-", dir=root)).resolve()
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def test_claude_lane_tmp_limit_is_72_and_only_checked_for_linux_claude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#769: 72 is the length limit, and other harnesses or platforms are out of scope."""
+
+    monkeypatch.setattr(CLI.sys, "platform", "linux")
+    assert CLI.common.CLAUDE_LANE_TMP_LIMIT == 72
+    within = Path("/" + "x" * 71)
+    over = Path("/" + "x" * 72)
+    assert CLI.common.claude_lane_tmp_problem("claude-code", within, probe=False) is None
+    problem = CLI.common.claude_lane_tmp_problem("claude-code", over, probe=False)
+    assert problem is not None
+    assert f"is {len(str(over))} characters" in problem
+    assert "at most 72" in problem
+    assert CLI.common.claude_lane_tmp_problem("codex", over, probe=False) is None
+    monkeypatch.setattr(CLI.sys, "platform", "win32")
+    assert CLI.common.claude_lane_tmp_problem("claude-code", over, probe=False) is None
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="Unix socket limits are checked on Linux"
+)
+def test_claude_lane_tmp_real_socket_binds_at_the_limit(short_lane_tmp: Path) -> None:
+    """#769: a 72-character directory binds Claude's real socket name; 73 does not."""
+
+    padding = 72 - len(str(short_lane_tmp)) - 1
+    assert padding > 0
+    within = short_lane_tmp / ("x" * padding)
+    assert len(str(within)) == 72
+    assert CLI.common.claude_lane_tmp_problem("claude-code", within) is None
+    over = short_lane_tmp / ("x" * (padding + 1))
+    assert len(str(over)) == 73
+    problem = CLI.common.claude_lane_tmp_problem("claude-code", over)
+    assert problem is not None
+    assert "is 73 characters" in problem
+    assert "at most 72" in problem
+
+
+def test_claude_start_refuses_a_lane_tmp_over_the_linux_socket_limit(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#769: name the length and limit before any harness starts or the hub is read."""
+
+    monkeypatch.setattr(CLI.sys, "platform", "linux")
+    lane_tmp = (area["root"] / ("long-" * 20)).resolve()
+    released = {"workflow": workflow(), "agents": [agent_row("released")]}
+    hub = FakeHub(after_launches(area, released))
+
+    code = invoke(
+        start_words(area, "bob", "implementer", "claude-code", "--lane-tmp-dir", str(lane_tmp)),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 2
+    problem = capsys.readouterr().err
+    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} characters" in problem
+    assert "at most 72" in problem
+    assert launches(area) == []
+    assert hub.methods == []
+    assert not (area["sessions"] / "bob.jsonl").exists()
+
+
+def test_claude_start_with_a_lane_tmp_within_the_limit_starts(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    short_lane_tmp: Path,
+) -> None:
+    """#769: the same check admits a directory where its real socket binds."""
+
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, active, active, released))
+
+    code = invoke(
+        start_words(
+            area, "bob", "implementer", "claude-code", "--lane-tmp-dir", str(short_lane_tmp)
+        ),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 0
+    started = launches(area)
+    assert started
+    for launch in started:
+        assert launch["env"]["TMPDIR"] == str(short_lane_tmp)
+    assert rows(area)[0]["lane_tmp_dir"] == str(short_lane_tmp)
+
+
+def test_claude_resume_refuses_a_saved_lane_tmp_over_the_linux_socket_limit(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#769: a saved over-long directory is refused before the hub is read."""
+
+    monkeypatch.setattr(CLI.sys, "platform", "linux")
+    lane_tmp = area["root"] / ("saved-" * 20)
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00769"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=1),
+        lane_tmp_dir=str(lane_tmp),
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [agent_row()]},
+        {"workflow": live, "agents": [agent_row("released", context="c2")]},
+    )
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    hub = FakeHub(answer)
+    code = invoke(
+        ["resume", "bob", "--hub", str(area["checkout"])],
+        programs=programs(area),
+        reader=hub,
+    )
+
+    assert code == 2
+    problem = capsys.readouterr().err
+    assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} characters" in problem
+    assert "at most 72" in problem
+    assert launches(area) == []
+    assert hub.methods == []
+
+
+def test_claude_resume_lane_tmp_override_is_used_and_recorded(
+    area: dict[str, Path], short_lane_tmp: Path
+) -> None:
+    """#769: resume can move a saved over-long directory without editing the log."""
+
+    long_lane = area["root"] / ("saved-" * 20)
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00770"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=1),
+        lane_tmp_dir=str(long_lane),
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [agent_row()]},
+        {"workflow": live, "agents": [agent_row("released", context="c2")]},
+    )
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    code = invoke(
+        [
+            "resume", "bob", "--hub", str(area["checkout"]),
+            "--read-retry-delay-s", "0",
+            "--resume-session", conversation,
+            "--lane-tmp-dir", str(short_lane_tmp),
+        ],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )  # fmt: skip
+
+    assert code == 0
+    (launch,) = launches(area)
+    assert launch["env"]["TMPDIR"] == str(short_lane_tmp)
+    manual = next(row for row in rows(area) if row["event"] == "manual_resume")
+    assert manual["lane_tmp_dir"] == str(short_lane_tmp)
+
+
 def test_resume_of_a_log_from_before_the_workflow_takes_the_run_from_the_hub(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2792,9 +2996,14 @@ def test_resume_keeps_the_recorded_workspace_setup(
 
 
 def test_workspace_setup_runs_per_start_and_failure_is_isolated(
-    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    short_lane_tmp: Path,
 ) -> None:
-    cache = area["root"] / "tmp" / "bob" / "uv-cache"
+    # The lane tmp directory is the assigned one, and Claude Code's Linux
+    # socket limit requires a short root (#769).
+    cache = short_lane_tmp / "uv-cache"
     command = setup_command(
         "import json, os; from pathlib import Path; "
         "Path('setup.json').write_text(json.dumps([os.getcwd(), os.environ['UV_CACHE_DIR'], "

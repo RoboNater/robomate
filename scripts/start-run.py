@@ -396,6 +396,21 @@ def harness_of(values: Mapping[str, Any], agent: str) -> str:
     return HARNESS_NAMES[str(values[f"{agent}_harness"]).strip().lower()]
 
 
+def check_lane_tmp(values: Mapping[str, Any]) -> None:
+    """Refuse a Claude Code Linux lane tmp directory longer than its socket allows (#769)."""
+
+    for agent in AGENTS:
+        lane_tmp = Path(values["run_dir"]) / "tmp" / agent
+        problem = launcher_defaults.claude_lane_tmp_problem(
+            harness_of(values, agent), lane_tmp, probe=False
+        )
+        if problem:
+            raise ValueError(
+                f"{problem}.\nChoose a shorter run_parent_dir or run_dir: {agent}'s lane tmp "
+                f"directory must be at most {launcher_defaults.CLAUDE_LANE_TMP_LIMIT} characters."
+            )
+
+
 def hub_name(values: Mapping[str, Any]) -> str:
     from agent_hub_common.discovery import derive_hub_name
 
@@ -1264,6 +1279,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     run_dir = Path(values["run_dir"])
     name = hub_name(values)
     run = Run(values, policy, run_dir, run_dir / name, name)
+    check_lane_tmp(values)
     harnesses = {harness_of(values, agent) for agent in AGENTS}
     for harness in sorted(harnesses):
         check_mcp_entry(
