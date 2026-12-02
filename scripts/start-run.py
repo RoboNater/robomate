@@ -26,7 +26,8 @@ state, token and worktrees beside it, in ``<hub_name>.robomate/``. The command
 stays in the foreground until the run is done (or its agents are released),
 even after every launcher it started has exited, then stops the hub if it
 started it; a launcher the operator resumed by hand therefore keeps its hub.
-Agents' output goes to ``<run_dir>/logs/<agent>.log``.
+Agents' output goes to ``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
+``auto`` to request an offline review after shutdown.
 """
 
 from __future__ import annotations
@@ -102,10 +103,20 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "resume_total_s": launcher_defaults.DEFAULT_RESUME_TOTAL_S,
     "resume_series_reset_s": launcher_defaults.DEFAULT_RESUME_SERIES_RESET_S,
     "join_window_s": 120.0,
+    "post_run_mode": "off",
+    "post_run_agent": "charlie",
+    "post_run_harness": "",
+    "post_run_model": "",
+    "post_run_effort": "",
+    "post_run_prompt_file": "",
+    "post_run_lessons_issue": "",
+    "post_run_nits_issue": "",
+    "post_run_live_validation_issue": "",
+    "post_run_timeout_s": 0.0,
 }
 FLOAT_KEYS = ("resume_delay_s", "resume_max_delay_s", "resume_total_s", "resume_series_reset_s")
-SECONDS_KEYS = (*FLOAT_KEYS, "join_window_s")
-PATH_KEYS = ("run_parent_dir", "work_file")
+SECONDS_KEYS = (*FLOAT_KEYS, "join_window_s", "post_run_timeout_s")
+PATH_KEYS = ("run_parent_dir", "work_file", "post_run_prompt_file")
 #: Legacy top-level policy keys; this reads them into ``[policy]``.
 POLICY_SHORTHANDS = ("stall_after_min", "stall_action_after_min")
 COMMENTS = {
@@ -133,6 +144,16 @@ COMMENTS = {
     "syncs a uv project, none disables setup.",
     "max_resumes": "Launcher resume bounds; max_resumes = -1 is unlimited.",
     "join_window_s": "Maximum seconds for the team to join before startup fails.",
+    "post_run_mode": "off (default) or auto (offline review after shutdown).",
+    "post_run_agent": "Saved conversation: charlie, alice or bob. Use fresh for a new review.",
+    "post_run_harness": "Fresh reviewer harness (claude or claude-code).",
+    "post_run_model": "Optional model override for the fresh reviewer.",
+    "post_run_effort": "Optional effort override for the fresh reviewer.",
+    "post_run_prompt_file": "Optional path to a UTF-8 review prompt template.",
+    "post_run_lessons_issue": "Optional issue reference for the lessons check.",
+    "post_run_nits_issue": "Optional issue reference for the nits check.",
+    "post_run_live_validation_issue": "Optional issue reference for the live validation check.",
+    "post_run_timeout_s": "Review time limit in seconds. 0 uses the launcher's default.",
 }
 POLICY_COMMENT = """\
 # Workflow policy for this run, over the hub, repository and user
@@ -485,6 +506,20 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
             raise ValueError(f"{key} must be a finite, non-negative number of seconds")
     if values["join_window_s"] <= 0:
         raise ValueError("join_window_s must be positive")
+    if values["post_run_mode"] == "interactive":
+        raise ValueError("post_run_mode interactive is not yet implemented; use off or auto")
+    if values["post_run_mode"] not in ("off", "auto"):
+        raise ValueError("post_run_mode must be off or auto")
+    if values["post_run_agent"] not in (*AGENTS, "fresh"):
+        raise ValueError("post_run_agent must be charlie, alice, bob or fresh")
+    if values["post_run_agent"] != "fresh" and any(
+        values[f"post_run_{key}"] for key in ("harness", "model", "effort")
+    ):
+        raise ValueError("post_run_harness, post_run_model and post_run_effort require fresh")
+    if values["post_run_harness"] and (
+        HARNESS_NAMES.get(values["post_run_harness"].strip().lower()) != "claude-code"
+    ):
+        raise ValueError("post_run_harness must be claude or claude-code")
     for name in AGENTS:
         if str(values[f"{name}_harness"]).strip().lower() not in HARNESS_NAMES:
             raise ValueError(f"invalid {name}_harness {values[f'{name}_harness']!r}")
@@ -1247,6 +1282,7 @@ def report(run: Run) -> bool:
     """The run's final state, where its closeout reports are, and how to consult Denise."""
 
     status = hub_status(run.checkout) or run.status
+    run.status = status
     workflow = status.get("workflow") if isinstance(status, dict) else None
     done = isinstance(workflow, dict) and workflow.get("status") == "done"
     run_id = (workflow or {}).get("run_id") if isinstance(workflow, dict) else None
@@ -1274,6 +1310,65 @@ def report(run: Run) -> bool:
     return done
 
 
+def review_after_shutdown(run: Run) -> None:
+    """Run the offline launcher in the foreground and surface its report and refusal text."""
+
+    if not run.run_id:
+        say("post-run skipped because the submitted run ID is unavailable")
+        return
+    args = ["post-run", "--hub", str(run.checkout), "--run", run.run_id]
+    for option in (
+        "agent",
+        "harness",
+        "model",
+        "effort",
+        "prompt_file",
+        "lessons_issue",
+        "nits_issue",
+        "live_validation_issue",
+        "timeout_s",
+    ):
+        if value := run.values[f"post_run_{option}"]:
+            args.append(f"--{option.replace('_', '-')}={value}")
+    script = str(SCRIPTS / "agent-launcher.py")
+    retry = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
+    workflow = run.status.get("workflow")
+    if run.hub is None:
+        say("post-run skipped because this command reused the hub; retry after shutdown")
+    elif (
+        isinstance(workflow, dict)
+        and workflow.get("run_id") == run.run_id
+        and workflow.get("status") == "escalated"
+    ):
+        say("post-run skipped because the workflow is escalated; retry once it ends")
+    elif (
+        isinstance(workflow, dict)
+        and workflow.get("run_id") not in (None, run.run_id)
+        and workflow.get("status") not in ("done", "abandoned")
+    ):
+        say("post-run skipped because another workflow was pending at shutdown")
+    else:
+        # The launcher checks the selected run's manifest and any standby locks.
+        say(f"starting post-run review for {run.run_id}")
+        try:
+            result = subprocess.run(
+                [sys.executable, script, *args],
+                cwd=run.checkout,
+                env=operator_environment(run.checkout),
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except OSError as exc:
+            say(f"could not start post-run: {exc}")
+        except KeyboardInterrupt:
+            say("post-run interrupted")
+        else:
+            if result.returncode == 0:
+                return
+            say(f"post-run exited with {result.returncode}")
+    say("retry post-run with " + command_line(retry))
+
+
 def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     validate(values, policy, starting=True)
     run_dir = Path(values["run_dir"])
@@ -1296,6 +1391,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     if os.name != "nt":
         signal.signal(signal.SIGTERM, terminated)
     code = 1
+    interrupted = False
     try:
         ensure_checkout(values, run.checkout)
         status = start_hub(run)
@@ -1330,6 +1426,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     except (Interrupted, KeyboardInterrupt):
         say("interrupted; stopping the agents and the hub this command started")
         code = launcher_defaults.EXIT_INTERRUPTED
+        interrupted = True
     finally:
         try:
             # A no-op once every launcher has exited; after an interrupt or an
@@ -1341,6 +1438,8 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
                 stream.close()
             if os.name != "nt":
                 signal.signal(signal.SIGTERM, previous)
+    if not interrupted and values["post_run_mode"] == "auto":
+        review_after_shutdown(run)
     return code
 
 

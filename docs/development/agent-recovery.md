@@ -329,7 +329,17 @@ MCP isolation and decisions during recovery.
 
 ### Post-run review
 
-Run this by hand after the workflow is done or abandoned and the team launchers
+Use `post_run_mode = "auto"` in the [scripted run config](../user-guide.md#scripted-run-start)
+or pass `--post-run-mode auto` to have `start-run.py` request the review.
+The default is `off`. Config validation rejects `interactive` until Step 3.
+The review runs in the foreground after the team launchers exit and
+`start-run.py` stops the hub it started. Ctrl-C during the run skips the
+review. A reused hub is left running, and an escalated workflow or another
+pending workflow at shutdown also skips the review. In these cases
+`start-run.py` prints the manual command to use after the hub stops and the
+selected workflow is done or abandoned.
+
+For a manual review, run this after the workflow is done or abandoned and the team launchers
 have exited. The hub can be stopped. Use the hub checkout or the selected run
 directory, with the same `--hub` and `--run` selection as `doctor`.
 
@@ -369,7 +379,11 @@ different limit in seconds. At the limit the launcher stops the harness,
 saves available report text with an incomplete heading, and exits 124.
 Exit 0 means a complete report, 1 means the harness failed to produce a final
 report, 2 means the launcher refused the request, and 130 means it was
-interrupted.
+interrupted. An automatic review preserves the original `start-run.py`
+exit code. The launcher output remains visible, including the report path
+when available and refusals such as a standby launcher still holding its
+lock. For a failed, refused or timed-out review, `start-run.py` prints the
+manual retry command with the same review settings.
 
 ### Limits
 
