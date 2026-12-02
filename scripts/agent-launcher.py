@@ -3090,7 +3090,13 @@ def post_run_codex_argv(
         "features.apps=false",
         "-c",
         "features.hooks=false",
+        "-c",
+        "features.plugins=false",
     ]
+    if common.NATIVE_WINDOWS:
+        # A filesystem profile does not select the native Windows sandbox
+        # backend. Use the restricted-token backend without an elevation prompt.
+        base += ["-c", "windows.sandbox=unelevated"]
     base += codex_mcp_off_flags(
         base,
         environment=environment,

@@ -4227,6 +4227,8 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
     argv = launch["argv"]
     assert "sandbox_mode=read-only" in argv
     assert "approval_policy=never" in argv
+    assert ("windows.sandbox=unelevated" in argv) is (sys.platform == "win32")
+    assert "features.plugins=false" in argv
     profile = next(arg.split("=")[1] for arg in argv if arg.startswith("default_permissions="))
     assert f"permissions.{profile}.filesystem.:root=read" in argv
     assert f"permissions.{profile}.network.enabled=true" in argv

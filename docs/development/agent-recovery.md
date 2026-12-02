@@ -361,7 +361,7 @@ use is a **prompt instruction**. Forge credential scopes remain in effect.
 | Harness | Post-run shell isolation |
 | --- | --- |
 | Claude Code on Linux, macOS or WSL2 | Requires restricted mode (2.1.248 or newer) and a working shell sandbox. The sandbox denies reads of the hub token and database, denies writes to the checkout and run state, and grants network access to the forge hosts. |
-| Codex | Available by default for saved and fresh reviews. Uses a read-only shell sandbox and enables networking for forge reads through a Codex permission profile. The launcher warns that the review has no per-path `denyRead` for the hub token directory or `hub.db`. |
+| Codex | Available by default for saved and fresh reviews. Uses a read-only shell sandbox and enables networking for forge reads through a Codex permission profile. On native Windows the launcher selects the unelevated sandbox backend. The launcher warns that the review has no per-path `denyRead` for the hub token directory or `hub.db`. |
 | OpenCode or Claude Code on native Windows | Requires explicit `--allow-unsandboxed`. The launcher warns that OS-level shell read/write sandboxing is absent. |
 | AntiGravity or Devin | Use `--agent fresh --harness codex` or choose another supported harness. |
 
