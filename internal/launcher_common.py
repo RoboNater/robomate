@@ -187,7 +187,7 @@ def sandbox_override_warning(overrides: Mapping[str, tuple[str, str]]) -> str:
 # test_worker_tools checks the bridge copy against this constant.
 WORKER_TURN_RULE = (
     "Every reply must contain a tool call until await_assignment returns release: true. "
-    "Wait for CI and other work in the foreground. Do not end your turn until "
+    "If you wait for CI or other work, wait in the foreground. Do not end your turn until "
     "await_assignment returns release: true."
 )
 

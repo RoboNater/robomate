@@ -694,6 +694,62 @@ def test_served_implementer_guide_opens_the_pr_early(forge: str) -> None:
         assert fragment in text
 
 
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_implementer_guide_submits_without_waiting_for_ci(forge: str) -> None:
+    """#798: submit on own validation; the reviewer owns CI-only-platform evidence."""
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    assert all(
+        fragment in text
+        for fragment in (
+            "Do not wait for forge CI before `submit_result`",
+            "Submit as soon as your own validation passes",
+            "whatever CI is doing",
+            "for every implementer task",
+            "IMPLEMENT, ADDRESS, NONBLOCKING, CI-REPAIR",
+            "and for a rebase",
+            "say in the result whether CI was pending or passed at submission",
+            "the reviewer owns that evidence",
+            "If a finding asks you to confirm something in CI",
+            "it names the job or test",
+            "read that result if it has finished, or say it is pending and submit",
+            "the reviewer confirms it",
+        )
+    )
+    assert "If you wait for CI " + "anyway" not in text
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_rebase_guide_submits_without_waiting_for_ci(forge: str) -> None:
+    """#798: a rebase also submits when its own validation passes."""
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "rebase", forge=forge).body).decode("utf-8").split()
+    )
+    assert all(
+        fragment in text
+        for fragment in (
+            "Do not wait for forge CI before submitting",
+            "submit as soon as your own validation passes",
+            "whatever CI is doing",
+            "say in the result whether CI was pending or passed",
+        )
+    )
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_worker_guide_turn_rule_does_not_instruct_a_ci_wait(forge: str) -> None:
+    """#798/#115: the turn rule says how to wait, never to wait for CI."""
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge=forge).body).decode("utf-8").split()
+    )
+    assert "If you wait for CI or other work, wait in the foreground" in text
+    assert "Wait for CI" + " and other work in the foreground" not in text
+    assert "Do not end your turn until await_assignment returns release: true" in text
+
+
 def test_no_served_worker_guide_contains_a_merge_command() -> None:
     """Appendices are worker-only: no served role guide merges, on either forge."""
 
@@ -999,7 +1055,7 @@ def test_served_mutation_recipe_runs_the_copy_sources(role: str, forge: str) -> 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) -> None:
-    """#736: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
+    """#736/#798: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
 
     text = " ".join(
         bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body)
@@ -1019,6 +1075,10 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "re-review of the new head",
         "Cite the CI result or the native validation command and outcome",
         "passed while they skipped, is not a pass",
+        "When a finding asks the implementer to confirm something in CI",
+        "name the job or test",
+        "confirm that evidence yourself at the reviewed head",
+        "rather than requiring the implementer to wait for it",
     ):
         assert fragment in text
 

@@ -129,8 +129,8 @@ in the worktree or `closeout/`. Normal repository setup and check caches
 <!-- Headless turn end: #115. -->
 
 Every reply must contain a tool call until await_assignment returns release: true.
-Wait for CI and other work in the foreground. Do not end your turn until
-await_assignment returns release: true.
+If you wait for CI or other work, wait in the foreground. Do not end your turn
+until await_assignment returns release: true.
 
 A headless runtime (`claude -p`, `codex exec`, `opencode run`, `agy -p`) exits
 when your turn ends; the hub then declares you lost and fails your task. Never
@@ -156,7 +156,9 @@ While implementing, run the affected test files during iteration, then push
 and open (or update) the change request as soon as the work is committed and
 the targeted tests pass, so the project's required CI checks run alongside the
 remaining validation; still run the full `uv run --locked pytest -n auto`
-suite once before submitting. Reviewers do not wait for the project's required
+suite once before submitting. Submit as soon as your own validation passes,
+whatever CI is doing, and say in the result whether CI was pending or passed.
+Reviewers do not wait for the project's required
 CI checks by default: they submit the verdict from changed-code tests, the
 issue's acceptance commands and touched entry points, and say in the comment
 and result whether CI was pending or passed at submission; the merge gate
@@ -164,6 +166,7 @@ owns CI and requires the required checks green on the approved head. A reviewer
 waits for CI only when the change is material to a platform the project
 supports but the reviewer can't run locally, confirming from CI that the
 relevant tests ran rather than skipped using the project's documented method.
+That exception is the reviewer's, and an implementer never waits for it.
 Run a full local suite for review only when CI is absent on that head (pending
 CI is not absent) or the change risks the test harness itself. A clean rebase
 with no hand resolutions relies on CI;
@@ -256,10 +259,9 @@ commands only; they grant no permission to launch agents or hubs.
 <!-- Progress visibility: #170. -->
 
 Report progress when the validation suite starts, and on each poll that crosses
-about half of `stall_after_min`. Submit once the work is ready. Alice's merge
-gate checks forge CI and the hub notifies her inbox when a pending check
-settles. If your assignment requires waiting for CI, report progress when
-the wait starts.
+about half of `stall_after_min`. Alice's merge gate checks forge CI and the hub
+notifies her inbox when a pending check settles. If your assignment requires
+waiting for CI, report progress when the wait starts.
 
 ## Questions and blockers
 

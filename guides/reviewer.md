@@ -48,7 +48,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    the existing CI-REPAIR route and a re-review of the new head. Wait for CI
    only when the change is material to a platform the project supports but
    you can't run locally, and confirm from CI that the relevant tests ran
-   rather than skipped using the project's documented method. Run the full
+   rather than skipped using the project's documented method. When a finding
+   asks the implementer to confirm something in CI, name the job or test, and
+   confirm that evidence yourself at the reviewed head rather than requiring
+   the implementer to wait for it. Run the full
    suite locally with `uv run --locked pytest -n auto` only when CI is absent
    on that head (pending CI is not absent) or the change risks the test
    harness itself. When the change adds or the issue names a regression test,

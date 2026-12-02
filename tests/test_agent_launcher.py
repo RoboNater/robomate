@@ -1046,7 +1046,8 @@ def test_worker_first_prompt_and_continuations_share_turn_rule(role: str) -> Non
             "Every reply must contain a tool call until await_assignment returns release: true"
             in text
         )
-        assert "Wait for CI and other work in the foreground" in text
+        assert "If you wait for CI or other work, wait in the foreground" in text
+        assert "Wait for CI" + " and other work in the foreground" not in text
         assert "Do not end your turn until await_assignment returns release: true" in text
     assert "Then await your assignment with await_assignment" in first
     assert "\n" not in first
