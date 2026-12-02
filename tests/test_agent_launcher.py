@@ -667,6 +667,12 @@ if argv[:2] == ["debug", "config"]:
         config = json.loads(os.environ.get("FAKE_OPENCODE_CONFIG", "{}"))
         if isinstance(config, dict):
             config["provider"] = {"catalog": "x" * 100_000}
+        if os.environ.get("FAKE_POST_RUN_REPORT") and not os.environ.get("FAKE_IGNORE_MCP_OFF"):
+            overlay = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
+            if isinstance(config, list):
+                config.append({"info": overlay})
+            elif "mcp" in overlay:
+                config.setdefault("mcp", {}).update(overlay["mcp"])
         raw = json.dumps(config)
     data = raw.encode("utf-8")
     if stat.S_ISFIFO(os.fstat(1).st_mode):
@@ -675,12 +681,13 @@ if argv[:2] == ["debug", "config"]:
     sys.exit(0)
 if "mcp" in argv and "list" in argv and "--json" in argv:
     entries = json.loads(os.environ.get("FAKE_MCP_SERVERS", "[]"))
-    if any("enabled=false" in word for word in argv):
+    if any("enabled=false" in word for word in argv) and not os.environ.get("FAKE_IGNORE_MCP_OFF"):
         for entry in entries:
             entry["enabled"] = False
     print(json.dumps(entries))
     sys.exit(0)
-stdin = sys.stdin.buffer.read().decode("utf-8") if argv and argv[-1] in ("-", "-p") else None
+stdin = (sys.stdin.buffer.read().decode("utf-8") if argv and
+         (argv[-1] in ("-", "-p") or argv[:1] == ["run"] and "--format" in argv) else None)
 keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "ROBOMATE_TOKEN",
         "ROBOMATE_TOKEN_FILE", "ROBOMATE_HUB_ID", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HUB_HARNESS",
         "HUB_HARNESS_VERSION", "HUB_HARNESS_MODE", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT",
@@ -748,14 +755,32 @@ if line:
     print(line, flush=True)
 report = os.environ.get("FAKE_POST_RUN_REPORT")
 if report:
-    partial = {"type": "stream_event", "event": {"type": "content_block_delta",
-               "delta": {"type": "text_delta", "text": report}}}
-    print(json.dumps(partial), flush=True)
-    if not os.environ.get("FAKE_PLAN"):
-        print(json.dumps({"type": "result", "result": report}), flush=True)
+    if "exec" in argv:
+        print(json.dumps({"type": "item.completed", "item":
+              {"id": "item_0", "type": "agent_message", "text": "Progress only"}}), flush=True)
+        print(json.dumps({"type": "item.completed", "item":
+              {"id": "item_1", "type": "command_execution", "aggregated_output": "Tool output"}}),
+              flush=True)
+        print(json.dumps({"type": "item.completed", "item":
+              {"id": "item_2", "type": "agent_message", "text": report}}), flush=True)
+        if not os.environ.get("FAKE_PLAN"):
+            print(json.dumps({"type": "turn.completed"}), flush=True)
+    elif argv[:1] == ["run"]:
+        print(json.dumps({"type": "tool_use", "part": {"text": "Tool output"}}), flush=True)
+        print(json.dumps({"type": "text", "part": {"messageID": "msg_1", "text": report}}),
+              flush=True)
+    else:
+        partial = {"type": "stream_event", "event": {"type": "content_block_delta",
+                   "delta": {"type": "text_delta", "text": report}}}
+        print(json.dumps(partial), flush=True)
+        if not os.environ.get("FAKE_PLAN"):
+            print(json.dumps({"type": "result", "result": report}), flush=True)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
+    if descendant := os.environ.get("FAKE_POST_RUN_DESCENDANT"):
+        import subprocess
+        subprocess.Popen([sys.executable, descendant])
     if os.environ.get("FAKE_PERMISSION_ASK"):
         with open(os.environ["ROBOMATE_PERMISSION_EVENTS"], "a", encoding="utf-8") as stream:
             row = {"launch_id": os.environ["ROBOMATE_PERMISSION_LAUNCH"],
@@ -3954,6 +3979,13 @@ def _write_run_manifest(
 POST_RUN_CONVERSATION = "e5bd5176-a2cc-4e81-9c07-22416b049594"
 
 
+@pytest.fixture
+def strict_post_run_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Exercise the strict settings on every host. Native Windows opt-in has its
+    # own test and the subprocess always runs on the actual host.
+    monkeypatch.setattr(CLI.common, "NATIVE_WINDOWS", False)
+
+
 def post_run_transcript(area: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     profile = area["root"] / "Claude profile"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
@@ -3962,6 +3994,7 @@ def post_run_transcript(area: dict[str, Path], monkeypatch: pytest.MonkeyPatch) 
     (project / f"{POST_RUN_CONVERSATION}.jsonl").touch()
 
 
+@pytest.mark.usefixtures("strict_post_run_claude")
 def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4044,6 +4077,7 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["agent"] == "charlie" and record["harness"] == "claude-code"
     assert record["model"] == "sonnet" and record["outcome"] == "completed"
+    assert record["isolation"] == "strict" and record["unsandboxed_override"] is False
     assert datetime.fromisoformat(record["end"]) >= datetime.fromisoformat(record["start"])
     assert log.read_text(encoding="utf-8") == original_log + json.dumps(later) + "\n"
     if os.name != "nt":
@@ -4052,6 +4086,7 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     assert str(output / "report.md") in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("strict_post_run_claude")
 def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4138,6 +4173,206 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert (rerun / "prompt.md").read_bytes() == second["stdin"].encode("utf-8")
 
 
+@pytest.mark.parametrize("fresh", [False, True])
+def test_post_run_codex_with_network_and_all_mcp_disabled(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fresh: bool,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["agents"].append(
+        {"name": "charlie", "harness": "codex", "model": "saved-model", "effort": "high"}
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        POST_RUN_CONVERSATION,
+        now,
+        now,
+        "charlie",
+        run_id=RUN,
+        harness="codex",
+        model="saved-model",
+        effort="high",
+    )
+    log = area["sessions"] / "charlie.jsonl"
+    later = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    later.update(run_id="later", conversation_id="3d9847a6-cc5a-425d-ae64-26f47905face")
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(later) + "\n")
+    preflights: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        CLI,
+        "sandbox_preflight",
+        lambda harness, *, agent: (
+            preflights.append((harness, agent)) or CLI.SandboxCheck(status="passed")
+        ),
+    )
+    variables = ("ROBOMATE_HUB_URL", "ROBOMATE_TOKEN_FILE", "HUB_DB_PATH", "AGENT_NAME")
+    for variable in variables:
+        monkeypatch.setenv(variable, "must be stripped")
+    monkeypatch.setenv(
+        "FAKE_MCP_SERVERS",
+        json.dumps([{"name": name, "enabled": True} for name in ("robomate", "external")]),
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Codex review with café.")
+    monkeypatch.chdir(run_dir)
+    words = ["post-run", "--agent", "fresh", "--harness", "codex"] if fresh else ["post-run"]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    assert preflights == [("codex", "fresh" if fresh else "charlie")]
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    assert "sandbox_mode=read-only" in argv
+    assert "approval_policy=never" in argv
+    profile = next(arg.split("=")[1] for arg in argv if arg.startswith("default_permissions="))
+    assert f"permissions.{profile}.filesystem.:root=read" in argv
+    assert f"permissions.{profile}.network.enabled=true" in argv
+    assert all(f"mcp_servers.{name}.enabled=false" in argv for name in ("robomate", "external"))
+    assert argv[argv.index("exec") : argv.index("exec") + 7] == [
+        "exec",
+        "--ephemeral",
+        "--json",
+        "--model",
+        "saved-model",
+        "-c",
+        "model_reasoning_effort=high",
+    ]
+    assert argv[-1] == "-"
+    assert (
+        ("resume" in argv and POST_RUN_CONVERSATION in argv) if not fresh else "resume" not in argv
+    )
+    assert launch["cwd"] == str(area["checkout" if fresh else "worktree"])
+    assert all(launch["env"][name] is None for name in variables)
+    output = run_dir / "post-run"
+    assert launch["stdin"] == (output / "prompt.md").read_text(encoding="utf-8")
+    assert (output / "report.md").read_text(encoding="utf-8") == "Codex review with café.\n"
+    record = json.loads((output / "record.json").read_text(encoding="utf-8"))
+    assert record["harness"] == "codex" and record["model"] == "saved-model"
+    assert record["isolation"] == "read-only" and record["unsandboxed_override"] is False
+    assert record["sandbox_check"] == "passed"
+    warning = capsys.readouterr().err
+    assert "WARNING:" in warning and "denyRead" in warning and "hub.db" in warning
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_post_run_opencode_requires_opt_in_and_disables_all_mcp(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    v2: bool,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        "ses_recorded",
+        now,
+        now,
+        "charlie",
+        run_id=RUN,
+        harness="opencode",
+        model="provider/model",
+        effort="high",
+    )
+    monkeypatch.chdir(run_dir)
+    words = ["post-run"] if v2 else ["post-run", "--agent", "fresh", "--harness", "opencode"]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    assert "pass --allow-unsandboxed" in capsys.readouterr().err
+    assert not (run_dir / "post-run").exists()
+    assert launches(area) == []
+
+    names = ("robomate", "external")
+    servers = {name: {"type": "local", "command": ["not-launched"]} for name in names}
+    config = [{"info": {"mcp": {"servers": servers}}}] if v2 else {"mcp": servers}
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps(config))
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "2.4.2" if v2 else "1.19.5")
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "OpenCode review with café.")
+    monkeypatch.setenv("AGENT_NAME", "not-a-worker")
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", "must not be inherited")
+    assert invoke([*words, "--allow-unsandboxed"], programs=programs(area), reader=no_hub()) == 0
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    assert argv[0] == "run" and "--format" in argv and "json" in argv
+    assert ("--standalone" in argv) is v2
+    assert launch["env"]["AGENT_NAME"] is None
+    mcp = json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["mcp"]
+    if v2:
+        assert argv[-3:] == ["--session", "ses_recorded", "--fork"]
+        assert set(mcp["servers"]) == set(names)
+        assert all(server["disabled"] is True for server in mcp["servers"].values())
+    else:
+        assert "--session" not in argv
+        assert mcp == {name: {"enabled": False} for name in names}
+    output = run_dir / "post-run"
+    assert launch["stdin"] == (output / "prompt.md").read_text(encoding="utf-8")
+    assert (output / "report.md").read_text(encoding="utf-8") == "OpenCode review with café.\n"
+    record = json.loads((output / "record.json").read_text(encoding="utf-8"))
+    assert record["harness"] == "opencode" and record["isolation"] == "unsandboxed"
+    assert record["unsandboxed_override"] is True
+    assert "WARNING:" in (warning := capsys.readouterr().err) and "shell read/write" in warning
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_post_run_refuses_if_mcp_remains_enabled(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_MCP_SERVERS", '[{"name":"robomate","enabled":true}]')
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", '{"mcp":{"robomate":{"enabled":true}}}')
+    monkeypatch.setenv("FAKE_IGNORE_MCP_OFF", "1")
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Must not launch")
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", harness, "--allow-unsandboxed"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 2
+    )
+    assert "MCP" in capsys.readouterr().err
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+def test_post_run_native_windows_claude_requires_opt_in(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    post_run_transcript(area, monkeypatch)
+    now = datetime.now(UTC)
+    saved_log(area, POST_RUN_CONVERSATION, now, now, "charlie", run_id=RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setattr(CLI.common, "NATIVE_WINDOWS", True)
+    assert invoke(["post-run"], programs=programs(area), reader=no_hub()) == 2
+    refusal = capsys.readouterr().err
+    assert "--agent fresh --harness codex" in refusal and "--allow-unsandboxed" in refusal
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Windows review")
+    assert (
+        invoke(["post-run", "--allow-unsandboxed"], programs=programs(area), reader=no_hub()) == 0
+    )
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    sandbox = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+    assert sandbox["failIfUnavailable"] is False
+    assert "--strict-mcp-config" in argv
+    record = json.loads((run_dir / "post-run" / "record.json").read_text(encoding="utf-8"))
+    assert record["isolation"] == "unsandboxed" and record["unsandboxed_override"] is True
+    assert "WARNING:" in (warning := capsys.readouterr().err) and "shell read/write" in warning
+
+
 @pytest.mark.parametrize(
     ("guard", "remedy"),
     [
@@ -4147,13 +4382,13 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         ("missing", "Use --agent fresh"),
         ("missing-transcript", "No local Claude Code transcript"),
         ("other-run", "Use --agent fresh"),
-        ("codex", "Use --agent fresh"),
-        ("opencode", "Use --agent fresh"),
+        ("opencode", "Or pass --allow-unsandboxed"),
         ("antigravity", "Use --agent fresh"),
         ("devin", "Use --agent fresh"),
         ("preflight", "sandbox preflight failed"),
     ],
 )
+@pytest.mark.usefixtures("strict_post_run_claude")
 def test_post_run_guards_leave_no_review(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -4192,12 +4427,16 @@ def test_post_run_guards_leave_no_review(
         with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
             assert invoke(["post-run"], programs=programs(area), reader=no_hub()) == 2
     else:
-        assert invoke(["post-run"], programs=programs(area), reader=no_hub()) == 2
+        words = ["post-run"]
+        if guard in ("antigravity", "devin"):
+            words.append("--allow-unsandboxed")
+        assert invoke(words, programs=programs(area), reader=no_hub()) == 2
     assert not (run_dir / "post-run").exists()
     assert launches(area) == []
     assert remedy in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("strict_post_run_claude")
 def test_post_run_abandoned_without_reports(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4216,8 +4455,10 @@ def test_post_run_abandoned_without_reports(
     )
 
 
+@pytest.mark.usefixtures("strict_post_run_claude")
+@pytest.mark.parametrize("harness", ["claude-code", "codex"])
 def test_post_run_deadline_stops_harness_and_saves_partial_text(
-    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, harness: str
 ) -> None:
     run_dir = _write_run_manifest(area, RUN)
     monkeypatch.chdir(run_dir)
@@ -4225,32 +4466,59 @@ def test_post_run_deadline_stops_harness_and_saves_partial_text(
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["hang"]))
     real_wait = subprocess.Popen.wait
     pid_file = area["harness_dir"] / "pid"
+    pids = area["harness_dir"] / "pids"
+    descendant = area["harness_dir"] / "descendant.py"
+    descendant.write_text(
+        fake_harness.CHILD_PID_RECORD + "\nimport time\ntime.sleep(600)\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    monkeypatch.setenv("FAKE_PIDS", str(pids))
+    prompt_flag = "-p" if harness == "claude-code" else "-"
 
     def expire_after_partial(child: subprocess.Popen[Any], timeout: float | None = None) -> int:
-        if timeout == LIVENESS_S and isinstance(child.args, list) and "-p" in child.args:
+        if timeout == LIVENESS_S and isinstance(child.args, list) and child.args[-1] == prompt_flag:
             wait_until_sync(
-                lambda: pid_file.is_file() and pid_file.stat().st_size, "partial text is flushed"
+                lambda: (
+                    pid_file.is_file()
+                    and pid_file.stat().st_size
+                    and len(fake_harness.live_own_pids(pids)) == 2
+                ),
+                "partial text is flushed and both processes are running",
             )
             raise subprocess.TimeoutExpired(child.args, timeout)
         return real_wait(child, timeout)
 
     monkeypatch.setattr(subprocess.Popen, "wait", expire_after_partial)
     direct_python = getattr(sys, "_base_executable", sys.executable)
-    assert (
-        invoke(
-            ["post-run", "--agent", "fresh", "--timeout-s", str(LIVENESS_S)],
-            programs={"claude-code": [direct_python, str(area["fake"])]},
-            reader=no_hub(),
+    try:
+        assert (
+            invoke(
+                [
+                    "post-run",
+                    "--agent",
+                    "fresh",
+                    "--harness",
+                    harness,
+                    "--timeout-s",
+                    str(LIVENESS_S),
+                ],
+                programs={harness: [direct_python, str(area["fake"])]},
+                reader=no_hub(),
+            )
+            == 124
         )
-        == 124
-    )
+        wait_until_sync(lambda: not fake_harness.live_own_pids(pids), "process tree stopped")
+    finally:
+        for pid in fake_harness.live_own_pids(pids):
+            fake_harness.terminate_own(pid)
     (launch,) = launches(area)
-    assert launch["argv"][-1] == "-p"
+    assert launch["argv"][-1] == prompt_flag
     assert not fake_harness.process_alive(int(pid_file.read_text(encoding="utf-8")))
     output = run_dir / "post-run"
     report = (output / "report.md").read_text(encoding="utf-8")
     assert report.startswith("# Incomplete post-run review")
     assert "Partial café" in report
+    assert "Tool output" not in report
     assert (
         json.loads((output / "record.json").read_text(encoding="utf-8"))["outcome"] == "timed_out"
     )

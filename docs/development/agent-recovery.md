@@ -348,22 +348,27 @@ uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/age
     post-run --hub /path/to/hub-checkout --run RUN_ID
 ```
 
-The default forks Charlie's recorded conversation for this run. Use
+The default uses Charlie's recorded conversation for this run. Use
 `--agent alice` or `--agent bob` to choose another saved conversation. Use
-`--agent fresh` when a saved session is unavailable or uses another harness.
-A fresh review uses Claude Code and inherits Charlie's model and effort if
-Charlie used Claude Code. Use `--harness claude`, `--model`, and `--effort` to
-specify fresh settings.
+`--agent fresh` to start a new conversation. A fresh review defaults to
+Charlie's harness when it is Claude Code or Codex, and otherwise uses Claude
+Code. It inherits Charlie's model and effort when the harness matches and
+supports those settings. Use `--harness`, `--model`, and `--effort` to override
+fresh settings. MCP is disabled and the launch strips hub and agent environment
+variables. Forge reads use the operator's existing login. Propose-only forge
+use is a **prompt instruction**. Forge credential scopes remain in effect.
 
-The prototype requires a Claude Code release with restricted mode (2.1.248
-or newer) and its working shell sandbox. Run it on Linux, macOS or WSL2.
-Native Windows lacks that Claude Code sandbox. The launch disables MCP and
-uses Bash as the evidence tool, with forge access from the launcher sandbox
-settings. Bash can read the selected run's reports, manifest and logs. The
-sandbox denies reads of the hub token and database and denies writes to the
-state and checkout. A saved review still uses the operator's forge login for
-reads. Propose-only forge use is a **prompt instruction** and forge credential
-scopes are unchanged.
+| Harness | Post-run shell isolation |
+| --- | --- |
+| Claude Code on Linux, macOS or WSL2 | Requires restricted mode (2.1.248 or newer) and a working shell sandbox. The sandbox denies reads of the hub token and database, denies writes to the checkout and run state, and grants network access to the forge hosts. |
+| Codex | Available by default for saved and fresh reviews. Uses a read-only shell sandbox and enables networking for forge reads through a Codex permission profile. The launcher warns that the review has no per-path `denyRead` for the hub token directory or `hub.db`. |
+| OpenCode or Claude Code on native Windows | Requires explicit `--allow-unsandboxed`. The launcher warns that OS-level shell read/write sandboxing is absent. |
+| AntiGravity or Devin | Use `--agent fresh --harness codex` or choose another supported harness. |
+
+For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
+`--post-run-allow-unsandboxed` when you intend to use OpenCode or native
+Windows Claude Code. In auto mode, startup validates the selected saved or
+fresh reviewer's effective harness before launching the team.
 
 Use `--lessons-issue`, `--nits-issue`, or `--live-validation-issue` with an issue
 reference to include those checks. Empty settings omit their sections. The
@@ -374,7 +379,11 @@ sign. The override supplies the prompt, including any instructions it needs.
 The launcher prints its outcome and the report path. The first review saves
 `report.md`, `prompt.md` and `record.json` under
 `<state>/runs/<run_id>/post-run/`. Each rerun saves its own files in a
-`rerun-*` subdirectory. The default limit is one hour. Set `--timeout-s` to a
+`rerun-*` subdirectory. In `record.json`, `isolation` is `strict` for Claude
+Code with its shell sandbox, `read-only` for Codex, or `unsandboxed` for an
+explicit opt-in. `unsandboxed_override` is true when the launch used that
+opt-in. `sandbox_check` records the result when the Linux sandbox preflight
+runs. The default limit is one hour. Set `--timeout-s` to a
 different limit in seconds. At the limit the launcher stops the harness,
 saves available report text with an incomplete heading, and exits 124.
 Exit 0 means a complete report, 1 means the harness failed to produce a final

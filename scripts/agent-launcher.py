@@ -111,7 +111,7 @@ import tempfile
 import time
 import urllib.error
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -2351,14 +2351,15 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         return common.EXIT_INTERRUPTED
 
 
-def doctor_codex_mcp_flags(argv: list[str], *, environment: dict[str, str], cwd: str) -> list[str]:
+def codex_mcp_off_flags(
+    argv: list[str], *, environment: dict[str, str], cwd: str, remedy: str
+) -> list[str]:
     """Disable discovered servers and verify the effective config before startup.
 
     mcp_servers={} merges rather than clears on codex-cli 0.167.0 (#496).
     Probe in the same directory/environment with the same CLI settings as startup.
     Never print the returned config: transports may contain credentials.
     """
-    remedy = "cannot verify Codex has no enabled MCP servers; retry with --clean-login"
 
     def servers(flags: list[str]) -> list[dict[str, Any]]:
         try:
@@ -2410,6 +2411,15 @@ def doctor_codex_mcp_flags(argv: list[str], *, environment: dict[str, str], cwd:
     return flags
 
 
+def doctor_codex_mcp_flags(argv: list[str], *, environment: dict[str, str], cwd: str) -> list[str]:
+    return codex_mcp_off_flags(
+        argv,
+        environment=environment,
+        cwd=cwd,
+        remedy="cannot verify Codex has no enabled MCP servers; retry with --clean-login",
+    )
+
+
 def doctor_opencode_environment(
     environment: dict[str, str],
     profile: Path,
@@ -2458,7 +2468,12 @@ def doctor_opencode_environment(
 
 
 def verify_doctor_opencode_mcp(
-    program: list[str], environment: dict[str, str], workdir: Path, *, v2: bool = False
+    program: list[str],
+    environment: dict[str, str],
+    workdir: Path,
+    *,
+    v2: bool = False,
+    context: str = "doctor",
 ) -> None:
     from opencode_headless import OpenCodeConfigError, read_config_with_version
 
@@ -2472,7 +2487,7 @@ def verify_doctor_opencode_mcp(
     if not isinstance(mcp, dict):
         raise Usage(
             "OpenCode's effective config has enabled or unknown MCP entries; check managed "
-            "or doctor profile config, or choose another doctor harness"
+            f"or {context} profile config, or choose another {context} harness"
         )
     if schema >= 2 or "servers" in mcp:
         servers = mcp.get("servers", {})
@@ -2488,7 +2503,7 @@ def verify_doctor_opencode_mcp(
     if bad:
         raise Usage(
             "OpenCode's effective config has enabled or unknown MCP entries; check managed "
-            "or doctor profile config, or choose another doctor harness"
+            f"or {context} profile config, or choose another {context} harness"
         )
 
 
@@ -2864,7 +2879,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
 
 
 def post_run_session(
-    manifest: Mapping[str, Any], log: Path, agent: str, environment: Mapping[str, str]
+    manifest: Mapping[str, Any], log: Path, agent: str
 ) -> tuple[dict[str, Any], str]:
     """Pin the recorded conversation to this run, even if the log has newer runs."""
 
@@ -2886,16 +2901,8 @@ def post_run_session(
         harness = row.get("harness")
         if not matches_run(row) or not isinstance(conversation, str):
             continue
-        if harness != "claude-code":
-            raise Usage(f"{harness} has no sandboxed post-run resume adapter. {remedy}")
-        if not exact_id(harness, conversation):
+        if not isinstance(harness, str) or not exact_id(harness, conversation):
             raise Usage(f"Invalid saved conversation ID for {agent}. {remedy}")
-        # Claude's exact-ID resume searches across project directories.
-        profile = Path(environment.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
-        if not any(
-            path.is_file() for path in (profile / "projects").glob(f"*/{conversation}.jsonl")
-        ):
-            raise Usage(f"No local Claude Code transcript for {agent}. {remedy}")
         for launch in reversed(rows):
             if (
                 launch.get("event") in LAUNCH_EVENTS
@@ -2993,7 +3000,7 @@ def post_run_prompt(
     return prompt, logs_dir
 
 
-def post_run_argv(
+def post_run_claude_argv(
     program: list[str],
     workdir: Path,
     checkout: Path,
@@ -3003,13 +3010,15 @@ def post_run_argv(
     model: str,
     effort: str,
     conversation: str | None,
+    *,
+    unsandboxed: bool,
 ) -> list[str]:
     # Legacy state stores the token beside the evidence, so deny that file only.
     token_deny = token_file if token_file.parent == state else token_file.parent
     settings_flag, raw = grants("claude-code", checkout, token_file)
     settings = json.loads(raw)
     sandbox = settings["sandbox"]
-    sandbox["failIfUnavailable"] = True
+    sandbox["failIfUnavailable"] = not unsandboxed
     sandbox["allowUnsandboxedCommands"] = False
     sandbox["autoAllowBashIfSandboxed"] = True
     filesystem = sandbox["filesystem"]
@@ -3054,20 +3063,100 @@ def post_run_argv(
     ]
 
 
-def post_run_message(output: BinaryIO) -> tuple[str, str, str | None]:
-    """Read final and partial assistant text from Claude's stream, excluding tool output."""
+def post_run_codex_argv(
+    program: list[str],
+    environment: dict[str, str],
+    workdir: Path,
+    model: str,
+    effort: str,
+    conversation: str | None,
+) -> list[str]:
+    # Legacy read-only mode blocks networking. Select a profile with the same
+    # filesystem policy and network access for forge commands.
+    profile = "robomate_post_run_" + uuid.uuid4().hex
+    base = [
+        *program,
+        "-c",
+        "sandbox_mode=read-only",
+        "-c",
+        f"default_permissions={profile}",
+        "-c",
+        f"permissions.{profile}.filesystem.:root=read",
+        "-c",
+        f"permissions.{profile}.network.enabled=true",
+        "-c",
+        "approval_policy=never",
+        "-c",
+        "features.apps=false",
+        "-c",
+        "features.hooks=false",
+    ]
+    base += codex_mcp_off_flags(
+        base,
+        environment=environment,
+        cwd=str(workdir),
+        remedy="cannot verify Codex has no enabled MCP servers; check its post-run configuration",
+    )
+    resume = ["resume", conversation] if conversation else []
+    flags = model_flags("codex", model, effort, interactive=False)
+    return [*base, "exec", "--ephemeral", "--json", *flags, *resume, "-"]
+
+
+def post_run_opencode_argv(
+    program: list[str],
+    environment: dict[str, str],
+    workdir: Path,
+    model: str,
+    effort: str,
+    conversation: str | None,
+) -> list[str]:
+    from opencode_headless import OpenCodeConfigError, read_config_with_version
+
+    v2 = is_opencode_v2(program, environment, workdir)
+    try:
+        config, schema = read_config_with_version(program, environment, workdir, standalone=v2)
+    except OpenCodeConfigError:
+        raise Usage("Could not read OpenCode's effective MCP config for post-run.") from None
+    v2 = v2 or schema >= 2
+    mcp = config.get("mcp", {})
+    if v2 and isinstance(mcp, dict):
+        mcp = mcp.get("servers", {})
+    if not isinstance(mcp, dict):
+        raise Usage("OpenCode's effective MCP config has an unknown format.")
+    if v2:
+        overlay = {
+            "servers": {
+                name: {"type": "local", "command": ["false"], "disabled": True} for name in mcp
+            }
+        }
+    else:
+        overlay = {name: {"enabled": False} for name in mcp}
+    environment["OPENCODE_CONFIG_CONTENT"] = json.dumps({"mcp": overlay})
+    verify_doctor_opencode_mcp(program, environment, workdir, v2=v2, context="post-run")
+    standalone = ["--standalone"] if v2 else []
+    resume = ["--session", conversation, "--fork"] if conversation else []
+    flags = model_flags("opencode", model, effort, interactive=False, opencode_v2=v2)
+    return [*program, "run", *standalone, "--format", "json", *flags, *resume]
+
+
+def post_run_events(output: BinaryIO) -> Iterator[dict[str, Any]]:
     output.seek(0)
-    partial: list[str] = []
-    streaming: list[str] = []
-    final = ""
-    model = None
     for line in output:
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict):
-            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def post_run_claude_message(output: BinaryIO) -> tuple[str, str, str | None]:
+    """Read final and partial assistant text from Claude's stream, excluding tool output."""
+    partial: list[str] = []
+    streaming: list[str] = []
+    final = ""
+    model = None
+    for event in post_run_events(output):
         if event.get("type") == "system" and event.get("subtype") == "init":
             if isinstance(event.get("model"), str):
                 model = event["model"]
@@ -3101,6 +3190,37 @@ def post_run_message(output: BinaryIO) -> tuple[str, str, str | None]:
     if streaming:
         partial.append("".join(streaming))
     return final, "\n\n".join(partial), model
+
+
+def post_run_codex_message(output: BinaryIO) -> tuple[str, str, str | None]:
+    messages: dict[str, str] = {}
+    completed = False
+    for event in post_run_events(output):
+        kind = event.get("type")
+        if kind in ("item.updated", "item.completed"):
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                item_id, text = item.get("id"), item.get("text")
+                if isinstance(item_id, str) and isinstance(text, str):
+                    messages[item_id] = text
+        elif kind == "turn.completed":
+            completed = True
+    texts = list(messages.values())
+    return texts[-1].strip() if completed and texts else "", "\n\n".join(texts), None
+
+
+def post_run_opencode_message(output: BinaryIO) -> tuple[str, str, str | None]:
+    messages: dict[str, list[str]] = {}
+    failed = False
+    for event in post_run_events(output):
+        if event.get("type") == "error":
+            failed = True
+        elif event.get("type") == "text" and isinstance(part := event.get("part"), dict):
+            message_id, text = part.get("messageID"), part.get("text")
+            if isinstance(message_id, str) and isinstance(text, str):
+                messages.setdefault(message_id, []).append(text)
+    texts = ["\n\n".join(parts) for parts in messages.values()]
+    return texts[-1].strip() if texts and not failed else "", "\n\n".join(texts), None
 
 
 def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
@@ -3169,45 +3289,80 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             for agent in manifest.get("agents") or []
             if isinstance(agent, dict) and agent.get("name") in POST_RUN_AGENTS
         }
-        inherit = profiles.get("charlie", {}).get("harness") in ("claude", "claude-code")
+        charlie_harness = profiles.get("charlie", {}).get("harness", "").strip().lower()
+        selected = common.post_run_fresh_harness(charlie_harness, args.harness.strip().lower())
+        harness = denise.HARNESS_NAMES.get(selected, selected)
         try:
+            isolation = common.post_run_isolation(harness, allow_unsandboxed=args.allow_unsandboxed)
             settings = denise.resolve_settings(
                 profiles,
-                settings_from="charlie" if inherit else "none",
-                harness=args.harness or ("" if inherit else "claude"),
+                settings_from="charlie" if "charlie" in profiles else "none",
+                harness=harness,
                 model=args.model,
-                effort=args.effort,
+                effort="" if harness == "opencode" else args.effort,
             )
         except ValueError as exc:
-            raise Usage(
-                f"Cannot resolve fresh reviewer settings: {exc} Use --harness claude."
-            ) from None
-        if settings["harness"] != "claude-code":
-            raise Usage(
-                f"{settings['harness']} has no sandboxed post-run adapter. Use --harness claude."
-            )
-        model, effort = settings["model"], settings["effort"]
+            remedy = "Use --harness codex."
+            if harness in ("opencode", "claude-code") and not args.allow_unsandboxed:
+                remedy += " Or pass --allow-unsandboxed if this harness requires it."
+            raise Usage(f"{exc} {remedy}") from None
+        model, effort = settings["model"], args.effort or settings["effort"]
     else:
-        saved, conversation = post_run_session(
-            manifest, log_path(sessions, args.agent), args.agent, env
-        )
+        saved, conversation = post_run_session(manifest, log_path(sessions, args.agent), args.agent)
+        harness = saved["harness"]
+        try:
+            isolation = common.post_run_isolation(harness, allow_unsandboxed=args.allow_unsandboxed)
+        except ValueError as exc:
+            remedy = "Use --agent fresh --harness codex."
+            if harness in ("opencode", "claude-code"):
+                remedy += " Or pass --allow-unsandboxed."
+            raise Usage(f"{exc} {remedy}") from None
+        if harness == "claude-code":
+            # Claude's exact-ID resume searches across project directories.
+            profile = Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+            if not any(
+                path.is_file() for path in (profile / "projects").glob(f"*/{conversation}.jsonl")
+            ):
+                raise Usage(f"No local Claude Code transcript for {args.agent}. Use --agent fresh.")
         if isinstance(saved.get("workdir"), str) and Path(saved["workdir"]).is_dir():
             workdir = Path(saved["workdir"]).resolve()
         model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
 
-    sandbox_preflight("claude-code", agent=args.agent)
+    preflight = sandbox_preflight(harness, agent=args.agent)
+    if isolation == "read-only":
+        say(
+            "WARNING: Codex post-run uses a read-only shell sandbox with network access "
+            "and no per-path denyRead. The OS sandbox does not block reads of the hub "
+            "token directory or hub.db."
+        )
+    elif isolation == "unsandboxed":
+        say(
+            f"WARNING: --allow-unsandboxed permits {harness} post-run without OS-level "
+            "shell read/write sandboxing. Treat checkout files and run state as accessible."
+        )
     prompt, logs_dir = post_run_prompt(args, manifest, run_dir)
-    argv = post_run_argv(
-        program_for(tools, "claude-code"),
-        workdir,
-        checkout,
-        hub.state_dir.resolve(),
-        hub.token_file.resolve(),
-        logs_dir,
-        model,
-        effort,
-        conversation,
-    )
+    program = program_for(tools, harness)
+    env = common.launch_environment(workdir, env)
+    if harness == "codex":
+        argv = post_run_codex_argv(program, env, workdir, model, effort, conversation)
+        read_message = post_run_codex_message
+    elif harness == "opencode":
+        argv = post_run_opencode_argv(program, env, workdir, model, effort, conversation)
+        read_message = post_run_opencode_message
+    else:
+        argv = post_run_claude_argv(
+            program,
+            workdir,
+            checkout,
+            hub.state_dir.resolve(),
+            hub.token_file.resolve(),
+            logs_dir,
+            model,
+            effort,
+            conversation,
+            unsandboxed=isolation == "unsandboxed",
+        )
+        read_message = post_run_claude_message
     directory = run_dir / "post-run"
     try:
         directory.mkdir(mode=0o700)
@@ -3225,14 +3380,14 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             child = subprocess.Popen(
                 argv,
                 cwd=workdir,
-                env=common.launch_environment(workdir, env),
+                env=env,
                 stdin=input_file,
                 stdout=output,
                 stderr=subprocess.DEVNULL,
                 start_new_session=os.name != "nt",
             )
         except OSError as exc:
-            detail = f"Could not start Claude Code: {exc}"
+            detail = f"Could not start {harness}: {exc}"
         else:
             try:
                 code = child.wait(timeout=args.timeout_s)
@@ -3244,7 +3399,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 stop_post_run_child(child)
                 outcome, code = "interrupted", common.EXIT_INTERRUPTED
                 detail = "The review was interrupted."
-        final, partial, observed_model = post_run_message(output)
+        final, partial, observed_model = read_message(output)
     if code == 0 and final:
         outcome, report = "completed", final
     else:
@@ -3257,11 +3412,14 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     write_post_run_file(report_path, report.rstrip() + "\n")
     record = {
         "agent": args.agent,
-        "harness": "claude-code",
+        "harness": harness,
         "model": observed_model or model or None,
         "start": started,
         "end": datetime.now(UTC).isoformat(),
         "outcome": outcome,
+        "isolation": isolation,
+        "unsandboxed_override": isolation == "unsandboxed",
+        **(preflight.row() if preflight is not None else {}),
     }
     write_post_run_file(directory / "record.json", json.dumps(record, indent=2) + "\n")
     say(f"post-run {outcome}. Report: {report_path}")
@@ -3436,9 +3594,16 @@ def parser() -> argparse.ArgumentParser:
     review = commands.add_parser("post-run", help="write a headless review of a finished run")
     local_run_options(review)
     review.add_argument("--agent", choices=(*POST_RUN_AGENTS, "fresh"), default="charlie")
-    review.add_argument("--harness", default="", help="fresh reviewer harness (Claude Code)")
+    review.add_argument(
+        "--harness", default="", help="fresh reviewer harness (Claude Code, Codex or OpenCode)"
+    )
     review.add_argument("--model", default="", help="model override for --agent fresh")
     review.add_argument("--effort", default="", help="effort override for --agent fresh")
+    review.add_argument(
+        "--allow-unsandboxed",
+        action="store_true",
+        help="allow OpenCode or native Windows Claude Code without an OS shell sandbox",
+    )
     review.add_argument("--prompt-file", type=Path, help="UTF-8 review prompt template override")
     review.add_argument("--lessons-issue", default="", help="issue to check for related lessons")
     review.add_argument("--nits-issue", default="", help="issue to check for related nits")

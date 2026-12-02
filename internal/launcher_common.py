@@ -75,6 +75,30 @@ EXIT_INTERRUPTED = 130
 HARNESSES = ("claude-code", "codex", "opencode", "antigravity", "devin")
 #: Harnesses checked by Linux sandbox preflight (#498, #554).
 SANDBOX_CHECK_HARNESSES = ("codex", "claude-code")
+NATIVE_WINDOWS = sys.platform == "win32"
+
+
+def post_run_isolation(harness: str, *, allow_unsandboxed: bool) -> str:
+    """Select the shell isolation required by both post-run entry points."""
+    if harness == "codex":
+        return "read-only"
+    if harness == "claude-code" and not NATIVE_WINDOWS:
+        return "strict"
+    if harness in ("opencode", "claude-code"):
+        if allow_unsandboxed:
+            return "unsandboxed"
+        label = "Claude Code on native Windows" if harness == "claude-code" else "OpenCode"
+        raise ValueError(f"{label} requires an explicit opt-in to run without an OS sandbox.")
+    raise ValueError(f"{harness} has no headless post-run adapter with MCP disabled.")
+
+
+def post_run_fresh_harness(charlie_harness: str, override: str) -> str:
+    """Use Charlie's harness for a fresh review when it supports sandboxed review."""
+    return override or (
+        charlie_harness if charlie_harness in (*SANDBOX_CHECK_HARNESSES, "claude") else "claude"
+    )
+
+
 #: Verifier script relative to ``scripts/`` (#498, #554).
 VERIFY_SANDBOXES_REL = Path("host-setup/ubuntu-24.04/verify-sandboxes.sh")
 #: Claude Code's longer Linux bridge socket name (#769). The name after its
