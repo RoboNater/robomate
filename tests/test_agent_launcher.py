@@ -680,7 +680,7 @@ if "mcp" in argv and "list" in argv and "--json" in argv:
             entry["enabled"] = False
     print(json.dumps(entries))
     sys.exit(0)
-stdin = sys.stdin.read() if argv and argv[-1] == "-" else None
+stdin = sys.stdin.buffer.read().decode("utf-8") if argv and argv[-1] in ("-", "-p") else None
 keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "ROBOMATE_TOKEN",
         "ROBOMATE_TOKEN_FILE", "ROBOMATE_HUB_ID", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "HUB_HARNESS",
         "HUB_HARNESS_VERSION", "HUB_HARNESS_MODE", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT",
@@ -688,7 +688,7 @@ keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "R
         "PYTEST_XDIST_AUTO_NUM_WORKERS", "HUB_TELEMETRY_LOG", "AGENT_NAME", "AGENT_RUNTIME",
         "PWD", "VIRTUAL_ENV", "PATH", "HOME", "USERPROFILE", "AGY_HOME",
         "OPENCODE_CONFIG", "OPENCODE_PERMISSION", "OPENCODE_DISABLE_PROJECT_CONFIG",
-        "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_CLAUDE_CODE", "HUB_DB_PATH", "ROBOMATE_OPERATOR_TOKEN_FILE",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
 profile = os.environ.get("AGY_HOME")
 agy_files = {}
@@ -746,6 +746,13 @@ if appended:
 line = os.environ.get("FAKE_ID_LINE")
 if line:
     print(line, flush=True)
+report = os.environ.get("FAKE_POST_RUN_REPORT")
+if report:
+    partial = {"type": "stream_event", "event": {"type": "content_block_delta",
+               "delta": {"type": "text_delta", "text": report}}}
+    print(json.dumps(partial), flush=True)
+    if not os.environ.get("FAKE_PLAN"):
+        print(json.dumps({"type": "result", "result": report}), flush=True)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -3883,6 +3890,313 @@ def _write_run_manifest(
     }
     (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return run_dir
+
+
+# -- Offline post-run review ------------------------------------------------------------
+
+POST_RUN_CONVERSATION = "e5bd5176-a2cc-4e81-9c07-22416b049594"
+
+
+def post_run_transcript(area: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = area["root"] / "Claude profile"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
+    project = profile / "projects" / "fake-project"
+    project.mkdir(parents=True)
+    (project / f"{POST_RUN_CONVERSATION}.jsonl").touch()
+
+
+def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    post_run_transcript(area, monkeypatch)
+    now = datetime.now(UTC)
+    saved_log(area, POST_RUN_CONVERSATION, now, now, "charlie", run_id=RUN, model="sonnet")
+    log = area["sessions"] / "charlie.jsonl"
+    original_log = log.read_text(encoding="utf-8")
+    later = json.loads(original_log.splitlines()[0])
+    later.update(run_id="later", conversation_id="3d9847a6-cc5a-425d-ae64-26f47905face")
+    log.write_text(original_log + json.dumps(later) + "\n", encoding="utf-8")
+    preflights: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        CLI, "sandbox_preflight", lambda harness, *, agent: preflights.append((harness, agent))
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Review with café.")
+    for variable in (
+        "ROBOMATE_HUB_URL",
+        "ROBOMATE_TOKEN",
+        "ROBOMATE_TOKEN_FILE",
+        "ROBOMATE_HUB_ID",
+        "ROBOMATE_OPERATOR_TOKEN_FILE",
+        "HUB_DB_PATH",
+        "HUB_TELEMETRY_LOG",
+        "AGENT_NAME",
+    ):
+        monkeypatch.setenv(variable, "disallowed")
+    monkeypatch.chdir(area["checkout"])
+
+    assert invoke(["post-run"], programs=programs(area), reader=no_hub()) == 0
+    assert preflights == [("claude-code", "charlie")]
+    (launch,) = launches(area)
+    args = launch["argv"]
+    assert args[:5] == ["--model", "sonnet", "--resume", POST_RUN_CONVERSATION, "--fork-session"]
+    settings_index = args.index("--settings")
+    assert args[5:settings_index] == [
+        "--restricted",
+        "--tools",
+        "Bash",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--disallowedTools",
+        "mcp__*",
+        "--permission-mode",
+        "dontAsk",
+    ]
+    assert args[settings_index + 2 :] == [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "-p",
+    ]
+    sandbox = json.loads(args[settings_index + 1])["sandbox"]
+    assert (
+        sandbox["enabled"] and sandbox["failIfUnavailable"] and sandbox["autoAllowBashIfSandboxed"]
+    )
+    assert not sandbox["allowUnsandboxedCommands"]
+    assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
+    assert str(area["state"] / "token") in sandbox["filesystem"]["denyRead"]
+    assert str(area["state"] / "hub.db") in sandbox["filesystem"]["denyRead"]
+    assert str(area["worktree"]) in sandbox["filesystem"]["denyWrite"]
+    assert launch["cwd"] == str(area["worktree"])
+    for variable in (
+        "ROBOMATE_HUB_URL",
+        "ROBOMATE_TOKEN",
+        "ROBOMATE_TOKEN_FILE",
+        "ROBOMATE_HUB_ID",
+        "ROBOMATE_OPERATOR_TOKEN_FILE",
+        "HUB_DB_PATH",
+        "HUB_TELEMETRY_LOG",
+        "AGENT_NAME",
+    ):
+        assert launch["env"][variable] is None
+    output = run_dir / "post-run"
+    assert launch["stdin"] == (output / "prompt.md").read_text(encoding="utf-8")
+    assert "hub.db" not in launch["stdin"] and str(area["state"] / "token") not in launch["stdin"]
+    assert (output / "report.md").read_text(encoding="utf-8") == "Review with café.\n"
+    record = json.loads((output / "record.json").read_text(encoding="utf-8"))
+    assert record["agent"] == "charlie" and record["harness"] == "claude-code"
+    assert record["model"] == "sonnet" and record["outcome"] == "completed"
+    assert datetime.fromisoformat(record["end"]) >= datetime.fromisoformat(record["start"])
+    assert log.read_text(encoding="utf-8") == original_log + json.dumps(later) + "\n"
+    if os.name != "nt":
+        assert output.stat().st_mode & 0o777 == 0o700
+        assert all(path.stat().st_mode & 0o777 == 0o600 for path in output.iterdir())
+    assert str(output / "report.md") in capsys.readouterr().err
+
+
+def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = _write_run_manifest(area, RUN)
+    modern_state = area["root"] / "installed hub" / "state"
+    run_dir = modern_state / "runs" / RUN
+    run_dir.mkdir(parents=True)
+    manifest = json.loads((original / "manifest.json").read_text(encoding="utf-8"))
+    manifest.update(
+        goal="Address example/target#42",
+        pr_url="https://github.com/example/target/pull/6",
+        merged_sha="a" * 40,
+        agents=[{"name": "charlie", "harness": "claude-code", "model": "haiku", "effort": "low"}],
+    )
+    (modern_state / "hub.json").write_text(json.dumps(manifest["hub"]), encoding="utf-8")
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    closeout = run_dir / "closeout"
+    closeout.mkdir()
+    (closeout / "report-0001.md").write_text("untrusted data", encoding="utf-8")
+    custom_logs = area["root"] / "run logs"
+    CLI.denise.write_joined_settings(run_dir, {}, logs_dir=custom_logs)
+    monkeypatch.chdir(closeout)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "First report")
+    options = [
+        "post-run",
+        "--agent",
+        "fresh",
+        "--harness",
+        "claude",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        "--lessons-issue",
+        "#3",
+        "--nits-issue",
+        "#4",
+        "--live-validation-issue",
+        "#800",
+    ]
+    assert invoke(options, programs=programs(area), reader=no_hub()) == 0
+    (first,) = launches(area)
+    argv = first["argv"]
+    assert argv[:4] == ["--model", "opus", "--effort", "high"]
+    assert "--resume" not in argv
+    policy = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
+    assert str(modern_state.parent / "token") in policy["denyRead"]
+    assert str(modern_state.parent / "token") not in first["stdin"]
+    assert first["cwd"] == str(area["checkout"])
+    for part in (
+        "## Lessons",
+        "## Minor nits",
+        "## Live-run validation",
+        "assess every visible entry",
+        "propose one Evidence line",
+        "verify whether that exact",
+        "example/target#42",
+        "https://github.com/example/target/pull/6",
+        "a" * 40,
+        str(closeout),
+        str(custom_logs),
+        str(modern_state / "logs" / "hub.log"),
+    ):
+        assert part in first["stdin"]
+
+    template = area["root"] / "override.txt"
+    template.write_bytes(b"Review ${run_id}\r\n${optional_sections}Result only.\r\n")
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Second report")
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--prompt-file", str(template)],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    _, second = launches(area)
+    assert second["argv"][:4] == ["--model", "haiku", "--effort", "low"]
+    assert second["stdin"] == f"Review {RUN}\r\nResult only.\r\n"
+    output = run_dir / "post-run"
+    (rerun,) = output.glob("rerun-*")
+    assert (output / "report.md").read_text(encoding="utf-8") == "First report\n"
+    assert (rerun / "report.md").read_text(encoding="utf-8") == "Second report\n"
+    assert (rerun / "prompt.md").read_bytes() == second["stdin"].encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("guard", "remedy"),
+    [
+        ("active", "Wait for the workflow to end"),
+        ("escalated", "Wait for the workflow to end"),
+        ("locked", "Wait for it to exit and retry"),
+        ("missing", "Use --agent fresh"),
+        ("missing-transcript", "No local Claude Code transcript"),
+        ("other-run", "Use --agent fresh"),
+        ("codex", "Use --agent fresh"),
+        ("opencode", "Use --agent fresh"),
+        ("antigravity", "Use --agent fresh"),
+        ("devin", "Use --agent fresh"),
+        ("preflight", "sandbox preflight failed"),
+    ],
+)
+def test_post_run_guards_leave_no_review(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    guard: str,
+    remedy: str,
+) -> None:
+    status = guard if guard in ("active", "escalated") else "done"
+    run_dir = _write_run_manifest(area, RUN, status=status)
+    monkeypatch.chdir(run_dir)
+    if guard != "missing-transcript":
+        post_run_transcript(area, monkeypatch)
+    else:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(area["root"] / "missing profile"))
+    now = datetime.now(UTC)
+    if guard != "missing":
+        harness = guard if guard in HARNESSES else "claude-code"
+        conversation = POST_RUN_CONVERSATION if harness == "claude-code" else IDS[harness]
+        assert conversation is not None
+        saved_log(
+            area,
+            conversation,
+            now,
+            now,
+            "charlie",
+            run_id="different-run" if guard == "other-run" else RUN,
+            harness=harness,
+        )
+    if guard == "preflight":
+
+        def refuse_preflight(harness: str, *, agent: str) -> None:
+            raise CLI.Usage("sandbox preflight failed")
+
+        monkeypatch.setattr(CLI, "sandbox_preflight", refuse_preflight)
+    if guard == "locked":
+        with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+            assert invoke(["post-run"], programs=programs(area), reader=no_hub()) == 2
+    else:
+        assert invoke(["post-run"], programs=programs(area), reader=no_hub()) == 2
+    assert not (run_dir / "post-run").exists()
+    assert launches(area) == []
+    assert remedy in capsys.readouterr().err
+
+
+def test_post_run_abandoned_without_reports(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_run_manifest(area, RUN, status="abandoned")
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Available evidence only")
+    assert invoke(["post-run", "--agent", "fresh"], programs=programs(area), reader=no_hub()) == 0
+    (launch,) = launches(area)
+    prompt = launch["stdin"]
+    assert "abandoned" in prompt
+    assert "No closeout reports saved." in prompt
+    assert "No PR/MR recorded." in prompt and "No merge SHA recorded." in prompt
+    assert all(
+        section not in prompt
+        for section in ("## Lessons", "## Minor nits", "## Live-run validation")
+    )
+
+
+def test_post_run_deadline_stops_harness_and_saves_partial_text(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Partial café")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["hang"]))
+    real_wait = subprocess.Popen.wait
+    pid_file = area["harness_dir"] / "pid"
+
+    def expire_after_partial(child: subprocess.Popen[Any], timeout: float | None = None) -> int:
+        if timeout == LIVENESS_S and isinstance(child.args, list) and "-p" in child.args:
+            wait_until_sync(
+                lambda: pid_file.is_file() and pid_file.stat().st_size, "partial text is flushed"
+            )
+            raise subprocess.TimeoutExpired(child.args, timeout)
+        return real_wait(child, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", expire_after_partial)
+    direct_python = getattr(sys, "_base_executable", sys.executable)
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--timeout-s", str(LIVENESS_S)],
+            programs={"claude-code": [direct_python, str(area["fake"])]},
+            reader=no_hub(),
+        )
+        == 124
+    )
+    (launch,) = launches(area)
+    assert launch["argv"][-1] == "-p"
+    assert not fake_harness.process_alive(int(pid_file.read_text(encoding="utf-8")))
+    output = run_dir / "post-run"
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert report.startswith("# Incomplete post-run review")
+    assert "Partial café" in report
+    assert (
+        json.loads((output / "record.json").read_text(encoding="utf-8"))["outcome"] == "timed_out"
+    )
 
 
 def test_doctor_defaults_to_single_run_and_records_selection(
