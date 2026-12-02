@@ -4205,13 +4205,12 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
     with log.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(later) + "\n")
     preflights: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        CLI,
-        "sandbox_preflight",
-        lambda harness, *, agent: (
-            preflights.append((harness, agent)) or CLI.SandboxCheck(status="passed")
-        ),
-    )
+
+    def sandbox_checked(harness: str, *, agent: str) -> Any:
+        preflights.append((harness, agent))
+        return CLI.SandboxCheck(status="passed")
+
+    monkeypatch.setattr(CLI, "sandbox_preflight", sandbox_checked)
     variables = ("ROBOMATE_HUB_URL", "ROBOMATE_TOKEN_FILE", "HUB_DB_PATH", "AGENT_NAME")
     for variable in variables:
         monkeypatch.setenv(variable, "must be stripped")
