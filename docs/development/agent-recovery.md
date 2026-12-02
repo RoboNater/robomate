@@ -365,6 +365,10 @@ use is a **prompt instruction**. Forge credential scopes remain in effect.
 | OpenCode or Claude Code on native Windows | Requires explicit `--allow-unsandboxed`. The launcher warns that OS-level shell read/write sandboxing is absent. |
 | AntiGravity or Devin | Use `--agent fresh --harness codex` or choose another supported harness. |
 
+Codex needs named permission profiles and startup configuration probing. If
+managed settings would substitute a different security policy, the launcher
+refuses the review before starting Codex.
+
 For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
 `--post-run-allow-unsandboxed` when you intend to use OpenCode or native
 Windows Claude Code. In auto mode, startup validates the selected saved or

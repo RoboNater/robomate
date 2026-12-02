@@ -3063,6 +3063,42 @@ def post_run_claude_argv(
     ]
 
 
+def check_post_run_codex_policy(
+    base: list[str], environment: dict[str, str], workdir: Path, profile: str
+) -> None:
+    # Codex can replace a disallowed CLI profile with a managed default.
+    try:
+        probe = subprocess.run(
+            [*base, "app-server", "--print-startup-config"],
+            cwd=workdir,
+            env=environment,
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        requirements = json.loads(probe.stdout)["configRequirements"]["requirements"]
+        if requirements is None:
+            return
+        allowed_profiles = requirements.get("allowedPermissionProfiles")
+        allowed_modes = requirements.get("allowedSandboxModes")
+        allowed_approvals = requirements.get("allowedApprovalPolicies")
+        allowed = (
+            (allowed_profiles is None or allowed_profiles.get(profile) is True)
+            and (allowed_modes is None or "read-only" in allowed_modes)
+            and (allowed_approvals is None or "never" in allowed_approvals)
+        )
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, AttributeError, TypeError):
+        raise Usage(
+            "Could not verify Codex's post-run sandbox policy. "
+            "Use a Codex version with named permission profiles and startup configuration probing."
+        ) from None
+    if not allowed:
+        raise Usage(
+            "Managed Codex policy disallows the read-only post-run profile. "
+            "Use --agent fresh --harness claude on a host with the Claude Code sandbox."
+        )
+
+
 def post_run_codex_argv(
     program: list[str],
     environment: dict[str, str],
@@ -3097,6 +3133,7 @@ def post_run_codex_argv(
         # A filesystem profile does not select the native Windows sandbox
         # backend. Use the restricted-token backend without an elevation prompt.
         base += ["-c", "windows.sandbox=unelevated"]
+    check_post_run_codex_policy(base, environment, workdir, profile)
     base += codex_mcp_off_flags(
         base,
         environment=environment,

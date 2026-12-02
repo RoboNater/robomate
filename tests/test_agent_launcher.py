@@ -686,6 +686,10 @@ if "mcp" in argv and "list" in argv and "--json" in argv:
             entry["enabled"] = False
     print(json.dumps(entries))
     sys.exit(0)
+if argv[-2:] == ["app-server", "--print-startup-config"]:
+    requirements = json.loads(os.environ.get("FAKE_CODEX_REQUIREMENTS", "null"))
+    print(json.dumps({"configRequirements": {"requirements": requirements}}))
+    sys.exit(0)
 stdin = (sys.stdin.buffer.read().decode("utf-8") if argv and
          (argv[-1] in ("-", "-p") or argv[:1] == ["run"] and "--format" in argv) else None)
 keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "ROBOMATE_TOKEN",
@@ -4339,6 +4343,31 @@ def test_post_run_refuses_if_mcp_remains_enabled(
         == 2
     )
     assert "MCP" in capsys.readouterr().err
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+def test_post_run_refuses_managed_codex_profile_fallback(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv(
+        "FAKE_CODEX_REQUIREMENTS",
+        '{"allowedPermissionProfiles":{":workspace":true},"defaultPermissions":":workspace"}',
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Must not launch")
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 2
+    )
+    assert (
+        "Managed Codex policy disallows the read-only post-run profile" in capsys.readouterr().err
+    )
     assert launches(area) == []
     assert not (run_dir / "post-run").exists()
 
