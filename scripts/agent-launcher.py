@@ -12,6 +12,8 @@ Run it from the hub's checkout (or name the hub with ``--hub``)::
     uv run --project <robomate checkout> python scripts/agent-launcher.py ask bob
     uv run --project <robomate checkout> python scripts/agent-launcher.py doctor \\
         [--hub <hub>] [--run <run_id>] [--harness <harness>]
+    uv run --project <robomate checkout> python scripts/agent-launcher.py post-run \\
+        [--hub <hub>] [--run <run_id>] [--agent charlie|alice|bob|fresh]
 
 For ``doctor``, ``--hub``, ``--run`` and ``--harness`` are optional: from inside
 ``<state>/runs/<id>/`` both the hub and run come from that path (conflicting
@@ -53,6 +55,8 @@ conversation interactively with its hub tools disabled; it needs no hub.
 records the session. ``doctor`` is Denise's optional entry, separate from all
 of this: it reads the selected run locally, works with the hub stopped, and
 never joins.
+``post-run`` uses the same local run selection to write a headless review after
+the workflow ends. It prints the report path, and returns 124 at its time limit.
 
 Supervision is per workflow (#465, M3 Step 6): the launcher pins the workflow
 it first sees (never an earlier done one), follows it through terminal state
@@ -95,6 +99,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -107,10 +112,12 @@ import time
 import urllib.error
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from string import Template
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -204,6 +211,9 @@ ADAPTERS: dict[str, dict[str, str]] = {
 #: Harnesses that accept the join or continuation as the first interactive prompt.
 PROMPTED_HARNESSES = ("claude-code", "codex", "opencode")
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+POST_RUN_AGENTS = ("charlie", "alice", "bob")
+POST_RUN_TIMEOUT_S = 3600.0
+POST_RUN_TIMEOUT_EXIT = 124
 #: The xdist budget a scripted run gives each agent (``pytest_workers``).
 PYTEST_WORKERS = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 #: How long ``stop`` waits for a signalled launcher's stop row (#534).
@@ -2555,10 +2565,10 @@ def infer_run_directory(cwd: Path) -> tuple[Any, str, Path] | None:
     return None
 
 
-def resolve_doctor_hub_and_run(
+def resolve_local_hub_and_run(
     args: argparse.Namespace, environment: Mapping[str, str]
 ) -> tuple[Any, str, dict[str, str], dict[str, str]]:
-    """Resolve hub and run ID for ``doctor``, printing any inferred or defaulted choice."""
+    """Resolve hub and run ID for an offline command, printing inferred choices."""
 
     from agent_hub_common.discovery import DiscoveryError, LocalHub, find_hub
 
@@ -2589,7 +2599,7 @@ def resolve_doctor_hub_and_run(
             hub = inferred_hub
             reason = f"from run directory {cwd}"
             hub_selection = {"source": "cwd_run_dir", "reason": reason}
-            print(f"doctor: using {hub.label()} ({reason})", flush=True)
+            print(f"{args.action}: using {hub.label()} ({reason})", flush=True)
         if args.run:
             if args.run != inferred_run:
                 raise Usage(
@@ -2603,7 +2613,7 @@ def resolve_doctor_hub_and_run(
             run_id = inferred_run
             reason = f"from current directory {cwd}"
             run_selection = {"source": "cwd_run_dir", "reason": reason}
-            print(f"doctor: using run {run_id} ({reason})", flush=True)
+            print(f"{args.action}: using run {run_id} ({reason})", flush=True)
     else:
         try:
             hub = find_hub(cwd, environment, selector=args.hub, list_hubs=False)
@@ -2631,14 +2641,15 @@ def resolve_doctor_hub_and_run(
         if not _RUN_ID.fullmatch(run_id) or run_id not in available:
             raise Usage(
                 f"run {run_id!r} has no manifest in {runs}. Select one of this hub's runs with "
-                f"--run: {', '.join(available) or '(none)'}. The doctor never creates a run."
+                f"--run: {', '.join(available) or '(none)'}. "
+                f"The {args.action} command never creates a run."
             )
         return hub, run_id, hub_selection, run_selection
 
     if len(available) == 1:
         run_id = available[0]
         reason = f"the only run under {hub.label()}"
-        print(f"doctor: using run {run_id} ({reason})", flush=True)
+        print(f"{args.action}: using run {run_id} ({reason})", flush=True)
         return hub, run_id, hub_selection, {"source": "only_run", "reason": reason}
 
     if len(available) > 1:
@@ -2655,23 +2666,16 @@ def resolve_doctor_hub_and_run(
         if len(not_done) == 1:
             run_id, status_label = not_done[0]
             reason = f"the only unfinished run under {hub.label()} (status {status_label})"
-            print(f"doctor: using run {run_id} ({reason})", flush=True)
+            print(f"{args.action}: using run {run_id} ({reason})", flush=True)
             return hub, run_id, hub_selection, {"source": "only_unfinished", "reason": reason}
 
     raise Usage(
         f"no --run given. Select one of this hub's runs with --run: "
-        f"{', '.join(available) or '(none)'}. The doctor never creates a run."
+        f"{', '.join(available) or '(none)'}. The {args.action} command never creates a run."
     )
 
 
-def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
-    """Denise's optional entry: local reads only, no join, no MCP, no supervision."""
-
-    if extra:
-        raise Usage("doctor does not accept --harness-args; use --model, --effort or --clean-login")
-    environment = cleared_environment()
-    hub, run_id, hub_selection, run_selection = resolve_doctor_hub_and_run(args, environment)
-    run_dir = hub.state_dir / "runs" / run_id
+def read_run_manifest(run_dir: Path, run_id: str, hub_id: str | None) -> dict[str, Any]:
     try:
         manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -2682,11 +2686,23 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         raise Usage(f"{run_dir / 'manifest.json'} does not describe run {run_id}; restore it first")
     manifest_hub = manifest.get("hub")
     saved_id = manifest_hub.get("hub_id") if isinstance(manifest_hub, dict) else None
-    if saved_id and hub.hub_id and saved_id != hub.hub_id:
+    if saved_id and hub_id and saved_id != hub_id:
         raise Usage(
-            f"run {run_id} records hub {saved_id}, but the selected hub is {hub.hub_id}; "
+            f"run {run_id} records hub {saved_id}, but the selected hub is {hub_id}; "
             "select the owning checkout with --hub or restore the matching manifest"
         )
+    return manifest
+
+
+def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    """Denise's optional entry: local reads only, no join, no MCP, no supervision."""
+
+    if extra:
+        raise Usage("doctor does not accept --harness-args; use --model, --effort or --clean-login")
+    environment = cleared_environment()
+    hub, run_id, hub_selection, run_selection = resolve_local_hub_and_run(args, environment)
+    run_dir = hub.state_dir / "runs" / run_id
+    manifest = read_run_manifest(run_dir, run_id, hub.hub_id)
     try:
         persisted = denise.load_joined_settings(run_dir)
     except ValueError as exc:
@@ -2847,6 +2863,411 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         raise Usage(f"could not start {harness}: {exc}. Check the harness installation.") from None
 
 
+def post_run_session(
+    manifest: Mapping[str, Any], log: Path, agent: str, environment: Mapping[str, str]
+) -> tuple[dict[str, Any], str]:
+    """Pin the recorded conversation to this run, even if the log has newer runs."""
+
+    def matches_run(row: Mapping[str, Any]) -> bool:
+        run, workflow = row.get("run_id"), row.get("workflow_id")
+        return (
+            bool(run or workflow)
+            and (not run or run == manifest["run_id"])
+            and (not workflow or workflow == manifest.get("workflow_id"))
+        )
+
+    remedy = "Use --agent fresh to start a new review."
+    try:
+        rows = [row for row in saved_rows(log) if row.get("agent") == agent]
+    except (OSError, ValueError, common.Stop) as exc:
+        raise Usage(f"Cannot read the saved conversation for {agent}: {exc} {remedy}") from None
+    for row in reversed(rows):
+        conversation = row.get("conversation_id")
+        harness = row.get("harness")
+        if not matches_run(row) or not isinstance(conversation, str):
+            continue
+        if harness != "claude-code":
+            raise Usage(f"{harness} has no sandboxed post-run resume adapter. {remedy}")
+        if not exact_id(harness, conversation):
+            raise Usage(f"Invalid saved conversation ID for {agent}. {remedy}")
+        # Claude's exact-ID resume searches across project directories.
+        profile = Path(environment.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+        if not any(
+            path.is_file() for path in (profile / "projects").glob(f"*/{conversation}.jsonl")
+        ):
+            raise Usage(f"No local Claude Code transcript for {agent}. {remedy}")
+        for launch in reversed(rows):
+            if (
+                launch.get("event") in LAUNCH_EVENTS
+                and launch.get("harness") == harness
+                and (
+                    matches_run(launch)
+                    or (
+                        not (launch.get("run_id") or launch.get("workflow_id"))
+                        and launch.get("conversation_id") == conversation
+                    )
+                )
+            ):
+                return launch, conversation
+        break
+    raise Usage(f"No saved conversation for {agent} in run {manifest['run_id']}. {remedy}")
+
+
+def post_run_prompt(
+    args: argparse.Namespace, manifest: Mapping[str, Any], run_dir: Path
+) -> tuple[str, Path]:
+    try:
+        settings = denise.load_joined_settings(run_dir) or {}
+    except ValueError:
+        settings = {}
+    logs_dir = Path(settings.get("logs_dir") or run_dir / "logs").resolve()
+    state_dir = run_dir.parent.parent
+    closeout = run_dir / "closeout"
+    closeout_status = (
+        "Reports available." if any(closeout.glob("report-*.md")) else "No closeout reports saved."
+    )
+    source = str(manifest.get("statement_source") or "")
+    goal = str(manifest.get("goal") or "")
+    issue_ref = re.search(r"(?:[\w.-]+/[\w.-]+)?#\d+", goal)
+    issue = manifest.get("issue") or (
+        source if source.startswith("https://") else issue_ref.group() if issue_ref else None
+    )
+    hub = manifest.get("hub")
+    origin = hub.get("origin") if isinstance(hub, dict) else None
+    agents = dict.fromkeys(POST_RUN_AGENTS)
+    for entry in manifest.get("agents") or []:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str):
+            with suppress(ValueError):
+                validate_agent_name(name)
+                agents[name] = None
+    agent_logs = "\n".join(f"- {logs_dir / (agent + '.log')}" for agent in agents)
+    hub_log = state_dir / "logs" / "hub.log"
+    if not hub_log.is_file() and (state_dir / "hub.log").is_file():
+        hub_log = state_dir / "hub.log"
+    optional = []
+    if args.lessons_issue:
+        optional.append(
+            f"## Lessons\n\nCheck {args.lessons_issue} for existing lessons. Propose any additions "
+            "or updates that the evidence warrants.\n"
+        )
+    if args.nits_issue:
+        optional.append(
+            f"## Minor nits\n\nCheck {args.nits_issue} for existing nits. Propose only new or "
+            "updated items supported by the run.\n"
+        )
+    if args.live_validation_issue:
+        optional.append(
+            f"## Live-run validation\n\nRe-fetch {args.live_validation_issue} and assess every "
+            "visible entry against the served revision and run evidence. For each entry exercised, "
+            "propose one Evidence line with date, run ID, PR, pass or fail, the observed fact "
+            "(times, counts or links), and who checked. Note entries that were not exercised, "
+            "unusual circumstances, expired entries and the number still open. Propose any "
+            "follow-up for a failure. Make no changes to the issue or its comments.\n"
+        )
+    values = {
+        "run_id": manifest["run_id"],
+        "status": manifest["status"],
+        "issue": issue or "No issue recorded.",
+        "pr": manifest.get("pr_url") or "No PR/MR recorded.",
+        "merge_sha": manifest.get("merged_sha") or "No merge SHA recorded.",
+        "branch": manifest.get("branch") or "Resolve the exact head ref from the PR/MR, if any.",
+        "manifest": run_dir / "manifest.json",
+        "run_report": run_dir / "report.md",
+        "closeout": closeout,
+        "closeout_status": closeout_status,
+        "hub_log": hub_log,
+        "launcher_hub_log": logs_dir / "hub.log",
+        "agent_logs": agent_logs,
+        "origin": denise.safe_origin(str(origin or "")) or "No origin recorded.",
+        "optional_sections": "\n".join(optional),
+    }
+    template = args.prompt_file or ROOT / "guides" / "post-run-prompt.md"
+    try:
+        # Preserve the override's newlines, including CRLF.
+        prompt = Template(template.read_bytes().decode("utf-8")).substitute(values)
+    except (OSError, ValueError, KeyError) as exc:
+        raise Usage(f"Could not render post-run prompt {template}: {exc}") from None
+    if not prompt.strip():
+        raise Usage("The post-run prompt is empty; supply a nonempty --prompt-file.")
+    return prompt, logs_dir
+
+
+def post_run_argv(
+    program: list[str],
+    workdir: Path,
+    checkout: Path,
+    state: Path,
+    token_file: Path,
+    logs_dir: Path,
+    model: str,
+    effort: str,
+    conversation: str | None,
+) -> list[str]:
+    # Legacy state stores the token beside the evidence, so deny that file only.
+    token_deny = token_file if token_file.parent == state else token_file.parent
+    settings_flag, raw = grants("claude-code", checkout, token_file)
+    settings = json.loads(raw)
+    sandbox = settings["sandbox"]
+    sandbox["failIfUnavailable"] = True
+    sandbox["allowUnsandboxedCommands"] = False
+    sandbox["autoAllowBashIfSandboxed"] = True
+    filesystem = sandbox["filesystem"]
+    filesystem["denyRead"] = [
+        str(token_deny),
+        *(str(state / f"hub.db{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
+    ]
+    git_common = git_text(workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    filesystem["denyWrite"] = list(
+        dict.fromkeys(
+            [
+                str(workdir),
+                str(checkout),
+                str(state),
+                str(logs_dir),
+                *([git_common] if git_common else []),
+            ]
+        )
+    )
+    flags = model_flags("claude-code", model, effort, interactive=False)
+    resume = ["--resume", conversation, "--fork-session"] if conversation else []
+    return [
+        *program,
+        *flags,
+        *resume,
+        "--restricted",
+        "--tools",
+        "Bash",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--disallowedTools",
+        "mcp__*",
+        "--permission-mode",
+        "dontAsk",
+        settings_flag,
+        json.dumps(settings, separators=(",", ":")),
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "-p",
+    ]
+
+
+def post_run_message(output: BinaryIO) -> tuple[str, str, str | None]:
+    """Read final and partial assistant text from Claude's stream, excluding tool output."""
+    output.seek(0)
+    partial: list[str] = []
+    streaming: list[str] = []
+    final = ""
+    model = None
+    for line in output:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "system" and event.get("subtype") == "init":
+            if isinstance(event.get("model"), str):
+                model = event["model"]
+        elif event.get("type") == "result" and not event.get("is_error"):
+            result = event.get("result")
+            if isinstance(result, str):
+                final = result.strip()
+        elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            streaming.clear()
+            blocks = event["message"].get("content")
+            if isinstance(blocks, list):
+                for block in blocks:
+                    if (
+                        isinstance(block, dict)
+                        and block.get("type") == "text"
+                        and isinstance(block.get("text"), str)
+                    ):
+                        partial.append(block["text"])
+        elif event.get("type") == "stream_event" and isinstance(event.get("event"), dict):
+            stream_event = event["event"]
+            delta = stream_event.get("delta")
+            if stream_event.get("type") == "message_start":
+                streaming.clear()
+            elif (
+                stream_event.get("type") == "content_block_delta"
+                and isinstance(delta, dict)
+                and delta.get("type") == "text_delta"
+                and isinstance(delta.get("text"), str)
+            ):
+                streaming.append(delta["text"])
+    if streaming:
+        partial.append("".join(streaming))
+    return final, "\n\n".join(partial), model
+
+
+def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
+    if os.name == "nt":
+        # A Windows harness can be a launcher shim with a child interpreter.
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        if child.poll() is None:
+            child.kill()
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
+
+
+def write_post_run_file(path: Path, contents: str) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(contents.encode("utf-8"))
+
+
+def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    """Run one offline, report-only review of a terminal workflow."""
+    if extra:
+        raise Usage("post-run does not accept --harness-args.")
+    if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
+        raise Usage("--timeout-s must be a finite positive number.")
+    if args.agent != "fresh" and (args.harness or args.model or args.effort):
+        raise Usage("--harness, --model and --effort require --agent fresh.")
+    env = {
+        key: value
+        for key, value in cleared_environment().items()
+        if not key.startswith(("HUB_", "ROBOMATE_", "AGENT_"))
+        and key not in ("CLAUDECODE", "OPENCODE_CONFIG_CONTENT")
+    }
+    hub, run_id, _, _ = resolve_local_hub_and_run(args, env)
+    run_dir = (hub.state_dir / "runs" / run_id).resolve()
+    manifest = read_run_manifest(run_dir, run_id, hub.hub_id)
+    if manifest.get("status") not in ("done", "abandoned"):
+        raise Usage(
+            f"Run {run_id} is {manifest.get('status') or 'unknown'}. "
+            "Wait for the workflow to end before running post-run."
+        )
+    sessions = (
+        Path(args.sessions_dir).resolve() if args.sessions_dir else hub.state_dir / "sessions"
+    )
+    lock_logs = [log_path(sessions, agent) for agent in POST_RUN_AGENTS]
+    for log in lock_logs:
+        if launcher_attached(log):
+            raise Usage(f"The {log.stem} launcher holds its lock. Wait for it to exit and retry.")
+
+    checkout = hub.checkout.resolve()
+    workdir = checkout
+    conversation = None
+    if args.agent == "fresh":
+        profiles = {
+            agent["name"]: {
+                key: str(agent.get(key) or "") for key in ("harness", "model", "effort")
+            }
+            for agent in manifest.get("agents") or []
+            if isinstance(agent, dict) and agent.get("name") in POST_RUN_AGENTS
+        }
+        inherit = profiles.get("charlie", {}).get("harness") in ("claude", "claude-code")
+        try:
+            settings = denise.resolve_settings(
+                profiles,
+                settings_from="charlie" if inherit else "none",
+                harness=args.harness or ("" if inherit else "claude"),
+                model=args.model,
+                effort=args.effort,
+            )
+        except ValueError as exc:
+            raise Usage(
+                f"Cannot resolve fresh reviewer settings: {exc} Use --harness claude."
+            ) from None
+        if settings["harness"] != "claude-code":
+            raise Usage(
+                f"{settings['harness']} has no sandboxed post-run adapter. Use --harness claude."
+            )
+        model, effort = settings["model"], settings["effort"]
+    else:
+        saved, conversation = post_run_session(
+            manifest, log_path(sessions, args.agent), args.agent, env
+        )
+        if isinstance(saved.get("workdir"), str) and Path(saved["workdir"]).is_dir():
+            workdir = Path(saved["workdir"]).resolve()
+        model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+
+    sandbox_preflight("claude-code", agent=args.agent)
+    prompt, logs_dir = post_run_prompt(args, manifest, run_dir)
+    argv = post_run_argv(
+        program_for(tools, "claude-code"),
+        workdir,
+        checkout,
+        hub.state_dir.resolve(),
+        hub.token_file.resolve(),
+        logs_dir,
+        model,
+        effort,
+        conversation,
+    )
+    directory = run_dir / "post-run"
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        if directory.is_symlink() or not directory.is_dir():
+            raise Usage(f"{directory} must be a directory inside the selected run.") from None
+        directory = Path(tempfile.mkdtemp(prefix="rerun-", dir=directory))
+    prompt_path = directory / "prompt.md"
+    write_post_run_file(prompt_path, prompt)
+    started = datetime.now(UTC).isoformat()
+    outcome, code = "failed", 1
+    detail = "The harness returned no successful final message."
+    with prompt_path.open("rb") as input_file, tempfile.TemporaryFile(dir=directory) as output:
+        try:
+            child = subprocess.Popen(
+                argv,
+                cwd=workdir,
+                env=common.launch_environment(workdir, env),
+                stdin=input_file,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+            )
+        except OSError as exc:
+            detail = f"Could not start Claude Code: {exc}"
+        else:
+            try:
+                code = child.wait(timeout=args.timeout_s)
+            except subprocess.TimeoutExpired:
+                stop_post_run_child(child)
+                outcome, code = "timed_out", POST_RUN_TIMEOUT_EXIT
+                detail = f"The review reached the {args.timeout_s:g}s limit."
+            except KeyboardInterrupt:
+                stop_post_run_child(child)
+                outcome, code = "interrupted", common.EXIT_INTERRUPTED
+                detail = "The review was interrupted."
+        final, partial, observed_model = post_run_message(output)
+    if code == 0 and final:
+        outcome, report = "completed", final
+    else:
+        if outcome == "failed":
+            code = 1
+        report = f"# Incomplete post-run review\n\n{detail}\n\n{final or partial}"
+        if outcome == "failed" and conversation:
+            say("If the saved conversation is unavailable, retry with --agent fresh.")
+    report_path = directory / "report.md"
+    write_post_run_file(report_path, report.rstrip() + "\n")
+    record = {
+        "agent": args.agent,
+        "harness": "claude-code",
+        "model": observed_model or model or None,
+        "start": started,
+        "end": datetime.now(UTC).isoformat(),
+        "outcome": outcome,
+    }
+    write_post_run_file(directory / "record.json", json.dumps(record, indent=2) + "\n")
+    say(f"post-run {outcome}. Report: {report_path}")
+    return code
+
+
 # -- arguments ------------------------------------------------------------------------
 
 
@@ -2886,6 +3307,20 @@ def interactive_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--safe-mode", action="store_true", help="interactive: prompting defaults (#335)"
     )
+
+
+def local_run_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--hub",
+        metavar="NAME|HUB_ID|CHECKOUT",
+        help="the hub to read (default: current run directory or git checkout)",
+    )
+    command.add_argument(
+        "--run",
+        help="the run ID under the hub's runs/ "
+        "(default: current run directory, only run, or only unfinished run)",
+    )
+    command.add_argument("--sessions-dir", help=argparse.SUPPRESS)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -2972,16 +3407,7 @@ def parser() -> argparse.ArgumentParser:
     question.add_argument("--safe-mode", action="store_true")
     hub_options(question)
     check = commands.add_parser("doctor", help="consult Denise about a run; no join, no hub")
-    check.add_argument(
-        "--hub",
-        metavar="NAME|HUB_ID|CHECKOUT",
-        help="the hub to read (default: current run directory or git checkout)",
-    )
-    check.add_argument(
-        "--run",
-        help="the run ID under the hub's runs/ "
-        "(default: current run directory, only run, or only unfinished run)",
-    )
+    local_run_options(check)
     check.add_argument(
         "--harness",
         default="",
@@ -3007,14 +3433,29 @@ def parser() -> argparse.ArgumentParser:
         help="attribute a worker's evidence to its host (repeatable)",
     )
     check.add_argument("--target", help="the target checkout (default: the hub's checkout)")
-    check.add_argument("--sessions-dir", help=argparse.SUPPRESS)
+    review = commands.add_parser("post-run", help="write a headless review of a finished run")
+    local_run_options(review)
+    review.add_argument("--agent", choices=(*POST_RUN_AGENTS, "fresh"), default="charlie")
+    review.add_argument("--harness", default="", help="fresh reviewer harness (Claude Code)")
+    review.add_argument("--model", default="", help="model override for --agent fresh")
+    review.add_argument("--effort", default="", help="effort override for --agent fresh")
+    review.add_argument("--prompt-file", type=Path, help="UTF-8 review prompt template override")
+    review.add_argument("--lessons-issue", default="", help="issue to check for related lessons")
+    review.add_argument("--nits-issue", default="", help="issue to check for related nits")
+    review.add_argument("--live-validation-issue", default="", help="live-run validation issue")
+    review.add_argument(
+        "--timeout-s",
+        type=float,
+        default=POST_RUN_TIMEOUT_S,
+        help="maximum review time in seconds (default: 3600)",
+    )
     return top
 
 
 def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     words, extra = split_arguments(argv)
     args = parser().parse_args(words)
-    if args.action != "doctor":
+    if args.action not in ("doctor", "post-run"):
         try:
             validate_agent_name(args.agent)
         except ValueError as exc:
@@ -3080,6 +3521,7 @@ def main(
             "stop": stop_agent,
             "ask": ask,
             "doctor": doctor,
+            "post-run": post_run,
         }[args.action]
         return action(args, extra, tools)
     except Usage as exc:

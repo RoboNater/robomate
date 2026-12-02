@@ -327,6 +327,50 @@ Use `--target` for a separate affected checkout. See the
 login and directory access and the [local guide](../denise/guide.md) for
 MCP isolation and decisions during recovery.
 
+### Post-run review
+
+Run this by hand after the workflow is done or abandoned and the team launchers
+have exited. The hub can be stopped. Use the hub checkout or the selected run
+directory, with the same `--hub` and `--run` selection as `doctor`.
+
+```sh
+uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
+    post-run --hub /path/to/hub-checkout --run RUN_ID
+```
+
+The default forks Charlie's recorded conversation for this run. Use
+`--agent alice` or `--agent bob` to choose another saved conversation. Use
+`--agent fresh` when a saved session is unavailable or uses another harness.
+A fresh review uses Claude Code and inherits Charlie's model and effort if
+Charlie used Claude Code. Use `--harness claude`, `--model`, and `--effort` to
+specify fresh settings.
+
+The prototype requires a Claude Code release with restricted mode (2.1.248
+or newer) and its working shell sandbox. Run it on Linux, macOS or WSL2.
+Native Windows lacks that Claude Code sandbox. The launch disables MCP and
+uses Bash as the evidence tool, with forge access from the launcher sandbox
+settings. Bash can read the selected run's reports, manifest and logs. The
+sandbox denies reads of the hub token and database and denies writes to the
+state and checkout. A saved review still uses the operator's forge login for
+reads. Propose-only forge use is a **prompt instruction** and forge credential
+scopes are unchanged.
+
+Use `--lessons-issue`, `--nits-issue`, or `--live-validation-issue` with an issue
+reference to include those checks. Empty settings omit their sections. The
+[default template](../../guides/post-run-prompt.md) lists the placeholders
+available to a UTF-8 `--prompt-file` override. Use `$$` for a literal dollar
+sign. The override supplies the prompt, including any instructions it needs.
+
+The launcher prints its outcome and the report path. The first review saves
+`report.md`, `prompt.md` and `record.json` under
+`<state>/runs/<run_id>/post-run/`. Each rerun saves its own files in a
+`rerun-*` subdirectory. The default limit is one hour. Set `--timeout-s` to a
+different limit in seconds. At the limit the launcher stops the harness,
+saves available report text with an incomplete heading, and exits 124.
+Exit 0 means a complete report, 1 means the harness failed to produce a final
+report, 2 means the launcher refused the request, and 130 means it was
+interrupted.
+
 ### Limits
 
 - Supervision is per workflow (#465, M3 Step 6). `on_done: standby` and a queued
