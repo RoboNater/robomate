@@ -116,10 +116,77 @@ def test_progress_visibility_names_milestones_and_stall_cadence() -> None:
         implementer,
         (
             "Do not wait for forge CI before `submit_result`",
+            "Submit as soon as your own validation passes",
             "Alice's merge gate checks CI",
-            "report progress when the wait starts",
         ),
     )
+
+
+def test_implementer_submit_rule_does_not_wait_for_ci() -> None:
+    """#798: submit on own validation; the reviewer owns CI-only-platform evidence."""
+    implementer = read("guides/implementer.md")
+    rebase = read("guides/rebase.md")
+    rule = section(implementer, "<!-- Progress visibility: #170. -->", "6. Push with")
+    assert_fragments(
+        rule,
+        (
+            "Do not wait for forge CI before `submit_result`",
+            "Submit as soon as your own validation passes",
+            "whatever CI is doing",
+            "for every implementer task",
+            "IMPLEMENT, ADDRESS, NONBLOCKING, CI-REPAIR",
+            "and for a rebase",
+            "say in the result whether CI was pending or passed at submission",
+            "Alice's merge gate checks CI anyway",
+            "the existing CI-REPAIR route",
+            "when the change touches a platform only CI can run",
+            "the reviewer owns that evidence",
+        ),
+    )
+    assert "If you wait for CI " + "anyway" not in rule
+    assert "report progress when the wait starts" not in rule
+    step5 = section(rebase, "5. **Validate the combined change.**", "6. **Push and read back")
+    assert_fragments(
+        step5,
+        (
+            "Do not wait for forge CI before submitting",
+            "submit as soon as your own validation passes",
+            "whatever CI is doing",
+            "say in the result whether CI was pending or passed",
+        ),
+    )
+
+
+def test_worker_turn_rule_says_how_to_wait_without_instructing_a_wait() -> None:
+    """#798/#115: the turn rule says how to wait; it never tells a worker to wait."""
+    worker = read("guides/worker.md")
+    waiting = section(worker, "<!-- Headless turn end: #115. -->", "A headless runtime")
+    assert_fragments(
+        waiting,
+        (
+            "Every reply must contain a tool call until await_assignment returns release: true",
+            "If you wait for CI or other work, wait in the foreground",
+            "Do not end your turn until await_assignment returns release: true",
+        ),
+    )
+    assert "Wait for CI" + " and other work in the foreground" not in waiting
+
+
+def test_worker_guide_assigns_the_ci_only_exception_to_reviewers() -> None:
+    """#798: the CI-only-platform exception is the reviewer's, not the implementer's."""
+    worker = read("guides/worker.md")
+    cadence = section(worker, "<!-- Validation cadence: #264. -->", "`-n auto` uses")
+    assert_fragments(
+        cadence,
+        (
+            "Submit as soon as your own validation passes",
+            "whatever CI is doing",
+            "That exception is the reviewer's",
+            "an implementer never waits for it",
+        ),
+    )
+    progress = section(worker, "<!-- Progress visibility: #170. -->", "## Questions and blockers")
+    assert "Submit once the work is ready" not in progress
 
 
 def test_role_guides_define_independent_typed_work() -> None:
@@ -1179,6 +1246,9 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "run alongside the remaining validation",
             "the full local suite still runs before `submit_result`",
             "Do not wait for forge CI before `submit_result`",
+            "Submit as soon as your own validation passes",
+            "whatever CI is doing",
+            "the reviewer owns that evidence",
         ),
     )
 
@@ -1215,9 +1285,23 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         worker,
         (
             "A reviewer waits for CI only when the change is material to",
+            "That exception is the reviewer's, and an implementer never waits for it",
             "push and open (or update) the change request as soon as the work is committed",
             "so the project's required CI checks run alongside the remaining validation",
+            "Submit as soon as your own validation passes, whatever CI is doing",
             "still run the full `uv run --locked pytest -n auto` suite once before submitting",
+        ),
+    )
+    agents_validation = section(agents, "## Validation", "```sh")
+    assert_fragments(
+        agents_validation,
+        (
+            "The implementer can read that step while its local full suite runs",
+            "it never waits for a whole job",
+            "If the step is still running when the local suite passes, submit and say "
+            "CI was pending",
+            "If the step failed on something the implementer can fix, fix it and push "
+            "again before submitting",
         ),
     )
     assert_fragments(

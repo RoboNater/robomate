@@ -137,9 +137,13 @@ half is a good interval): the hub's `agent_stalled` diagnostic fires on
 silence, not on busyness, so a timely report keeps it from opening while you
 are actively validating or waiting. Keep `agent_stalled` diagnostic only.
 
-Do not wait for forge CI before `submit_result`: Alice's merge gate checks CI
-anyway, so submit once the work is ready. If you wait for CI anyway, report
-progress when the wait starts and keep the same cadence while waiting.
+Do not wait for forge CI before `submit_result`. Submit as soon as your own
+validation passes, whatever CI is doing, for every implementer task
+(IMPLEMENT, ADDRESS, NONBLOCKING, CI-REPAIR) and for a rebase: say in the
+result whether CI was pending or passed at submission. Alice's merge gate
+checks CI anyway, so a later failure takes the existing CI-REPAIR route. This
+holds when the change touches a platform only CI can run: the reviewer owns
+that evidence.
 6. Push with `git push origin <branch>` without `-u` and create or update the
    change request. Never delete branches, local or remote. For a new change
    request, use your forge CLI's create command (see the forge appendix) and

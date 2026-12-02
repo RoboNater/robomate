@@ -742,7 +742,8 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
                 "Every reply must contain a tool call until await_assignment returns release: true"
                 in record["prompt"]
             )
-            assert "Wait for CI and other work in the foreground" in record["prompt"]
+            assert "If you wait for CI or other work, wait in the foreground" in record["prompt"]
+            assert "Wait for CI" + " and other work in the foreground" not in record["prompt"]
             assert (
                 "Do not end your turn until await_assignment returns release: true"
                 in record["prompt"]

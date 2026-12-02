@@ -740,6 +740,9 @@ async def test_join_guide_can_be_retrieved_separately(
                 assert joined[1]["turn_instruction"] == "Call await_assignment next. " + rule
                 assert "Every reply must contain a tool call" in rule
                 assert "release: true" in rule
+                assert "If you wait for CI or other work, wait in the foreground" in rule
+                assert "Wait for CI" + " and other work in the foreground" not in rule
+                assert "Do not end your turn until await_assignment returns release: true" in rule
                 assert list(joined[1]).index("turn_instruction") < list(joined[1]).index("guide")
                 again = await server.call_tool(
                     "join", {"name": "bob", "role": role, "takeover": True}
