@@ -143,7 +143,9 @@ validation passes, whatever CI is doing, for every implementer task
 result whether CI was pending or passed at submission. Alice's merge gate
 checks CI anyway, so a later failure takes the existing CI-REPAIR route. This
 holds when the change touches a platform only CI can run: the reviewer owns
-that evidence.
+that evidence. If a finding asks you to confirm something in CI, it names the
+job or test: read that result if it has finished, or say it is pending and
+submit; the reviewer confirms it.
 6. Push with `git push origin <branch>` without `-u` and create or update the
    change request. Never delete branches, local or remote. For a new change
    request, use your forge CLI's create command (see the forge appendix) and

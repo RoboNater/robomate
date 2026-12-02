@@ -141,6 +141,10 @@ def test_implementer_submit_rule_does_not_wait_for_ci() -> None:
             "the existing CI-REPAIR route",
             "when the change touches a platform only CI can run",
             "the reviewer owns that evidence",
+            "If a finding asks you to confirm something in CI",
+            "it names the job or test",
+            "read that result if it has finished, or say it is pending and submit",
+            "the reviewer confirms it",
         ),
     )
     assert "If you wait for CI " + "anyway" not in rule
@@ -1269,7 +1273,17 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         *ci_only_platform,
         "Wait for CI only when the change is material to",
     )
-    assert_fragments(step4, (*per_section, ci_repair))
+    assert_fragments(
+        step4,
+        (
+            *per_section,
+            ci_repair,
+            "When a finding asks the implementer to confirm something in CI",
+            "name the job or test",
+            "confirm that evidence yourself at the reviewed head",
+            "rather than requiring the implementer to wait for it",
+        ),
+    )
     assert_fragments(orchestrator, (ci_repair,))
     assert_fragments(
         approve,
@@ -1297,6 +1311,8 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         agents_validation,
         (
             "The implementer can read that step while its local full suite runs",
+            "it submits once the local suite has passed",
+            "reading the step's result if it has finished",
             "it never waits for a whole job",
             "If the step is still running when the local suite passes, submit and say "
             "CI was pending",

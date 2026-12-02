@@ -76,11 +76,11 @@ read that step: `gh pr checks` reports only whole jobs, so read the step with
 `gh api repos/RoboNater/robomate/actions/runs/<run-id>/jobs -q '.jobs[] |
 select(.name=="windows") | .steps[] | select(.name=="Run changed test files")
 | .conclusion'`. The implementer can read that step while its local full suite
-runs: once the step has finished, or the local suite has passed, it submits,
-and it never waits for a whole job. If the step is still running when the local
-suite passes, submit and say CI was pending. If the step failed on something
-the implementer can fix, fix it and push again before submitting. Changed
-helpers such as `tests/conftest.py` and
+runs: it submits once the local suite has passed, reading the step's result if
+it has finished, and it never waits for a whole job. If the step is still
+running when the local suite passes, submit and say CI was pending. If the step
+failed on something the implementer can fix, fix it and push again before
+submitting. Changed helpers such as `tests/conftest.py` and
 `tests/fake_harness.py` run only in the full suite, and pushes to `main` skip
 the step. It adds to, and doesn't replace, local runs of the affected tests.
 

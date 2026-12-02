@@ -713,6 +713,10 @@ def test_served_implementer_guide_submits_without_waiting_for_ci(forge: str) -> 
             "and for a rebase",
             "say in the result whether CI was pending or passed at submission",
             "the reviewer owns that evidence",
+            "If a finding asks you to confirm something in CI",
+            "it names the job or test",
+            "read that result if it has finished, or say it is pending and submit",
+            "the reviewer confirms it",
         )
     )
     assert "If you wait for CI " + "anyway" not in text
@@ -1051,7 +1055,7 @@ def test_served_mutation_recipe_runs_the_copy_sources(role: str, forge: str) -> 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) -> None:
-    """#736: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
+    """#736/#798: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
 
     text = " ".join(
         bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body)
@@ -1071,6 +1075,10 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "re-review of the new head",
         "Cite the CI result or the native validation command and outcome",
         "passed while they skipped, is not a pass",
+        "When a finding asks the implementer to confirm something in CI",
+        "name the job or test",
+        "confirm that evidence yourself at the reviewed head",
+        "rather than requiring the implementer to wait for it",
     ):
         assert fragment in text
 
