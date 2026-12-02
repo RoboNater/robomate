@@ -3046,8 +3046,11 @@ def main() -> None:
         "--allow-hub-selection",
         action="store_true",
         help=(
-            "let an unbound worker bridge accept an agent's join(hub=...); set it "
-            "only in an operator's MCP entry (#526)"
+            "let an unbound worker bridge accept an agent's join(hub=...); scope "
+            "it to a single operator launch, never the shared robomate entry or "
+            "any other user-level entry: the worktree binding or "
+            "ROBOMATE_HUB_URL/ROBOMATE_TOKEN_FILE pin makes it unnecessary "
+            "(#526, #693)"
         ),
     )
     args = parser.parse_args()
