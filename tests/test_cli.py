@@ -953,6 +953,24 @@ def test_mcp_does_not_reconfigure_protocol_stdout(monkeypatch: pytest.MonkeyPatc
         assert buffer.getvalue() == b""
 
 
+def test_mcp_allow_hub_selection_help_scopes_the_flag(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#752: the flag belongs to one operator launch, not a user-level entry."""
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr(sys, "argv", ["robomate", "mcp", "--help"])
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert exited.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "scope it to a single operator launch" in help_text
+    assert "never the shared robomate entry or any other user-level entry" in help_text
+    assert "worktree binding" in help_text
+    assert "ROBOMATE_HUB_URL/ROBOMATE_TOKEN_FILE" in help_text
+    assert "makes it unnecessary" in help_text
+    assert "operator's MCP entry" not in help_text
+
+
 def _commit_and_add_worktrees(root: Path, *paths: Path) -> None:
     subprocess.run(
         ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit"]
