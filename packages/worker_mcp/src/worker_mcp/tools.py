@@ -195,8 +195,13 @@ def create_worker_mcp(
         """
         resolved = await resolve()
         if resolved.orchestrator is not None and resolved.orchestrator.joined:
-            return await resolved.orchestrator.call(
-                "submit_closeout_report", {"run_id": run_id, "report": report}
+            return await invoke(
+                resolved,
+                "submit_closeout_report",
+                resolved.orchestrator.call(
+                    "submit_closeout_report", {"run_id": run_id, "report": report}
+                ),
+                {"run_id": run_id, "report": report},
             )
         require_joined(resolved)
         return await invoke(
@@ -265,7 +270,12 @@ def create_worker_mcp(
         """
         resolved = await resolve()
         if resolved.orchestrator is not None and resolved.orchestrator.joined:
-            return await resolved.orchestrator.call("get_statement", {"sha256": sha256})
+            return await invoke(
+                resolved,
+                "get_statement",
+                resolved.orchestrator.call("get_statement", {"sha256": sha256}),
+                {"sha256": sha256},
+            )
         require_joined(resolved)
         return await invoke(
             resolved,
@@ -307,7 +317,12 @@ def create_worker_mcp(
                             "await_assignment(include_instructions=true) instead"
                         )
                     raise RuntimeError("call join(name=..., role='orchestrator') first")
-                return await resolved.orchestrator.call(name, kwargs)
+                # The shared `invoke` wrapper writes the same tool_call records
+                # a worker's calls leave, so her telemetry never stops at the
+                # join (#786); `create_orchestrator_mcp` does the same via `_observed`.
+                return await invoke(
+                    resolved, name, resolved.orchestrator.call(name, kwargs), kwargs
+                )
 
             return forward
 

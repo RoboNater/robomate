@@ -265,6 +265,150 @@ async def test_unjoined_bridge_refuses_other_tools_and_names_join() -> None:
             await server.call_tool(tool_name, args)
 
 
+def _bridge_rows(path: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_combined_bridge_orchestrator_calls_write_the_same_telemetry(
+    app: FastAPI, tmp_path: Path
+) -> None:
+    """#786: orchestrator calls through the combined bridge leave tool_call rows.
+
+    A forwarded operation, and the orchestrator branches of the shared
+    `submit_closeout_report` and `get_statement`, write the same start/finish
+    records a worker's calls leave: failures and wire sizes included, a held
+    `wait_for_event` already visible while in flight, and no payload text.
+    """
+
+    telemetry_path = tmp_path / "alice-bridge.jsonl"
+    statement = "Close the combined-bridge run.\n"
+
+    class InstrumentedTransport(httpx.AsyncBaseTransport):
+        """Proxy the real app, checking one hold and refusing one other."""
+
+        def __init__(self) -> None:
+            self.inner = httpx.ASGITransport(app=app)
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/rpc":
+                body = json.loads(request.content)
+                ack = (
+                    body.get("params", {}).get("ack")
+                    if body.get("method") == "wait_for_event"
+                    else None
+                )
+                if ack == "in-flight-check":
+                    starts = [
+                        row
+                        for row in _bridge_rows(telemetry_path)
+                        if row.get("event") == "tool_call"
+                        and row.get("tool") == "wait_for_event"
+                        and row.get("phase") == "start"
+                    ]
+                    assert starts, "a held wait_for_event left no start row"
+                elif ack == "refuse-me":
+                    return httpx.Response(
+                        200, json={"error": {"code": -32000, "message": "the hub refused"}}
+                    )
+            return await self.inner.handle_async_request(request)
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=InstrumentedTransport(),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        alice = WorkerHubClient(
+            WorkerSettings.unjoined(
+                cwd=tmp_path,
+                environ={"HUB_TELEMETRY_LOG": str(telemetry_path), "AGENT_NAME": "alice"},
+            ),
+            http,
+        )
+        server = create_worker_mcp(alice, include_orchestrator=True)
+        try:
+            joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
+            assert isinstance(joined, tuple) and joined[1]["status"] == "registered"
+            started = await server.call_tool("start_workflow", {"statement": statement})
+            assert isinstance(started, tuple)
+            run_id = started[1]["run_id"]
+            sha256 = hashlib.sha256(statement.encode("utf-8")).hexdigest()
+
+            for arguments in ({"timeout_s": 0}, {"timeout_s": 0, "ack": "in-flight-check"}):
+                result = await server.call_tool("wait_for_event", arguments)
+                assert isinstance(result, tuple) and "event" in result[1]
+            with pytest.raises(ToolError, match="the hub refused"):
+                await server.call_tool("wait_for_event", {"timeout_s": 0, "ack": "refuse-me"})
+
+            requested = await server.call_tool("request_closeout_reports", {"run_id": run_id})
+            assert isinstance(requested, tuple)
+            receipt = await server.call_tool(
+                "submit_closeout_report",
+                {
+                    "run_id": run_id,
+                    "report": {
+                        "summary": "Orchestrated.",
+                        "outstanding_items": [],
+                        "lessons": [],
+                        "claims": [],
+                    },
+                },
+            )
+            assert isinstance(receipt, tuple) and receipt[1]["author"] == "alice"
+            stored = await server.call_tool("get_statement", {"sha256": sha256})
+            assert isinstance(stored, tuple) and stored[1]["statement"] == statement
+        finally:
+            await alice.close()
+
+    calls = [
+        record for record in _bridge_rows(telemetry_path) if record.get("event") == "tool_call"
+    ]
+    assert [(record["tool"], record["phase"]) for record in calls] == [
+        ("join", "start"),
+        ("join", "success"),
+        ("start_workflow", "start"),
+        ("start_workflow", "success"),
+        ("wait_for_event", "start"),
+        ("wait_for_event", "success"),
+        ("wait_for_event", "start"),
+        ("wait_for_event", "success"),
+        ("wait_for_event", "start"),
+        ("wait_for_event", "error"),
+        ("request_closeout_reports", "start"),
+        ("request_closeout_reports", "success"),
+        ("submit_closeout_report", "start"),
+        ("submit_closeout_report", "success"),
+        ("get_statement", "start"),
+        ("get_statement", "success"),
+    ]
+    assert all(record["agent"] == "alice" for record in calls)
+
+    success = next(
+        record
+        for record in calls
+        if record["tool"] == "wait_for_event" and record["phase"] == "success"
+    )
+    assert success["mcp_request_bytes"] > 0
+    assert success["mcp_result_bytes"] > 0
+    assert success["http_requests"] == 1
+    assert success["http_request_bytes"] > 0 and success["http_response_bytes"] > 0
+    error = next(
+        record
+        for record in calls
+        if record["tool"] == "wait_for_event" and record["phase"] == "error"
+    )
+    assert error["error_type"] == "RuntimeError" and "the hub refused" in error["error"]
+    assert error["http_requests"] == 1
+
+    text = telemetry_path.read_text(encoding="utf-8")
+    assert statement not in text and "Orchestrated." not in text
+
+
 async def test_worker_mcp_tool_boundary_writes_telemetry(tmp_path: Path) -> None:
     telemetry_path = tmp_path / "worker.jsonl"
     settings = WorkerSettings(

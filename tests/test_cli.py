@@ -23,6 +23,7 @@ from typing import Any, cast
 
 import anyio
 import conftest
+import httpx
 import pytest
 import robomate.cli as cli
 from agent_hub.database import database, initialize_database
@@ -5687,6 +5688,54 @@ def test_status_activity_is_one_line_per_agent_without_payload_text(
     cli._status(False, None, brief=True, activity=True)
     brief = capsys.readouterr().out
     assert "  alice" in brief and "  bob" in brief and "Hub: " not in brief
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_status_activity_is_one_line_for_an_orchestrator_joined_through_the_real_join_path(
+    app: Any,
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#786: the real join writes her agent row too, so the naive loop lists her twice."""
+
+    # The /rpc join path a real bridge takes: it writes the agent row with
+    # standing_role='orchestrator' and accepts the session the activity reads.
+    app.state.rpc.hub_info = {
+        "repo_root": str(tmp_path),
+        "origin": "git@github.com:RoboNater/robomate.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    joined = await client.post("/rpc", json=conftest.rpc("join", {"name": "alice"}))
+    assert joined.status_code == 200 and "result" in joined.json()
+    # One real orchestrator call, so her line keeps the orchestrator_activity detail.
+    state = await client.post("/rpc", json=conftest.rpc("get_state", {}))
+    assert state.status_code == 200 and "result" in state.json()
+    hub_store.register_worker("bob", AgentProfile(harness="codex", model="gpt-6-sol"))
+    reported = await client.post("/rpc", json=conftest.rpc("hub.status", {}))
+    assert reported.status_code == 200
+    status = reported.json()["result"]
+    assert status["orchestrator"]["name"] == "alice"
+
+    monkeypatch.setattr(
+        cli, "find_hub", lambda *args, **kwargs: HubEndpoint("http://hub.test", "t")
+    )
+    monkeypatch.setattr(cli, "_rpc", lambda *args, **kwargs: status)
+    monkeypatch.setattr(cli, "_hub_location", lambda *a: (tmp_path, tmp_path / "token"))
+
+    cli._status(False, None, activity=True)
+    out = capsys.readouterr().out
+    headline = out.split("\n" + "─" * cli._STATUS_RULE_WIDTH + "\n")[0]
+    lines = headline.splitlines()
+    alice_lines = [line for line in lines if line.startswith("  alice")]
+    bob_lines = [line for line in lines if line.startswith("  bob")]
+    assert len(alice_lines) == 1, headline
+    assert len(bob_lines) == 1, headline
+    assert "get_state" in alice_lines[0]
 
 
 def test_status_not_listening_appears_only_after_the_idle_threshold(
