@@ -263,8 +263,9 @@ hyphenated names such as `--post-run-agent fresh`. The settings belong to
 
 | Setting | Value |
 | --- | --- |
-| `post_run_agent` | `charlie` (default), `alice`, `bob`, or `fresh`. The saved conversation must be from Claude Code. |
-| `post_run_harness`, `post_run_model`, `post_run_effort` | Optional fresh-reviewer overrides. Use `claude` or `claude-code` for the harness. |
+| `post_run_agent` | `charlie` (default), `alice`, `bob`, or `fresh`. Saved reviews support Claude Code and Codex by default. |
+| `post_run_harness`, `post_run_model`, `post_run_effort` | Optional fresh-reviewer overrides. Harness choices are `claude` (or `claude-code`), `codex`, and `opencode` with opt-in. |
+| `post_run_allow_unsandboxed` | Defaults to `false`. Set to `true` to allow OpenCode or native Windows Claude Code without an OS shell sandbox. |
 | `post_run_prompt_file` | Optional UTF-8 template path, relative to the config file in TOML or the current directory on the command line. |
 | `post_run_lessons_issue`, `post_run_nits_issue`, `post_run_live_validation_issue` | Optional issue references. Empty values omit those checks. |
 | `post_run_timeout_s` | Review limit in seconds. The default `0` uses the launcher's one-hour limit. |

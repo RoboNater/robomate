@@ -108,6 +108,7 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "post_run_harness": "",
     "post_run_model": "",
     "post_run_effort": "",
+    "post_run_allow_unsandboxed": False,
     "post_run_prompt_file": "",
     "post_run_lessons_issue": "",
     "post_run_nits_issue": "",
@@ -146,9 +147,12 @@ COMMENTS = {
     "join_window_s": "Maximum seconds for the team to join before startup fails.",
     "post_run_mode": "off (default) or auto (offline review after shutdown).",
     "post_run_agent": "Saved conversation: charlie, alice or bob. Use fresh for a new review.",
-    "post_run_harness": "Fresh reviewer harness (claude or claude-code).",
+    "post_run_harness": "Fresh reviewer harness (claude, codex or opencode with opt-in).",
     "post_run_model": "Optional model override for the fresh reviewer.",
     "post_run_effort": "Optional effort override for the fresh reviewer.",
+    "post_run_allow_unsandboxed": (
+        "Allow OpenCode or native Windows Claude Code without an OS sandbox."
+    ),
     "post_run_prompt_file": "Optional path to a UTF-8 review prompt template.",
     "post_run_lessons_issue": "Optional issue reference for the lessons check.",
     "post_run_nits_issue": "Optional issue reference for the nits check.",
@@ -516,15 +520,33 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
         values[f"post_run_{key}"] for key in ("harness", "model", "effort")
     ):
         raise ValueError("post_run_harness, post_run_model and post_run_effort require fresh")
-    if values["post_run_harness"] and (
-        HARNESS_NAMES.get(values["post_run_harness"].strip().lower()) != "claude-code"
-    ):
-        raise ValueError("post_run_harness must be claude or claude-code")
+    reviewer_override = values["post_run_harness"].strip().lower()
+    if reviewer_override and reviewer_override not in HARNESS_NAMES:
+        raise ValueError(f"invalid post_run_harness {values['post_run_harness']!r}")
     for name in AGENTS:
         if str(values[f"{name}_harness"]).strip().lower() not in HARNESS_NAMES:
             raise ValueError(f"invalid {name}_harness {values[f'{name}_harness']!r}")
         if harness_of(values, name) == "devin" and values[f"{name}_effort"]:
             raise ValueError(f"devin has no reasoning-effort flag; leave {name}_effort empty")
+    if values["post_run_mode"] == "auto":
+        reviewer = values["post_run_agent"]
+        if reviewer == "fresh":
+            selected = launcher_defaults.post_run_fresh_harness(
+                harness_of(values, "charlie"), reviewer_override
+            )
+            harness = HARNESS_NAMES[selected]
+            remedy = 'Set post_run_harness = "codex".'
+        else:
+            harness = harness_of(values, reviewer)
+            remedy = 'Set post_run_agent = "fresh" with post_run_harness = "codex".'
+        try:
+            launcher_defaults.post_run_isolation(
+                harness, allow_unsandboxed=values["post_run_allow_unsandboxed"]
+            )
+        except ValueError as exc:
+            if harness in ("opencode", "claude-code"):
+                remedy += " Or set post_run_allow_unsandboxed = true."
+            raise ValueError(f"{exc} {remedy}") from None
     raw_unsandboxed = values.get("allow_unsandboxed", [])
     if not isinstance(raw_unsandboxed, list) or any(
         type(item) is not str for item in raw_unsandboxed
@@ -1317,6 +1339,8 @@ def review_after_shutdown(run: Run) -> None:
         say("post-run skipped because the submitted run ID is unavailable")
         return
     args = ["post-run", "--hub", str(run.checkout), "--run", run.run_id]
+    if run.values["post_run_allow_unsandboxed"]:
+        args.append("--allow-unsandboxed")
     for option in (
         "agent",
         "harness",

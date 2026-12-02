@@ -127,10 +127,13 @@ def test_unknown_or_mistyped_keys_are_refused(tmp_path: Path, text: str, message
 def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path: Path) -> None:
     defaults = tmp_path / "defaults.toml"
     assert START.main(["--generate-default-config", str(defaults)]) == 0
-    assert tomllib.loads(defaults.read_text(encoding="utf-8"))["post_run_mode"] == "off"
+    default_values = tomllib.loads(defaults.read_text(encoding="utf-8"))
+    assert default_values["post_run_mode"] == "off"
+    assert default_values["post_run_allow_unsandboxed"] is False
     config = write(
         tmp_path / "run.toml",
         'post_run_mode = "auto"\npost_run_agent = "fresh"\n'
+        'post_run_harness = "opencode"\npost_run_allow_unsandboxed = true\n'
         'post_run_prompt_file = "review prompt.md"\npost_run_timeout_s = 30\n',
     )
     generated = tmp_path / "generated.toml"
@@ -144,8 +147,16 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
     assert values["post_run_agent"] == "fresh"
     assert values["post_run_model"] == "review-model"
     assert values["post_run_timeout_s"] == 42.5
-    overridden, _ = settings("--config", str(generated), "--post-run-mode", "off")
+    assert values["post_run_allow_unsandboxed"] is True
+    overridden, _ = settings(
+        "--config",
+        str(generated),
+        "--post-run-mode",
+        "off",
+        "--no-post-run-allow-unsandboxed",
+    )
     assert overridden["post_run_mode"] == "off"
+    assert overridden["post_run_allow_unsandboxed"] is False
 
 
 @pytest.mark.parametrize(
@@ -155,7 +166,7 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
         ('post_run_mode = "interactive"', "interactive is not yet implemented"),
         ('post_run_agent = "unknown"', "post_run_agent"),
         ('post_run_harness = "claude"', "require fresh"),
-        ('post_run_agent = "fresh"\npost_run_harness = "codex"', "must be claude"),
+        ('post_run_agent = "fresh"\npost_run_harness = "unknown"', "invalid post_run_harness"),
         ("post_run_timeout_s = -1", "finite, non-negative"),
         ("post_run_timeout_s = inf", "finite, non-negative"),
         ("post_run_timeout_s = true", "number of seconds"),
@@ -165,6 +176,54 @@ def test_post_run_invalid_config(tmp_path: Path, config_text: str, message: str)
     config = write(tmp_path / "run.toml", config_text)
     with pytest.raises(ValueError, match=message):
         settings("--config", str(config))
+
+
+@pytest.mark.parametrize("agent", ["charlie", "alice", "bob", "fresh"])
+@pytest.mark.parametrize(
+    ("harness", "windows", "needs_override", "unsupported"),
+    [
+        ("codex", True, False, False),
+        ("claude", False, False, False),
+        ("claude", True, True, False),
+        ("opencode", False, True, False),
+        ("antigravity", False, False, True),
+        ("devin", False, False, True),
+    ],
+)
+def test_post_run_validates_effective_review_harness_only_in_auto_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    agent: str,
+    harness: str,
+    windows: bool,
+    needs_override: bool,
+    unsupported: bool,
+) -> None:
+    monkeypatch.setattr(START.launcher_defaults, "NATIVE_WINDOWS", windows)
+    setting = "--post-run-harness" if agent == "fresh" else f"--{agent}-harness"
+    words = ["--post-run-agent", agent, setting, harness]
+    assert settings(*words)[0]["post_run_mode"] == "off"
+    auto = [*words, "--post-run-mode", "auto"]
+    remedy = "post_run_harness" if agent == "fresh" else 'post_run_agent = "fresh"'
+    if needs_override or unsupported:
+        with pytest.raises(ValueError, match=remedy):
+            settings(*auto)
+    else:
+        assert settings(*auto)[0]["post_run_mode"] == "auto"
+    if unsupported:
+        with pytest.raises(ValueError, match=remedy):
+            settings(*auto, "--post-run-allow-unsandboxed")
+    elif needs_override:
+        assert settings(*auto, "--post-run-allow-unsandboxed")[0]["post_run_mode"] == "auto"
+
+
+def test_post_run_fresh_without_override_uses_charlies_codex_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(START.launcher_defaults, "NATIVE_WINDOWS", True)
+    values, _ = settings(
+        "--post-run-mode", "auto", "--post-run-agent", "fresh", "--charlie-harness", "codex"
+    )
+    assert values["post_run_mode"] == "auto"
 
 
 def test_unknown_or_invalid_policy_overrides_are_refused() -> None:
@@ -1613,7 +1672,8 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
     config = write(
         tmp_path / "run.toml",
         f"post_run_mode = {json.dumps(mode)}\n"
-        'post_run_agent = "fresh"\npost_run_harness = "claude"\n'
+        'post_run_agent = "fresh"\npost_run_harness = "opencode"\n'
+        "post_run_allow_unsandboxed = true\n"
         'post_run_model = "test-model"\npost_run_effort = "high"\n'
         'post_run_prompt_file = "prompt with spaces.md"\npost_run_lessons_issue = "#3"\n'
         'post_run_nits_issue = "#4"\npost_run_live_validation_issue = "#805"\n'
@@ -1675,8 +1735,8 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         record = json.loads(marker.read_text(encoding="utf-8"))
         assert record == {
             "argv": [
-                "post-run", "--hub", str(checkout), "--run", run_id,
-                "--agent=fresh", "--harness=claude", "--model=test-model", "--effort=high",
+                "post-run", "--hub", str(checkout), "--run", run_id, "--allow-unsandboxed",
+                "--agent=fresh", "--harness=opencode", "--model=test-model", "--effort=high",
                 f"--prompt-file={tmp_path / 'prompt with spaces.md'}", "--lessons-issue=#3",
                 "--nits-issue=#4", "--live-validation-issue=#805", "--timeout-s=42.5",
             ],
