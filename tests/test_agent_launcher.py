@@ -1810,6 +1810,63 @@ def test_orchestrator_uses_only_its_current_launchs_workflow_done_record(
         assert stopped.value.code == LAUNCHER.EXIT_HUB_UNREADABLE
 
 
+def test_orchestrator_scans_skip_the_bridge_rows_her_own_calls_leave(tmp_path: Path) -> None:
+    """#786: her new tool_call rows never read as this launch's join or completion."""
+
+    def unavailable(_method: str) -> dict[str, Any]:
+        raise ConnectionRefusedError("hub shut down")
+
+    reader = FakeOrchestratorHub(unavailable)
+    args = argparse.Namespace(
+        agent="alice",
+        role="orchestrator",
+        harness="claude-code",
+        command=[sys.executable],
+        sessions=tmp_path / "alice.jsonl",
+        read_retries=1,
+    )
+    launcher = CLI.JoinedOrchestrator(args, reader)
+    launcher.hub_id = HUB
+    launcher.workflow_id = WORKFLOW
+    launcher.run_id = RUN
+    launcher.join_offset = 0
+    telemetry = CLI.bridge_telemetry(tmp_path, "alice")
+
+    def tool_row(tool: str, phase: str, **extra: Any) -> dict[str, Any]:
+        return {"event": "tool_call", "agent": "alice", "tool": tool, "phase": phase} | extra
+
+    rows = [
+        {"event": "session_started", "agent": "alice"},
+        tool_row("join", "start"),
+        tool_row("join", "success", outcome="registered"),
+        tool_row("wait_for_event", "start"),
+        tool_row("wait_for_event", "success", outcome="success"),
+        tool_row("submit_closeout_report", "start"),
+        tool_row("submit_closeout_report", "success", outcome="success"),
+        tool_row("get_statement", "start"),
+        tool_row("get_statement", "success", outcome="success"),
+        {"event": "workflow_done", "agent": "alice", "hub_id": HUB, "run_id": RUN},
+    ]
+
+    def write(rows: list[dict[str, Any]]) -> None:
+        telemetry.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    # Without her join row the extra rows prove no join, and no completion.
+    write(
+        [row for row in rows if row.get("tool") != "join" and row.get("event") != "workflow_done"]
+    )
+    assert not CLI.launch_joined(args.sessions, "alice", {"event": "start", "telemetry_offset": 0})
+    assert not launcher.bridge_completed_run()
+    # With them, both scans still find their own row among the tool_call rows.
+    write(rows)
+    assert CLI.launch_joined(args.sessions, "alice", {"event": "start", "telemetry_offset": 0})
+    launcher.scan_join(0)
+    assert launcher.joined
+    assert launcher.resumable(0, 0) == "done"
+    stop = [json.loads(line) for line in args.sessions.read_text(encoding="utf-8").splitlines()][-1]
+    assert stop["event"] == "stop" and stop["reason"] == "done" and stop["run_id"] == RUN
+
+
 @pytest.mark.parametrize(
     "evidence", ["current", "earlier-child", "other-hub", "other-agent", "report-request-only"]
 )

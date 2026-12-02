@@ -1495,6 +1495,7 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
     rows: list[tuple[str, dict[str, Any], str]] = []
     orchestrator = status.get("orchestrator") or {}
     alice = status.get("orchestrator_activity")
+    alice_name: str | None = None
     if isinstance(alice, dict) and alice.get("state") not in (None, "not_seen"):
         name = (
             orchestrator.get("name")
@@ -1502,11 +1503,20 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
             or alice.get("actor")
             or "alice"
         )
+        alice_name = str(name)
         holding = alice.get("holding")
         extra = f"holding {_printable(str(holding))}" if holding else "-"
-        rows.append((str(name), alice, extra))
+        rows.append((alice_name, alice, extra))
     for agent in status.get("agents") or []:
         if not isinstance(agent, dict):
+            continue
+        if (
+            alice_name is not None
+            and agent.get("standing_role") == "orchestrator"
+            and str(agent.get("name") or "-") == alice_name
+        ):
+            # Her join also wrote an agent row; the line above already keeps
+            # the orchestrator_activity detail, so she is not listed twice (#786).
             continue
         activity = agent.get("activity")
         if not isinstance(activity, dict):

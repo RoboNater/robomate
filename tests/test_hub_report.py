@@ -291,6 +291,124 @@ def test_a_seeded_run_produces_known_totals(tmp_path: Path) -> None:
     assert "2 unreadable telemetry line(s) skipped" in report["report"]["notes"]
 
 
+def test_read_telemetry_pairs_the_orchestrator_bridge_rows(tmp_path: Path) -> None:
+    """#786: the combined bridge logs orchestrator calls; the report still pairs them."""
+
+    def call(
+        call_id: str, phase: str, at_s: float, tool: str = "wait_for_event", **extra: Any
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "event": "tool_call",
+            "agent": "alice",
+            "tool": tool,
+            "call_id": call_id,
+            "phase": phase,
+            "timestamp": at(at_s),
+        }
+        return record | extra
+
+    rows = [
+        {"event": "session_started", "agent": "alice", "timestamp": at(0)},
+        call("c1", "start", 10, tool="join"),
+        call(
+            "c1",
+            "success",
+            11,
+            tool="join",
+            duration_s=1.0,
+            outcome="registered",
+            mcp_request_bytes=10,
+            mcp_result_bytes=100,
+            http_request_bytes=20,
+            http_response_bytes=200,
+            http_status=200,
+        ),
+        # A long hold that returned, then one that errored, then the shared tools.
+        call("c2", "start", 20),
+        call(
+            "c2",
+            "success",
+            920,
+            duration_s=900.0,
+            outcome="success",
+            mcp_request_bytes=30,
+            mcp_result_bytes=40,
+            http_request_bytes=50,
+            http_response_bytes=60,
+            http_status=200,
+        ),
+        call("c3", "start", 1000),
+        call(
+            "c3",
+            "error",
+            1005,
+            duration_s=5.0,
+            error_type="RuntimeError",
+            error=MARKER,
+            mcp_request_bytes=30,
+            http_request_bytes=50,
+            http_response_bytes=60,
+            http_status=200,
+        ),
+        call("c4", "start", 1100, tool="submit_closeout_report"),
+        call(
+            "c4",
+            "success",
+            1110,
+            tool="submit_closeout_report",
+            duration_s=10.0,
+            outcome="success",
+            mcp_request_bytes=70,
+            mcp_result_bytes=80,
+            http_request_bytes=90,
+            http_response_bytes=100,
+            http_status=200,
+        ),
+        call("c5", "start", 1200, tool="get_statement"),
+        call(
+            "c5",
+            "success",
+            1201,
+            tool="get_statement",
+            duration_s=1.0,
+            outcome="success",
+            mcp_request_bytes=15,
+            mcp_result_bytes=25,
+            http_request_bytes=35,
+            http_response_bytes=45,
+            http_status=200,
+        ),
+        # A hold still in flight when the report was taken.
+        call("c6", "start", 1500),
+    ]
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    path = sessions / "alice-bridge.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    telemetry = REPORT.read_telemetry([path])
+
+    assert telemetry.skipped_lines == 0
+    alice = telemetry.calls["alice"]
+    assert [(one.tool, one.outcome) for one in alice] == [
+        ("join", "registered"),
+        ("wait_for_event", "success"),
+        ("wait_for_event", "error"),
+        ("submit_closeout_report", "success"),
+        ("get_statement", "success"),
+        ("wait_for_event", "in_flight"),
+    ]
+    held = alice[-1]
+    assert held.start == T0 + timedelta(seconds=1500) and held.end is None
+    errored = alice[2]
+    assert errored.retries == 0 and errored.wire_sent == 50 and errored.wire_received == 60
+    finished = alice[1]
+    assert finished.start == T0 + timedelta(seconds=20) and finished.end == T0 + timedelta(
+        seconds=920
+    )
+    assert finished.mcp_sent == 30 and finished.mcp_received == 40
+
+
 @pytest.mark.parametrize("url", [PR, "https://gitlab-box.local/group/sub/repo/-/merge_requests/7"])
 def test_v13_reports_stored_gate_facts_and_errors(tmp_path: Path, url: str) -> None:
     state = seed_run(tmp_path)
