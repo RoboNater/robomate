@@ -822,6 +822,9 @@ class WorkerHubClient:
                 ad=self.settings.wait_advertisement,
             )
             self.settings = replace(self.settings, agent_name=clean_name)
+            # The records her later orchestrator calls leave carry her joined
+            # name even when no AGENT_NAME pinned it before the join (#786 r1-1).
+            self.telemetry.agent = clean_name
             self.standing_role = standing_role
             self._joined = True
             hub_path = result.get("workspace_path") or reported_workspace_path

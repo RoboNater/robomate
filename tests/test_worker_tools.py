@@ -409,6 +409,52 @@ async def test_combined_bridge_orchestrator_calls_write_the_same_telemetry(
     assert statement not in text and "Orchestrated." not in text
 
 
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_combined_bridge_names_orchestrator_records_after_her_join(
+    app: FastAPI, tmp_path: Path
+) -> None:
+    """#786 r1-1: without a pinned AGENT_NAME, her records still carry her joined name.
+
+    The join's own start row precedes the join, so it keeps the pre-join name
+    exactly as a worker's does; every record after the join carries the name
+    the hub accepted.
+    """
+
+    telemetry_path = tmp_path / "alice-bridge.jsonl"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        alice = WorkerHubClient(
+            WorkerSettings.unjoined(
+                cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}
+            ),
+            http,
+        )
+        server = create_worker_mcp(alice, include_orchestrator=True)
+        try:
+            joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
+            assert isinstance(joined, tuple) and joined[1]["status"] == "registered"
+            state = await server.call_tool("get_state", {})
+            assert isinstance(state, tuple)
+        finally:
+            await alice.close()
+
+    calls = [
+        record for record in _bridge_rows(telemetry_path) if record.get("event") == "tool_call"
+    ]
+    assert [(record["tool"], record["phase"], record["agent"]) for record in calls] == [
+        ("join", "start", ""),
+        ("join", "success", "alice"),
+        ("get_state", "start", "alice"),
+        ("get_state", "success", "alice"),
+    ]
+
+
 async def test_worker_mcp_tool_boundary_writes_telemetry(tmp_path: Path) -> None:
     telemetry_path = tmp_path / "worker.jsonl"
     settings = WorkerSettings(
