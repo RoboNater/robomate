@@ -124,6 +124,49 @@ def test_unknown_or_mistyped_keys_are_refused(tmp_path: Path, text: str, message
         settings("--config", str(config))
 
 
+def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path: Path) -> None:
+    defaults = tmp_path / "defaults.toml"
+    assert START.main(["--generate-default-config", str(defaults)]) == 0
+    assert tomllib.loads(defaults.read_text(encoding="utf-8"))["post_run_mode"] == "off"
+    config = write(
+        tmp_path / "run.toml",
+        'post_run_mode = "auto"\npost_run_agent = "fresh"\n'
+        'post_run_prompt_file = "review prompt.md"\npost_run_timeout_s = 30\n',
+    )
+    generated = tmp_path / "generated.toml"
+    assert START.main([
+        "--config", str(config), "--post-run-timeout-s", "42.5",
+        "--post-run-model", "review-model", "--generate-config", str(generated),
+    ]) == 0  # fmt: skip
+    values, _ = settings("--config", str(generated))
+    assert values["post_run_prompt_file"] == str(tmp_path / "review prompt.md")
+    assert values["post_run_mode"] == "auto"
+    assert values["post_run_agent"] == "fresh"
+    assert values["post_run_model"] == "review-model"
+    assert values["post_run_timeout_s"] == 42.5
+    overridden, _ = settings("--config", str(generated), "--post-run-mode", "off")
+    assert overridden["post_run_mode"] == "off"
+
+
+@pytest.mark.parametrize(
+    ("config_text", "message"),
+    [
+        ('post_run_mode = "on"', "post_run_mode must be off or auto"),
+        ('post_run_mode = "interactive"', "interactive is not yet implemented"),
+        ('post_run_agent = "unknown"', "post_run_agent"),
+        ('post_run_harness = "claude"', "require fresh"),
+        ('post_run_agent = "fresh"\npost_run_harness = "codex"', "must be claude"),
+        ("post_run_timeout_s = -1", "finite, non-negative"),
+        ("post_run_timeout_s = inf", "finite, non-negative"),
+        ("post_run_timeout_s = true", "number of seconds"),
+    ],
+)
+def test_post_run_invalid_config(tmp_path: Path, config_text: str, message: str) -> None:
+    config = write(tmp_path / "run.toml", config_text)
+    with pytest.raises(ValueError, match=message):
+        settings("--config", str(config))
+
+
 def test_unknown_or_invalid_policy_overrides_are_refused() -> None:
     with pytest.raises(ValueError, match="surprise"):
         settings("--policy", "surprise=1")
@@ -1519,6 +1562,141 @@ def test_run_finished_covers_done_and_released_runs() -> None:
     assert not START.run_finished({"workflow": {"status": "queued"}, "agents": released})
     assert not START.run_finished({"workflow": {"status": "active"}, "agents": []})
     assert not START.run_finished(None)
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "launcher_exit", "review_exit", "skip", "expected"),
+    [
+        ("off", "done", 0, 0, None, 0),
+        ("auto", "done", 0, 0, None, 0),
+        ("auto", "done", 0, 1, None, 0),
+        ("auto", "done", 0, 2, None, 0),
+        ("auto", "abandoned", 7, 124, None, 7),
+        ("auto", "done", 0, 0, "interrupt", 130),
+        ("auto", "done", 0, 0, "reused the hub", 0),
+        ("auto", "active", 0, 0, "another workflow", 1),
+        ("auto", "escalated", 0, 0, "workflow is escalated", 1),
+    ],
+)
+def test_post_run_follows_shutdown_and_preserves_run_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    mode: str,
+    status: str,
+    launcher_exit: int,
+    review_exit: int,
+    skip: str | None,
+    expected: int,
+) -> None:
+    # Run the real start-run lifecycle with a stub hub and launchers. The fake
+    # reviewer runs as a child so its received arguments and environment are observable.
+    run_dir = tmp_path / "scripted run"
+    checkout = run_dir / "scripted"
+    run_id = "20261202_12345678"
+    review = write(
+        tmp_path / "agent-launcher.py",
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "marker = Path('shutdown')\n"
+        "record = {'argv': sys.argv[1:], 'cwd': str(Path.cwd()), 'pwd': os.environ['PWD'], "
+        "'selection': os.environ.get('ROBOMATE_HUB_URL'), 'shutdown': marker.read_text()}\n"
+        "Path('review.json').write_text(json.dumps(record), encoding='utf-8')\n"
+        "code = int(os.environ['TEST_REVIEW_EXIT'])\n"
+        "if code == 2:\n"
+        "    print('launcher holds its lock', file=sys.stderr)\n"
+        "else:\n"
+        "    print('Report: review/report.md')\n"
+        "sys.exit(code)\n",
+    )
+    config = write(
+        tmp_path / "run.toml",
+        f"post_run_mode = {json.dumps(mode)}\n"
+        'post_run_agent = "fresh"\npost_run_harness = "claude"\n'
+        'post_run_model = "test-model"\npost_run_effort = "high"\n'
+        'post_run_prompt_file = "prompt with spaces.md"\npost_run_lessons_issue = "#3"\n'
+        'post_run_nits_issue = "#4"\npost_run_live_validation_issue = "#805"\n'
+        "post_run_timeout_s = 42.5\n",
+    )
+    values, policy = settings(
+        "--config", str(config), "--repository", "unused", "--run-dir", str(run_dir),
+        "--hub-name", "scripted", "--account", "test", "--issue", "807",
+    )  # fmt: skip
+    monkeypatch.setenv("ROBOMATE_HUB_URL", "https://example.invalid")
+    monkeypatch.setenv("TEST_REVIEW_EXIT", str(review_exit))
+    monkeypatch.setattr(START, "SCRIPTS", review.parent)
+    monkeypatch.setattr(START, "check_mcp_entry", lambda *a, **k: None)
+    monkeypatch.setattr(START, "check_lane_tmp", lambda _: None)
+    monkeypatch.setattr(START, "probe_versions", lambda _: {})
+    monkeypatch.setattr(START, "ensure_checkout", lambda _, path: path.mkdir())
+    monkeypatch.setattr(START, "robomate", lambda *a: subprocess.CompletedProcess(a, 0, "stub"))
+    monkeypatch.setattr(START, "submit", lambda run, _: setattr(run, "run_id", run_id))
+    monkeypatch.setattr(START, "persist_denise_settings", lambda _: None)
+    monkeypatch.setattr(START, "check_sandbox_overrides", lambda _: None)
+    monkeypatch.setattr(START, "start_agents", lambda _: None)
+    monkeypatch.setattr(START, "print_denise_hint", lambda *a, **k: None)
+
+    def start_hub(run: Any) -> dict[str, Any]:
+        if skip != "reused the hub":
+            run.hub = object()
+        return {}
+
+    def supervise(_: Any) -> int:
+        if skip == "interrupt":
+            raise KeyboardInterrupt
+        return launcher_exit
+
+    def stop_hub(run: Any) -> None:
+        marker = run.checkout / "shutdown"
+        assert marker.read_text(encoding="utf-8") == "agents stopped"
+        marker.write_text("hub stopped", encoding="utf-8")
+
+    monkeypatch.setattr(START, "start_hub", start_hub)
+    monkeypatch.setattr(START, "supervise", supervise)
+    monkeypatch.setattr(
+        START, "stop_agents", lambda _: write(checkout / "shutdown", "agents stopped")
+    )
+    monkeypatch.setattr(START, "stop_hub", stop_hub)
+    workflow = {"run_id": "next" if status == "active" else run_id, "status": status}
+    monkeypatch.setattr(START, "hub_status", lambda _: {"workflow": workflow})
+
+    assert START.start(values, policy) == expected
+    out, err = capfd.readouterr()
+    marker = checkout / "review.json"
+    if mode == "off" or skip == "interrupt":
+        assert not marker.exists()
+        assert "post-run" not in out
+        return
+    if skip:
+        assert not marker.exists()
+        assert skip in out
+    else:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+        assert record == {
+            "argv": [
+                "post-run", "--hub", str(checkout), "--run", run_id,
+                "--agent=fresh", "--harness=claude", "--model=test-model", "--effort=high",
+                f"--prompt-file={tmp_path / 'prompt with spaces.md'}", "--lessons-issue=#3",
+                "--nits-issue=#4", "--live-validation-issue=#805", "--timeout-s=42.5",
+            ],
+            "cwd": str(checkout),
+            "pwd": str(checkout),
+            "selection": None,
+            "shutdown": "hub stopped",
+        }  # fmt: skip
+        if review_exit == 2:
+            assert "launcher holds its lock" in err
+        else:
+            assert "Report: review/report.md" in out
+        if review_exit:
+            assert f"post-run exited with {review_exit}" in out
+    if skip or review_exit:
+        assert "retry post-run with " in out
+        assert str(review) in out
+        assert run_id in out
+        assert "--timeout-s=42.5" in out
+    else:
+        assert "retry post-run" not in out
 
 
 def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(

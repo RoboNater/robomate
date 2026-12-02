@@ -220,6 +220,10 @@ charlie_harness = "codex"
 pytest_workers = 4
 # The default: uv sync in a worktree with uv.lock at its root; "none" disables it.
 workspace_setup = "auto"
+# Optional offline review after shutdown. Use "auto" to enable it.
+post_run_mode = "off"
+# Charlie is the default; use "fresh" if Charlie uses Codex.
+post_run_agent = "charlie"
 
 [policy]
 merge_method = "squash"
@@ -249,6 +253,25 @@ hub is up; it does not exit on that failure while the run is unfinished, so
 resume the agent, or press Ctrl-C, which stops the agents and the hub this
 command started. A reused hub that stops answering ends the wait after a few
 unanswered status reads.
+
+For an [automatic post-run review](development/agent-recovery.md#post-run-review),
+set `post_run_mode = "auto"`. The default is `"off"`, and `"interactive"`
+is deferred to Step 3. These top-level TOML settings also appear in
+`--generate-default-config` and `--generate-config`. The CLI overrides them with
+hyphenated names such as `--post-run-agent fresh`. The settings belong to
+`start-run.py`; individual launch and resume commands do not trigger a review.
+
+| Setting | Value |
+| --- | --- |
+| `post_run_agent` | `charlie` (default), `alice`, `bob`, or `fresh`. The saved conversation must be from Claude Code. |
+| `post_run_harness`, `post_run_model`, `post_run_effort` | Optional fresh-reviewer overrides. Use `claude` or `claude-code` for the harness. |
+| `post_run_prompt_file` | Optional UTF-8 template path, relative to the config file in TOML or the current directory on the command line. |
+| `post_run_lessons_issue`, `post_run_nits_issue`, `post_run_live_validation_issue` | Optional issue references. Empty values omit those checks. |
+| `post_run_timeout_s` | Review limit in seconds. The default `0` uses the launcher's one-hour limit. |
+
+Auto mode runs the review after the launchers exit and the hub started by
+`start-run.py` stops. Ctrl-C during the run skips the review. A failed or
+refused review leaves the run's exit code intact and prints the retry command.
 
 ### Asking an agent after the run
 
