@@ -269,6 +269,62 @@ async def test_watch_discovers_pushed_head_before_reporting_settlement(
     assert store.next_event() is None
 
 
+@pytest.mark.parametrize(
+    "first_reading",
+    [NO_CHECKS, checks("cancel")],
+    ids=["no_checks", "cancelled"],
+)
+async def test_ci_watch_keeps_armed_through_new_head_transient_readings(
+    store: HubStore, frozen_clock: FrozenClock, first_reading: GhResult
+) -> None:
+    """A push's first reading is not the new head's CI verdict (#810).
+
+    GitHub cancels the superseded run and has not registered the new one yet,
+    so the next poll can read `cancelled` or `no_checks`. The watch must stay
+    armed and report only the real settlement, without Alice calling the gate
+    again.
+    """
+
+    gh = FakeGh(checks=checks("pending"))
+    merge_gate = MergeGate(runner=gh, poll_timeout_s=0)
+    await OrchestratorOps(store, merge_gate).check_merge_gate(PR, HEAD)
+    assert len(store.active_ci_watches()) == 1
+
+    gh.responses.update(view=view(PUSHED), checks=first_reading)
+    frozen_clock.advance(CI_WATCH_INTERVAL_S)
+    await poll_ci_watches(store, merge_gate)
+    assert store.next_event() is None
+    watches = store.active_ci_watches()
+    assert len(watches) == 1
+    assert watches[0].head_sha == PUSHED
+
+    gh.responses["checks"] = checks("pending")
+    frozen_clock.advance(CI_WATCH_INTERVAL_S)
+    await poll_ci_watches(store, merge_gate)
+    assert len(store.active_ci_watches()) == 1
+    assert store.next_event() is None
+
+    gh.responses["checks"] = checks("pass")
+    frozen_clock.advance(CI_WATCH_INTERVAL_S)
+    await poll_ci_watches(store, merge_gate)
+    event = store.next_event()
+    assert event is not None and event.kind is EventKind.CI_SETTLED
+    assert (event.payload["head_sha"], event.payload["ci"]) == (PUSHED, "pass")
+    assert store.active_ci_watches() == []
+    assert store.next_event() is None
+
+
+async def test_no_workflows_settles_without_a_ci_watch(store: HubStore) -> None:
+    """An unconfigured repository is final, not a transient CI reading (#810)."""
+
+    gh = FakeGh(checks=NO_CHECKS, workflows=workflows(0))
+    merge_gate = MergeGate(runner=gh, poll_timeout_s=0)
+    await OrchestratorOps(store, merge_gate).check_merge_gate(PR, HEAD)
+
+    assert store.active_ci_watches() == []
+    assert store.next_event() is None
+
+
 async def test_initial_unknown_mergeability_emits_already_settled_ci_once(
     store: HubStore,
 ) -> None:

@@ -1164,7 +1164,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `assign_task` | orchestrator | adds `statement_sha256` and role `closeout` (hub snapshots and appends pending findings and steps); refuses incompatible standing role (-32602, naming the agent's standing role; #238); refused (-32002) while `escalated`, naming the open question ids (#132) |
 | `reply`, `set_task_state`, `release_agent`, `log_decision` | orchestrator | unchanged |
 | `set_workflow_status` | orchestrator | `done` requires `run_id`, fresh delivery evidence and typed close-out (§7.3); `escalated` refused (-32602), since only `ask_user` escalates; leaving `escalated` refused (-32002) while any operator question is open, and its decision row distinguishes answered and withdrawn questions, each tied to it by `operator_question.resumed_by` (DB schema v16); with none open, a legacy escalation resumes (#132) |
-| `check_merge_gate` | orchestrator | forge-dispatched by the hub's forge in `hub.json` (§10): `gitlab` → `GitLabGate`, anything else → GitHub; persists a CI watch for an open change request with pending CI or unknown mergeability (#621); same report shape; refused (-32002) while `escalated`, naming the open question ids (#132) |
+| `check_merge_gate` | orchestrator | forge-dispatched by the hub's forge in `hub.json` (§10): `gitlab` → `GitLabGate`, anything else → GitHub; persists a CI watch for an open change request with pending, cancelled or no-checks CI, or unknown mergeability (#621, #810); same report shape; refused (-32002) while `escalated`, naming the open question ids (#132) |
 | `ask_user(question, options?, waiting_on_task_id?)` | orchestrator | Holds the question, sets `escalated` with an attributed decision row, returns `question_id`; optional task-wait binding allows withdrawal on later completion (#171) |
 | `withdraw_question(question_id, reason, event_id)` | orchestrator | Closes the asking session's bound task-wait question on a later matching completion event, preserving withdrawal provenance without operator authority; resume remains explicit (#171) |
 | `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` |
@@ -1401,15 +1401,18 @@ remedies; real harness grants and versions stay with Steps 8–9.
   point; restarts choose the same). It maps GitLab pipelines, `detailed_merge_status`, and
   diverged-commit counts to the same report shape, following
   [the GitLab feasibility study](feasibility-and-impact-of-supporting-gitlab-centric-workflows.md) §4.
-  - **CI watch (#621):** a pending CI or unknown mergeability reading for an open
-    change request in a live workflow creates a durable watch. The hub polls
-    through the same forge adapter every 30 s and resumes watches on restart.
-    A new head replaces the watched head. A merged or closed change request
-    or a completed workflow ends the watch. The hub queues `ci_settled` once
-    when CI leaves pending, including immediately when CI is already settled
-    at registration. This includes `cancelled` and `no_checks` readings. A
-    subsequent foreground gate still gives those readings its usual bounded
-    polling window. `ci_watch_expired` reports once per workflow that
+  - **CI watch (#621, #810):** a pending, cancelled or no-checks CI reading, or
+    an unknown mergeability reading, for an open change request in a live
+    workflow creates a durable watch. The hub polls through the same forge
+    adapter every 30 s and resumes watches on restart. A new head replaces the
+    watched head and re-arms the watch without reporting that head's first
+    reading as a settlement. A merged or closed change request or a completed
+    workflow ends the watch. The hub queues `ci_settled` once for a reading
+    outside that transient set, including when CI is already settled at
+    registration; a `cancelled` or `no_checks` reading instead keeps the watch
+    armed until the head's CI really settles. A subsequent foreground gate
+    still gives those readings its usual bounded polling window.
+    `ci_watch_expired` reports once per workflow that
     `max_wall_minutes` elapsed first. The deadline starts at activation, or
     at creation for a workflow without a recorded activation time. A fresh
     gate after expiry can start a watch for settlement again.

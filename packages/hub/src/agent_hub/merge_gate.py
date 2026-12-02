@@ -390,6 +390,18 @@ def _mergeable(mergeable: str, merge_state_status: str) -> Mergeable:
     return Mergeable.UNKNOWN
 
 
+def ci_may_resolve(ci: CiStatus) -> bool:
+    """True while a CI reading can still resolve without another gate call.
+
+    The gate waits on these states to its own deadline. The hub's background
+    CI watch uses the same set so that a push's first reading — `cancelled`
+    for the superseded run, or `no_checks` before the new run registers — is
+    never mistaken for that head's settlement (#810).
+    """
+
+    return ci in _POLLED_CI
+
+
 def _settled(report: GateReport) -> bool:
     """True when waiting cannot change whether the gate passes."""
 
@@ -400,7 +412,7 @@ def _settled(report: GateReport) -> bool:
         or report.mergeable is Mergeable.CONFLICTING
     ):
         return True
-    return report.ci not in _POLLED_CI and report.mergeable is not Mergeable.UNKNOWN
+    return not ci_may_resolve(report.ci) and report.mergeable is not Mergeable.UNKNOWN
 
 
 async def _poll_gate(

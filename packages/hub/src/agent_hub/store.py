@@ -79,7 +79,7 @@ from .activity import (
     ActivityTracker,
 )
 from .database import database
-from .merge_gate import CiStatus, GateReport, Mergeable, PrState
+from .merge_gate import CiStatus, GateReport, Mergeable, PrState, ci_may_resolve
 from .signals import EVENT_KEY, TIMELINE_KEY, Signals, context_key, task_key
 from .stored_results import read_result, task_history
 
@@ -2980,8 +2980,12 @@ class HubStore:
             )
             return False
 
-        pending = report.ci is CiStatus.PENDING
-        active = pending or report.mergeable is Mergeable.UNKNOWN
+        # A push's first reading is often `cancelled` (the superseded run is
+        # being cancelled) or `no_checks` (the new run has not registered).
+        # Keep the watch armed for every state the gate itself would wait on,
+        # and report only a reading that cannot improve by polling (#810).
+        unsettled = ci_may_resolve(report.ci)
+        active = unsettled or report.mergeable is Mergeable.UNKNOWN
         same_head = previous is not None and previous["head_sha"] == head_sha
         previous_state = previous["state"] if same_head and previous is not None else None
         was_active = previous is not None and previous["active"]
@@ -3003,11 +3007,11 @@ class HubStore:
                 pr_url,
                 head_sha,
                 to_iso(deadline) if deadline is not None else None,
-                "pending" if pending else "settled",
+                "pending" if unsettled else "settled",
                 active,
             ),
         )
-        if pending or previous_state == "settled":
+        if unsettled or previous_state == "settled":
             return False
         self._add_event(
             connection,
