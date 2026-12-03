@@ -1347,6 +1347,74 @@ def test_linux_ci_logs_pwsh_version_once() -> None:
     assert test_job.index("pwsh --version") < test_job.index("pytest -n auto")
 
 
+def validation_block_commands(agents: str) -> list[str]:
+    """The commands of AGENTS.md's Validation `sh` block, in order (#782)."""
+
+    block = section(agents, "## Validation", "## Invariants")
+    fenced = re.search(r"^```sh\n(.*?)^```", block, flags=re.DOTALL | re.MULTILINE)
+    assert fenced is not None, "AGENTS.md Validation has no sh block"
+    return [line.strip() for line in fenced.group(1).splitlines() if line.strip().startswith("uv ")]
+
+
+def ci_job_commands(ci: str, job: str) -> list[str]:
+    """The single-line `- run: uv ...` steps of one ci.yml job, in order (#782)."""
+
+    _, _, jobs = ci.partition("\njobs:\n")
+    assert jobs, "ci.yml has no jobs section"
+    parts = re.split(r"^  ([\w-]+):\n", jobs, flags=re.MULTILINE)
+    jobs_by_name = dict(zip(parts[1::2], parts[2::2], strict=True))
+    assert job in jobs_by_name, f"ci.yml has no {job!r} job"
+    return [
+        match.group(1)
+        for line in jobs_by_name[job].splitlines()
+        if (match := re.fullmatch(r" +- run: (uv .*)", line))
+    ]
+
+
+def assert_commands_match(job: str, ci_commands: list[str], agents_commands: list[str]) -> None:
+    """Fail on the first ci.yml job line that differs from AGENTS.md's block."""
+
+    assert agents_commands, "AGENTS.md Validation block lists no commands"
+    assert ci_commands, f"ci.yml job {job!r} lists no single-line `- run: uv ...` steps"
+    for index, expected in enumerate(agents_commands):
+        assert index < len(ci_commands), (
+            f"ci.yml job {job!r} has {len(ci_commands)} command(s); AGENTS.md "
+            f"Validation line {index + 1} is {expected!r}"
+        )
+        assert ci_commands[index] == expected, (
+            f"ci.yml job {job!r} line {index + 1} is {ci_commands[index]!r}, but "
+            f"AGENTS.md Validation line {index + 1} is {expected!r}"
+        )
+    assert len(ci_commands) == len(agents_commands), (
+        f"ci.yml job {job!r} has extra commands after AGENTS.md Validation: "
+        f"{ci_commands[len(agents_commands) :]!r}"
+    )
+
+
+def test_agents_validation_commands_match_ci_jobs() -> None:
+    """#782 (#694 r1-1): AGENTS.md's validation block matches ci.yml, in order."""
+
+    agents_commands = validation_block_commands(read("AGENTS.md"))
+    ci = read(".github/workflows/ci.yml")
+
+    for job in ("test", "windows"):
+        assert_commands_match(job, ci_job_commands(ci, job), agents_commands)
+
+    # probe and probe-100 run only the sync and pytest commands; their sync line
+    # is the same one every other job runs.
+    for job in ("probe", "probe-100"):
+        commands = ci_job_commands(ci, job)
+        assert commands, f"ci.yml job {job!r} lists no single-line `- run: uv ...` steps"
+        assert commands[0] == agents_commands[0], (
+            f"ci.yml job {job!r} sync line is {commands[0]!r}, but AGENTS.md "
+            f"Validation line 1 is {agents_commands[0]!r}"
+        )
+        unexpected = [command for command in commands if command not in agents_commands]
+        assert not unexpected, (
+            f"ci.yml job {job!r} runs commands absent from AGENTS.md: {unexpected!r}"
+        )
+
+
 def test_role_principle_and_decision_ownership_across_docs_and_guides() -> None:
     """#88: the orchestrator runs the process; the implementer and reviewer decide the work."""
     readme_how = section(read("README.md"), "## How it works", "## Guarantees")
