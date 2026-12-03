@@ -96,11 +96,11 @@ async def _process(
             # may still hold stdout when the immediate child has already exited.
             with anyio.CancelScope(shield=True):
                 try:
-                    if job is not None:
-                        win32job.TerminateJobObject(job, 1)
-                    else:
+                    if sys.platform != "win32":
                         with suppress(ProcessLookupError):
                             os.killpg(process.pid, signal.SIGKILL)
+                    elif job is not None:
+                        win32job.TerminateJobObject(job, 1)
                 finally:
                     if process.returncode is None:
                         with suppress(ProcessLookupError):

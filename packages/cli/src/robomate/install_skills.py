@@ -6,6 +6,7 @@ import errno
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -185,12 +186,12 @@ def _project_exclusions(project: Path, paths: list[Path]) -> tuple[Path, bytes]:
 
 
 def _create_link(source: Path, destination: Path) -> None:
-    if os.name != "nt":
-        destination.symlink_to(source, target_is_directory=True)
-        return
-    import _winapi
+    if sys.platform == "win32":
+        import _winapi
 
-    _winapi.CreateJunction(str(source), str(destination))  # type: ignore[attr-defined]
+        _winapi.CreateJunction(str(source), str(destination))
+    else:
+        destination.symlink_to(source, target_is_directory=True)
 
 
 def _remove(path: Path) -> None:
