@@ -893,9 +893,7 @@ def test_github_orchestrator_merges_then_deletes_only_the_remote_branch() -> Non
         "check_merge_gate(pr_url, expected_head_sha=<approved head>)",
         appendix_start,
     ) < text.index(delete_command, appendix_start)
-    assert text.index(delete_command, appendix_start) < text.index(
-        verify_command, appendix_start
-    )
+    assert text.index(delete_command, appendix_start) < text.index(verify_command, appendix_start)
 
 
 def test_worker_guide_explains_held_task_id_recovery() -> None:
