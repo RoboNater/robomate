@@ -243,8 +243,11 @@ checks the effective MCP config before opening the consultation. Its selected
 external directories are tool grants. Shell commands still have the OS user's
 access and need interactive review. AntiGravity uses a separate home, an
 empty MCP map and review settings. The launcher adds the run's directories
-to the workspace. Verify shell containment before depending on it. On hosts
-without it, use AntiGravity only for trusted consultations.
+to the workspace. Verify containment before depending on it. On Linux,
+`agy` 1.5.18 is trusted-only across all tools, not only shell commands: an
+outside-root read and an outside `run_command` write both succeeded. Native
+Windows blocked an outside write. On hosts without containment, use
+AntiGravity only for trusted consultations.
 
 The launcher clears inherited hub selection, worker identity and launcher
 variables. Scope discovery to the selected run for each operator command.
