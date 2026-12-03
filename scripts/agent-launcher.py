@@ -3016,6 +3016,7 @@ def post_run_prompt(
         "launcher_hub_log": logs_dir / "hub.log",
         "agent_logs": agent_logs,
         "agent_sessions": agent_sessions,
+        "sessions_dir": sessions,
         "origin": denise.safe_origin(str(origin or "")) or "No origin recorded.",
         "optional_sections": "\n".join(optional),
     }
