@@ -32,7 +32,7 @@ from typing import Any
 
 import fake_harness
 import pytest
-from agent_hub_common import registry
+from agent_hub_common import discovery, registry
 from agent_hub_common.launcher_observations import permission_diagnostic
 from fake_harness import (
     ID_LINES,
@@ -3466,12 +3466,9 @@ def test_interactive_worker_receives_first_prompt(
     assert CLI.common.WORKER_TURN_RULE in line
 
 
-@pytest.mark.parametrize("harness", ["claude-code", "codex", "opencode"])
-def test_ask_opens_the_saved_conversation_without_hub_tools(
-    area: dict[str, Path], harness: str
-) -> None:
+def save_ask_session(area: dict[str, Path], harness: str, **fields: Any) -> tuple[Path, str]:
     conversation = IDS[harness] or "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00001"
-    area["sessions"].mkdir()
+    area["sessions"].mkdir(parents=True)
     row = {
         "agent": "bob",
         "harness": harness,
@@ -3480,26 +3477,188 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
         "timestamp": datetime.now(UTC).isoformat(),
         "conversation_id": conversation,
         "workdir": str(area["worktree"]),
+        **fields,
     }
     log = area["sessions"] / "bob.jsonl"
     log.write_text(json.dumps(row) + "\n", encoding="utf-8")
-    before = log.read_bytes()
+    return log, conversation
 
-    code = invoke(["ask", "bob", "--hub", str(area["checkout"])], programs=programs(area))
+
+@pytest.mark.parametrize("harness", ["claude-code", "codex", "opencode"])
+def test_ask_opens_the_saved_conversation_without_hub_tools(
+    area: dict[str, Path],
+    harness: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cache = area["root"] / "uv cache"
+    log, conversation = save_ask_session(area, harness, uv_cache_dir=str(cache))
+    before = log.read_bytes()
+    for name in ("ROBOMATE_HUB_URL", "ROBOMATE_HUB_ID", "ROBOMATE_TOKEN", "ROBOMATE_TOKEN_FILE"):
+        monkeypatch.setenv(name, "ambient hub selection")
+    monkeypatch.chdir(area["checkout"])
+
+    code = invoke(["ask", "bob"], programs=programs(area), reader=no_hub())
 
     assert code == 0
     (launch,) = launches(area)
-    assert conversation in launch["argv"]
+    argv = launch["argv"]
+    env = launch["env"]
+    warning = capsys.readouterr().err
+    assert conversation in argv
     if harness == "claude-code":
-        assert "--strict-mcp-config" in launch["argv"] and "--mcp-config" not in launch["argv"]
+        assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        sandbox = settings["sandbox"]
+        assert sandbox["enabled"] and sandbox["allowUnsandboxedCommands"] is False
+        assert sandbox.get("failIfUnavailable", False) is sys.platform.startswith("linux")
+        assert sandbox["filesystem"] == {
+            "denyRead": [str((area["state"] / "token").resolve())],
+            "allowWrite": [str(cache)],
+        }
     elif harness == "codex":
-        assert "mcp_servers.robomate.enabled=false" in launch["argv"]
+        assert argv == [
+            "resume",
+            "-c",
+            "sandbox_mode=workspace-write",
+            "-c",
+            "sandbox_workspace_write.network_access=true",
+            "-c",
+            "sandbox_workspace_write.writable_roots=" + json.dumps([str(cache)]),
+            "-c",
+            "mcp_servers.robomate.enabled=false",
+            "--approve-for-me",
+            conversation,
+        ]
+        assert "does not deny reads of the hub token" in warning
     else:
-        content = json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])
-        assert content["mcp"] == {"robomate": {"enabled": False}}
+        assert argv == ["--auto", "--session", conversation]
+        assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == {
+            "mcp": {"robomate": {"enabled": False}}
+        }
+        assert "without a launcher sandbox or hub token read deny" in warning
+    for name in ("ROBOMATE_HUB_URL", "ROBOMATE_HUB_ID", "ROBOMATE_TOKEN", "ROBOMATE_TOKEN_FILE"):
+        assert env[name] is None
     assert log.read_bytes() == before
-    assert launch["env"]["PWD"] == str(area["worktree"].resolve())
-    assert launch["env"]["VIRTUAL_ENV"] is None
+    assert env["PWD"] == str(area["worktree"].resolve())
+    assert env["VIRTUAL_ENV"] is None
+
+
+@pytest.mark.parametrize("selection", ["hub", "sessions"])
+def test_ask_claude_fork_uses_recorded_token_directory_with_hub_stopped(
+    area: dict[str, Path],
+    selection: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    namespace = area["root"] / "hub namespace"
+    state = namespace / "state"
+    token = namespace / "token" / "token"
+    area["sessions"] = state / "sessions"
+    save_ask_session(area, "claude-code", hub_id=HUB)
+    discovery.write_binding(
+        area["checkout"] / ".git",
+        discovery.Binding("owner", HUB, "hub", area["checkout"], state, token),
+    )
+    discovery.write_hub_json(state, {"hub_id": HUB, "url": "http://127.0.0.1:9"})
+    git(area["worktree"], "init", "-q")
+    git(area["worktree"], "remote", "add", "origin", "https://github.com/example/target.git")
+
+    def unexpected_health_check(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("ask tried to probe a live hub")
+
+    monkeypatch.setattr(registry, "check_healthz", unexpected_health_check)
+    exact = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00002"
+    location = (
+        ["--hub", str(area["checkout"])]
+        if selection == "hub"
+        else [
+            "--sessions-dir",
+            str(area["sessions"]),
+        ]
+    )
+    words = ["ask", "bob", exact, "--fork", *location]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+    assert argv[-3:] == ["--fork-session", "--resume", exact]
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    sandbox = settings["sandbox"]
+    assert sandbox["enabled"] is True
+    assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
+    (denied,) = map(Path, sandbox["filesystem"]["denyRead"])
+    assert denied == token.parent.resolve()
+    for evidence in (
+        state / "runs/closeout",
+        state / "runs/manifest.json",
+        state / "logs/hub.log",
+        area["sessions"] / "bob.jsonl",
+    ):
+        assert not evidence.resolve().is_relative_to(denied)
+    (rule,) = settings["permissions"]["deny"]
+    assert rule.startswith("Read(//") and rule.endswith("/token/**)")
+
+
+def test_ask_claude_requires_token_path_with_detached_sessions(
+    area: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    area["sessions"] = area["root"] / "copied logs"
+    save_ask_session(area, "claude-code")
+    words = ["ask", "bob", "--sessions-dir", str(area["sessions"])]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    warning = capsys.readouterr().err
+    assert "cannot resolve the hub token path" in warning and "--token-file" in warning
+    assert launches(area) == []
+
+    token = area["state"] / "token"
+    assert (
+        invoke([*words, "--token-file", str(token)], programs=programs(area), reader=no_hub()) == 0
+    )
+    (launch,) = launches(area)
+    assert launch["env"]["ROBOMATE_TOKEN_FILE"] is None
+
+
+@pytest.mark.parametrize("harness,mode", [("claude-code", "--claude"), ("codex", "--codex")])
+def test_ask_sandbox_preflight_override_warns_without_recording(
+    area: dict[str, Path],
+    harness: str,
+    mode: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    save_ask_session(area, harness)
+    before = files(area["state"], area["harness_dir"])
+    monkeypatch.setattr(CLI, "sandbox_preflight", REAL_SANDBOX_PREFLIGHT)
+    monkeypatch.setattr(CLI.sys, "platform", "linux")
+    calls = []
+    real_run = subprocess.run
+
+    def fail_preflight(argv: Any, *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if isinstance(argv, list) and argv and str(argv[0]).endswith("verify-sandboxes.sh"):
+            calls.append(argv[-1])
+            return subprocess.CompletedProcess(argv, 1, "", "nested user namespace unavailable")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(CLI.subprocess, "run", fail_preflight)
+    words = ["ask", "bob", "--hub", str(area["checkout"])]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    assert "sandbox preflight failed" in capsys.readouterr().err
+    assert launches(area) == []
+    assert invoke([*words, "--allow-unsandboxed"], programs=programs(area), reader=no_hub()) == 0
+    warning = capsys.readouterr().err
+    assert "nested user namespace unavailable" in warning
+    assert "bob" in warning and "will not run with proper sandboxing" in warning
+    assert calls == [mode, mode]
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    if harness == "claude-code":
+        settings = json.loads(argv[argv.index("--settings") + 1])
+        assert settings["sandbox"]["failIfUnavailable"] is False
+        assert "--strict-mcp-config" in argv
+    else:
+        assert "mcp_servers.robomate.enabled=false" in argv
+    assert files(area["state"], area["harness_dir"]) == before
 
 
 @pytest.mark.parametrize("harness", ["antigravity", "devin"])

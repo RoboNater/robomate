@@ -125,7 +125,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
 import launcher_common as common  # noqa: E402
-from agent_hub_common.discovery import HUB_ID_ENV, validate_agent_name  # noqa: E402
+from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
 from agent_recovery import (  # noqa: E402
     agent_lock,
@@ -795,14 +795,14 @@ def interactive_resume(
     """Open ``conversation`` interactively; with ``ask`` its hub tools are off."""
 
     if harness == "claude-code":
-        words = [*program, *flags, *perms]
+        words = [*program, *flags, *perms, *granted]
         # No --mcp-config with --strict-mcp-config: no MCP server at all.
-        words += ["--strict-mcp-config"] if ask else granted
+        words += ["--strict-mcp-config"] if ask else []
         words += ["--fork-session"] if fork else []
         return [*words, *extra, "--resume", conversation]
     if harness == "codex":
-        words = [*program, "fork" if fork else "resume"]
-        words += ["-c", "mcp_servers.robomate.enabled=false"] if ask else granted
+        words = [*program, "fork" if fork else "resume", *granted]
+        words += ["-c", "mcp_servers.robomate.enabled=false"] if ask else []
         return [*words, *perms, *flags, *extra, conversation]
     if harness == "opencode":
         standalone = ["--standalone"] if opencode_v2 else []
@@ -2288,10 +2288,98 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     return supervise(kind(namespace, reader), log)
 
 
+def ask_location(args: argparse.Namespace) -> tuple[Path, LocalHub | None]:
+    """Select a session log using local discovery, without reading a token or probing a hub."""
+    from agent_hub_common.discovery import DiscoveryError, find_hub
+
+    if (args.hub_url or args.token_file) and (args.hub or not args.sessions_dir):
+        raise Usage("ask uses --hub for local discovery or --sessions-dir with --token-file")
+    sessions = Path(args.sessions_dir).expanduser() if args.sessions_dir else None
+    if sessions is not None and not args.hub:
+        return sessions, None
+    try:
+        hub = find_hub(Path.cwd(), cleared_environment(), selector=args.hub, list_hubs=False)
+    except DiscoveryError as exc:
+        raise Usage(f"{exc}; select a hub with --hub or specify --sessions-dir") from None
+    assert isinstance(hub, LocalHub)
+    return sessions if sessions is not None else hub.state_dir / "sessions", hub
+
+
+def ask_token_file(
+    args: argparse.Namespace, sessions: Path, hub: LocalHub | None, saved_hub_id: object
+) -> tuple[Path, Path | None]:
+    """Resolve the token path and any local evidence directory from offline records."""
+    from agent_hub_common.discovery import DiscoveryError, is_legacy_state_dir, read_hub_json
+
+    if args.token_file:
+        token = Path(args.token_file).expanduser().absolute()
+        return token, token.parent if is_legacy_state_dir(token.parent) else None
+    state = hub.state_dir if hub else sessions.resolve().parent
+    token = None
+    info = hub.info if hub else None
+    if hub is None and sessions.name == "sessions":
+        try:
+            info = read_hub_json(state)
+        except DiscoveryError as exc:
+            raise Usage(str(exc)) from None
+    if info is not None:
+        if saved_hub_id and saved_hub_id != info.get("hub_id"):
+            raise Usage(
+                "the saved session belongs to a different hub; check --hub and --sessions-dir"
+            )
+        recorded = info.get("token_file")
+        if hub:
+            token = hub.token_file
+        elif isinstance(recorded, str) and recorded:
+            token = Path(recorded)
+        elif is_legacy_state_dir(state):
+            token = state / "token"
+        elif state.name == "state":
+            token = state.parent / "token" / "token"
+    if token is None or not token.is_absolute():
+        raise Usage(
+            "cannot resolve the hub token path for Claude Code ask; use --hub for local "
+            "discovery or supply --sessions-dir with --token-file"
+        )
+    return token, state
+
+
+def ask_claude_grants(
+    workdir: Path,
+    token_file: Path,
+    evidence_dirs: tuple[Path, ...],
+    uv_cache: Path | None,
+    *,
+    preflight_overridden: bool,
+) -> list[str]:
+    """Deny the token directory, or the token file when it shares an evidence directory."""
+    token_file = token_file.resolve()
+    token_dir = token_file.parent
+    deny_file_only = any(
+        directory.resolve().is_relative_to(token_dir) for directory in evidence_dirs
+    )
+    deny_path = token_file if deny_file_only else token_dir
+    flag, raw = grants("claude-code", workdir, token_file, uv_cache)
+    settings = json.loads(raw)
+    sandbox = settings["sandbox"]
+    sandbox["filesystem"]["denyRead"] = [str(deny_path)]
+    sandbox["allowUnsandboxedCommands"] = False
+    if preflight_overridden:
+        sandbox["failIfUnavailable"] = False
+
+    # Built-in file tools use permission rules outside the shell sandbox.
+    absolute = deny_path.as_posix()
+    if deny_path.drive and not absolute.startswith("/"):
+        absolute = f"/{deny_path.drive[0].lower()}{absolute[2:]}"
+    suffix = "" if deny_file_only else "/**"
+    settings["permissions"] = {"deny": [f"Read(/{absolute}{suffix})"]}
+    return [flag, json.dumps(settings, separators=(",", ":"))]
+
+
 def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Open a saved conversation with its hub tools off; no hub, no run file changes."""
 
-    sessions = Path(args.sessions_dir) if args.sessions_dir else locate(args).sessions
+    sessions, hub = ask_location(args)
     log = log_path(sessions, args.agent)
     saved = saved_settings(log, args.agent)
     harness = str(saved["harness"])
@@ -2318,11 +2406,43 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             "OpenCode 2.x interactive CLI does not support --fork (only `opencode run --fork` "
             "does); omit --fork or fork non-interactively first"
         )
+
+    claude_token = (
+        ask_token_file(args, sessions, hub, saved.get("hub_id"))
+        if harness == "claude-code"
+        else None
+    )
+    preflight = sandbox_preflight(
+        harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
+    )
+    uv_cache = saved_identity(saved, harness, model, effort).uv_cache
+    if claude_token is not None:
+        token, state = claude_token
+        warn_windows_sandbox(args.agent, harness)
+        granted = ask_claude_grants(
+            start_dir,
+            token,
+            (sessions,) if state is None else (sessions, state),
+            uv_cache,
+            preflight_overridden=preflight is not None and preflight.status == "overridden",
+        )
+    else:
+        granted = grants(harness, start_dir, None, uv_cache)
+        if harness == "codex":
+            say(
+                "WARNING: Codex ask uses workspace-write grants. "
+                "The launcher does not deny reads of the hub token."
+            )
+        else:
+            say(
+                "WARNING: OpenCode ask uses interactive tool permissions without a launcher "
+                "sandbox or hub token read deny."
+            )
     argv = interactive_resume(
         harness,
         program,
         model_flags(harness, model, effort, interactive=True, opencode_v2=oc_v2),
-        [],
+        granted,
         permissions(harness, args.safe_mode),
         extra,
         selected,
@@ -3637,6 +3757,11 @@ def parser() -> argparse.ArgumentParser:
     question.add_argument("conversation_id", nargs="?")
     question.add_argument("--fork", action="store_true", help="ask in a new conversation")
     question.add_argument("--safe-mode", action="store_true")
+    question.add_argument(
+        "--allow-unsandboxed",
+        action="store_true",
+        help="Linux only: continue if sandbox preflight fails for this ask (prints a warning)",
+    )
     hub_options(question)
     check = commands.add_parser("doctor", help="consult Denise about a run; no join, no hub")
     local_run_options(check)

@@ -213,7 +213,7 @@ replaces the stopped supervisor: `start` again for the next workflow, and use
 ### Asking an agent
 
 ```sh
-uv run --project <robomate checkout> python scripts/agent-launcher.py ask bob [ID] [--fork]
+uv run --project <robomate checkout> python scripts/agent-launcher.py ask bob [ID] [--fork] [--allow-unsandboxed]
 ```
 
 `ask` opens the newest saved conversation (or the given exact ID)
@@ -224,6 +224,30 @@ MCP config, Codex with `mcp_servers.robomate.enabled=false`, OpenCode through
 switch for it, so `ask` refuses them rather than leave the hub tools live;
 reopen the conversation by hand with the robomate server absent from a
 separate profile (see the [adapter matrix](#adapter-matrix)).
+
+Claude Code `ask` enables the shell sandbox with the launcher's forge and
+cache grants and disables unsandboxed command retries. The launcher uses
+offline hub metadata to deny reads of the token directory in sandboxed
+commands and in Claude's file tools. The shell sandbox allows reads by
+default, so the closeout folder, manifest, hub log and agent logs need no
+additional grant. If the token shares a directory with the evidence, as in
+legacy `.robomate/` state, the deny covers the token file alone. Native
+Windows sandbox availability varies. If the token path cannot be determined,
+Claude Code `ask` refuses to launch. Use `--hub` to select the local hub or
+pass `--sessions-dir` and `--token-file` for a detached session log.
+
+Codex `ask` uses the launcher's workspace-write roots and network grant, with
+no launcher-enforced token read deny in that mode. OpenCode `ask` uses
+interactive tool permissions and prints a warning about the absence of a
+launcher sandbox and token read deny. See the [hub token controls by
+harness](../user-guide.md#hub-token-controls-by-harness).
+
+On Linux, `ask` runs the same Claude Code and Codex sandbox preflight as
+`start` and `resume`. `--allow-unsandboxed` lets this invocation continue
+after a failed check and prints the failure and a warning. Under that
+override Claude Code may start if its sandbox is unavailable. The launcher
+keeps the sandbox settings and hub tools stay off. The override leaves no
+record in the run files.
 
 ### Interactive starts and resumes
 
@@ -291,12 +315,12 @@ uv run --project <robomate checkout> python scripts/agent-launcher.py start bob 
     --sessions-dir <dir> --workdir <clone>
 ```
 
-`resume` and `ask` on that host take `--hub-url`, `--token-file` and
-`--sessions-dir` (`ask` needs only `--sessions-dir`). A clone has no hub
-binding, so the launcher hands its bridge the same selection: every harness
-it starts or resumes there gets `ROBOMATE_HUB_URL` and `ROBOMATE_TOKEN_FILE`
-from these options, and no inherited `ROBOMATE_TOKEN`, which would otherwise
-take precedence over the file.
+`resume` on that host takes `--hub-url`, `--token-file` and `--sessions-dir`.
+A clone has no hub binding, so the launcher hands its bridge the same
+selection through `ROBOMATE_HUB_URL` and `ROBOMATE_TOKEN_FILE` and clears any
+inherited `ROBOMATE_TOKEN`. For `ask`, pass `--sessions-dir` and, with Claude
+Code, `--token-file`. `ask` uses the token path for its deny rule and clears
+the hub-selection environment before launching the interactive session.
 
 ### Denise's doctor entry
 

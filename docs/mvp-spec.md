@@ -1354,14 +1354,15 @@ Continuation: CLI harnesses that end turns get a thin, policy-free supervisor wh
 (PoC `supervise-claude-code.sh`); others rely on "not listening" detection and a nudge.
 
 Headless launch is optional and outside the core (M2 Step 10): `scripts/agent-launcher.py
-start|resume|ask <agent>` starts a harness in the worktree `robomate workspace` returns, with
+start|resume <agent>` starts a harness in the worktree `robomate workspace` returns, with
 the join line as its only prompt and the harness's grants as flags (no generated files),
 resumes the same conversation with a fixed continuation whose join instruction matches whether
 that conversation joined the hub before, and backoff, and
 logs each launch with the hub's `run_id` to `sessions/<agent>.jsonl` in the hub's state
-directory (or `--sessions-dir` on a remote host). It holds no policy, and `robomate` gains
-no launch command in M2. Its separate `doctor` entry starts Denise (§5.1) from the selected
-run's local files, without join or MCP.
+directory (or `--sessions-dir` on a remote host). Its `ask` entry opens a saved conversation
+offline with the hub tools switched off and the supported harness sandbox grants applied.
+Its `doctor` entry starts Denise (§5.1) from the selected run's local files, without join
+or MCP. The `robomate` CLI gains no launch command in M2.
 
 M3 Step 6 keeps the launcher a script and **per workflow**: it follows one workflow through
 terminal state and release, then stops, and the stop message names a fresh `start` for the
