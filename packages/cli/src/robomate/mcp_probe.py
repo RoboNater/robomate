@@ -194,10 +194,9 @@ async def _probe(argv: list[str], cwd: Path, timeout: float, path: str | None) -
             env.pop("VIRTUAL_ENV", None)
         env["PATH"] = path
     env[PROBE_ENV] = "1"
-    with (
-        tempfile.TemporaryDirectory(prefix="robomate-probe-") as scratch,
-        (Path(scratch) / "stderr.log").open("w+", encoding="utf-8", errors="replace") as stderr,
-    ):
+    # On Windows a terminated descendant can briefly retain its inherited
+    # handle. Let the OS remove the capture file when the last handle closes.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr:
         try:
             async with _process(argv, cwd, env, stderr) as process:
                 return await _exchange(process, timeout)
