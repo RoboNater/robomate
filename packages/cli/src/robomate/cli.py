@@ -3038,8 +3038,14 @@ def main() -> None:
     install.add_argument(
         "--scope", choices=("user", "project"), help="config scope (default: user)"
     )
-    install.add_argument(
+    audit = install.add_mutually_exclusive_group()
+    audit.add_argument(
         "--list", action="store_true", help="audit local configuration without writing"
+    )
+    audit.add_argument(
+        "--check-catalog",
+        action="store_true",
+        help="compare bridge tools and input schemas independently of client configuration",
     )
     install.add_argument(
         "--with-rules", action="store_true", help="add a scoped robomate join rule"
@@ -3141,18 +3147,24 @@ def main() -> None:
         elif args.command == "install":
             escape_unencodable_output()
             from .install import run_install
+            from .mcp_probe import ProbeError
 
-            if not args.list and args.harness is None:
-                install.error("choose a harness or pass --list")
-            if args.list and (args.scope or args.with_rules):
-                install.error("--list cannot be combined with --scope or --with-rules")
-            exit_code = run_install(
-                args.harness,
-                scope=args.scope or "user",
-                list_only=args.list,
-                with_rules=args.with_rules,
-                asserted=args.project,
-            )
+            if not (args.list or args.check_catalog) and args.harness is None:
+                install.error("choose a harness or pass --list or --check-catalog")
+            if (args.list or args.check_catalog) and (args.scope or args.with_rules):
+                install.error("audit options cannot be combined with --scope or --with-rules")
+            try:
+                exit_code = run_install(
+                    args.harness,
+                    scope=args.scope or "user",
+                    list_only=args.list,
+                    with_rules=args.with_rules,
+                    asserted=args.project,
+                    catalog_only=args.check_catalog,
+                )
+            except ProbeError as exc:
+                print(f"robomate: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
             if exit_code:
                 raise SystemExit(exit_code)
         else:

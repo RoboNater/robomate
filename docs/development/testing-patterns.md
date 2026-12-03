@@ -154,8 +154,7 @@ current test on `main`, and the **failure it catches**.
   `test_user_level_mcp_presence`,
   `test_claude_config_dir_overrides_home`, and
   `test_codex_nested_settings_alone_are_not_a_server` in
-  [`tests/test_start_run.py`](../../tests/test_start_run.py) (and
-  [`tests/test_check_mcp_tools.py`](../../tests/test_check_mcp_tools.py)) do.
+  [`tests/test_start_run.py`](../../tests/test_start_run.py) do.
 - **Failure it catches:** launchers forward `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
   and `XDG_CONFIG_HOME` to agents. Reading `~/.claude.json` or `~/.codex`
   unconditionally rejects a valid relocated config and accepts a stale home

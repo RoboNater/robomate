@@ -188,7 +188,7 @@ harness does with no setting, measured in the trials.
 
 | Harness | Default (measured) | Shipped value | Where shipped |
 |---|---|---|---|
-| Claude Code | print mode: aborts after 1800 s of silence; interactive: backgrounded at 120 s | none | `runtimes/claude-code.mcp.json`; static entry in [`docs/mcp-setup-prompt.md`](../mcp-setup-prompt.md) ("None") |
+| Claude Code | print mode: aborts after 1800 s of silence; interactive: backgrounded at 120 s | none | `runtimes/claude-code.mcp.json`; static entry in `docs/mcp-setup-prompt.md` (since retired) ("None") |
 | Codex | 300 s | `tool_timeout_sec = 330` | `runtimes/codex.config.toml:11`; `scripts/run_common.py:383,513`; `scripts/prepare-run.py:3217`; static entry |
 | OpenCode | 60 s | `"timeout": 330000` | `runtimes/opencode.json:31`; `run_common.render_opencode_config`; static entry |
 | Antigravity | 180 s | `"timeoutSeconds": 330` | `runtimes/antigravity.mcp.json:38`; `run_common.render_antigravity_mcp`; static entry |

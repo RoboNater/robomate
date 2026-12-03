@@ -80,13 +80,24 @@ the target of `--scope project`.
 The installer checks the source of the running stdio bridge, preserves other
 servers, and backs up changed files. Inspect `robomate install <harness> --list`
 from the intended launch directory to see its effective scope, bridge source,
-timeouts, and approval status. A selected audit exits nonzero if the entry is
-missing, stale, or unverified. Resolve any reported shadows at their source.
+timeouts, approvals, and skills. A selected audit exits nonzero if the entry is
+missing, stale, or unverified. Run `robomate install --check-catalog` to check
+the bridge catalog and input schemas independently of client configuration.
+That check exits 0 for current, 1 for stale, and 2 when it cannot probe the bridge. Resolve any reported shadows at their source.
 After reinstalling, start a fresh client session or reload the harness daemon
 to pick up the current config and tool list. Keep hub URLs, credentials and
 agent identities in the launch environment.
 
-If you previously installed the robomate `worker` skill, remove it from your harness's skill directories. The `join` response supplies the worker guide.
+The installer links the `worker` and `alice-orchestrator` skills to the
+checkout or installed tool that serves the bridge. On native Windows it uses
+directory junctions. If linking fails, it reports the cause and copies the
+source files. Reinstall backs up stale and retired skills in the robomate state
+directory and reports their backup paths.
+
+Project skills are local to each worktree. The installer adds their paths to
+Git's local excludes. Commit the portable MCP entry and optional join rule when
+you want to share the setup, then run the installer from each worktree. Use
+user scope to share the skills across worktrees on the same machine.
 
 ## Start the hub and join the agents
 
@@ -167,11 +178,10 @@ Set workflow policy in the user, repository or hub configuration layer, or pass 
 ## Scripted run start
 
 Before starting, run `robomate install <harness>` for each team harness.
-The joined launcher checks the user-level entry for presence. A harness
-used only for Denise needs no MCP entry because Denise runs with MCP servers
-disabled. The [MCP setup prompt](mcp-setup-prompt.md) and
-`scripts/check-mcp-tools.py` remain available while skill installation is
-manual. The launcher's Devin check reports a warning and continues.
+The joined launcher checks the user-level entry for presence and checks
+the client timeout and bridge budget for headless long-hold profiles. Denise
+runs with MCP servers disabled. The launcher's Devin check reports a warning
+and continues.
 
 
 `scripts/start-run.py` (#268) starts the hub of a fresh checkout, the three agents' worktrees, the submitted work and Alice, Bob and

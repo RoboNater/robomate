@@ -1,0 +1,10 @@
+---
+name: worker
+description: Join a robomate hub as an implementer, reviewer, or worker when asked by the operator.
+---
+
+# Robomate worker
+
+Call the configured robomate `join` tool with the name and standing role the operator supplied. Then call `await_assignment` and follow the worker guide returned by the hub.
+
+For each assignment, fetch its role guide and read the statement of work when the assignment includes a statement hash. Work in the assigned workspace, report progress through the hub, and submit the typed result for the task. Return to `await_assignment` after submission. Keep the session active until the hub returns `release: true`.

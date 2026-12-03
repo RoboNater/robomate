@@ -1261,15 +1261,26 @@ source before converting it to portable argv.
 | Cline IDE | `cline_mcp_settings.json` on the extension host | Unsupported |
 
 `robomate install --list` shows locally detected versions, tiers, scopes,
-effective entries, shadows, bridge source, timeout and approval state.
+effective entries, shadows, bridge source, timeout, approvals and skill state.
 `robomate install <harness> --list` fails for a stale or unverified
 installation. The read-only check initializes the MCP stdio bridge and
-reads its catalog and input schemas before any hub connection. Reinstall
+reads its catalog and input schemas before any hub connection.
+`robomate install --check-catalog` runs that comparison independently of
+harness configuration. Reinstall
 refreshes the named entry and backs up files it changes while preserving
 unrelated settings and existing restrictions. A new bridge or a client
 reload picks up changes. The local audit covers discoverable files.
 Launch-specific client flags and enterprise settings can impose additional
 constraints.
+
+Both scopes install the `worker` and `alice-orchestrator` skills into
+the harness's primary skill directory. Links point into the checkout or tool
+artifact identified by the selected executable. A native Windows link is a
+junction. The installer reports link failures and copies the canonical tree
+as a fallback. The read-only audit checks file contents, link targets, and
+retired names in effective discovery roots, including shared roots. Reinstall
+backs up stale and retired skills outside those roots. Project skill paths are
+locally excluded from Git and must be installed in each worktree.
 
 One Devin user entry serves the CLI and Devin Local. Cascade is not a
 certification target. See [Configure the MCP bridge](user-guide.md#configure-the-mcp-bridge)

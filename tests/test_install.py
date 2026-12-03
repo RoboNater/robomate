@@ -12,10 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_harness import CHILD_PID_RECORD, kill_own, live_own_pids
 from robomate import cli, install, mcp_config_files, mcp_discovery
 from robomate.mcp_config_files import Snapshot, jsonc_object
 from robomate.mcp_probe import Catalog, probe
-from timing import LIVENESS_S
+from timing import LIVENESS_S, wait_until_sync
 from worker_mcp.install_probe import source_identity
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -645,3 +646,254 @@ def test_new_project_config_and_rule_follow_umask(
     assert (project / ".mcp.json").stat().st_mode & 0o777 == 0o640
     assert (project / ".claude/rules/robomate.md").stat().st_mode & 0o777 == 0o640
     assert (project / ".claude/settings.local.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_skill_links_are_local_and_use_bridge_source(
+    fake_bridge: Catalog, home: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex") == 0
+    assert _run("codex", scope="project") == 0
+    for root in (home / ".agents/skills", project / ".agents/skills"):
+        for name in ("worker", "alice-orchestrator"):
+            skill = root / name
+            assert skill.resolve() == Path(fake_bridge.source["skills"]) / name
+            assert skill.is_junction() if os.name == "nt" else skill.is_symlink()
+    _git(project, "add", ".")
+    staged = subprocess.check_output(
+        ["git", "ls-files"], cwd=project, encoding="utf-8", timeout=LIVENESS_S
+    )
+    assert staged.splitlines() == [".codex/config.toml"]
+    exclude = project / ".git/info/exclude"
+    content = exclude.read_bytes()
+    assert _run("codex", scope="project") == 0
+    assert exclude.read_bytes() == content
+
+
+def test_skill_copy_audit_and_reinstall(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from robomate import install_skills
+
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    source = tmp_path / "artifact" / "skills"
+    shutil.copytree(SOURCE / "skills", source)
+    fake_bridge.source["skills"] = str(source)
+    monkeypatch.setattr(install, "source_identity", lambda: fake_bridge.source)
+    extra = _write(source / "worker/references/file.txt", "original")
+
+    def denied(*_args: object) -> None:
+        raise OSError("test link denied")
+
+    monkeypatch.setattr(install_skills, "_create_link", denied)
+    primary = home / ".agents/skills"
+    legacy = home / ".codex/skills"
+    retired = _write(legacy / "alice-relay/SKILL.md", "retired")
+    unrelated = _write(legacy / "unrelated/SKILL.md", "leave this alone")
+    assert _run("codex") == 0
+    assert "test link denied" in capsys.readouterr().out
+    assert _run("codex", "list") == 0
+    assert not retired.exists()
+    assert unrelated.read_text(encoding="utf-8") == "leave this alone"
+    _write(primary / "worker/references/file.txt", "modified")
+    assert _run("codex", "list") == 1
+    assert "mismatched copy" in capsys.readouterr().out
+    assert _run("codex") == 0
+    assert (primary / "worker/references/file.txt").read_bytes() == extra.read_bytes()
+    assert any(
+        path.read_bytes() == b"modified" for path in install._backup_root().rglob("file.txt")
+    )
+
+
+def test_skill_audit_reports_alternate_and_missing_skills(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from robomate import install_skills
+
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex") == 0
+    primary = home / ".agents/skills"
+    legacy = home / ".codex/skills"
+    legacy.mkdir(parents=True)
+    wrong_source = tmp_path / "another checkout"
+    wrong_source.mkdir()
+    install_skills._create_link(wrong_source, legacy / "worker")
+    broken_source = tmp_path / "removed checkout"
+    broken_source.mkdir()
+    install_skills._create_link(broken_source, legacy / "alice-orchestrator")
+    broken_source.rmdir()
+    install_skills._remove(primary / "alice-orchestrator")
+    _write(legacy / "alice-relay/SKILL.md", "retired")
+    assert _run("codex", "list") == 1
+    report = capsys.readouterr().out
+    for status in ("other-checkout link", "broken link", "retired skill"):
+        assert status in report
+    install_skills._remove(legacy / "alice-orchestrator")
+    assert _run("codex", "list") == 1
+    assert "missing skill" in capsys.readouterr().out
+
+
+def test_skill_backup_restored_after_copy_failure(
+    fake_bridge: Catalog, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robomate import install_skills
+
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    old = _write(home / ".agents/skills/worker/SKILL.md", "old worker")
+
+    def denied(*_args: object) -> None:
+        raise OSError("test link denied")
+
+    def partial_copy(_source: Path, destination: Path) -> None:
+        _write(destination / "SKILL.md", "partial copy")
+        raise OSError("test copy failed")
+
+    monkeypatch.setattr(install_skills, "_create_link", denied)
+    monkeypatch.setattr(shutil, "copytree", partial_copy)
+    with pytest.raises(OSError, match="test copy failed"):
+        _run("codex")
+    assert old.read_bytes() == b"old worker"
+    assert not (home / ".codex/config.toml").exists()
+
+
+def test_catalog_audit_only_checks_bridge(
+    fake_bridge: Catalog, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_client_discovery(_harness: str) -> tuple[int, int, int]:
+        pytest.fail("catalog check read client configuration")
+
+    monkeypatch.setattr(install, "version_for", unexpected_client_discovery)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+    _write(home / "xdg/opencode/opencode.json", "invalid config")
+
+    def catalog_status() -> int:
+        return install.run_install(
+            None, scope="user", list_only=False, with_rules=False, asserted=None, catalog_only=True
+        )
+
+    assert catalog_status() == 0
+
+    async def changed_schema() -> dict[str, dict[str, Any]]:
+        return {**TOOLS, "join": {"type": "object", "required": ["name"]}}
+
+    monkeypatch.setattr(install, "_local_schemas", changed_schema)
+    assert catalog_status() == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="pywin32 is a native Windows tool conflict")
+def test_tool_audit_reports_pywin32_distribution(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from worker_mcp import install_probe
+
+    metadata = "Metadata-Version: 2.1\nName: pywin32\nVersion: 999\n"
+    _write(home / "pywin32-999.dist-info/METADATA", metadata)
+    monkeypatch.syspath_prepend(str(home))
+    assert install_probe.pywin32_problem()
+    monkeypatch.setattr(
+        install, "source_identity", lambda: {"problem": install_probe.pywin32_problem()}
+    )
+    assert _run("codex", "list") == 1
+    assert "reinstall with scripts/install-tool.py" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("responds", [False, True])
+def test_probe_terminates_tree_holding_stdout(
+    responds: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robomate.mcp_probe import ProbeError
+
+    pids = tmp_path / "probe-pids"
+    monkeypatch.setenv("FAKE_PIDS", str(pids))
+    # The descendant inherits stdout. The marker identifies the actual
+    # interpreter on native Windows, even when started through a venv shim.
+    child = _write(
+        tmp_path / "stdout-holder.py",
+        CHILD_PID_RECORD + "\nimport threading\nthreading.Event().wait()\n",
+    )
+    parent = _write(
+        tmp_path / "probe-stub.py",
+        CHILD_PID_RECORD
+        + """
+import subprocess, threading
+subprocess.Popen([sys.executable, sys.argv[1]], stdout=sys.stdout)
+if sys.argv[2] == "respond":
+    sys.exit(subprocess.call(
+        [sys.argv[3], "mcp", "--harness", "codex"],
+        stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+    ))
+threading.Event().wait()
+""",
+    )
+    argv = [sys.executable, str(parent), str(child), "respond" if responds else "wait", str(CLI)]
+    try:
+        if responds:
+            assert probe(argv, tmp_path, timeout=LIVENESS_S).schemas
+        else:
+            with pytest.raises(ProbeError, match="timed out"):
+                probe(argv, tmp_path, timeout=LIVENESS_S / 10)
+        assert str(child) in pids.read_text(encoding="utf-8")
+        wait_until_sync(lambda: not live_own_pids(pids), "probe process tree has exited")
+    finally:
+        kill_own(pids)
+
+
+@pytest.mark.parametrize(
+    ("harness", "mode", "entry", "expected"),
+    [
+        ("claude-code", "print", {"timeout": 1700000}, "timeout must allow"),
+        ("claude-code", "print", {"timeout": 1800000}, "exceeds timeout"),
+        ("claude-code", "print", {"timeout": 1900000}, ""),
+        ("codex", "headless", {}, "tool_timeout_sec must allow"),
+        ("opencode", "headless", {"timeout": {"execution": 1900000}}, ""),
+        ("antigravity", "headless", {"timeoutSeconds": -1}, ""),
+        ("antigravity", "headless", {"timeoutSeconds": 0}, "timeoutSeconds must allow"),
+    ],
+)
+def test_audit_timeout_profile(
+    harness: str, mode: str, entry: dict[str, Any], expected: str
+) -> None:
+    from robomate.mcp_timeouts import timeout_problems
+
+    entry["environment" if harness == "opencode" else "env"] = {"HUB_MCP_TIMEOUT_S": "1900"}
+    result = timeout_problems(harness, entry, mode)
+    assert any(expected in problem for problem in result) if expected else result == []
+
+
+def test_project_skill_tracked_conflict(
+    fake_bridge: Catalog, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    locked = _write(project / ".agents/skills/worker/SKILL.md", "tracked skill")
+    _git(project, "add", ".agents/skills/worker/SKILL.md")
+    with pytest.raises(ValueError, match="tracked skill conflict"):
+        _run("codex", scope="project")
+    assert locked.read_bytes() == b"tracked skill"
+    assert not (project / ".codex/config.toml").exists()
+
+
+def test_install_preserves_other_harness_shared_link(
+    fake_bridge: Catalog, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    shared = home / ".claude/skills/worker"
+    install_skills._remove(shared)
+    source = tmp_path / "other checkout/skills/worker"
+    _write(source / "SKILL.md", "different")
+    install_skills._create_link(source, shared)
+    with pytest.raises(ValueError, match="shared by opencode and claude-code"):
+        _run("opencode")
+    assert shared.resolve() == source
+    assert not (mcp_discovery.opencode_home() / "opencode.json").exists()
