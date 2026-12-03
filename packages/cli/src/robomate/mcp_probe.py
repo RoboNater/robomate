@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
@@ -45,7 +45,7 @@ class Catalog:
 
 @asynccontextmanager
 async def _process(
-    argv: list[str], cwd: Path, env: dict[str, str], stderr: TextIO
+    argv: list[str], cwd: Path, env: dict[str, str], stderr_fd: int
 ) -> AsyncIterator[anyio.abc.Process]:
     job = None
     windows = sys.platform == "win32"
@@ -77,7 +77,7 @@ async def _process(
         ]
     try:
         process = await anyio.open_process(
-            argv, cwd=cwd, env=env, stderr=stderr, start_new_session=job is None
+            argv, cwd=cwd, env=env, stderr=stderr_fd, start_new_session=job is None
         )
         try:
             if job is not None:
@@ -198,7 +198,7 @@ async def _probe(argv: list[str], cwd: Path, timeout: float, path: str | None) -
     # handle. Let the OS remove the capture file when the last handle closes.
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr:
         try:
-            async with _process(argv, cwd, env, stderr) as process:
+            async with _process(argv, cwd, env, stderr.fileno()) as process:
                 return await _exchange(process, timeout)
         except Exception as exc:
             stderr.seek(0)
