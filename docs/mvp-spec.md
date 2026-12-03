@@ -1493,7 +1493,8 @@ remedies; real harness grants and versions stay with Steps 8–9.
   read-back commands. GitHub merges with
   `gh pr merge <pr_url> --<merge_method> --match-head-commit <approved head>`,
   without local branch deletion, confirms the merged
-  state and approved head, then runs `git push origin --delete <branch>`; a cleanup
+  state and approved head, then deletes only the remote branch and verifies the
+  ref through `gh api`, never a git transport; a cleanup
   failure does not turn a verified merge into a failed merge. GitLab keeps its server-side
   `--remove-source-branch` option. Worker appendices remain merge-free.
 - **GitLab review comments:** through the Notes REST API via `glab api`
