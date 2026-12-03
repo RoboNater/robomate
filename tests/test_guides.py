@@ -871,7 +871,10 @@ def test_served_orchestrator_guide_names_the_submitted_statement_hash(forge: str
 
 
 def test_github_orchestrator_merges_then_deletes_only_the_remote_branch() -> None:
-    """#245: gh's local deletion can fail after the server has merged the PR."""
+    """#245: gh's local deletion can fail after the server has merged the PR.
+
+    #480: delete and verify through `gh`, never through git's SSH transport.
+    """
 
     response = guide_response(CHECKED_IN_GUIDES, "orchestrator", forge="github")
     assert response.status_code == 200
@@ -879,12 +882,18 @@ def test_github_orchestrator_merges_then_deletes_only_the_remote_branch() -> Non
     assert "Never use `gh pr merge --delete-branch`" in text
     assert "gh pr merge <pr_url> --<merge_method> --match-head-commit" in text
     assert "--match-head-commit <approved head>" in text
-    assert "git push origin --delete <branch>" in text
+    delete_command = "gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/<branch>"
+    verify_command = "gh api repos/{owner}/{repo}/git/ref/heads/<branch>"
+    assert delete_command in text
+    assert verify_command in text
+    assert "git push origin --delete" not in text
+    assert "git ls-remote" not in text
     appendix_start = text.index("# GitHub Orchestrator Appendix")
     assert text.index(
         "check_merge_gate(pr_url, expected_head_sha=<approved head>)",
         appendix_start,
-    ) < text.index("git push origin --delete <branch>", appendix_start)
+    ) < text.index(delete_command, appendix_start)
+    assert text.index(delete_command, appendix_start) < text.index(verify_command, appendix_start)
 
 
 def test_worker_guide_explains_held_task_id_recovery() -> None:

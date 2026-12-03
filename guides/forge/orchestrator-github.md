@@ -36,27 +36,28 @@ approved head, and read `mergeCommit.oid`, logging that this fallback does not
 record `merged_sha` in the hub. Use `gh pr view` for the `headRefName` branch-name
 lookup below too; it never substitutes for the gate reading. Once the merged state
 and approved head are verified, delete only the remote branch named by
-`headRefName`:
+`headRefName`, through `gh` rather than a git transport:
 
 ```sh
 gh pr view <pr_url> --json headRefName -q .headRefName
-git push origin --delete <branch>
+gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/<branch>
 ```
 
 Never use `gh pr merge --delete-branch` in a linked worktree: it can try to
 remove another agent’s worktree. Never delete the local branch or its worktree
 during merge; operator-only
-`robomate clean` owns that cleanup. If remote deletion fails, check the exact ref:
+`robomate clean` owns that cleanup. Verify the exact ref through `gh`, whatever
+the delete call reported:
 
 ```sh
-git ls-remote --exit-code origin refs/heads/<branch>
+gh api repos/{owner}/{repo}/git/ref/heads/<branch>
 ```
 
-Exit 2 means no matching ref: count the branch as already deleted (for example,
-GitHub may have deleted it automatically). Exit 0 means it still exists; report
-an outstanding cleanup item. Any other exit means the lookup failed: report
-cleanup as unverified. Keep the verified merge result in every case; do not
-retry the merge merely to delete a branch.
+A 404 means the ref is gone: count the branch as already deleted (for example,
+GitHub may have deleted it automatically). A success response means it still
+exists; report an outstanding cleanup item. Any other failure means the lookup
+failed: report cleanup as unverified. Keep the verified merge result in every
+case; do not retry the merge merely to delete a branch.
 Log the reviewed SHA, any rebase head, and merged SHA as full 40-character SHAs, plus the review-comment URL and every check name/bucket. Never merge from a stale or unreadable gate.
 
 After the merged read-back succeeds and before WRAP-UP, post the merge-record
