@@ -29,6 +29,19 @@ After joining, the orchestrator calls `get_state`. With no live run and queued
 work, she calls `start_workflow()` without a statement. For abandoned work,
 she follows the served guide's queue, release and standby instructions.
 
+For a live run with a PR, read the forge independently and reconcile its head,
+state and merge commit with the hub's typed results and unacknowledged events.
+A moved open head needs re-review. A merged PR can still have a live run while
+Alice collects reports or waits for CLOSE-OUT. After verifying the merged head
+against the approval, recover the existing collection and task. Reuse committed
+results and retry an interrupted report submission with the identical report for
+that run. Escalate conflicting evidence with a concrete operator question.
+
+If the hub stopped during terminal export, startup retries the run report and
+retrospective files. Check the terminal run and current successor in
+`robomate status`, then use `robomate report` for the intended run. A successor
+that already activated after `done` retains its own work and questions.
+
 By hand, stop the old harness, start the same harness in the same worktree
 (`robomate workspace <agent>` prints it) on the saved conversation if you have
 it, and ask it to `join` with its name, role and `takeover=true`. Without the
@@ -149,7 +162,8 @@ under
 ### Resuming by hand
 
 ```sh
-uv run --project <robomate checkout> python scripts/agent-launcher.py resume bob [--allow-unsandboxed]
+uv run --project "<robomate checkout>" python "<robomate checkout>/scripts/agent-launcher.py" resume bob \
+    --hub "<hub checkout>"
 ```
 
 `resume` takes the harness, role, model, effort and worktree from the newest
@@ -438,6 +452,14 @@ manual retry command with the same review settings.
   may alter quoted words such as the writable-roots list (#287).
 - Fake-harness tests cover the launcher; live kills on each harness and the
   doctor's real grants are operator evidence.
+
+The scripted recovery checks run with
+`uv run --locked pytest tests/test_resume.py tests/test_agent_launcher.py`.
+The first suite composes the durable recovery paths and kills a pytest-owned
+HTTP hub. The launcher suite exercises the current `scripts/agent-launcher.py
+resume` entry with fake harnesses. The developer mock drivers are
+`dev/fakes/mock-alice.py` and `dev/fakes/mock-worker.py`. In-process standby
+grace uses its own clock checks and is covered separately.
 
 ## An agent that stops working but keeps running
 
