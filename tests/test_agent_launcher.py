@@ -4062,6 +4062,7 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
     assert str(area["state"] / "token") in sandbox["filesystem"]["denyRead"]
     assert str(area["state"] / "hub.db") in sandbox["filesystem"]["denyRead"]
+    assert str(area["state"] / "sessions") not in sandbox["filesystem"]["denyRead"]
     assert str(area["worktree"]) in sandbox["filesystem"]["denyWrite"]
     assert launch["cwd"] == str(area["worktree"])
     for variable in (
@@ -4176,6 +4177,87 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert (output / "report.md").read_text(encoding="utf-8") == "First report\n"
     assert (rerun / "report.md").read_text(encoding="utf-8") == "Second report\n"
     assert (rerun / "prompt.md").read_bytes() == second["stdin"].encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("given", "rendered"),
+    [
+        ("3", "#3"),
+        ("4", "#4"),
+        ("800", "#800"),
+        ("#3", "#3"),
+        ("RoboNater/robomate#800", "RoboNater/robomate#800"),
+        (
+            "https://github.com/RoboNater/robomate/issues/800",
+            "https://github.com/RoboNater/robomate/issues/800",
+        ),
+    ],
+)
+def test_post_run_issue_reference_keeps_existing_forms(given: str, rendered: str) -> None:
+    assert CLI.issue_reference(given) == rendered
+
+
+def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
+    area: dict[str, Path],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    args = argparse.Namespace(
+        sessions_dir=None,
+        prompt_file=None,
+        lessons_issue="3",
+        nits_issue="4",
+        live_validation_issue="800",
+    )
+    prompt, logs_dir = CLI.post_run_prompt(args, manifest, run_dir)
+    assert logs_dir == (run_dir / "logs").resolve()
+    for part in (
+        "## Lessons",
+        "Propose an addition or update to #3 only when this run's",
+        "closeout reports, review, or logs surface a candidate lesson",
+        "`None warranted.`",
+        "do not fetch the issue",
+        "low-cost search for the same term",
+        "separate triage for #3 owns full deduplication",
+        "## Minor nits",
+        "Propose an addition or update to #4 only when this run's",
+        "closeout reports, review, or logs surface a candidate minor nit",
+        "separate triage for #4 owns full deduplication",
+        "## Live-run validation",
+        "Re-fetch #800",
+        "the served `git_revision`",
+        "Make no changes to the issue or its comments",
+        "Flag entries ready to complete",
+        "needed passes are met with no later failure",
+        "counting commit is after this run's `git_revision` or blank",
+        "they do not apply and need no Evidence line",
+        "Propose a new entry",
+        "durable post-run artifacts",
+        "whose failure would be silent",
+        "ordinary runs can hit",
+        "prefer these for exact UTC",
+        "targeted queries against the raw launcher logs",
+        str(area["sessions"] / "alice.jsonl"),
+        str(area["sessions"] / "alice-bridge.jsonl"),
+        str(area["sessions"] / "bob.jsonl"),
+        str(area["sessions"] / "bob-bridge.jsonl"),
+        str(area["sessions"] / "charlie.jsonl"),
+        str(area["sessions"] / "charlie-bridge.jsonl"),
+    ):
+        assert part in prompt
+    assert "Check 3 for existing lessons" not in prompt
+    assert "Check 4 for existing nits" not in prompt
+    assert "Re-fetch 800" not in prompt
+
+    args.lessons_issue = "#3"
+    args.nits_issue = "RoboNater/robomate#800"
+    args.live_validation_issue = "https://github.com/RoboNater/robomate/issues/800"
+    prompt, _ = CLI.post_run_prompt(args, manifest, run_dir)
+    assert "Propose an addition or update to #3 only when" in prompt
+    assert "Propose an addition or update to RoboNater/robomate#800 only when" in prompt
+    assert "Re-fetch https://github.com/RoboNater/robomate/issues/800 and assess" in prompt
+    assert "##3" not in prompt
+    assert "Re-fetch #https" not in prompt
 
 
 @pytest.mark.parametrize("fresh", [False, True])

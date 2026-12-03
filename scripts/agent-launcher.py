@@ -2920,6 +2920,12 @@ def post_run_session(
     raise Usage(f"No saved conversation for {agent} in run {manifest['run_id']}. {remedy}")
 
 
+def issue_reference(value: str) -> str:
+    """Render a bare issue number with its ``#``, leaving other references unchanged."""
+    text = value.strip()
+    return f"#{text}" if text.isascii() and text.isdigit() else value
+
+
 def post_run_prompt(
     args: argparse.Namespace, manifest: Mapping[str, Any], run_dir: Path
 ) -> tuple[str, Path]:
@@ -2949,28 +2955,51 @@ def post_run_prompt(
                 validate_agent_name(name)
                 agents[name] = None
     agent_logs = "\n".join(f"- {logs_dir / (agent + '.log')}" for agent in agents)
+    sessions = Path(args.sessions_dir).resolve() if args.sessions_dir else state_dir / "sessions"
+    agent_sessions = "\n".join(
+        f"- {agent}: {sessions / (agent + '.jsonl')}, {sessions / (agent + '-bridge.jsonl')}"
+        for agent in agents
+    )
     hub_log = state_dir / "logs" / "hub.log"
     if not hub_log.is_file() and (state_dir / "hub.log").is_file():
         hub_log = state_dir / "hub.log"
     optional = []
     if args.lessons_issue:
+        lessons = issue_reference(args.lessons_issue)
         optional.append(
-            f"## Lessons\n\nCheck {args.lessons_issue} for existing lessons. Propose any additions "
-            "or updates that the evidence warrants.\n"
+            f"## Lessons\n\nPropose an addition or update to {lessons} only when this run's "
+            "closeout reports, review, or logs surface a candidate lesson. Otherwise write "
+            "`None warranted.` and do not fetch the issue. When a candidate is surfaced, "
+            "recommend the entry and keep duplicate checking to a low-cost search for the same "
+            f"term; separate triage for {lessons} owns full deduplication.\n"
         )
     if args.nits_issue:
+        nits = issue_reference(args.nits_issue)
         optional.append(
-            f"## Minor nits\n\nCheck {args.nits_issue} for existing nits. Propose only new or "
-            "updated items supported by the run.\n"
+            f"## Minor nits\n\nPropose an addition or update to {nits} only when this run's "
+            "closeout reports, review, or logs surface a candidate minor nit. Otherwise write "
+            "`None warranted.` and do not fetch the issue. When a candidate is surfaced, "
+            "recommend the entry and keep duplicate checking to a low-cost search for the same "
+            f"term; separate triage for {nits} owns full deduplication.\n"
         )
     if args.live_validation_issue:
+        live = issue_reference(args.live_validation_issue)
         optional.append(
-            f"## Live-run validation\n\nRe-fetch {args.live_validation_issue} and assess every "
-            "visible entry against the served revision and run evidence. For each entry exercised, "
-            "propose one Evidence line with date, run ID, PR, pass or fail, the observed fact "
-            "(times, counts or links), and who checked. Note entries that were not exercised, "
-            "unusual circumstances, expired entries and the number still open. Propose any "
-            "follow-up for a failure. Make no changes to the issue or its comments.\n"
+            f"## Live-run validation\n\nRe-fetch {live} and assess every visible entry against "
+            "the served `git_revision` and this run's evidence. Make no changes to the issue or "
+            "its comments.\n\n"
+            "- Flag entries ready to complete: needed passes are met with no later failure.\n"
+            "- Note entries not exercised, unusual circumstances, expired entries, and the "
+            "count still open.\n"
+            "- For an entry exercised whose counting commit is at or before this run's "
+            "`git_revision`, propose one Evidence line with date, run ID, PR, pass or fail, the "
+            "observed fact (times, counts or links), and who checked. Skip entries whose "
+            "counting commit is after this run's `git_revision` or blank: they do not apply and "
+            "need no Evidence line.\n"
+            "- Propose a new entry, using the issue's template and anchored on durable post-run "
+            "artifacts (not discarded temporary logs), when this run's PR introduces a live "
+            "check whose failure would be silent and that ordinary runs can hit.\n\n"
+            "Propose any follow-up for a failure.\n"
         )
     values = {
         "run_id": manifest["run_id"],
@@ -2986,6 +3015,7 @@ def post_run_prompt(
         "hub_log": hub_log,
         "launcher_hub_log": logs_dir / "hub.log",
         "agent_logs": agent_logs,
+        "agent_sessions": agent_sessions,
         "origin": denise.safe_origin(str(origin or "")) or "No origin recorded.",
         "optional_sections": "\n".join(optional),
     }
