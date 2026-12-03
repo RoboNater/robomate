@@ -387,7 +387,11 @@ def serve_hub(listener: socket.socket, settings: HubSettings, clock: FrozenClock
             yield
 
     app.router.lifespan_context = sweep_on_start
-    uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none")).run(sockets=[listener])
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", ws="none"))
+    # The parent keeps the same socket open across both children. Windows
+    # cannot register that socket with the second child's IO completion port.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(server.serve(sockets=[listener]))
 
 
 @asynccontextmanager
