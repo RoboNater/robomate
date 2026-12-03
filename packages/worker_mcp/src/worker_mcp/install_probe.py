@@ -3,12 +3,40 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sysconfig
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 
 PROBE_ENV = "ROBOMATE_INSTALL_PROBE"
 PROBE_CAPABILITY = "robomate.install"
+
+# Also checked by scripts/install-tool.py before a pinned tool install is accepted.
+PYWIN32_FILES = (
+    "adodbapi",
+    "pythonwin",
+    "pywin32_system32",
+    "pywin32.pth",
+    "win32",
+    "win32com",
+    "win32comext",
+)
+
+
+def pywin32_problem() -> str | None:
+    if os.name != "nt":
+        return None
+    try:
+        distribution("pywin32")
+    except PackageNotFoundError:
+        sites = {Path(sysconfig.get_path(key)) for key in ("purelib", "platlib")}
+        if not any((site / name).exists() for site in sites for name in PYWIN32_FILES):
+            return None
+    return (
+        "pywin32 is present; reinstall with scripts/install-tool.py "
+        "(uv run --no-project) to exclude pywin32"
+    )
 
 
 def source_identity() -> dict[str, str]:
@@ -21,6 +49,7 @@ def source_identity() -> dict[str, str]:
         ):
             continue
         identity["checkout"] = str(root)
+        identity["skills"] = str(root / "skills")
         try:
             head = subprocess.run(
                 ["git", "-C", str(root), "rev-parse", "HEAD"],
@@ -36,12 +65,15 @@ def source_identity() -> dict[str, str]:
         return identity
 
     try:
-        metadata = distribution("robomate").read_text("direct_url.json")
+        tool = distribution("robomate")
+        identity["skills"] = str(Path(str(tool.locate_file("robomate_assets/skills"))).resolve())
+        if problem := pywin32_problem():
+            identity["problem"] = problem
+        metadata = tool.read_text("direct_url.json")
         commit = json.loads(metadata or "{}").get("vcs_info", {}).get("commit_id")
         if isinstance(commit, str):
             identity["revision"] = commit
     except (PackageNotFoundError, OSError, ValueError):
         pass
-    if "revision" not in identity:
-        identity["installation"] = str(package)
+    identity["installation"] = str(package)
     return identity

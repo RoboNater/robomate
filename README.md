@@ -56,7 +56,7 @@ capped at 160 columns with `...` and labelled `untrusted agent text` (in
 keys/summaries/rationales, result bodies, withdrawal text, report prose and raw
 event payloads remain excluded even with `--notes`.
 
-Set up the static MCP entry for each harness before the first run. The user
+Run `robomate install <harness>` to set up the MCP entry and skills before the first run. The user
 guide also covers starting the whole team from a TOML file and joining workers
 from another host. [Run robomate on a repository](docs/user-guide.md)
 

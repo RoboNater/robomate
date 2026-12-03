@@ -108,17 +108,6 @@ def get_node(config: Settings, keys: tuple[str, ...]) -> Any:
     return node
 
 
-def user_entry_present(harness: str, config: Settings) -> bool:
-    # The pre-launch check deliberately tests registration only. In Codex
-    # an implicit table written by tool/env settings is not a transport.
-    candidates = (OPENCODE_V1, OPENCODE_V2) if harness == "opencode" else (server_keys(harness),)
-    for keys in candidates:
-        entry = get_node(config, keys)
-        if isinstance(entry, dict) and (harness != "codex" or "command" in entry or "url" in entry):
-            return True
-    return False
-
-
 def version_for(harness: str) -> tuple[int, int, int] | None:
     command = HARNESSES[harness].command
     path = path_before_uv_run(os.environ)

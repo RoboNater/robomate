@@ -16,6 +16,7 @@ from agent_hub_common.waits import CLIENT_TIMEOUT_S, harness_profile
 from worker_mcp.install_probe import source_identity
 from worker_mcp.tools import create_worker_mcp
 
+from .install_skills import audit_skills, install_skills
 from .mcp_config_files import Settings, Snapshot, apply_updates, newline
 from .mcp_discovery import (
     HARNESSES,
@@ -29,9 +30,10 @@ from .mcp_discovery import (
     supported_scopes,
     version_for,
 )
-from .mcp_probe import Catalog, probe
+from .mcp_probe import Catalog, ProbeError, probe
+from .mcp_timeouts import BUDGET_KEY as _BUDGET
+from .mcp_timeouts import timeout_problems
 
-_BUDGET = "HUB_MCP_TIMEOUT_S"
 _RULE = "When asked to join robomate, use the configured robomate MCP join tool."
 _RULE_START = "<!-- robomate:begin -->"
 _RULE_END = "<!-- robomate:end -->"
@@ -130,7 +132,7 @@ def _probe_path(harness: str, cwd: Path, expected: Path | None) -> tuple[Path, C
     executable_path = Path(executable).absolute()
     catalog = probe([str(executable_path), *_argv(harness)[1:]], cwd, path=path)
     if catalog.server.get("name") != "robomate" or not catalog.source:
-        raise ValueError(
+        raise ProbeError(
             f"{executable_path} did not identify a robomate source; {_path_remedy(expected)}"
         )
     return executable_path, catalog
@@ -145,6 +147,8 @@ def _source_detail(catalog: Catalog) -> str:
 
 
 def _source_problem(catalog: Catalog, expected: Path | None, local: dict[str, str]) -> str | None:
+    if problem := catalog.source.get("problem"):
+        return str(problem)
     if expected is not None and (
         not isinstance(catalog.source.get("checkout"), str)
         or Path(catalog.source["checkout"]).resolve() != expected
@@ -507,9 +511,14 @@ def _timeout_report(harness: str, entry: Settings) -> str:
     return f"timeout {settings}; bridge budget {ad}"
 
 
-def _audit(harness: str, cwd: Path, project: Path | None, asserted: Path | None) -> bool:
+def audit_install(
+    harness: str, cwd: Path, project: Path | None, asserted: Path | None = None
+) -> bool | None:
+    """Readiness of a configured harness, or None when it is absent/unconfigured."""
     try:
         return _audit_config(harness, cwd, project, asserted)
+    except ProbeError:
+        raise
     except (OSError, ValueError) as exc:
         print(f"{harness}: unverified ({exc})")
         return False
@@ -533,21 +542,23 @@ def _effective_entry(harness: str, layers: list[ConfigEntry]) -> Any:
     return entry
 
 
-def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path | None) -> bool:
+def _audit_config(
+    harness: str, cwd: Path, project: Path | None, asserted: Path | None
+) -> bool | None:
     version = version_for(harness)
     heading = _tier_status(harness, version)
     if version is None:
         print(f"{heading}: unavailable ({HARNESSES[harness].command} not detected)")
-        return False
+        return None
     scopes = supported_scopes(harness, version)
     if not scopes:
         print(f"{heading}: unsupported version")
-        return False
+        return None
     entries = [_read(loc, harness) for loc in locations(harness, version, cwd, project)]
     print(f"{heading}, scopes {', '.join(scopes)}")
     if not entries and harness == "cline":
         print("  unverified: set CLINE_MCP_SETTINGS_PATH to the settings file opened by the IDE")
-        return False
+        return None
     errors = [item for item in entries if item.error]
     for item in errors:
         print(f"  unverified: cannot read {item.location.description}: {item.error}")
@@ -558,7 +569,7 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
         )
         status = "unverified" if errors else "not configured"
         print(f"  {status}: {paths}")
-        return False
+        return False if errors else None
     selected = active[-1]
     managed = next((item for item in entries if item.location.label == "Claude managed MCP"), None)
     if (
@@ -602,6 +613,7 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
     legacy = _legacy_source(command or [], harness)
     if legacy is not None:
         expected = expected or legacy
+    skills_ok = audit_skills(harness, cwd, project, _skill_source(catalog))
     if reason := _source_problem(catalog, expected, local):
         print(f"  stale: {reason}")
         return False
@@ -609,6 +621,8 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
         print("  stale: pinned command. Reinstall for a portable PATH entry")
         return False
     problems = _limits(harness, entry, catalog.schemas)
+    mode = "print" if harness == "claude-code" else "headless"
+    problems.extend(timeout_problems(harness, entry, mode))
     if command != _argv(harness) or entry != _server(harness, version[0], entry, catalog.schemas):
         problems.append("portable command, timeout, or catalog approvals differ; reinstall")
     if (
@@ -636,15 +650,44 @@ def _audit_config(harness: str, cwd: Path, project: Path | None, asserted: Path 
             print(f"  approvals: {status}")
         if needs_trust and version >= (2, 1, 207) and not _claude_trusted(user, approval_root):
             problems.append("Claude workspace trust is pending; review it in Claude Code")
-    if errors:
-        return False
     if problems:
         print(f"  stale: {', '.join(problems)}")
         return False
     profile = harness_profile(harness)
     assert profile is not None
+    if errors or not skills_ok:
+        return False
     print(f"  current. Approvals: {profile.approval_controls}")
     return True
+
+
+def _skill_source(catalog: Catalog) -> Path:
+    source = catalog.source.get("skills")
+    if not isinstance(source, str) or not Path(source).is_absolute():
+        raise ValueError("bridge does not identify its skill source; reinstall robomate")
+    return Path(source)
+
+
+def audit_catalog(harness: str, cwd: Path, asserted: Path | None) -> int:
+    """Compare bridge tools and input schemas independently of client discovery."""
+    try:
+        _, catalog = _probe_path(harness, cwd, asserted)
+    except ValueError as exc:
+        print(f"unverified: {exc}")
+        return 2
+    local = source_identity()
+    if problem := _source_problem(catalog, asserted, local):
+        print(f"stale: {problem}")
+        return 1
+    if (
+        asserted is not None
+        and local.get("checkout") != str(asserted)
+        and not _same_catalog(catalog)
+    ):
+        print("stale: bridge tool catalog or input schemas differ from the running robomate")
+        return 1
+    print(f"current: bridge catalog and input schemas ({len(catalog.schemas)} tools)")
+    return 0
 
 
 def run_install(
@@ -654,9 +697,9 @@ def run_install(
     list_only: bool,
     with_rules: bool,
     asserted: Path | None,
+    catalog_only: bool = False,
 ) -> int:
     cwd = Path.cwd().resolve()
-    project = git_project(cwd)
     if asserted is not None:
         asserted = asserted.expanduser().resolve()
         if (
@@ -664,12 +707,25 @@ def run_install(
             or not (asserted / "packages/worker_mcp/src/worker_mcp/main.py").is_file()
         ):
             raise ValueError(f"{asserted} is not a robomate source checkout")
-    if list_only:
-        if harness:
-            return 0 if _audit(harness, cwd, project, asserted) else 1
-        for client in HARNESSES:
-            _audit(client, cwd, project, asserted)
-        return 0
+    if list_only or catalog_only:
+        if problem := source_identity().get("problem"):
+            print(f"stale: {problem}")
+            return 1
+        if catalog_only:
+            return audit_catalog(harness or "codex", cwd, asserted)
+        project = git_project(cwd)
+        status = 0
+        for client in (harness,) if harness else HARNESSES:
+            try:
+                current = audit_install(client, cwd, project, asserted)
+            except ProbeError as exc:
+                print(f"{client}: unverified ({exc})")
+                status = 2
+            else:
+                if current is False or (harness is not None and current is None):
+                    status = max(status, 1)
+        return status
+    project = git_project(cwd)
     assert harness is not None
     version = version_for(harness)
     if version is None:
@@ -745,7 +801,22 @@ def run_install(
         if scope == "project":
             shareable.add(rule_update[0].path)
     changed = any(item.original != content for item, content in updates)
-    backups = apply_updates(updates, _backup_root(), shareable=shareable)
+
+    def configured(client: str) -> bool:
+        other_version = version_for(client)
+        if other_version is None or not supported_scopes(client, other_version):
+            return False
+        other_entries = (
+            _read(loc, client) for loc in locations(client, other_version, cwd, project)
+        )
+        return any(item.entry is not None or item.error for item in other_entries)
+
+    with install_skills(
+        harness, scope, cwd, project, _skill_source(catalog), _backup_root(), configured
+    ) as (skills_changed, skill_notices):
+        backups = apply_updates(updates, _backup_root(), shareable=shareable)
+    changed = changed or skills_changed
+    notices.extend(skill_notices)
     print(f"{'Installed' if changed else 'Already current'}: {harness} {scope} robomate in {path}")
     print(f"Bridge: {exe} ({_source_detail(catalog)}), {len(catalog.schemas)} tools")
     for notice in notices:

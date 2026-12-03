@@ -694,7 +694,7 @@ def smoke(tmp_path: Path) -> dict[str, Any]:
     codex_home.mkdir()
     write(
         codex_home / "config.toml",
-        '[mcp_servers.robomate]\ncommand = "uv"\n'
+        '[mcp_servers.robomate]\ncommand = "uv"\ntool_timeout_sec = 1900\n'
         '[mcp_servers.robomate.env]\nHUB_MCP_TIMEOUT_S = "1900"\n',
     )
     home = tmp_path / "home"
@@ -1507,6 +1507,14 @@ def test_headless_long_hold_entry_must_advertise_its_budget(
         START.check_mcp_entry("claude-code", mode="print")
     write("1900")
     START.check_mcp_entry("claude-code", mode="print")
+    config["mcpServers"]["robomate"]["timeout"] = 1800000
+    write("1900")
+    with pytest.raises(ValueError, match="exceeds timeout"):
+        START.check_mcp_entry("claude-code", mode="print")
+    config["mcpServers"]["robomate"]["timeout"] = 1700000
+    write("1700")
+    with pytest.raises(ValueError, match="timeout must allow at least 1795"):
+        START.check_mcp_entry("claude-code", mode="print")
     # An interactive launch keeps the 100 s hold and needs no long-hold budget.
     write(None)
     START.check_mcp_entry("claude-code", mode="interactive")
@@ -1525,7 +1533,7 @@ def test_headless_codex_entry_must_advertise_its_budget(
     with pytest.raises(ValueError, match="at least 1815"):
         START.check_mcp_entry("codex", mode="headless")
     config.write_text(
-        "[mcp_servers.robomate]\ncommand = 'uv'\n"
+        "[mcp_servers.robomate]\ncommand = 'uv'\ntool_timeout_sec = 1900\n"
         '[mcp_servers.robomate.env]\nHUB_MCP_TIMEOUT_S = "1900"\n',
         encoding="utf-8",
     )
@@ -1544,7 +1552,7 @@ def test_non_numeric_and_malformed_budgets_do_not_satisfy_the_check(
     config: dict[str, Any] = {
         "mcp": {
             "servers": "not an object",
-            "robomate": {"environment": {"HUB_MCP_TIMEOUT_S": "nan"}},
+            "robomate": {"timeout": 1900000, "environment": {"HUB_MCP_TIMEOUT_S": "nan"}},
         }
     }
     path.write_text(json.dumps(config), encoding="utf-8")
