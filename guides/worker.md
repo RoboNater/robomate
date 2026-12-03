@@ -78,6 +78,13 @@ text again while the bridge stays alive, call
 Repeated redelivery is diagnostic only; it grants no authority to release or
 reassign work.
 
+A takeover keeps the held task in the same workspace, including uncommitted
+work. For a reattached CLOSE-OUT task, read its `closeout_context` and check
+which forge actions already succeeded before filing anything. If the bridge
+lost a retrospective receipt, retry with the same run ID and identical report
+while collection still accepts submissions. After a result or receipt, return
+to `await_assignment` for the hub's current instructions.
+
 ## Workspace boundaries and git hygiene
 
 Run forge CLI and Git commands from your assigned worktree, and keep the

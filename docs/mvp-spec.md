@@ -1119,7 +1119,13 @@ Legacy questions and another session's questions still require an operator answe
   restart. A different session must join with `takeover=true`.
 - **Agent restart:** join with `takeover` → task reattached (§5).
 - **Orchestrator restart:** join as orchestrator → re-briefing in the join response; the guide's
-  "On resume" procedure (PoC skill) reconciles with the forge before acting.
+  "On resume" procedure reconciles durable results, event deliveries, and the
+  current forge head before acting. A merged PR can still have a live run.
+  Verify its approved head and merge commit before resuming WRAP-UP, then
+  recover any existing collection, closeout assignment, or terminal result.
+  Hub startup retries unfinished terminal report exports. An already activated
+  successor keeps its own run identity and cannot use the prior run's events
+  or unanswered operator questions.
 - **Operator-assisted recovery:** Denise (§5.1) can help inspect failures and use the
   launcher's guarded `resume` command with the operator's authorization.
   Her startup and report remain usable while hub HTTP/MCP is unavailable.
@@ -1135,8 +1141,9 @@ Legacy questions and another session's questions still require an operator answe
   anchors shift by the detected pause, preserving the maximum active duration.
   Queued events remain deliverable. This is an in-process safeguard,
   not restart reconciliation. See [host standby checks](development/host-standby.md).
-- **Tests:** the existing crash-point harness at component level, plus one live kill/restart of
-  each component in the MVP acceptance runs.
+- **Tests:** the component crash-point harness and the combined delivery and
+  closeout scenarios in `tests/test_resume.py`, including a pytest-owned HTTP hub
+  kill/restart. The MVP acceptance runs supply live harness kill/restart evidence.
 
 ---
 

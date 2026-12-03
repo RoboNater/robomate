@@ -423,10 +423,17 @@ identify one safe next action. Examples:
 - A terminal task whose event is pending can be routed from its stored typed
   result without repeating the worker's work.
 - A PR already merged routes to WRAP-UP after its recorded PR head is checked
-  against the approved head and its merge commit is read.
+  against the approved head and its merge commit is read. Read any existing
+  report collection and CLOSE-OUT task. Wait for a held task or route its
+  stored result before considering another assignment.
 - A moved open PR head routes to RE-REVIEW at the current head.
 - Conflicting task, PR, head, or merge facts require escalation with a concrete
   question, not reconstruction by guesswork.
+
+If the run is already `done`, reconcile any activated successor using its own
+run ID, statement, and events. A missing terminal report can be retried by the
+hub at startup. Use the saved terminal status and the successor's current state
+to decide what work to route.
 
 ### Operator abandonment
 

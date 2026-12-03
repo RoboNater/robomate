@@ -33,6 +33,7 @@ import logging
 import os
 import shlex
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import datetime
 from itertools import pairwise
@@ -41,6 +42,7 @@ from time import monotonic, sleep
 from typing import Any, Protocol
 
 from agent_hub.database import initialize_database
+from agent_hub.merge_gate import ForgeGate, PrState
 from agent_hub.store import DEFAULT_GOAL, HubStore
 from agent_hub_common import (
     AgentStatus,
@@ -802,8 +804,7 @@ async def drive_one_task_with_backend(
                 continue
 
             last_delivery_id = event.get("delivery_id")
-            if crash_at == "delivery":
-                raise AliceCrashError("Simulated Alice crash at delivery")
+            crash_after_delivery(crash_at)
             payload = event.get("payload") or {}
             if event.get("kind") == EventKind.AGENT_CHECKED_IN.value and (
                 isinstance(payload, dict) and payload.get("agent") == expected_agent
@@ -874,8 +875,7 @@ async def drive_one_task_with_backend(
             continue
 
         last_delivery_id = event.get("delivery_id")
-        if crash_at == "delivery":
-            raise AliceCrashError("Simulated Alice crash at delivery")
+        crash_after_delivery(crash_at)
 
         kind = event.get("kind")
         payload = event.get("payload") or {}
@@ -974,6 +974,61 @@ async def drive_one_task_with_backend(
         await backend.release_agent(agent_name)
     logger.info("Mock Alice session complete.")
     return result_data
+
+
+def crash_after_delivery(crash_at: str | None) -> None:
+    if crash_at == "delivery":
+        raise AliceCrashError("Simulated Alice crash at delivery")
+
+
+async def reconcile_delivery(
+    call: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]],
+    forge: ForgeGate,
+    source: dict[str, Any],
+    *,
+    implementer: str,
+    reviewer: str,
+    crash_at: str | None = None,
+) -> dict[str, Any]:
+    """Drive the scripted PR-delivery cases over the same tools as mock Alice."""
+    crash_after_delivery(crash_at)
+    state = await call("get_state", {})
+    workflow = state["workflow"]
+    approved = workflow["approved_sha"]
+    pr = await forge.check(workflow["pr_url"], approved)
+    reason = (
+        f"Run {workflow['run_id']} approved {approved}; forge reports {pr.pr_state} "
+        f"at {pr.current_head_sha}, base {pr.base_ref}, merge {pr.merged_sha}."
+    )
+    await call("log_decision", {"summary": "Reconcile delivery after restart", "rationale": reason})
+
+    if pr.pr_state == PrState.OPEN and pr.current_head_sha and pr.current_head_sha != approved:
+        return await call(
+            "assign_task",
+            {
+                "agent": reviewer,
+                "role": "reviewer",
+                "title": "RE-REVIEW",
+                "instructions": "Review the verified current PR head.",
+                "event_id": source["id"],
+                "pr_head_sha": pr.current_head_sha,
+            },
+        )
+    if pr.pr_state == PrState.MERGED and pr.current_head_sha == approved and pr.merged_sha:
+        for task in state["tasks"]:
+            if task["role"] == "closeout" and task["state"] != TaskState.CANCELED:
+                return task
+        return await call(
+            "assign_task",
+            {
+                "agent": implementer,
+                "role": "closeout",
+                "title": "CLOSE-OUT",
+                "instructions": "Resolve the recorded follow-up obligations.",
+                "event_id": source["id"],
+            },
+        )
+    return await call("ask_user", {"question": f"{reason} How should this run proceed?"})
 
 
 async def drive_one_task_mcp(
