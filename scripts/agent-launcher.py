@@ -3046,8 +3046,37 @@ def issue_reference(value: str) -> str:
     return f"#{text}" if text.isascii() and text.isdigit() else value
 
 
+POST_RUN_LEDGER = (
+    "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md"
+)
+POST_RUN_REMOTE_HEADS = "git ls-remote --heads origin"
+
+
+def post_run_artifact_commands(run_dir: Path) -> list[str]:
+    """Produce literal reads for the run's exported evidence."""
+    files = [run_dir / "manifest.json", run_dir / "report.md"]
+    closeout = run_dir / "closeout"
+    if not closeout.is_symlink():
+        files.append(closeout / "index.json")
+        files.extend(
+            path
+            for path in sorted(closeout.glob("report-*.md"))
+            if re.fullmatch(r"report-[0-9]+\.md", path.name)
+        )
+    # Claude treats a literal '*' as a permission wildcard. Only emit exact
+    # rules, and skip links so a file outside the run never gains a rule.
+    return [
+        shlex.join(["cat", "--", path.as_posix()])
+        for path in files
+        if not path.is_symlink() and path.is_file() and not re.search(r"[*\r\n]", path.as_posix())
+    ]
+
+
 def post_run_prompt(
-    args: argparse.Namespace, manifest: Mapping[str, Any], run_dir: Path
+    args: argparse.Namespace,
+    manifest: Mapping[str, Any],
+    run_dir: Path,
+    artifact_commands: Sequence[str] = (),
 ) -> tuple[str, Path]:
     try:
         settings = denise.load_joined_settings(run_dir) or {}
@@ -3107,7 +3136,10 @@ def post_run_prompt(
         optional.append(
             f"## Live-run validation\n\nRe-fetch {live} and assess every visible entry against "
             "the served `git_revision` and this run's evidence. Make no changes to the issue or "
-            "its comments.\n\n"
+            "its comments. On GitHub use `gh issue view` with `--json title,body,comments`. "
+            "The comment data includes the GraphQL field `isMinimized`. Assess entries with "
+            "`isMinimized: false`. If the field is missing, report that visibility could not "
+            "be verified.\n\n"
             "- Flag entries ready to complete: needed passes are met with no later failure.\n"
             "- Note entries not exercised, unusual circumstances, expired entries, and the "
             "count still open.\n"
@@ -3132,6 +3164,14 @@ def post_run_prompt(
         "run_report": run_dir / "report.md",
         "closeout": closeout,
         "closeout_status": closeout_status,
+        "artifact_commands": (
+            "Read the exported evidence with these commands, one at a time:\n\n"
+            + "\n".join(f"    {command}" for command in artifact_commands)
+            if artifact_commands
+            else ""
+        ),
+        "ledger_command": POST_RUN_LEDGER,
+        "remote_heads_command": POST_RUN_REMOTE_HEADS,
         "hub_log": hub_log,
         "launcher_hub_log": logs_dir / "hub.log",
         "agent_logs": agent_logs,
@@ -3163,11 +3203,23 @@ def post_run_claude_argv(
     conversation: str | None,
     *,
     unsandboxed: bool,
+    artifact_commands: Sequence[str],
 ) -> list[str]:
     # Legacy state stores the token beside the evidence, so deny that file only.
     token_deny = token_file if token_file.parent == state else token_file.parent
     settings_flag, raw = grants("claude-code", checkout, token_file)
     settings = json.loads(raw)
+    settings["permissions"] = {
+        "allow": [
+            *(f"Bash({command})" for command in artifact_commands),
+            f"Bash({POST_RUN_LEDGER})",
+            f"Bash({POST_RUN_REMOTE_HEADS})",
+            "Bash(git --no-pager log -1 --oneline)",
+            "Bash(gh issue view *)",
+            "Bash(gh pr view *)",
+            "Bash(gh pr checks *)",
+        ]
+    }
     sandbox = settings["sandbox"]
     sandbox["failIfUnavailable"] = not unsandboxed
     sandbox["allowUnsandboxedCommands"] = False
@@ -3556,7 +3608,8 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             f"WARNING: --allow-unsandboxed permits {harness} post-run without OS-level "
             "shell read/write sandboxing. Treat checkout files and run state as accessible."
         )
-    prompt, logs_dir = post_run_prompt(args, manifest, run_dir)
+    artifact_commands = post_run_artifact_commands(run_dir)
+    prompt, logs_dir = post_run_prompt(args, manifest, run_dir, artifact_commands)
     program = program_for(tools, harness)
     env = common.launch_environment(workdir, env)
     if harness == "codex":
@@ -3577,6 +3630,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             effort,
             conversation,
             unsandboxed=isolation == "unsandboxed",
+            artifact_commands=artifact_commands,
         )
         read_message = post_run_claude_message
     directory = run_dir / "post-run"

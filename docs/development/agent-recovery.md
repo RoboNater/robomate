@@ -425,7 +425,18 @@ The launcher prints its outcome and the report path. The first review saves
 Code with its shell sandbox, `read-only` for Codex, or `unsandboxed` for an
 explicit opt-in. `unsandboxed_override` is true when the launch used that
 opt-in. `sandbox_check` records the result when the Linux sandbox preflight
-runs. The default limit is one hour. Set `--timeout-s` to a
+runs. `denied_tool_calls` counts permission denials from the Claude Code
+result event, and `denied_commands` lists the shell commands included in
+those denials. A review with a final report and any denials records
+`completed_with_denials` and exits 0. Any recorded denials also produce a
+stdout warning, including during an automatic review.
+
+Claude Code gets explicit Bash permissions for the exported run artifacts,
+the Git ledger and remote-head commands in the prompt, and the GitHub CLI
+issue, PR and check reads. `gh issue view --json title,body,comments` provides
+the GraphQL `isMinimized` field for the live validation issue.
+
+The default limit is one hour. Set `--timeout-s` to a
 different limit in seconds. At the limit the launcher stops the harness,
 saves available report text with an incomplete heading, and exits 124.
 Exit 0 means a complete report, 1 means the harness failed to produce a final

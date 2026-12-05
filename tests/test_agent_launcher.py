@@ -778,10 +778,11 @@ if report:
                    "delta": {"type": "text_delta", "text": report}}}
         print(json.dumps(partial), flush=True)
         if not os.environ.get("FAKE_PLAN"):
+            code = int(os.environ.get("FAKE_POST_RUN_EXIT", "0"))
             denials = json.loads(os.environ.get("FAKE_POST_RUN_DENIALS", "[]"))
-            print(json.dumps({"type": "result", "result": report,
+            print(json.dumps({"type": "result", "result": report, "is_error": bool(code),
                               "permission_denials": denials}), flush=True)
-            sys.exit(int(os.environ.get("FAKE_POST_RUN_EXIT", "0")))
+            sys.exit(code)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -4307,6 +4308,8 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     closeout = run_dir / "closeout"
     closeout.mkdir()
     (closeout / "report-0001.md").write_text("untrusted data", encoding="utf-8")
+    (closeout / "index.json").write_text("{}", encoding="utf-8")
+    (closeout / "unrelated.md").touch()
     custom_logs = area["root"] / "run logs"
     CLI.denise.write_joined_settings(run_dir, {}, logs_dir=custom_logs)
     monkeypatch.chdir(closeout)
@@ -4333,7 +4336,25 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     argv = first["argv"]
     assert argv[:4] == ["--model", "opus", "--effort", "high"]
     assert "--resume" not in argv
-    policy = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    policy = settings["sandbox"]["filesystem"]
+    allowed = settings["permissions"]["allow"]
+    evidence_commands = [
+        f"cat -- '{(run_dir / 'manifest.json').as_posix()}'",
+        f"cat -- '{(closeout / 'report-0001.md').as_posix()}'",
+        f"cat -- '{(closeout / 'index.json').as_posix()}'",
+        "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md",
+        "git ls-remote --heads origin",
+    ]
+    assert set(allowed) == {
+        *(f"Bash({command})" for command in evidence_commands),
+        "Bash(git --no-pager log -1 --oneline)",
+        "Bash(gh issue view *)",
+        "Bash(gh pr view *)",
+        "Bash(gh pr checks *)",
+    }
+    for command in evidence_commands:
+        assert command in first["stdin"]
     assert str(modern_state.parent / "token") in policy["denyRead"]
     assert str(modern_state.parent / "token") not in first["stdin"]
     assert first["cwd"] == str(area["checkout"])
@@ -4342,6 +4363,9 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "## Minor nits",
         "## Live-run validation",
         "assess every visible entry",
+        "isMinimized",
+        "## Unread evidence",
+        "Prefer plain, single commands",
         "propose one Evidence line",
         "verify whether that exact",
         "example/target#42",
