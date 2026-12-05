@@ -91,6 +91,7 @@ class WorkerHubClient:
         self._joined: bool = False
         self.orchestrator: OrchestratorBridge | None = None
         self.worker_instance_id = uuid4().hex
+        advertisement = settings.wait_advertisement
         self.telemetry = TelemetryLog(
             settings.telemetry_log,
             agent=settings.agent_name,
@@ -108,6 +109,10 @@ class WorkerHubClient:
                 "model": settings.profile.model,
                 "model_source": settings.profile.model_source.value,
                 "heartbeat_s": settings.heartbeat_s,
+                "harness_mode": advertisement.mode if advertisement is not None else None,
+                "client_budget_s": (
+                    advertisement.client_budget_s if advertisement is not None else None
+                ),
                 "max_retries": settings.max_retries,
             },
         )

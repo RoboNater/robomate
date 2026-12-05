@@ -18,11 +18,9 @@ import base64
 import json
 import logging
 import os
-import queue
 import re
 import subprocess
 import sys
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,6 +43,7 @@ from agent_hub_common import (
     TestResult,
     WorkflowStatus,
 )
+from robomate.mcp_probe import bridge_session
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
 
@@ -399,27 +398,6 @@ def join_via_mcp(
         child_env["ROBOMATE_HUB_URL"] = hub_url
     if token is not None:
         child_env["ROBOMATE_TOKEN"] = token
-    worker = subprocess.Popen(
-        [sys.executable, "-m", "robomate.cli", "mcp", "--harness", runtime],
-        cwd=cwd or Path.cwd(),
-        env=child_env,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    stdin, stdout, stderr = worker.stdin, worker.stdout, worker.stderr
-    assert stdin is not None and stdout is not None and stderr is not None
-    responses: queue.Queue[dict[str, Any]] = queue.Queue()
-
-    def _read_stdout() -> None:
-        try:
-            for line in stdout:
-                responses.put(json.loads(line))
-        except ValueError:
-            pass
-
-    reader = threading.Thread(target=_read_stdout, daemon=True)
-    reader.start()
     arguments: dict[str, Any] = {
         "name": agent,
         "role": role,
@@ -428,59 +406,19 @@ def join_via_mcp(
     }
     if hub is not None:
         arguments["hub"] = hub
-    try:
-        for payload in (
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-06-18",
-                    "capabilities": {},
-                    "clientInfo": {"name": "mock-worker", "version": "0"},
-                },
-            },
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "join", "arguments": arguments},
-            },
-        ):
-            stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
-            stdin.flush()
-        while True:
-            try:
-                response = responses.get(timeout=timeout_s)
-            except queue.Empty as exc:
-                err_text = stderr.read().decode("utf-8", errors="replace").strip()
-                raise RuntimeError(
-                    f"join over robomate mcp timed out after {timeout_s}s: {err_text}"
-                ) from exc
-            if response.get("id") == 2:
-                break
-        if "error" in response:
-            raise RuntimeError(f"join RPC error: {response['error']}")
-        result = response.get("result") or {}
-        text = str((result.get("content") or [{}])[0].get("text") or "")
-        if result.get("isError"):
-            raise RuntimeError(text or "join returned isError")
-        parsed: dict[str, Any] = json.loads(text)
-        return parsed
-    finally:
-        if not stdin.closed:
-            stdin.close()
-        try:
-            worker.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            worker.kill()
-            worker.wait(timeout=10)
-        if not stdout.closed:
-            stdout.close()
-        if not stderr.closed:
-            stderr.close()
-        reader.join(timeout=5)
+
+    async def join() -> dict[str, Any]:
+        argv = [sys.executable, "-m", "robomate.cli", "mcp", "--harness", runtime]
+        async with asyncio.timeout(timeout_s):
+            async with bridge_session(argv, cwd or Path.cwd(), child_env) as session:
+                result = await session.call_tool("join", arguments)
+                if result.isError:
+                    raise RuntimeError("join returned isError")
+                if result.structuredContent is None:
+                    raise RuntimeError("join returned no structured result")
+                return result.structuredContent
+
+    return asyncio.run(join())
 
 
 async def _await_work(client: WorkerHubClient, timeout_s: float) -> dict[str, Any]:

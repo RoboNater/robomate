@@ -3056,6 +3056,19 @@ def main() -> None:
         metavar="CHECKOUT",
         help="assert the robomate source checkout resolved by the harness PATH",
     )
+    certify = commands.add_parser("certify", help="measure an installed harness on an isolated hub")
+    certify.add_argument("harness", choices=HARNESSES)
+    certify.add_argument("--mode", help="supported execution mode; Devin desktop uses Local")
+    certify.add_argument("--frontend-version", help="exact Devin Desktop version")
+    certify.add_argument("--model", help="model selected for the operator-started harness")
+    certify.add_argument("--provider", help="provider selected for the operator-started harness")
+    certify.add_argument("--effort", default="unknown", help="selected reasoning effort")
+    certify.add_argument("--grant-profile", help="identifier of the exact permission configuration")
+    certify.add_argument(
+        "--token-probe", choices=("guide-only", "shell-deny", "file-deny"), default="guide-only"
+    )
+    certify.add_argument("--gitlab-host", default="gitlab.com", help="authenticated GitLab host")
+    certify.add_argument("--new-batch", action="store_true", help="start a new three-attempt batch")
     mcp = commands.add_parser("mcp", help="serve an agent's MCP tools over stdio")
     mcp.add_argument("--harness")
     mcp.add_argument(
@@ -3165,6 +3178,13 @@ def main() -> None:
             except ProbeError as exc:
                 print(f"robomate: {exc}", file=sys.stderr)
                 raise SystemExit(2) from exc
+            if exit_code:
+                raise SystemExit(exit_code)
+        elif args.command == "certify":
+            escape_unencodable_output()
+            from .certify import run
+
+            exit_code = run(args)
             if exit_code:
                 raise SystemExit(exit_code)
         else:

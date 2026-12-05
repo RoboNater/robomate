@@ -1,0 +1,579 @@
+import argparse
+import asyncio
+import json
+import os
+import sys
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+from agent_hub.store import HubStore
+from agent_hub_common import AgentProfile
+from agent_hub_common.discovery import HubEndpoint
+from robomate import certify, certify_probe, endurance
+from robomate.certify_report import Attempt, Configuration, record
+from robomate.mcp_probe import bridge_session
+from timing import LIVENESS_S, FrozenClock, wait_until
+from worker_mcp import client as worker_client
+from worker_mcp import telemetry as worker_telemetry
+from worker_mcp.client import WorkerHubClient
+from worker_mcp.config import WorkerSettings
+from worker_mcp.tools import create_worker_mcp
+
+
+def configuration(**kwargs: Any) -> Configuration:
+    base = Configuration(
+        "codex",
+        "0.170.0",
+        "0.170.0",
+        "headless",
+        "test OS",
+        "0.1.0",
+        "abc123",
+        "test-model",
+        "test-provider",
+        "medium",
+        "test-web-grants",
+        "guide-only",
+        "gitlab.example",
+        1800,
+        1900,
+        180,
+    )
+    return replace(base, **kwargs)
+
+
+def arguments(**kwargs: Any) -> argparse.Namespace:
+    return argparse.Namespace(
+        **{
+            "harness": "codex",
+            "mode": None,
+            "model": "test-model",
+            "provider": "test-provider",
+            "effort": "medium",
+            "grant_profile": "test-web-grants",
+            "frontend_version": None,
+            "token_probe": "guide-only",
+            "gitlab_host": "gitlab.example",
+            "new_batch": False,
+        }
+        | kwargs
+    )
+
+
+@pytest.mark.parametrize("leftover", ["idle", "busy", "released"])
+async def test_endurance_rejects_previous_attempt(hub_store: HubStore, leftover: str) -> None:
+    hub_store.register_worker(
+        certify.AGENT, AgentProfile(harness="codex"), worker_instance_id=uuid4().hex
+    )
+    if leftover == "busy":
+        hub_store.start_workflow("Previous certification")
+        hub_store.assign_task(certify.AGENT, "implementer", "Previous task", "Prior run")
+    elif leftover == "released":
+        hub_store.release_agent(certify.AGENT)
+    before = hub_store.tasks()
+    with pytest.raises(endurance.EnduranceError, match="previous run"):
+        await endurance.drive_endurance(hub_store, certify.AGENT)
+    assert hub_store.tasks() == before
+
+
+async def test_refuses_attempt_namespace_with_matching_rows_and_telemetry(tmp_path: Path) -> None:
+    attempt = Attempt(uuid4().hex, configuration(), "Join line")
+    root = tmp_path / attempt.identity
+    root.mkdir()
+    rows = root / "worker.jsonl"
+    rows.write_text(
+        json.dumps({"agent": certify.AGENT, "hub_id": attempt.identity}), encoding="utf-8"
+    )
+    with pytest.raises(certify.GateError, match="namespace already exists"):
+        await certify._attempt(root, attempt)
+    assert not attempt.started
+    assert list(root.iterdir()) == [rows]
+    with pytest.raises(endurance.EnduranceError, match="Previous run telemetry"):
+        endurance.require_fresh_telemetry(rows)
+
+
+def test_failed_skill_audit_records_setup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda harness: (0, 170, 0))
+
+    def failed_audit(*args: Any) -> bool:
+        print("Skill failed: fake secret and raw transcript")
+        return False
+
+    async def unreachable(*args: Any) -> None:
+        pytest.fail("A failed audit must precede scratch hub startup")
+
+    monkeypatch.setattr(certify, "audit_install", failed_audit)
+    monkeypatch.setattr(certify, "_attempt", unreachable)
+    assert certify.run(arguments()) == 1
+    [report] = (tmp_path / "certify").glob("codex-0.170.0-*.md")
+    evidence = report.read_text(encoding="utf-8")
+    assert "setup failure" in evidence
+    assert "0/0 counted" in evidence
+    assert "Install audit failed" in evidence
+    assert "Join robomate as cert-worker, implementer" in evidence
+    assert "fake secret" not in evidence
+    assert "raw transcript" not in evidence
+    assert str(report) in capsys.readouterr().out
+
+
+def test_batches_distinguish_setup_failed_and_counted_attempts(tmp_path: Path) -> None:
+    path = tmp_path / "certify" / "codex-0.170.0.md"
+    first = Attempt(uuid4().hex, configuration(), "Join")
+    record(path, first)
+    second = Attempt(uuid4().hex, configuration(), "Join", outcome="setup failure")
+    record(path, second)
+    first.outcome = "passed"
+    record(path, first)
+    assert "**partial**, 1/1 counted" in path.read_text(encoding="utf-8")
+    third = Attempt(uuid4().hex, configuration(), "Join", outcome="failed")
+    record(path, third)
+    assert "**failed**, 1/2 counted" in path.read_text(encoding="utf-8")
+    fourth = Attempt(uuid4().hex, configuration(), "Join", outcome="passed")
+    record(path, fourth)
+    assert "**failed**, 2/3 counted" in path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="use --new-batch"):
+        record(path, Attempt(uuid4().hex, configuration(), "Join"))
+    for _ in range(3):
+        record(
+            path,
+            Attempt(uuid4().hex, configuration(), "Join", outcome="passed"),
+            new_batch=_ == 0,
+        )
+    text = path.read_text(encoding="utf-8")
+    assert "**passed**, 3/3 counted" in text
+    assert text.count(f"## Attempt {first.identity}") == 1
+    assert str(first.batch) == "1"
+    other = Attempt(uuid4().hex, configuration(grant_profile="different"), "Join")
+    record(path, other)
+    assert other.batch == 1
+
+
+def test_batch_continues_in_its_original_dated_report(tmp_path: Path) -> None:
+    path = tmp_path / "codex-0.170.0-2026-12-05.md"
+    tomorrow = tmp_path / "codex-0.170.0-2026-12-06.md"
+    pattern = "codex-0.170.0-????-??-??.md"
+    first = Attempt(uuid4().hex, configuration(), "Join", outcome="passed")
+    record(path, first)
+    second = Attempt(uuid4().hex, configuration(), "Join")
+    assert record(tomorrow, second, previous_pattern=pattern) == path
+    second.outcome = "passed"
+    record(path, second)
+    assert "2/2 counted" in path.read_text(encoding="utf-8")
+    assert not tomorrow.exists()
+    third = Attempt(uuid4().hex, configuration(), "Join", outcome="passed")
+    assert record(tomorrow, third, new_batch=True, previous_pattern=pattern) == tomorrow
+    assert third.batch == 2
+
+
+@pytest.mark.parametrize(
+    "failure", ["none", "github_auth", "gitlab_auth", "commit", "push", "read"]
+)
+def test_linked_worktree_forge_and_permission_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    repo, remote = certify._prepare_repository(tmp_path)
+    worktree = tmp_path / "linked"
+    certify._git(repo, "worktree", "add", "--detach", str(worktree), "origin/main")
+    monkeypatch.chdir(worktree)
+    synthetic = tmp_path / "synthetic"
+    synthetic.write_text("synthetic only", encoding="utf-8")
+    attempt = Attempt(uuid4().hex, configuration(token_probe="shell-deny"), "Join")
+    launched: list[tuple[str, ...]] = []
+
+    def run(*args: str) -> bool:
+        launched.append(args)
+        if args[0] == "gh":
+            return failure != "github_auth"
+        if args[0] == "glab":
+            return failure != "gitlab_auth"
+        if args[1] == failure:
+            return False
+        certify._git(worktree, *args[1:])
+        return True
+
+    monkeypatch.setattr(certify_probe, "run", run)
+    # A masked path simulates a harness shell read-deny. The verifier can see
+    # the canary from outside that sandbox and requires it to exist.
+    certify_probe.main(
+        attempt.identity,
+        "gitlab.example",
+        "shell-deny",
+        str(synthetic if failure == "read" else tmp_path / "masked"),
+    )
+    assert ("gh", "api", "--hostname", "github.com", "user") in launched
+    assert ("glab", "api", "--hostname", "gitlab.example", "user") in launched
+    if failure == "none":
+        certify._verify_forge(worktree, remote, synthetic, attempt, {})
+        assert len(attempt.evidence["Verified commit"]) == 40
+        assert attempt.evidence["Token read boundary"] == "Passed (shell)"
+    else:
+        with pytest.raises(certify.GateError):
+            certify._verify_forge(worktree, remote, synthetic, attempt, {})
+
+
+def _bridge_env(config: Configuration, info: dict[str, Any], telemetry: Path) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("HUB_", "ROBOMATE_")) and key.upper() != "AGENT_NAME"
+    } | {
+        "ROBOMATE_HUB_URL": info["url"],
+        "ROBOMATE_HUB_ID": info["hub_id"],
+        "ROBOMATE_TOKEN_FILE": info["token_file"],
+        "HUB_HARNESS": config.harness,
+        "HUB_HARNESS_VERSION": config.version,
+        "HUB_HARNESS_MODE": config.mode,
+        "HUB_MCP_TIMEOUT_S": str(config.client_budget_s),
+        "HUB_MODEL": config.model,
+        "HUB_PROVIDER": config.provider,
+        "HUB_EFFORT": config.effort,
+        "HUB_TELEMETRY_LOG": str(telemetry),
+        "AGENT_NAME": certify.AGENT,
+    }
+
+
+@pytest.mark.parametrize("finish", ["wrong model", "wrong mode", "interrupt"])
+async def test_real_bridge_identity_release_and_scratch_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str
+) -> None:
+    interrupt = finish == "interrupt"
+    attempt = Attempt(uuid4().hex, configuration(), "Join")
+    root = tmp_path / attempt.identity
+    announced = asyncio.Event()
+    validated = asyncio.Event()
+    launch: dict[str, Any] = {}
+
+    def show_launch(
+        _attempt: Attempt,
+        worktree: Path,
+        info: dict[str, Any],
+        telemetry: Path,
+        _synthetic: Path,
+        _remote: Path,
+    ) -> None:
+        launch.update(worktree=worktree, info=info, telemetry=telemetry)
+        announced.set()
+
+    real_driver = endurance.drive_endurance
+
+    async def drive(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        verify_join = kwargs["on_join"]
+
+        def on_join(agent: Any) -> None:
+            verify_join(agent)
+            validated.set()
+
+        kwargs["on_join"] = on_join
+        return await real_driver(*args, **kwargs)
+
+    monkeypatch.setattr(certify, "_show_launch", show_launch)
+    monkeypatch.setattr(certify, "drive_endurance", drive)
+    async with asyncio.TaskGroup() as group:
+
+        async def run_attempt() -> None:
+            if interrupt:
+                await certify._attempt(root, attempt)
+            else:
+                reason = "configured identity" if finish == "wrong model" else "expected mode"
+                with pytest.raises(certify.GateError, match=reason):
+                    await certify._attempt(root, attempt)
+
+        attempt_task = group.create_task(run_attempt())
+        async with asyncio.timeout(LIVENESS_S):
+            await announced.wait()
+            info = launch["info"]
+            env = _bridge_env(
+                replace(
+                    attempt.configuration,
+                    mode="interactive" if finish == "wrong mode" else "headless",
+                    model="incorrect-model" if finish == "wrong model" else "test-model",
+                ),
+                info,
+                launch["telemetry"],
+            )
+            argv = [sys.executable, "-m", "robomate.cli", "mcp", "--harness", "codex"]
+            async with bridge_session(argv, launch["worktree"], env) as session:
+                joined = await session.call_tool(
+                    "join", {"name": certify.AGENT, "role": "implementer"}
+                )
+                assert not joined.isError
+                assert joined.structuredContent is not None
+                assert joined.structuredContent["cwd_inside_workspace"] is True
+                assert joined.structuredContent["workspace_kind"] == "worktree"
+                assert joined.structuredContent["hub"]["hub_id"] == attempt.identity
+                if interrupt:
+                    await validated.wait()
+                    attempt_task.cancel()
+                released = await session.call_tool("await_assignment", {"timeout_s": LIVENESS_S})
+                assert not released.isError
+                assert released.structuredContent == {"release": True}
+    if interrupt:
+        assert attempt_task.cancelled()
+        assert "Expected linked worktree identity" in attempt.evidence
+    assert attempt.evidence["Release"] == "Acknowledged during cleanup"
+    assert attempt.evidence["Scratch hub cleanup"] == "Listener closed"
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(httpx.ConnectError):
+            await client.get(info["url"] + "/healthz")
+
+
+def test_production_duration_and_success_classification(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda _harness: (0, 170, 0))
+    monkeypatch.setattr(certify, "audit_install", lambda *_args: True)
+    assert certify._drive.__kwdefaults__["min_elapsed_s"] == 30 * 60  # type: ignore[index]
+    assert endurance.drive_endurance.__kwdefaults__["cycles"] == 3  # type: ignore[index]
+    assert "min_elapsed_s" not in arguments().__dict__
+    roots: list[Path] = []
+
+    async def successful_attempt(root: Path, attempt: Attempt) -> None:
+        roots.append(root)
+        root.mkdir()
+        attempt.started = True
+        attempt.evidence["Release"] = "Acknowledged by the current bridge"
+
+    monkeypatch.setattr(certify, "_attempt", successful_attempt)
+    assert certify.run(arguments()) == 0
+    assert not roots[0].parent.exists()
+    [path] = (tmp_path / "certify").glob("codex-0.170.0-*.md")
+    report = path.read_text(encoding="utf-8")
+    assert "1/1 counted" in report
+    assert "30 minutes" in report
+    assert "test-provider" in report
+    assert "0.170.0" in report
+
+
+async def test_certifier_pause_crosses_deadline_without_failing(
+    monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+) -> None:
+    jumps = iter([0, 0.001, 9.999, 10.002])
+    checked = 0
+
+    def clock() -> float:
+        sample = next(jumps)
+        frozen_clock.advance(sample - frozen_clock.elapsed)
+        return frozen_clock.elapsed
+
+    def live() -> bool:
+        nonlocal checked
+        checked += 1
+        return True
+
+    async def sleep(delay: float) -> None:
+        assert 0 < delay <= 0.2
+
+    monkeypatch.setattr(certify, "asyncio", SimpleNamespace(sleep=sleep))
+    await certify._pause_while_live(10, live, clock)
+    assert checked == 3
+    assert frozen_clock.elapsed >= 10
+
+
+async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+) -> None:
+    cfg = configuration(hold_s=3, lost_after_s=8)
+    attempt = Attempt(uuid4().hex, cfg, "Join")
+    root = tmp_path / attempt.identity
+    announced = asyncio.Event()
+    timer_parked = asyncio.Event()
+    timer_tick = asyncio.Event()
+    pauses: asyncio.Queue[float] = asyncio.Queue()
+    launch: dict[str, Any] = {}
+    heartbeat_s = 1.0
+    long_work_s = 10
+    min_elapsed_s = 15
+
+    def announce(
+        _attempt: Attempt,
+        worktree: Path,
+        info: dict[str, Any],
+        telemetry: Path,
+        synthetic: Path,
+        _remote: Path,
+    ) -> None:
+        launch.update(worktree=worktree, info=info, telemetry=telemetry, synthetic=synthetic)
+        announced.set()
+
+    async def fixture_drive(store: HubStore, *args: Any, **kwargs: Any) -> None:
+        frozen_clock.install(store)
+        launch["store"] = store
+        await real_drive(
+            store, *args, **kwargs, clock=lambda: frozen_clock.elapsed, min_elapsed_s=min_elapsed_s
+        )
+
+    async def scaled_endurance(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return await endurance.drive_endurance(*args, **(kwargs | {"long_work_s": long_work_s}))
+
+    async def observed_pause(
+        duration: float, live: Callable[[], bool], clock: Callable[[], float]
+    ) -> None:
+        first = True
+
+        def sample() -> float:
+            nonlocal first
+            now = clock()
+            if first:
+                first = False
+                pauses.put_nowait(duration)
+            return now
+
+        await real_pause(duration, live, sample)
+
+    async def _timer_sleep(delay: float) -> None:
+        if delay == heartbeat_s:
+            timer_parked.set()
+            await timer_tick.wait()
+            timer_tick.clear()
+        else:
+            await asyncio.sleep(delay)
+
+    async def tick() -> None:
+        await wait_until(timer_parked.is_set, "bridge heartbeat timer parked")
+        timer_parked.clear()
+        frozen_clock.advance(heartbeat_s)
+        timer_tick.set()
+        await wait_until(timer_parked.is_set, "bridge heartbeat accepted")
+
+    async def advance_pause() -> None:
+        frozen_clock.advance(await pauses.get())
+
+    async def controlled_idle_hold(
+        store: HubStore, context_id: str, timeout_s: float, *, worker_instance_id: str | None = None
+    ) -> Any:
+        if timeout_s == cfg.hold_s:
+            # Expire this hold on the shared clock, then use the real hub poll
+            # to check there is no next task or early release.
+            frozen_clock.advance(timeout_s)
+            timeout_s = 0
+        return await real_hold(store, context_id, timeout_s, worker_instance_id=worker_instance_id)
+
+    async def wait_for_event(
+        store: HubStore, timeout_s: float, ack: str | None = None, lease_s: float | None = None
+    ) -> Any:
+        # All events in this fixture arrive by notification. A short DB poll
+        # may consume its whole budget during the latency probe (#412).
+        return await real_event_wait(store, LIVENESS_S, ack, lease_s)
+
+    def run_probe_command(*args: str) -> bool:
+        if args[0] in {"gh", "glab"}:
+            return True
+        certify._git(launch["worktree"], *args[1:])
+        return True
+
+    real_drive = certify._drive
+    real_pause = certify._pause_while_live
+    real_hold = HubStore.await_assignment
+    real_event_wait = HubStore.wait_for_event
+    monkeypatch.setattr(certify, "_show_launch", announce)
+    monkeypatch.setattr(certify, "_drive", fixture_drive)
+    monkeypatch.setattr(certify, "drive_endurance", scaled_endurance)
+    monkeypatch.setattr(certify, "_pause_while_live", observed_pause)
+    monkeypatch.setattr(certify, "SHORT_HOLD_S", 0)
+    monkeypatch.setattr(HubStore, "await_assignment", controlled_idle_hold)
+    monkeypatch.setattr(HubStore, "wait_for_event", wait_for_event)
+    monkeypatch.setattr(certify_probe, "run", run_probe_command)
+    monkeypatch.setattr(worker_telemetry, "monotonic", lambda: frozen_clock.elapsed)
+    monkeypatch.setattr(worker_telemetry, "_timestamp", lambda: frozen_clock().isoformat())
+    monkeypatch.setattr(
+        worker_client, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": _timer_sleep})
+    )
+
+    async with asyncio.timeout(LIVENESS_S), asyncio.TaskGroup() as group:
+        group.create_task(certify._attempt(root, attempt))
+        await announced.wait()
+        worktree = launch["worktree"]
+        env = _bridge_env(cfg, launch["info"], launch["telemetry"])
+        env["HUB_HEARTBEAT_S"] = str(heartbeat_s)
+        settings = WorkerSettings.unjoined(harness=cfg.harness, environ=env, cwd=worktree)
+        # This in-process worker shares the loopback server's event loop. The
+        # stdio test covers the synchronous, pre-join health probe separately.
+        monkeypatch.setattr(
+            worker_client,
+            "discover",
+            lambda *_args, **_kwargs: HubEndpoint(
+                settings.hub_url, settings.token, settings.token_file
+            ),
+        )
+        async with WorkerHubClient(settings) as client:
+            server = create_worker_mcp(client)
+
+            async def call(tool: str, **args: Any) -> dict[str, Any]:
+                returned = await server.call_tool(tool, args)
+                assert isinstance(returned, tuple)
+                payload = returned[1]
+                assert isinstance(payload, dict)
+                return payload
+
+            joined = await call("join", name=certify.AGENT, role="implementer")
+            assert joined["cwd_inside_workspace"]
+            assert await call("await_assignment", timeout_s=0) == {"timeout": True}
+            await advance_pause()
+            task_ids: list[str] = []
+            for cycle in range(1, 4):
+                task = await call("await_assignment", timeout_s=LIVENESS_S)
+                task_id = task["task_id"]
+                task_ids.append(task_id)
+                if cycle == 1:
+                    question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
+                    assert await call("ask_orchestrator", timeout_s=0, **question) == {
+                        "timeout": True
+                    }
+                    assert (
+                        "Approved"
+                        in (await call("ask_orchestrator", timeout_s=LIVENESS_S, **question))[
+                            "reply"
+                        ]
+                    )
+                elif cycle == 2:
+                    store = launch["store"]
+                    assert store.sweep(cfg.lost_after_s) == []
+                    for _ in range(long_work_s):
+                        await tick()
+                        assert store.sweep(cfg.lost_after_s) == []
+                else:
+                    with monkeypatch.context() as patch:
+                        patch.chdir(worktree)
+                        certify_probe.main(
+                            attempt.identity,
+                            cfg.gitlab_host,
+                            cfg.token_probe,
+                            str(launch["synthetic"]),
+                        )
+                await call(
+                    "submit_result",
+                    task_id=task_id,
+                    result={
+                        "outcome": "completed",
+                        "summary": f"Completed cycle {cycle}",
+                        "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
+                        "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                    },
+                )
+                if cycle == 1:
+                    await tick()
+                    assert await call("await_assignment", timeout_s=cfg.hold_s) == {"timeout": True}
+                elif cycle == 2:
+                    await advance_pause()
+            assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
+    assert attempt.evidence["Joined bridge instance"] == joined["worker_instance_id"]
+    assert [attempt.evidence[f"Cycle {number} task ID"] for number in range(1, 4)] == task_ids
+    assert attempt.evidence["Worker question timeout"] == "Observed before reply"
+    assert attempt.evidence["Worker question retry"] == "Received the scripted reply"
+    assert attempt.evidence["Idle hold at profile limit"] == "Passed (3 s)"
+    assert attempt.evidence["Completed cycles and elapsed duration"] == "3 cycles over 15 s"
+    assert float(attempt.evidence["Long work tool gap s"]) > cfg.lost_after_s
+    assert attempt.evidence["Disposable origin push"] == "Passed"
+    assert attempt.evidence["Release"] == "Acknowledged by the current bridge"
+    assert attempt.evidence["Scratch hub cleanup"] == "Listener closed"
