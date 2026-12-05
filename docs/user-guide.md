@@ -251,9 +251,11 @@ refused. Each agent's launcher writes to `<run_dir>/logs/<agent>.log` (view or
 follow it with `python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`), and
 the hub's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
 appends its whole-line output to the same agent log, using the log directory
-the run's Denise settings record, while still printing it; it warns and
-continues if that file cannot be opened or written. `start-run.py` prints
-`--log-file` in its resume hint only when the run recorded no log directory.
+the run's Denise settings record, while still printing it; a tiny
+`<agent>.log.lock` beside it coordinates whole-line appends with
+`start-run.py`'s launcher. It warns and continues if the log cannot be opened
+or written. `start-run.py` prints `--log-file` in its resume hint only when the
+run recorded no log directory.
 Once all agents have joined, the command prints
 Denise's consultation command so you can start a doctor session while the run is
 still live. The command stays in the foreground until the

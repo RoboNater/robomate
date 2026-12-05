@@ -130,6 +130,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
 import launcher_common as common  # noqa: E402
+import log_append  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
 from agent_recovery import (  # noqa: E402
@@ -244,13 +245,14 @@ class RunLog:
     ``start-run.py`` sends each launcher's output to that file, but a hand
     ``resume`` is not started by it, so its output would only reach the
     operator's terminal. The same append a redirected launcher writes is kept
-    here: complete lines, flushed one at a time, so an append-mode writer in
-    ``start-run.py`` cannot split or interleave within a line.
+    here through ``log_append.LockedLog``: one complete line per acquisition of
+    the log's cross-process lock, so an append-mode writer in ``start-run.py``
+    cannot split or interleave within a line.
     """
 
-    def __init__(self, path: Path, stream: TextIO) -> None:
+    def __init__(self, path: Path, log: log_append.LockedLog) -> None:
         self.path = path
-        self._stream: TextIO | None = stream
+        self._log: log_append.LockedLog | None = log
         self._lock = threading.Lock()
 
     @classmethod
@@ -264,34 +266,31 @@ class RunLog:
         if path is None:
             return None
         try:
-            stream = path.open("a", encoding="utf-8", errors="replace", buffering=1)
+            log = log_append.LockedLog(path)
         except (OSError, ValueError) as exc:
             say(
                 f"warning: cannot append {agent}'s output to {path} ({exc}); it is shown on "
                 "the terminal only"
             )
             return None
-        return cls(path, stream)
+        return cls(path, log)
 
     def write(self, line: str) -> None:
         """Append one whole line; a write failure warns once and never fails the resume."""
 
-        stream = self._stream
-        if stream is None:
-            return
-        if not line.endswith("\n"):
-            line += "\n"
         failure: Exception | None = None
         with self._lock:
+            log = self._log
+            if log is None:
+                return
             try:
-                stream.write(line)
-                stream.flush()
-            except (OSError, UnicodeError, ValueError) as exc:
+                log.append_line(line)
+            except (OSError, ValueError) as exc:
                 failure = exc
-                self._stream = None
+                self._log = None
         if failure is not None:
             with suppress(OSError):
-                stream.close()
+                log.close()
             say(
                 f"warning: appending to {self.path} failed ({failure}); the output is shown on "
                 "the terminal only"
@@ -299,10 +298,10 @@ class RunLog:
 
     def close(self) -> None:
         with self._lock:
-            stream, self._stream = self._stream, None
-        if stream is not None:
+            log, self._log = self._log, None
+        if log is not None:
             with suppress(OSError):
-                stream.close()
+                log.close()
 
 
 class RunLogTee:
@@ -488,6 +487,7 @@ def cleared_environment() -> dict[str, str]:
         key: value
         for key, value in os.environ.items()
         if not is_selection(key)
+        and key != log_append.RUN_LOG_ENV
         and not key.startswith(("ROBOMATE_PERMISSION_", "ROBOMATE_LAUNCH_"))
     }
 
@@ -4151,6 +4151,7 @@ def main(
     workspace: Callable[[str, str | None], Path] | None = None,
 ) -> int:
     common.safe_output_streams()
+    log_append.install_stdout_locking()
     tools = Tools(programs or {}, reader, workspace or robomate_workspace)
     try:
         args, extra = parse(sys.argv[1:] if argv is None else argv)

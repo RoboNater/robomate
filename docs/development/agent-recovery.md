@@ -297,10 +297,11 @@ agent-log viewer and Denise read. It uses
 the log directory the run's Denise settings record
 (`runs/<run_id>/denise/settings.json`); when none is recorded it makes no copy
 and says so, and `--log-file PATH` appends to `PATH` instead (`start-run.py`
-prints that fallback in its resume hint). Appends are whole lines, flushed one
-at a time, so they stay safe while `start-run.py` still has the same file open
-in append mode. If the file cannot be opened or written, the launcher warns and
-the resume continues. Interactive resumes and `ask` are not logged.
+prints that fallback in its resume hint). Appends are whole lines under a
+sibling `<agent>.log.lock`, so they stay safe while `start-run.py`'s launcher
+still has the same file open in append mode, on Windows as well as POSIX. If
+the log cannot be opened or written, the launcher warns and the resume
+continues. Interactive resumes and `ask` are not logged.
 
 ### Adapter matrix
 

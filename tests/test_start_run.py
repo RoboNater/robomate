@@ -42,6 +42,7 @@ def load(name: str, path: Path) -> Any:
 
 START = load("start_run_cli", ROOT / "scripts/start-run.py")
 HARNESS = load("mock_harness_cli", ROOT / "dev/fakes/mock-harness.py")
+APPEND = load("log_append_test", ROOT / "internal" / "log_append.py")
 
 
 def settings(*words: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -939,8 +940,11 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
     ]
     assert sorted(path.name for path in (run_dir / "logs").iterdir()) == [
         "alice.log",
+        "alice.log.lock",
         "bob.log",
+        "bob.log.lock",
         "charlie.log",
+        "charlie.log.lock",
         "hub.log",
     ]
     assert sorted(path.name for path in (run_dir / "tmp").iterdir()) == ["alice", "bob", "charlie"]
@@ -2056,6 +2060,68 @@ def test_allow_unsandboxed_config_cli_validation_and_hints(tmp_path: Path) -> No
         assert interactive[-1] == "--interactive"
         assert ("--allow-unsandboxed" in hint) is expected
         assert "--allow-unsandboxed" not in ask
+
+
+def test_the_run_log_appends_whole_lines_alongside_start_runs_writer(
+    tmp_path: Path,
+) -> None:
+    """#791: start-run's redirected launcher and a hand resume share one log safely.
+
+    The child writes through the real ``log_append`` stream wrapper that
+    ``start-run.py`` arms with ``ROBOMATE_RUN_LOG_FILE``; the parent appends
+    through the real ``LockedLog`` the hand resume's ``RunLog`` uses. Long
+    lines cross TextIOWrapper's buffer boundary.
+    """
+
+    values, policy = settings("--run-dir", str(tmp_path / "run"))
+    run_dir = Path(values["run_dir"])
+    run = START.Run(values, policy, run_dir, run_dir / "run", "run")
+    path = run_dir / "logs" / "bob.log"
+    path.parent.mkdir(parents=True)
+    stream = run.log_file("bob")
+    script = tmp_path / "start-run-writer.py"
+    script.write_text(
+        "import log_append\n"
+        "log_append.install_stdout_locking()\n"
+        "for index in range(200):\n"
+        "    print('start %04d ' % index + 'x' * (20000 if index % 20 == 0 else 80))\n",
+        encoding="utf-8",
+    )
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            (str(ROOT / "internal"), os.environ.get("PYTHONPATH", ""))
+        ).rstrip(os.pathsep),
+        APPEND.RUN_LOG_ENV: str(path),
+    }
+    child = subprocess.Popen(
+        [sys.executable, str(script)],
+        env=environment,
+        stdout=stream,
+        stderr=subprocess.STDOUT,
+    )
+    log = APPEND.LockedLog(path)
+    try:
+        for index in range(200):
+            log.append_line(f"resume {index:04d} " + "x" * (20000 if index % 20 == 1 else 80))
+    finally:
+        log.close()
+        stream.close()
+        assert child.wait() == 0
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    damaged = [
+        line
+        for line in lines
+        if not (line.startswith(("start ", "resume ")) and set(line.rsplit(" ", 1)[-1]) == {"x"})
+    ]
+    if len(lines) != 400 or damaged:
+        detail = (
+            f"first damaged line ({len(damaged[0])} bytes): {damaged[0][:120]!r}"
+            if damaged
+            else "no damaged lines"
+        )
+        raise AssertionError(f"{len(lines)} lines (expected 400); {detail}")
 
 
 def test_resume_hint_falls_back_to_log_file_only_when_no_log_dir_is_recorded(

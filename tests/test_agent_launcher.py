@@ -16,7 +16,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -821,6 +820,7 @@ def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
         "ROBOMATE_HUB_URL",
         "ROBOMATE_TOKEN",
         "ROBOMATE_TOKEN_FILE",
+        "ROBOMATE_RUN_LOG_FILE",
         "FAKE_ID_LINE",
         "FAKE_CODEX_ROLLOUT",
         "FAKE_CODEX_META_ID",
@@ -2678,38 +2678,6 @@ def test_the_log_file_fallback_is_used_when_no_log_is_recorded(
     assert code == 0
     assert "fallback output" in fallback.read_text(encoding="utf-8")
     assert "no run log is known" not in capsys.readouterr().err
-
-
-def test_the_run_log_appends_whole_lines_alongside_an_append_writer(
-    tmp_path: Path,
-) -> None:
-    """#791: two appending writers leave whole lines on Linux and Windows."""
-
-    path = tmp_path / "bob.log"
-    script = tmp_path / "append.py"
-    script.write_text(
-        "import sys, time\n"
-        "path = sys.argv[1]\n"
-        "with open(path, 'a', encoding='utf-8', buffering=1) as stream:\n"
-        "    for index in range(200):\n"
-        "        stream.write(f'start {index:04d} ' + 'x' * 80 + '\\n')\n"
-        "        stream.flush()\n"
-        "        time.sleep(0.001)\n",
-        encoding="utf-8",
-    )
-    child = subprocess.Popen([sys.executable, str(script), str(path)])
-    run_log = CLI.RunLog.open(path, "bob")
-    assert run_log is not None
-    try:
-        for index in range(200):
-            run_log.write(f"resume {index:04d} " + "x" * 80)
-    finally:
-        run_log.close()
-        assert child.wait() == 0
-
-    lines = path.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 400
-    assert all(re.fullmatch(r"(start|resume) \d{4} x{80}", line) for line in lines)
 
 
 @pytest.mark.parametrize("content", [None, ""])

@@ -52,6 +52,7 @@ SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import launcher_common as launcher_defaults  # noqa: E402
+import log_append  # noqa: E402
 from denise import (  # noqa: E402
     joined_settings_path,
     load_joined_settings,
@@ -797,6 +798,14 @@ class Run:
         return self.run_dir / "logs"
 
     def log_file(self, name: str) -> IO[str]:
+        """Open a log for a child whose launcher appends whole lines under a lock.
+
+        For an agent log, ``start_agents`` also names this path in
+        ``ROBOMATE_RUN_LOG_FILE``; the launcher wraps its streams with the
+        same cross-process lock a hand resume uses (#791). The hub's own log
+        is only written by ``robomate up``.
+        """
+
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         stream = (self.logs_dir / f"{name}.log").open("a", encoding="utf-8")
         self.logs.append(stream)
@@ -941,10 +950,16 @@ def launch_words(run: Run, agent: str, *, interactive: bool) -> list[str]:
 def start_agents(run: Run) -> None:
     for agent in AGENTS:
         words = launch_words(run, agent, interactive=False)
+        # The launcher wraps its standard streams with this log's cross-process
+        # lock, so a hand resume appending to the same file stays whole-line
+        # safe on Windows as well as POSIX (#791).
+        environment = operator_environment(run.checkout) | {
+            log_append.RUN_LOG_ENV: str((run.logs_dir / f"{agent}.log").resolve())
+        }
         run.agents[agent] = subprocess.Popen(
             words,
             cwd=run.checkout,
-            env=operator_environment(run.checkout),
+            env=environment,
             stdin=subprocess.DEVNULL,
             stdout=run.log_file(agent),
             stderr=subprocess.STDOUT,
