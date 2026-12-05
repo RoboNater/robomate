@@ -778,7 +778,10 @@ if report:
                    "delta": {"type": "text_delta", "text": report}}}
         print(json.dumps(partial), flush=True)
         if not os.environ.get("FAKE_PLAN"):
-            print(json.dumps({"type": "result", "result": report}), flush=True)
+            denials = json.loads(os.environ.get("FAKE_POST_RUN_DENIALS", "[]"))
+            print(json.dumps({"type": "result", "result": report,
+                              "permission_denials": denials}), flush=True)
+            sys.exit(int(os.environ.get("FAKE_POST_RUN_EXIT", "0")))
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -4242,6 +4245,7 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["agent"] == "charlie" and record["harness"] == "claude-code"
     assert record["model"] == "sonnet" and record["outcome"] == "completed"
+    assert record["denied_tool_calls"] == 0 and record["denied_commands"] == []
     assert record["isolation"] == "strict" and record["unsandboxed_override"] is False
     assert datetime.fromisoformat(record["end"]) >= datetime.fromisoformat(record["start"])
     assert log.read_text(encoding="utf-8") == original_log + json.dumps(later) + "\n"
@@ -4249,6 +4253,38 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
         assert output.stat().st_mode & 0o777 == 0o700
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in output.iterdir())
     assert str(output / "report.md") in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_post_run_reports_permission_denials(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exit_code: int,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Review with missing evidence.")
+    monkeypatch.setenv("FAKE_POST_RUN_EXIT", str(exit_code))
+    commands = ["cat closeout/report-alice.md", "gh issue view 800"]
+    denials = [{"tool_name": "Bash", "tool_input": {"command": command}} for command in commands]
+    denials.append({"tool_name": "Bash", "tool_input": {}})
+    monkeypatch.setenv("FAKE_POST_RUN_DENIALS", json.dumps(denials))
+
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "claude"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == exit_code
+    )
+    record = json.loads((run_dir / "post-run" / "record.json").read_text(encoding="utf-8"))
+    assert record["outcome"] == ("completed_with_denials" if exit_code == 0 else "failed")
+    assert record["denied_tool_calls"] == 3
+    assert record["denied_commands"] == commands
+    assert "WARNING: post-run review had 3 permission denials" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("strict_post_run_claude")

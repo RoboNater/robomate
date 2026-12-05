@@ -3344,19 +3344,39 @@ def post_run_events(output: BinaryIO) -> Iterator[dict[str, Any]]:
             yield event
 
 
-def post_run_claude_message(output: BinaryIO) -> tuple[str, str, str | None]:
+@dataclass
+class PostRunMessage:
+    final: str
+    partial: str
+    model: str | None = None
+    denied_tool_calls: int = 0
+    denied_commands: tuple[str, ...] = ()
+
+
+def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
     """Read final and partial assistant text from Claude's stream, excluding tool output."""
     partial: list[str] = []
     streaming: list[str] = []
     final = ""
     model = None
+    denied_tool_calls = 0
+    denied_commands: list[str] = []
     for event in post_run_events(output):
         if event.get("type") == "system" and event.get("subtype") == "init":
             if isinstance(event.get("model"), str):
                 model = event["model"]
-        elif event.get("type") == "result" and not event.get("is_error"):
+        elif event.get("type") == "result":
+            denials = event.get("permission_denials")
+            if isinstance(denials, list):
+                denied_tool_calls = len(denials)
+                denied_commands.clear()
+                for denial in denials:
+                    tool_input = denial.get("tool_input") if isinstance(denial, dict) else None
+                    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                    if isinstance(command, str):
+                        denied_commands.append(command)
             result = event.get("result")
-            if isinstance(result, str):
+            if not event.get("is_error") and isinstance(result, str):
                 final = result.strip()
         elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
             streaming.clear()
@@ -3383,10 +3403,12 @@ def post_run_claude_message(output: BinaryIO) -> tuple[str, str, str | None]:
                 streaming.append(delta["text"])
     if streaming:
         partial.append("".join(streaming))
-    return final, "\n\n".join(partial), model
+    return PostRunMessage(
+        final, "\n\n".join(partial), model, denied_tool_calls, tuple(denied_commands)
+    )
 
 
-def post_run_codex_message(output: BinaryIO) -> tuple[str, str, str | None]:
+def post_run_codex_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, str] = {}
     completed = False
     for event in post_run_events(output):
@@ -3400,10 +3422,10 @@ def post_run_codex_message(output: BinaryIO) -> tuple[str, str, str | None]:
         elif kind == "turn.completed":
             completed = True
     texts = list(messages.values())
-    return texts[-1].strip() if completed and texts else "", "\n\n".join(texts), None
+    return PostRunMessage(texts[-1].strip() if completed and texts else "", "\n\n".join(texts))
 
 
-def post_run_opencode_message(output: BinaryIO) -> tuple[str, str, str | None]:
+def post_run_opencode_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, list[str]] = {}
     failed = False
     for event in post_run_events(output):
@@ -3414,7 +3436,7 @@ def post_run_opencode_message(output: BinaryIO) -> tuple[str, str, str | None]:
             if isinstance(message_id, str) and isinstance(text, str):
                 messages.setdefault(message_id, []).append(text)
     texts = ["\n\n".join(parts) for parts in messages.values()]
-    return texts[-1].strip() if texts and not failed else "", "\n\n".join(texts), None
+    return PostRunMessage(texts[-1].strip() if texts and not failed else "", "\n\n".join(texts))
 
 
 def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
@@ -3593,13 +3615,14 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 stop_post_run_child(child)
                 outcome, code = "interrupted", common.EXIT_INTERRUPTED
                 detail = "The review was interrupted."
-        final, partial, observed_model = read_message(output)
-    if code == 0 and final:
-        outcome, report = "completed", final
+        message = read_message(output)
+    if code == 0 and message.final:
+        outcome = "completed_with_denials" if message.denied_tool_calls else "completed"
+        report = message.final
     else:
         if outcome == "failed":
             code = 1
-        report = f"# Incomplete post-run review\n\n{detail}\n\n{final or partial}"
+        report = f"# Incomplete post-run review\n\n{detail}\n\n{message.final or message.partial}"
         if outcome == "failed" and conversation:
             say("If the saved conversation is unavailable, retry with --agent fresh.")
     report_path = directory / "report.md"
@@ -3607,15 +3630,24 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     record = {
         "agent": args.agent,
         "harness": harness,
-        "model": observed_model or model or None,
+        "model": message.model or model or None,
         "start": started,
         "end": datetime.now(UTC).isoformat(),
         "outcome": outcome,
+        "denied_tool_calls": message.denied_tool_calls,
+        "denied_commands": message.denied_commands,
         "isolation": isolation,
         "unsandboxed_override": isolation == "unsandboxed",
         **(preflight.row() if preflight is not None else {}),
     }
     write_post_run_file(directory / "record.json", json.dumps(record, indent=2) + "\n")
+    if message.denied_tool_calls:
+        # start-run.py inherits the review child's stdout after shutdown.
+        print(
+            f"WARNING: post-run review had {message.denied_tool_calls} permission denials. "
+            f"See {directory / 'record.json'}.",
+            flush=True,
+        )
     say(f"post-run {outcome}. Report: {report_path}")
     return code
 
