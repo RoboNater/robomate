@@ -38,7 +38,12 @@ merge the change request, or rely on the implementer's summary as evidence.
    no roadmap decision or completion edit; a supplied reservations target alone
    adds no review task. When the change adds or extends a check or test over a
    set, re-run the search for that set's producers and report any producer the
-   check misses as a finding.
+   check misses as a finding. When the assigned issue's body or comments name
+   other issues the step takes or covers (an `**Also covers:**` line, or
+   "takes #N" in a triage comment), read each of these folded issues with its
+   discussion and compare them with the change-request description's
+   `Closes #N` and `Part of #N: <what remains>` list (#827). Raise a finding
+   for any folded issue that is missing, or marked closed but not actually met.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
    repository validation, and touched entry points. Submit the verdict from
    these own checks: do not wait for the project's required CI checks by
