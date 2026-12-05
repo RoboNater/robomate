@@ -901,6 +901,11 @@ class Launcher:
                     with contextlib.suppress(OSError, UnicodeError):
                         say(f"output relay could not write a line: {type(exc).__name__}")
                     output_failed = True
+            # A hand resume's run log (#791): one whole line, so another
+            # append-mode writer such as start-run.py cannot split it.
+            run_log = getattr(getattr(self, "args", None), "run_log", None)
+            if run_log is not None:
+                run_log.write(line)
             if self.harness == "opencode":
                 provider = "unknown"
                 if "--model" in self.base[:-1]:

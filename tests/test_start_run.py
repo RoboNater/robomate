@@ -1053,6 +1053,17 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
         for agent, resume in resumes.items():
             code = resume.wait(timeout=5 * LIVENESS_S)
             assert code == 0, f"{agent}'s hand-resumed launcher exited with {code}"
+        # #791: each hand resume appended to the run's agent log while start-run
+        # was still up: the first launch, then manual_resume, then its output.
+        for agent, harness, marker in (
+            ("alice", "claude-code", '"subtype": "init"'),
+            ("bob", "claude-code", '"subtype": "init"'),
+            ("charlie", "claude-code", '"subtype": "init"'),
+        ):
+            text = (run_dir / "logs" / f"{agent}.log").read_text(encoding="utf-8")
+            manual = text.index(f"agent-launcher: manual_resume ({harness})")
+            assert marker in text[:manual], f"{agent}: no first launch before manual_resume"
+            assert marker in text[manual:], f"{agent}: no resumed output in the run log"
         started.wait(timeout=5 * LIVENESS_S)
         printed = output.read_text(encoding="utf-8")
         assert "workflow done" in printed
@@ -2045,6 +2056,28 @@ def test_allow_unsandboxed_config_cli_validation_and_hints(tmp_path: Path) -> No
         assert interactive[-1] == "--interactive"
         assert ("--allow-unsandboxed" in hint) is expected
         assert "--allow-unsandboxed" not in ask
+
+
+def test_resume_hint_falls_back_to_log_file_only_when_no_log_dir_is_recorded(
+    tmp_path: Path,
+) -> None:
+    """#791: the run's recorded log directory is preferred; --log-file is the fallback."""
+
+    values, policy = settings("--run-dir", str(tmp_path / "run"))
+    run_dir = Path(values["run_dir"])
+    run = START.Run(values, policy, run_dir, run_dir / "run", "run", run_id="r-1")
+
+    hint = START.resume_hint(run, "bob")
+    assert "--log-file" in hint
+    assert str(run.logs_dir / "bob.log") in hint
+
+    run.state_dir = tmp_path / "state"
+    denise = run.state_dir / "runs" / "r-1" / "denise"
+    denise.mkdir(parents=True)
+    (denise / "settings.json").write_text(
+        json.dumps({"logs_dir": str(run.logs_dir)}), encoding="utf-8"
+    )
+    assert "--log-file" not in START.resume_hint(run, "bob")
 
 
 def test_start_run_sandbox_override_warns_at_startup_and_in_final_report(

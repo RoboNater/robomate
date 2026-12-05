@@ -289,6 +289,19 @@ and pass it to `resume <agent> --resume-session ID`, which records it with
 `ask <agent> ID`. Recovery refuses to guess an ID, and never uses `--last` or
 `--continue`.
 
+### The run's agent log
+
+A headless `resume` also appends what it and its harness print to the run's
+`logs/<agent>.log`, so a hand recovery leaves no gap in the log the
+agent-log viewer and Denise read. It uses
+the log directory the run's Denise settings record
+(`runs/<run_id>/denise/settings.json`); when none is recorded it makes no copy
+and says so, and `--log-file PATH` appends to `PATH` instead (`start-run.py`
+prints that fallback in its resume hint). Appends are whole lines, flushed one
+at a time, so they stay safe while `start-run.py` still has the same file open
+in append mode. If the file cannot be opened or written, the launcher warns and
+the resume continues. Interactive resumes and `ask` are not logged.
+
 ### Adapter matrix
 
 The joined launcher's contract per harness (#465, M3 Step 6). The `ADAPTERS`

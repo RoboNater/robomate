@@ -52,7 +52,12 @@ SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import launcher_common as launcher_defaults  # noqa: E402
-from denise import joined_settings_path, resolve_settings, write_joined_settings  # noqa: E402
+from denise import (  # noqa: E402
+    joined_settings_path,
+    load_joined_settings,
+    resolve_settings,
+    write_joined_settings,
+)
 from mcp_preflight import check as check_mcp_entry  # noqa: E402
 from run_common import launch_mode, probe_harness_version  # noqa: E402
 
@@ -969,10 +974,26 @@ def launcher_hint(run: Run, agent: str, command: str, *extra: str) -> str:
     return command_line(words)
 
 
+def recorded_logs_dir(run: Run) -> Path | None:
+    """The log directory this run's Denise settings record, when it has one (#791)."""
+
+    if run.state_dir is None or not run.run_id:
+        return None
+    try:
+        settings = load_joined_settings(Path(run.state_dir) / "runs" / run.run_id)
+    except ValueError:
+        return None
+    raw = settings.get("logs_dir") if settings else None
+    return Path(raw) if isinstance(raw, str) and raw else None
+
+
 def resume_hint(run: Run, agent: str) -> str:
-    if agent in run.values["allow_unsandboxed"]:
-        return launcher_hint(run, agent, "resume", "--allow-unsandboxed")
-    return launcher_hint(run, agent, "resume")
+    extra = ["--allow-unsandboxed"] if agent in run.values["allow_unsandboxed"] else []
+    if recorded_logs_dir(run) is None:
+        # A hand resume appends to the run's log only when it can find the
+        # directory the run recorded; name it explicitly when it cannot (#791).
+        extra += ["--log-file", str(run.logs_dir / f"{agent}.log")]
+    return launcher_hint(run, agent, "resume", *extra)
 
 
 def check_sandbox_overrides(run: Run) -> None:
