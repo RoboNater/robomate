@@ -20,6 +20,7 @@ from agent_hub_common import AgentProfile, EventKind, HubSettings, TaskState, Wo
 from agent_hub_common.discovery import DiscoveryError, local_hub
 from conftest import BASE_URL, TOKEN, closed_port_url, record_local_hub
 from mcp import ClientSession
+from robomate import endurance
 from timing import LIVENESS_S, FrozenClock, wait_until
 from worker_mcp import client as worker_client
 from worker_mcp.client import WorkerHubClient
@@ -136,7 +137,7 @@ def test_verify_endurance_telemetry_requires_timeouts_heartbeat_and_release(
     ]
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
-    result = mock_alice.verify_endurance_telemetry(
+    result = endurance.verify_endurance_telemetry(
         path, "long-task", "current-worker", lost_after_s=180
     )
 
@@ -204,7 +205,7 @@ def test_verify_endurance_telemetry_rejects_stale_worker_evidence(tmp_path: Path
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="no await_assignment timeout"):
-        mock_alice.verify_endurance_telemetry(path, "long-task", "current-worker", lost_after_s=180)
+        endurance.verify_endurance_telemetry(path, "long-task", "current-worker", lost_after_s=180)
 
 
 def test_verify_endurance_telemetry_rejects_only_approximate_long_work(
@@ -262,7 +263,7 @@ def test_verify_endurance_telemetry_rejects_only_approximate_long_work(
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="no heartbeat-covered gap"):
-        mock_alice.verify_endurance_telemetry(path, "long-task", "current-worker", lost_after_s=180)
+        endurance.verify_endurance_telemetry(path, "long-task", "current-worker", lost_after_s=180)
 
 
 # Generous upper bound for one full task; a healthy run takes well under a second.
@@ -442,8 +443,6 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
     app = create_app(settings)
     store: HubStore = app.state.store
     frozen_clock.install(store)
-    # Use the same elapsed time as hub liveness without subtracting a float base.
-    monkeypatch.setattr(mock_alice, "monotonic", lambda: frozen_clock.elapsed)
 
     heartbeat_waiting = asyncio.Event()
     heartbeat_tick = asyncio.Event()
@@ -477,9 +476,13 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         backoff_factor_s=0.01,
     )
     cycles = 0
+    launch_worker = asyncio.Event()
     assignment_timed_out = asyncio.Event()
     question_timed_out = asyncio.Event()
     wait_for_event = HubStore.wait_for_event
+
+    async def pause(_delay: float) -> None:
+        await assignment_timed_out.wait()
 
     async def wait_for_endurance_event(
         self: HubStore, timeout_s: float, ack: str | None = None, lease_s: float | None = None
@@ -508,9 +511,10 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
 
         async def run_worker() -> None:
             nonlocal cycles
+            await launch_worker.wait()
             async with WorkerHubClient(worker_settings, http_client=http_client) as worker:
                 await worker.join(worker.settings.agent_name, "worker")
-                # Alice starts only after this empty poll returns a timeout.
+                # The first hold times out before the driver assigns work.
                 assert await worker.await_assignment(timeout_s=0) == {"timeout": True}
                 assignment_timed_out.set()
                 while True:
@@ -523,11 +527,11 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
                     task_id = assignment["task_id"]
                     if cycles == 1:
                         assert await worker.ask_orchestrator(
-                            task_id, mock_alice.ENDURANCE_QUESTION, timeout_s=0
+                            task_id, endurance.ENDURANCE_QUESTION, timeout_s=0
                         ) == {"timeout": True}
                         question_timed_out.set()
                         reply = await worker.ask_orchestrator(
-                            task_id, mock_alice.ENDURANCE_QUESTION, timeout_s=LIVENESS_S
+                            task_id, endurance.ENDURANCE_QUESTION, timeout_s=LIVENESS_S
                         )
                         assert "Approved" in reply.get("reply", "")
                     elif cycles == 2:
@@ -558,17 +562,19 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
                         },
                     )
 
-        # Bound hangs in the whole scenario. Start Alice only once
-        # an actual assignment timeout has occurred, rather than racing sleeps.
+        # The worker starts after the freshness check and empties its first hold
+        # before Alice can assign cycle 1.
         async with asyncio.timeout(LIVENESS_S):
             async with asyncio.TaskGroup() as group:
                 group.create_task(run_worker())
-                await assignment_timed_out.wait()
                 alice_task = group.create_task(
-                    mock_alice.drive_endurance(
+                    endurance.drive_endurance(
                         store,
                         "bob",
                         expected_harness="codex",
+                        clock=lambda: frozen_clock.elapsed,
+                        announce=launch_worker.set,
+                        pause=pause,
                         cycles=3,
                         min_elapsed_s=1.5,
                         # Keep the script's pacing delays. The events above
@@ -602,7 +608,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
 
 
 def test_endurance_gives_claude_code_a_supported_blocking_wait() -> None:
-    action = mock_alice._long_work_action("claude-code", 210.0)
+    action = endurance._long_work_action("claude-code", 210.0)
 
     assert "run_in_background=true" in action
     assert "TaskOutput exactly once" in action

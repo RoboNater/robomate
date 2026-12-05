@@ -154,6 +154,21 @@ async def _transport(
             tasks.cancel_scope.cancel()
 
 
+@asynccontextmanager
+async def bridge_session(
+    argv: list[str], cwd: Path, env: dict[str, str]
+) -> AsyncIterator[ClientSession]:
+    """Open a real MCP bridge for a scripted worker and reap it on exit."""
+    with tempfile.TemporaryFile() as stderr:
+        async with (
+            _process(argv, cwd, env, stderr.fileno()) as process,
+            _transport(process) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+
+
 async def _exchange(process: anyio.abc.Process, timeout: float) -> Catalog:
     async with _transport(process) as (read, write):
         with anyio.fail_after(timeout):

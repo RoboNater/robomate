@@ -1,0 +1,73 @@
+# Harness certification
+
+The [MVP certification gate](mvp-spec.md#93-certification--robomate-certify-harness)
+applies to the exact harness release, OS, mode, model/provider and permission
+configuration in the evidence. The tier column records the target tier from
+[§9.4](mvp-spec.md#94-tiers). Earlier setup and permission measurements are
+listed below. Scripted fixture runs exercise the certifier itself.
+
+| Harness | Exact version | OS | Execution mode | Observed grant profile | Target tier | Certification | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Claude Code | 2.1.312 | Linux | Joined launcher | Shell sandbox with token-directory read deny | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Codex | 0.164.0 | Linux | Joined launcher | Workspace-write with scoped Git roots, guide-only token read boundary | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Codex | Unverified | Native Windows | Unverified | Unverified | MVP | Unverified | [Native Windows grant issue](https://github.com/RoboNater/robomate/issues/11) |
+| OpenCode | 2.4.1 | Linux | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [OpenCode 2.x observations](harness-investigation-opencode-antigravity.md), [grant measurement](https://github.com/RoboNater/robomate/issues/711) |
+| OpenCode | 2.4.2 | Native Windows | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [Native Windows measurement](https://github.com/RoboNater/robomate/issues/711) |
+| AntiGravity CLI | 1.2.7 | See investigation | CLI | Early bridge observation. Current launcher token boundary is guide-only. | MVP | Unverified | [Early investigation](harness-investigation-opencode-antigravity.md) |
+| Devin CLI | 3000.11.3 | Native Windows | CLI | Dangerous mode, guide-only token read boundary | MVP if certified | Unverified | [Devin CLI investigation](harness-investigation-devin-cli.md) |
+| Devin Local | Unverified | Unverified | Desktop | Unverified; shared CLI install | MVP if certified | Unverified | [Devin Local investigation](harness-investigation-devin-cli.md) |
+| Cline | Unverified | Unverified | IDE | Unverified | MVP if certified | Unverified | [M3 certification plan](development/implementation-plan-mvp-m3.md#certification-and-tiers) |
+| Devin Cloud | Unverified | Cloud | Cloud | Unverified | Post-MVP | Unverified | [MVP tiers](mvp-spec.md#94-tiers) |
+| RooMote | Unverified | Cloud | Cloud | Unverified | Post-MVP | Unverified | [MVP tiers](mvp-spec.md#94-tiers) |
+
+## Run a certification attempt
+
+Install the harness and its portable user-level MCP entry and skills with
+[robomate install](user-guide.md#configure-the-mcp-bridge). Have Python 3, Git,
+and working `gh` and `glab` logins in the harness environment. A Git push
+uses local transport to a disposable bare origin. The forge authentication
+probes use read-only API calls to GitHub and the configured GitLab host.
+
+```sh
+robomate certify codex --mode headless --provider openai --model gpt-6-sol \
+  --grant-profile codex-linux-workspace-write-v1 --token-probe guide-only
+```
+
+Use a stable grant-profile identifier that refers to the exact settings you
+apply. Change it when any of those settings change. Select `shell-deny` for a
+shell-level read deny, `file-deny` for a harness file-tool read deny, or
+`guide-only` when the read boundary is documented in the guide. The deny probe
+uses a synthetic file. Apply the same selected rule to it as to the hub token
+directory, keeping the bridge's token read and telemetry write available.
+Use `--gitlab-host` for a configured host other than `gitlab.com`.
+For Devin Local, use `--mode desktop --frontend-version <version>` and start
+Devin Local with the shared install.
+
+The command prints the scratch worktree and environment for the MCP server.
+Start the selected harness in that worktree, apply the exact grant profile
+and environment, and paste the join line. Leave the harness running through
+release. The gate observes at least three completed assignments over at least
+30 minutes, including a full idle hold for the mode. Record any intervention or
+provider error you observe alongside the report when publishing evidence.
+
+Reports are saved under `certify/` in robomate's native user state directory,
+normally `~/.local/state/robomate/` on POSIX or
+`%LOCALAPPDATA%/robomate/` on Windows. The report counts setup failures
+separately. Certification requires three valid attempts with three passes on
+the same tuple. Use `--new-batch` after correcting a counted failure, and
+preserve the earlier reports. Add versioned outcomes and evidence links to
+the table above when publishing certification.
+
+## Hub token read controls
+
+The MCP bridge reads the token on behalf of each joined agent. Workers and
+orchestrators follow the guide boundary on every harness. The launcher
+controls measured so far are recorded here.
+
+| Harness | Launcher control and limits |
+| --- | --- |
+| Claude Code | Sandbox `denyRead` hides the token directory from sandboxed shell commands. The bridge runs outside that sandbox. Native Windows sandbox availability varies. **Ask:** the launcher also adds a file-tool read deny. For legacy state, it denies only the token file so the run evidence stays readable. |
+| Codex | The token boundary is guide-only with the launcher's `workspace-write` settings, whose roots control writes. **Ask:** interactive resume and fork receive those same workspace-write roots and network access. The launcher warns that it supplies no token read deny. [Codex 0.170.0 configuration schema](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/core/config.schema.json) |
+| OpenCode | **2.x:** headless starts and resumes launch with `--standalone` and an ordered `agents.<name>.permissions` array that denies `external_directory` (`*`) and outside/traversal paths for filesystem tools (`read`, `edit`, `write`, `glob`, `grep`, `list`), allows the assigned roots, re-appends inherited filesystem `deny`/`ask` rules after the root allows while dropping broad, leading-wildcard, and outside-root allows, and appends `external_directory` and `read` denies for the token directory. Absolute and relative token-directory reads were denied on Linux (`2.4.1`) and native Windows (`2.4.2`), including with a synthetic token directory inside an allowed root. On 2.x, `external_directory` applies to the shell's working directory and parsed directories, not to file arguments such as `cat /path` (verified live on `2.4.1`), and robomate's 2.x policy configures no `shell` path check — shell commands retain OS access. Built-in outside-path reads (such as tool-output files outside assigned roots) are intentionally denied by `read /*`, matching 1.x's boundary, while the `skill` tool itself remains allowed. **OpenCode 1.x is deprecated:** kept in the code but not tested, not fixed, and not covered by acceptance runs; use OpenCode 2.x — see [OpenCode version support](user-guide.md#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518). **1.x:** adds `read` and `external_directory` denies for the token directory after inherited read rules and launcher directory allows (shell path checks are best effort and shell processes retain OS access). Interactive launches use the harness's configured permissions. **Ask:** the launcher switches off the hub server and sets the interactive permission mode. It supplies no token read deny or OS-level shell sandbox. OpenCode's tool policy controls approvals, and the shell runs with the host user's access. [OpenCode shell tool](https://opencode.ai/docs/tools/#shell). See [#711](https://github.com/RoboNater/robomate/issues/711) for the Windows evidence. |
+| AntiGravity | The launcher uses the run's `--dangerously-skip-permissions` mode and supplies no per-launch token-directory deny. Antigravity documents user-configured `read_file` deny rules. [Antigravity CLI permissions](https://antigravity.google/docs/cli-permissions) |
+| Devin CLI | The launcher uses the run's `dangerous` mode and supplies no per-launch token-directory deny. The guide supplies the boundary for this mode. [Devin CLI investigation](harness-investigation-devin-cli.md) |
