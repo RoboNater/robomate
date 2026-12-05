@@ -3,8 +3,10 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -12,10 +14,16 @@ import httpx
 import pytest
 from agent_hub.store import HubStore
 from agent_hub_common import AgentProfile
+from agent_hub_common.discovery import HubEndpoint
 from robomate import certify, certify_probe, endurance
 from robomate.certify_report import Attempt, Configuration, record
 from robomate.mcp_probe import bridge_session
-from timing import LIVENESS_S
+from timing import LIVENESS_S, FrozenClock, wait_until
+from worker_mcp import client as worker_client
+from worker_mcp import telemetry as worker_telemetry
+from worker_mcp.client import WorkerHubClient
+from worker_mcp.config import WorkerSettings
+from worker_mcp.tools import create_worker_mcp
 
 
 def configuration(**kwargs: Any) -> Configuration:
@@ -212,6 +220,27 @@ def test_linked_worktree_forge_and_permission_probe(
             certify._verify_forge(worktree, remote, synthetic, attempt, {})
 
 
+def _bridge_env(config: Configuration, info: dict[str, Any], telemetry: Path) -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("HUB_", "ROBOMATE_")) and key.upper() != "AGENT_NAME"
+    } | {
+        "ROBOMATE_HUB_URL": info["url"],
+        "ROBOMATE_HUB_ID": info["hub_id"],
+        "ROBOMATE_TOKEN_FILE": info["token_file"],
+        "HUB_HARNESS": config.harness,
+        "HUB_HARNESS_VERSION": config.version,
+        "HUB_HARNESS_MODE": config.mode,
+        "HUB_MCP_TIMEOUT_S": str(config.client_budget_s),
+        "HUB_MODEL": config.model,
+        "HUB_PROVIDER": config.provider,
+        "HUB_EFFORT": config.effort,
+        "HUB_TELEMETRY_LOG": str(telemetry),
+        "AGENT_NAME": certify.AGENT,
+    }
+
+
 @pytest.mark.parametrize("finish", ["wrong model", "wrong mode", "interrupt"])
 async def test_real_bridge_identity_release_and_scratch_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str
@@ -262,24 +291,15 @@ async def test_real_bridge_identity_release_and_scratch_cleanup(
         async with asyncio.timeout(LIVENESS_S):
             await announced.wait()
             info = launch["info"]
-            env = {
-                key: value
-                for key, value in os.environ.items()
-                if not key.startswith(("HUB_", "ROBOMATE_")) and key != "AGENT_NAME"
-            } | {
-                "ROBOMATE_HUB_URL": info["url"],
-                "ROBOMATE_HUB_ID": info["hub_id"],
-                "ROBOMATE_TOKEN_FILE": info["token_file"],
-                "HUB_HARNESS_VERSION": "0.170.0",
-                "HUB_HARNESS": "codex",
-                "HUB_HARNESS_MODE": "interactive" if finish == "wrong mode" else "headless",
-                "HUB_MCP_TIMEOUT_S": "1900",
-                "HUB_MODEL": "incorrect-model" if finish == "wrong model" else "test-model",
-                "HUB_PROVIDER": "test-provider",
-                "HUB_EFFORT": "medium",
-                "HUB_TELEMETRY_LOG": str(launch["telemetry"]),
-                "AGENT_NAME": certify.AGENT,
-            }
+            env = _bridge_env(
+                replace(
+                    attempt.configuration,
+                    mode="interactive" if finish == "wrong mode" else "headless",
+                    model="incorrect-model" if finish == "wrong model" else "test-model",
+                ),
+                info,
+                launch["telemetry"],
+            )
             argv = [sys.executable, "-m", "robomate.cli", "mcp", "--harness", "codex"]
             async with bridge_session(argv, launch["worktree"], env) as session:
                 joined = await session.call_tool(
@@ -333,3 +353,227 @@ def test_production_duration_and_success_classification(
     assert "30 minutes" in report
     assert "test-provider" in report
     assert "0.170.0" in report
+
+
+async def test_certifier_pause_crosses_deadline_without_failing(
+    monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+) -> None:
+    jumps = iter([0, 0.001, 9.999, 10.002])
+    checked = 0
+
+    def clock() -> float:
+        sample = next(jumps)
+        frozen_clock.advance(sample - frozen_clock.elapsed)
+        return frozen_clock.elapsed
+
+    def live() -> bool:
+        nonlocal checked
+        checked += 1
+        return True
+
+    async def sleep(delay: float) -> None:
+        assert 0 < delay <= 0.2
+
+    monkeypatch.setattr(certify, "asyncio", SimpleNamespace(sleep=sleep))
+    await certify._pause_while_live(10, live, clock)
+    assert checked == 3
+    assert frozen_clock.elapsed >= 10
+
+
+async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+) -> None:
+    cfg = configuration(hold_s=3, lost_after_s=8)
+    attempt = Attempt(uuid4().hex, cfg, "Join")
+    root = tmp_path / attempt.identity
+    announced = asyncio.Event()
+    timer_parked = asyncio.Event()
+    timer_tick = asyncio.Event()
+    pauses: asyncio.Queue[float] = asyncio.Queue()
+    launch: dict[str, Any] = {}
+    heartbeat_s = 1.0
+    long_work_s = 10
+    min_elapsed_s = 15
+
+    def announce(
+        _attempt: Attempt,
+        worktree: Path,
+        info: dict[str, Any],
+        telemetry: Path,
+        synthetic: Path,
+        _remote: Path,
+    ) -> None:
+        launch.update(worktree=worktree, info=info, telemetry=telemetry, synthetic=synthetic)
+        announced.set()
+
+    async def fixture_drive(store: HubStore, *args: Any, **kwargs: Any) -> None:
+        frozen_clock.install(store)
+        launch["store"] = store
+        await real_drive(
+            store, *args, **kwargs, clock=lambda: frozen_clock.elapsed, min_elapsed_s=min_elapsed_s
+        )
+
+    async def scaled_endurance(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return await endurance.drive_endurance(*args, **(kwargs | {"long_work_s": long_work_s}))
+
+    async def observed_pause(
+        duration: float, live: Callable[[], bool], clock: Callable[[], float]
+    ) -> None:
+        first = True
+
+        def sample() -> float:
+            nonlocal first
+            now = clock()
+            if first:
+                first = False
+                pauses.put_nowait(duration)
+            return now
+
+        await real_pause(duration, live, sample)
+
+    async def _timer_sleep(delay: float) -> None:
+        if delay == heartbeat_s:
+            timer_parked.set()
+            await timer_tick.wait()
+            timer_tick.clear()
+        else:
+            await asyncio.sleep(delay)
+
+    async def tick() -> None:
+        await wait_until(timer_parked.is_set, "bridge heartbeat timer parked")
+        timer_parked.clear()
+        frozen_clock.advance(heartbeat_s)
+        timer_tick.set()
+        await wait_until(timer_parked.is_set, "bridge heartbeat accepted")
+
+    async def advance_pause() -> None:
+        frozen_clock.advance(await pauses.get())
+
+    async def controlled_idle_hold(
+        store: HubStore, context_id: str, timeout_s: float, *, worker_instance_id: str | None = None
+    ) -> Any:
+        if timeout_s == cfg.hold_s:
+            # Expire this hold on the shared clock, then use the real hub poll
+            # to check there is no next task or early release.
+            frozen_clock.advance(timeout_s)
+            timeout_s = 0
+        return await real_hold(store, context_id, timeout_s, worker_instance_id=worker_instance_id)
+
+    async def wait_for_event(
+        store: HubStore, timeout_s: float, ack: str | None = None, lease_s: float | None = None
+    ) -> Any:
+        # All events in this fixture arrive by notification. A short DB poll
+        # may consume its whole budget during the latency probe (#412).
+        return await real_event_wait(store, LIVENESS_S, ack, lease_s)
+
+    def run_probe_command(*args: str) -> bool:
+        if args[0] in {"gh", "glab"}:
+            return True
+        certify._git(launch["worktree"], *args[1:])
+        return True
+
+    real_drive = certify._drive
+    real_pause = certify._pause_while_live
+    real_hold = HubStore.await_assignment
+    real_event_wait = HubStore.wait_for_event
+    monkeypatch.setattr(certify, "_show_launch", announce)
+    monkeypatch.setattr(certify, "_drive", fixture_drive)
+    monkeypatch.setattr(certify, "drive_endurance", scaled_endurance)
+    monkeypatch.setattr(certify, "_pause_while_live", observed_pause)
+    monkeypatch.setattr(certify, "SHORT_HOLD_S", 0)
+    monkeypatch.setattr(HubStore, "await_assignment", controlled_idle_hold)
+    monkeypatch.setattr(HubStore, "wait_for_event", wait_for_event)
+    monkeypatch.setattr(certify_probe, "run", run_probe_command)
+    monkeypatch.setattr(worker_telemetry, "monotonic", lambda: frozen_clock.elapsed)
+    monkeypatch.setattr(worker_telemetry, "_timestamp", lambda: frozen_clock().isoformat())
+    monkeypatch.setattr(
+        worker_client, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": _timer_sleep})
+    )
+
+    async with asyncio.timeout(LIVENESS_S), asyncio.TaskGroup() as group:
+        group.create_task(certify._attempt(root, attempt))
+        await announced.wait()
+        worktree = launch["worktree"]
+        env = _bridge_env(cfg, launch["info"], launch["telemetry"])
+        env["HUB_HEARTBEAT_S"] = str(heartbeat_s)
+        settings = WorkerSettings.unjoined(harness=cfg.harness, environ=env, cwd=worktree)
+        # This in-process worker shares the loopback server's event loop. The
+        # stdio test covers the synchronous, pre-join health probe separately.
+        monkeypatch.setattr(
+            worker_client,
+            "discover",
+            lambda *_args, **_kwargs: HubEndpoint(
+                settings.hub_url, settings.token, settings.token_file
+            ),
+        )
+        async with WorkerHubClient(settings) as client:
+            server = create_worker_mcp(client)
+
+            async def call(tool: str, **args: Any) -> dict[str, Any]:
+                returned = await server.call_tool(tool, args)
+                assert isinstance(returned, tuple)
+                payload = returned[1]
+                assert isinstance(payload, dict)
+                return payload
+
+            joined = await call("join", name=certify.AGENT, role="implementer")
+            assert joined["cwd_inside_workspace"]
+            assert await call("await_assignment", timeout_s=0) == {"timeout": True}
+            await advance_pause()
+            task_ids: list[str] = []
+            for cycle in range(1, 4):
+                task = await call("await_assignment", timeout_s=LIVENESS_S)
+                task_id = task["task_id"]
+                task_ids.append(task_id)
+                if cycle == 1:
+                    question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
+                    assert await call("ask_orchestrator", timeout_s=0, **question) == {
+                        "timeout": True
+                    }
+                    assert (
+                        "Approved"
+                        in (await call("ask_orchestrator", timeout_s=LIVENESS_S, **question))[
+                            "reply"
+                        ]
+                    )
+                elif cycle == 2:
+                    store = launch["store"]
+                    assert store.sweep(cfg.lost_after_s) == []
+                    for _ in range(long_work_s):
+                        await tick()
+                        assert store.sweep(cfg.lost_after_s) == []
+                else:
+                    with monkeypatch.context() as patch:
+                        patch.chdir(worktree)
+                        certify_probe.main(
+                            attempt.identity,
+                            cfg.gitlab_host,
+                            cfg.token_probe,
+                            str(launch["synthetic"]),
+                        )
+                await call(
+                    "submit_result",
+                    task_id=task_id,
+                    result={
+                        "outcome": "completed",
+                        "summary": f"Completed cycle {cycle}",
+                        "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
+                        "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                    },
+                )
+                if cycle == 1:
+                    await tick()
+                    assert await call("await_assignment", timeout_s=cfg.hold_s) == {"timeout": True}
+                elif cycle == 2:
+                    await advance_pause()
+            assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
+    assert attempt.evidence["Joined bridge instance"] == joined["worker_instance_id"]
+    assert [attempt.evidence[f"Cycle {number} task ID"] for number in range(1, 4)] == task_ids
+    assert attempt.evidence["Worker question timeout"] == "Observed before reply"
+    assert attempt.evidence["Worker question retry"] == "Received the scripted reply"
+    assert attempt.evidence["Idle hold at profile limit"] == "Passed (3 s)"
+    assert attempt.evidence["Completed cycles and elapsed duration"] == "3 cycles over 15 s"
+    assert float(attempt.evidence["Long work tool gap s"]) > cfg.lost_after_s
+    assert attempt.evidence["Disposable origin push"] == "Passed"
+    assert attempt.evidence["Release"] == "Acknowledged by the current bridge"
+    assert attempt.evidence["Scratch hub cleanup"] == "Listener closed"

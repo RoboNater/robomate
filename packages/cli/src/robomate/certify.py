@@ -162,6 +162,18 @@ async def _observe(
         await asyncio.sleep(0.2)
 
 
+async def _pause_while_live(
+    duration: float, live: Callable[[], bool], clock: Callable[[], float]
+) -> None:
+    deadline = clock() + duration
+    while True:
+        live()
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(0.2, remaining))
+
+
 def _verify_forge(
     worktree: Path, remote: Path, synthetic: Path, attempt: Attempt, task: dict[str, Any]
 ) -> None:
@@ -387,13 +399,7 @@ async def _drive(
         if instance is None:
             await asyncio.sleep(duration)
             return
-        deadline = clock() + duration
-        await _observe(
-            lambda: live() and clock() >= deadline,
-            duration,
-            "Worker lost liveness before the next cycle",
-            clock=clock,
-        )
+        await _pause_while_live(duration, live, clock)
 
     try:
         result = await drive_endurance(
