@@ -11,8 +11,10 @@ on Windows, ``flock`` on POSIX. A line longer than a buffer still lands whole.
 ``RunLog`` (a hand resume) writes encoded lines through :class:`LockedLog`.
 A launcher started by ``start-run.py`` finds the log path in
 ``ROBOMATE_RUN_LOG_FILE`` and wraps its standard streams with
-:class:`LockedLines`, which takes that lock for each complete line it sends to
-the handle ``start-run.py`` gave it.
+:class:`LockedLines`, which appends each complete line through that same
+:class:`LockedLog` under the lock. It never relies on the append position of
+the redirected handle ``start-run.py`` passed to the child: on Windows that
+inherited handle does not carry the CRT's append flag.
 """
 
 from __future__ import annotations
@@ -67,7 +69,8 @@ class LockedLog:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.lock_path = path.with_name(path.name + LOCK_SUFFIX)
-        self._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+        self._fd = os.open(path, flags, 0o666)
         try:
             self._lock_fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o666)
         except OSError:
@@ -98,6 +101,9 @@ class LockedLog:
             line += "\n"
         data = line.encode("utf-8", "replace")
         with self.locked():
+            # O_APPEND already appends, but an explicit end seek keeps the append
+            # honest on Windows handles that did not carry the CRT append flag.
+            os.lseek(self._fd, 0, os.SEEK_END)
             while data:
                 written = os.write(self._fd, data)
                 if written <= 0:
@@ -129,7 +135,19 @@ class LockedLines:
         return len(text)
 
     def _write(self, line: str) -> None:
-        with self._log.locked():
+        try:
+            # Write through this process's own append handle. The redirected
+            # stdout handle a launcher inherits from start-run.py did not keep
+            # the CRT append flag on Windows, so writing through the stream
+            # itself could restart at offset 0 there.
+            self._log.append_line(line)
+        except OSError:
+            if os.name == "nt":
+                # The inherited handle has no known append position; dropping
+                # this line is safer than overwriting earlier log lines.
+                return
+            # POSIX keeps O_APPEND in the shared file description, so the
+            # inherited stream is still a whole-line append target.
             self._stream.write(line)
             self._stream.flush()
 
