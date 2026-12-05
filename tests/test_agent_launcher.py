@@ -25,7 +25,7 @@ import tempfile
 import threading
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -820,6 +820,7 @@ def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
         "ROBOMATE_HUB_URL",
         "ROBOMATE_TOKEN",
         "ROBOMATE_TOKEN_FILE",
+        "ROBOMATE_RUN_LOG_FILE",
         "FAKE_ID_LINE",
         "FAKE_CODEX_ROLLOUT",
         "FAKE_CODEX_META_ID",
@@ -2456,6 +2457,227 @@ def test_a_recorded_join_keeps_a_manual_worker_resume(
     _, resumed = launches(area)
     assert resumed["argv"][-1] == CLI.continuation("charlie", "implementer", joined=True)
     assert 'join(name="charlie", role="implementer", takeover=true)' in resumed["argv"][-1]
+
+
+def test_a_hand_resume_appends_whole_lines_to_the_runs_agent_log(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#791: the recorded run log gets the first launch, then manual_resume, then resumed output."""
+
+    use_harness("claude-code", monkeypatch)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_ID_LINE", json.dumps({"type": "result", "text": "resumed output"}))
+    logs = area["root"] / "run" / "logs"
+    logs.mkdir(parents=True)
+    record_run_settings(area, logs)
+    log = logs / "bob.log"
+    fallback = area["root"] / "fallback.log"
+    hub = snapshotting(
+        FakeHub(
+            after_attempts(
+                area,
+                {"workflow": workflow(), "agents": [agent_row()]},
+                {"workflow": workflow(), "agents": [agent_row()]},
+                {"workflow": workflow(), "agents": [agent_row("released", context="c2")]},
+                events=("start", "manual_resume"),
+            )
+        )
+    )
+
+    # What start-run.py does with a launcher's stdout and stderr.
+    with (
+        log.open("a", encoding="utf-8") as stream,
+        redirect_stdout(stream),
+        redirect_stderr(stream),
+    ):
+        started = invoke(
+            start_words(area, "bob", "implementer", "claude-code", "--max-resumes", "0"),
+            programs=programs(area),
+            reader=hub,
+            workspace=workspace_of(area),
+        )
+    assert started == LAUNCHER.EXIT_RESUMES_SPENT
+    assert log.read_text(encoding="utf-8").count("resumed output") == 1
+    if os.name != "nt":
+        log.chmod(0o640)
+
+    code = invoke(
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--read-retry-delay-s",
+            "0",
+            "--workflow-id",
+            WORKFLOW,
+            "--log-file",
+            str(fallback),
+        ],
+        programs=programs(area),
+        reader=hub,
+    )
+
+    assert code == 0
+    # The terminal still shows the resumed output, and the recorded directory wins.
+    captured = capsys.readouterr()
+    assert "resumed output" in captured.out
+    assert not fallback.exists()
+    text = log.read_text(encoding="utf-8")
+    assert text.count("resumed output") == 2
+    manual = text.index("agent-launcher: manual_resume (claude-code)")
+    assert text.index("resumed output") < manual < text.index("resumed output", manual)
+    if os.name != "nt":
+        assert log.stat().st_mode & 0o777 == 0o640
+
+
+def record_run_settings(area: dict[str, Path], logs_dir: Path) -> None:
+    """What start-run.py persists for Denise: the run's launcher log directory (#791)."""
+
+    run_dir = area["state"] / "runs" / RUN
+    (run_dir / "denise").mkdir(parents=True, exist_ok=True)
+    (run_dir / "denise" / "settings.json").write_text(
+        json.dumps({"schema_version": 1, "logs_dir": str(logs_dir)}), encoding="utf-8"
+    )
+
+
+def test_a_hand_resume_without_a_recorded_log_says_so(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#791: no recorded log directory means no copy, a message, and a working resume."""
+
+    use_harness("claude-code", monkeypatch)
+    now = datetime.now(UTC)
+    saved_log(area, "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00047", now - timedelta(minutes=2), now)
+    hub = snapshotting(
+        FakeHub(
+            after_attempts(
+                area,
+                {"workflow": workflow(), "agents": [agent_row(context="c1")]},
+                {"workflow": workflow(), "agents": [agent_row("released", context="c2")]},
+                events=("manual_resume",),
+            )
+        )
+    )
+
+    code = invoke(
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--read-retry-delay-s",
+            "0",
+            "--workflow-id",
+            WORKFLOW,
+        ],
+        programs=programs(area),
+        reader=hub,
+    )
+
+    assert code == 0
+    assert "this session records no run for bob" in capsys.readouterr().err
+    assert not list(area["root"].rglob("bob.log"))
+
+
+def test_a_hand_resume_with_an_unwritable_log_warns_and_continues(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#791: a log that cannot be opened warns, and the resume still runs."""
+
+    use_harness("claude-code", monkeypatch)
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00048",
+        now - timedelta(minutes=2),
+        now,
+        run_id=RUN,
+    )
+    blocker = area["root"] / "not-a-directory"
+    blocker.write_text("x", encoding="utf-8")
+    record_run_settings(area, blocker)
+    hub = snapshotting(
+        FakeHub(
+            after_attempts(
+                area,
+                {"workflow": workflow(), "agents": [agent_row(context="c1")]},
+                {"workflow": workflow(), "agents": [agent_row("released", context="c2")]},
+                events=("manual_resume",),
+            )
+        )
+    )
+
+    code = invoke(
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--read-retry-delay-s",
+            "0",
+            "--workflow-id",
+            WORKFLOW,
+        ],
+        programs=programs(area),
+        reader=hub,
+    )
+
+    assert code == 0
+    assert "cannot append bob's output to" in capsys.readouterr().err
+
+
+def test_the_log_file_fallback_is_used_when_no_log_is_recorded(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#791: --log-file is the fallback start-run prints when the run records none."""
+
+    use_harness("claude-code", monkeypatch)
+    monkeypatch.setenv("FAKE_ID_LINE", json.dumps({"type": "result", "text": "fallback output"}))
+    now = datetime.now(UTC)
+    saved_log(area, "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00049", now - timedelta(minutes=2), now)
+    fallback = area["root"] / "fallback" / "bob.log"
+    fallback.parent.mkdir()
+    hub = snapshotting(
+        FakeHub(
+            after_attempts(
+                area,
+                {"workflow": workflow(), "agents": [agent_row(context="c1")]},
+                {"workflow": workflow(), "agents": [agent_row("released", context="c2")]},
+                events=("manual_resume",),
+            )
+        )
+    )
+
+    code = invoke(
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--read-retry-delay-s",
+            "0",
+            "--workflow-id",
+            WORKFLOW,
+            "--log-file",
+            str(fallback),
+        ],
+        programs=programs(area),
+        reader=hub,
+    )
+
+    assert code == 0
+    assert "fallback output" in fallback.read_text(encoding="utf-8")
+    assert "no run log is known" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("content", [None, ""])

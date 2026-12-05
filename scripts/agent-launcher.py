@@ -43,7 +43,11 @@ workflow taken from the hub with #223's evidence when the log predates it),
 and resumes the saved conversation with a fixed continuation whose join
 instruction matches that conversation: no recorded join sends the plain join
 line, while a recorded join sends a bounded ``join(..., takeover=true)`` for
-its own seat only (#512). ``stop`` is local process control: it stops an
+its own seat only (#512). A headless resume also appends its whole-line output
+to the run's recorded ``logs/<agent>.log`` beside the terminal, warning and
+continuing if that file cannot be opened or written; ``--log-file`` names the
+file only when the run recorded no log directory (#791). ``stop`` is local
+process control: it stops an
 attached launcher with SIGTERM and waits for its ``stop`` row, or else stops
 the recorded harness of an interrupted launcher and writes its ``exit`` row,
 leaving hub, workflow and agent state untouched (#534). When that launch's own
@@ -108,16 +112,17 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from string import Template
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, TextIO
 from urllib.parse import urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -125,6 +130,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
 import launcher_common as common  # noqa: E402
+import log_append  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
 from agent_recovery import (  # noqa: E402
@@ -231,6 +237,120 @@ class Usage(Exception):
 
 def say(message: str) -> None:
     print(f"agent-launcher: {message}", file=sys.stderr, flush=True)
+
+
+class RunLog:
+    """Whole-line appends to a run's ``logs/<agent>.log`` beside the terminal (#791).
+
+    ``start-run.py`` sends each launcher's output to that file, but a hand
+    ``resume`` is not started by it, so its output would only reach the
+    operator's terminal. The same append a redirected launcher writes is kept
+    here through ``log_append.LockedLog``: one complete line per acquisition of
+    the log's cross-process lock, so an append-mode writer in ``start-run.py``
+    cannot split or interleave within a line.
+    """
+
+    def __init__(self, path: Path, log: log_append.LockedLog) -> None:
+        self.path = path
+        self._log: log_append.LockedLog | None = log
+        self._lock = threading.Lock()
+
+    @classmethod
+    def open(cls, path: Path | None, agent: str) -> RunLog | None:
+        """Open ``path`` for appending, or warn and return None when it cannot be opened.
+
+        An existing file keeps its permissions: append mode never rewrites them,
+        and a missing file is created as any ordinary append would create it.
+        """
+
+        if path is None:
+            return None
+        try:
+            log = log_append.LockedLog(path)
+        except (OSError, ValueError) as exc:
+            say(
+                f"warning: cannot append {agent}'s output to {path} ({exc}); it is shown on "
+                "the terminal only"
+            )
+            return None
+        return cls(path, log)
+
+    def write(self, line: str) -> None:
+        """Append one whole line; a write failure warns once and never fails the resume."""
+
+        failure: Exception | None = None
+        with self._lock:
+            log = self._log
+            if log is None:
+                return
+            try:
+                log.append_line(line)
+            except (OSError, ValueError) as exc:
+                failure = exc
+                self._log = None
+        if failure is not None:
+            with suppress(OSError):
+                log.close()
+            say(
+                f"warning: appending to {self.path} failed ({failure}); the output is shown on "
+                "the terminal only"
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            log, self._log = self._log, None
+        if log is not None:
+            with suppress(OSError):
+                log.close()
+
+
+class RunLogTee:
+    """A text stream that writes to the terminal and appends its whole lines to a run log."""
+
+    def __init__(self, terminal: TextIO, run_log: RunLog) -> None:
+        self.terminal = terminal
+        self.run_log = run_log
+        self.pending = ""
+        # Re-entrant: a failed append warns through this same stderr stream.
+        self._lock = threading.RLock()
+
+    def write(self, text: str) -> int:
+        self.terminal.write(text)
+        with self._lock:
+            self.pending += text
+            while "\n" in self.pending:
+                line, self.pending = self.pending.split("\n", 1)
+                self.run_log.write(line + "\n")
+        return len(text)
+
+    def flush(self) -> None:
+        self.terminal.flush()
+        with self._lock:
+            if self.pending:
+                self.run_log.write(self.pending)
+                self.pending = ""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.terminal, name)
+
+
+@contextmanager
+def appended_output(run_log: RunLog | None) -> Iterator[None]:
+    """Also append this launcher's stderr to ``run_log`` while it runs (#791)."""
+
+    if run_log is None:
+        yield
+        return
+    terminal = sys.stderr
+    tee = RunLogTee(terminal, run_log)
+    sys.stderr = tee
+    try:
+        yield
+    finally:
+        with suppress(OSError, UnicodeError, ValueError):
+            tee.flush()
+        sys.stderr = terminal
+        run_log.close()
 
 
 def command_line(words: Sequence[str]) -> str:
@@ -367,6 +487,7 @@ def cleared_environment() -> dict[str, str]:
         key: value
         for key, value in os.environ.items()
         if not is_selection(key)
+        and key != log_append.RUN_LOG_ENV
         and not key.startswith(("ROBOMATE_PERMISSION_", "ROBOMATE_LAUNCH_"))
     }
 
@@ -902,6 +1023,60 @@ def saved_settings(path: Path, agent: str) -> dict[str, Any]:
         f"No saved session for {agent} in {path}: nothing to resume, and the kickoff is never "
         f"replayed. Start the agent with agent-launcher.py start {agent} instead.",
     )
+
+
+def recorded_logs_dir(sessions: Path, run_id: str) -> Path | None:
+    """The log directory ``start-run.py`` recorded for ``run_id`` with Denise's settings.
+
+    The run directory lives beside the hub's ``sessions/`` directory. Settings
+    written before #791 have no ``logs_dir``: that is "none recorded", not an
+    error, and no copy is made.
+    """
+
+    run_dir = sessions.parent / "runs" / run_id
+    try:
+        settings = denise.load_joined_settings(run_dir)
+    except ValueError as exc:
+        say(f"warning: cannot read {denise.joined_settings_path(run_dir)} ({exc})")
+        return None
+    raw = settings.get("logs_dir") if settings else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return Path(raw).expanduser()
+
+
+def resume_log_file(
+    args: argparse.Namespace, place: Place, saved: Mapping[str, Any]
+) -> Path | None:
+    """Where a hand resume appends its output, or None to leave it on the terminal only.
+
+    The directory the run's Denise settings record is preferred; ``--log-file``
+    is the fallback when the run recorded none (it is also what start-run.py's
+    resume hint prints in that case). Interactive resumes and ``ask`` are left
+    out: their output is a terminal session, not line output (#791).
+    """
+
+    run_id = saved.get("run_id")
+    recorded = (
+        recorded_logs_dir(place.sessions, run_id)
+        if isinstance(run_id, str) and _RUN_ID.fullmatch(run_id)
+        else None
+    )
+    if recorded is not None:
+        return recorded / f"{args.agent}.log"
+    if args.log_file:
+        return Path(args.log_file).expanduser().resolve()
+    if isinstance(run_id, str) and run_id:
+        say(
+            f"no log directory is recorded for run {run_id}; {args.agent}'s output is shown on "
+            "the terminal only (pass --log-file PATH to append it to a run log)"
+        )
+    else:
+        say(
+            f"this session records no run for {args.agent}, so no run log is known; its output "
+            "is shown on the terminal only (pass --log-file PATH to append it to a run log)"
+        )
+    return None
 
 
 def set_aside(path: Path, harness: str) -> None:
@@ -1656,6 +1831,7 @@ def supervision_args(args: argparse.Namespace, place: Place, **fields: Any) -> a
         "hub_checkout": str(place.checkout) if place.checkout is not None else None,
         "telemetry": None,
         "prompt": None,
+        "run_log": None,
         "resume_session": None,
         "resume_prompt": None,
         "recover": False,
@@ -2211,6 +2387,11 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     reader = make_reader(tools, place, args.agent, role)
     with agent_lock(log):
         supplied_conversation(log, saved, args.resume_session)
+    # A hand resume keeps its output on the terminal and appends it to the run's
+    # recorded agent log; an interactive resume is a terminal session, not lines (#791).
+    if args.interactive and args.log_file:
+        say("--log-file applies to a headless resume; an interactive resume is not logged")
+    run_log_path = None if args.interactive else resume_log_file(args, place, saved)
     if args.interactive:
         namespace = argparse.Namespace(harness=harness, sessions=log, **recovery)
         with agent_lock(log):
@@ -2267,6 +2448,7 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         export=place.sessions / f"{args.agent}-devin-export.json",
         opencode_v2=oc_v2,
     )
+    run_log = RunLog.open(run_log_path, args.agent)
     namespace = supervision_args(
         args,
         place,
@@ -2282,10 +2464,12 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         identity=identity,
         allow_unsandboxed=args.allow_unsandboxed,
         sandbox_check=preflight,
+        run_log=run_log,
         **recovery,
     )
     kind = JoinedOrchestrator if role == "orchestrator" else JoinedWorker
-    return supervise(kind(namespace, reader), log)
+    with appended_output(run_log):
+        return supervise(kind(namespace, reader), log)
 
 
 def ask_location(args: argparse.Namespace) -> tuple[Path, LocalHub | None]:
@@ -3824,6 +4008,12 @@ def parser() -> argparse.ArgumentParser:
         f"{common.CLAUDE_LANE_TMP_LIMIT} bytes",
     )
     again.add_argument(
+        "--log-file",
+        type=Path,
+        help="append the resumed output to this file when the run records no log directory; "
+        "the run's recorded <logs_dir>/<agent>.log is preferred",
+    )
+    again.add_argument(
         "--allow-unsandboxed",
         action="store_true",
         help="Linux only: continue if sandbox preflight fails for this agent only "
@@ -3961,6 +4151,7 @@ def main(
     workspace: Callable[[str, str | None], Path] | None = None,
 ) -> int:
     common.safe_output_streams()
+    log_append.install_stdout_locking()
     tools = Tools(programs or {}, reader, workspace or robomate_workspace)
     try:
         args, extra = parse(sys.argv[1:] if argv is None else argv)
