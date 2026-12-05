@@ -155,6 +155,16 @@ submit; the reviewer confirms it.
    by a few seconds: if it does not match the SHA you pushed, re-read it
    before reporting. At the final head, the PR description covers whatever
    the statement says the PR must describe (#297).
+
+   <!-- Folded issues: #827. -->
+
+   The assigned issue's body or comments may name other issues the step takes
+   or covers (an `**Also covers:**` line, or "takes #N" in a triage comment).
+   Read each of these folded issues with its discussion, and list in the
+   change-request description `Closes #N` for each one fully met and
+   `Part of #N: <what remains>` for each one partly met. Judge against the
+   whole folded issue: if the step took one part and others remain, it is
+   partly met.
 7. Post necessary change-request comments under the identity supplied in the
    assignment, using `Implementation agent <name> on behalf of <account>`. On
    an address task, respond to each finding on the change request:

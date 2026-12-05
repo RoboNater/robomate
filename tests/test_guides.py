@@ -1062,6 +1062,46 @@ def test_served_mutation_recipe_runs_the_copy_sources(role: str, forge: str) -> 
         assert fragment in text
 
 
+@pytest.mark.parametrize(
+    ("role", "rules"),
+    [
+        (
+            "implementer",
+            (
+                "list in the change-request description `Closes #N` for each one fully met",
+                "`Part of #N: <what remains>` for each one partly met",
+                "Judge against the whole folded issue",
+            ),
+        ),
+        (
+            "reviewer",
+            (
+                "compare them with the change-request description's `Closes #N` and "
+                "`Part of #N: <what remains>` list",
+                "Raise a finding for any folded issue that is missing, "
+                "or marked closed but not actually met",
+            ),
+        ),
+    ],
+)
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_guides_account_for_folded_issues(
+    role: str, rules: tuple[str, ...], forge: str
+) -> None:
+    """#827: issues folded into a step are closed, or listed with what remains."""
+
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
+    )
+    for fragment in (
+        "name other issues the step takes or covers",
+        'an `**Also covers:**` line, or "takes #N" in a triage comment',
+        "each of these folded issues with its discussion",
+        *rules,
+    ):
+        assert fragment in text
+
+
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) -> None:
     """#736/#798: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
