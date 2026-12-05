@@ -45,6 +45,16 @@ With uv's tool bin directory on `PATH` (`uv tool update-shell`), run
 The tool includes the CLI, its runtime packages, the role guides and the skills
 and can run after you remove any temporary checkout.
 
+## Prepare a source checkout
+
+This step is optional and only makes the first launch from a robomate checkout
+faster. After cloning or updating the checkout, sync its environment with
+compiled bytecode:
+
+```sh
+uv sync --locked --all-packages --compile-bytecode --project /path/to/robomate
+```
+
 ## Configure the MCP bridge
 
 Run the installer for each harness from the environment that launches it.
