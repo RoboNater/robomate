@@ -300,6 +300,14 @@ async def _drive(
         current = next(row for row in store.get_state()["agents"] if row["name"] == AGENT)
         if current.get("bridge_compatibility", {}).get("status") != "compatible":
             raise GateError("Joined bridge did not report a compatible result schema")
+        expected_mode = "local" if cfg.mode == "desktop" else cfg.mode
+        if not any(
+            row.get("event") == "session_started"
+            and row.get("harness_mode") == expected_mode
+            and row.get("client_budget_s") == cfg.client_budget_s
+            for row in records()
+        ):
+            raise GateError("Bridge did not start with the expected mode and client timeout")
         attempt.evidence["Expected linked worktree identity"] = "Passed"
 
     def records() -> list[dict[str, Any]]:
@@ -351,14 +359,6 @@ async def _drive(
         observed = records()
         if not tool_outcomes(observed, "join", "registered"):
             raise GateError("The real MCP join did not complete for this bridge instance")
-        expected_mode = "local" if cfg.mode == "desktop" else cfg.mode
-        if not any(
-            row.get("event") == "session_started"
-            and row.get("harness_mode") == expected_mode
-            and row.get("client_budget_s") == cfg.client_budget_s
-            for row in observed
-        ):
-            raise GateError("Bridge did not start with the expected mode and client timeout")
         attempt.evidence["Idle hold at profile limit"] = f"Passed ({cfg.hold_s:g} s)"
 
     def on_cycle(cycle: int, task_id: str) -> None:

@@ -212,10 +212,11 @@ def test_linked_worktree_forge_and_permission_probe(
             certify._verify_forge(worktree, remote, synthetic, attempt, {})
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("finish", ["wrong model", "wrong mode", "interrupt"])
 async def test_real_bridge_identity_release_and_scratch_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finish: str
 ) -> None:
+    interrupt = finish == "interrupt"
     attempt = Attempt(uuid4().hex, configuration(), "Join")
     root = tmp_path / attempt.identity
     announced = asyncio.Event()
@@ -253,7 +254,8 @@ async def test_real_bridge_identity_release_and_scratch_cleanup(
             if interrupt:
                 await certify._attempt(root, attempt)
             else:
-                with pytest.raises(certify.GateError, match="configured identity"):
+                reason = "configured identity" if finish == "wrong model" else "expected mode"
+                with pytest.raises(certify.GateError, match=reason):
                     await certify._attempt(root, attempt)
 
         attempt_task = group.create_task(run_attempt())
@@ -270,9 +272,9 @@ async def test_real_bridge_identity_release_and_scratch_cleanup(
                 "ROBOMATE_TOKEN_FILE": info["token_file"],
                 "HUB_HARNESS_VERSION": "0.170.0",
                 "HUB_HARNESS": "codex",
-                "HUB_HARNESS_MODE": "headless",
+                "HUB_HARNESS_MODE": "interactive" if finish == "wrong mode" else "headless",
                 "HUB_MCP_TIMEOUT_S": "1900",
-                "HUB_MODEL": "test-model" if interrupt else "incorrect-model",
+                "HUB_MODEL": "incorrect-model" if finish == "wrong model" else "test-model",
                 "HUB_PROVIDER": "test-provider",
                 "HUB_EFFORT": "medium",
                 "HUB_TELEMETRY_LOG": str(launch["telemetry"]),

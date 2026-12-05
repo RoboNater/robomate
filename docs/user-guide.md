@@ -612,8 +612,8 @@ bridge reads the token on their behalf. The guides forbid agents from reading
 the state or token directory, regardless of the harness controls below.
 
 The [harness and grant record](harnesses.md#hub-token-read-controls)
-lists the launcher controls and limits for each harness. The
-[certification procedure](harnesses.md#run-a-certification-attempt) measures
+lists the launcher controls and identifies guide-only token read boundaries.
+The [certification procedure](harnesses.md#run-a-certification-attempt) measures
 the effective configuration on a disposable hub.
 
 ## Answering escalations
