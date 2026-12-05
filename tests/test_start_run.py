@@ -1675,6 +1675,8 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         "    print('launcher holds its lock', file=sys.stderr)\n"
         "else:\n"
         "    print('Report: review/report.md')\n"
+        "if code == 0:\n"
+        "    print('WARNING: post-run review had 2 permission denials.')\n"
         "sys.exit(code)\n",
     )
     config = write(
@@ -1757,6 +1759,8 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
             assert "launcher holds its lock" in err
         else:
             assert "Report: review/report.md" in out
+        if review_exit == 0:
+            assert "WARNING: post-run review had 2 permission denials." in out
         if review_exit:
             assert f"post-run exited with {review_exit}" in out
     if skip or review_exit:

@@ -778,7 +778,11 @@ if report:
                    "delta": {"type": "text_delta", "text": report}}}
         print(json.dumps(partial), flush=True)
         if not os.environ.get("FAKE_PLAN"):
-            print(json.dumps({"type": "result", "result": report}), flush=True)
+            code = int(os.environ.get("FAKE_POST_RUN_EXIT", "0"))
+            denials = json.loads(os.environ.get("FAKE_POST_RUN_DENIALS", "[]"))
+            print(json.dumps({"type": "result", "result": report, "is_error": bool(code),
+                              "permission_denials": denials}), flush=True)
+            sys.exit(code)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -4242,6 +4246,7 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["agent"] == "charlie" and record["harness"] == "claude-code"
     assert record["model"] == "sonnet" and record["outcome"] == "completed"
+    assert record["denied_tool_calls"] == 0 and record["denied_commands"] == []
     assert record["isolation"] == "strict" and record["unsandboxed_override"] is False
     assert datetime.fromisoformat(record["end"]) >= datetime.fromisoformat(record["start"])
     assert log.read_text(encoding="utf-8") == original_log + json.dumps(later) + "\n"
@@ -4249,6 +4254,38 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
         assert output.stat().st_mode & 0o777 == 0o700
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in output.iterdir())
     assert str(output / "report.md") in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_post_run_reports_permission_denials(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exit_code: int,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Review with missing evidence.")
+    monkeypatch.setenv("FAKE_POST_RUN_EXIT", str(exit_code))
+    commands = ["cat closeout/report-alice.md", "gh issue view 800"]
+    denials = [{"tool_name": "Bash", "tool_input": {"command": command}} for command in commands]
+    denials.append({"tool_name": "Bash", "tool_input": {}})
+    monkeypatch.setenv("FAKE_POST_RUN_DENIALS", json.dumps(denials))
+
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "claude"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == exit_code
+    )
+    record = json.loads((run_dir / "post-run" / "record.json").read_text(encoding="utf-8"))
+    assert record["outcome"] == ("completed_with_denials" if exit_code == 0 else "failed")
+    assert record["denied_tool_calls"] == 3
+    assert record["denied_commands"] == commands
+    assert "WARNING: post-run review had 3 permission denials" in capsys.readouterr().out
 
 
 @pytest.mark.usefixtures("strict_post_run_claude")
@@ -4271,6 +4308,8 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     closeout = run_dir / "closeout"
     closeout.mkdir()
     (closeout / "report-0001.md").write_text("untrusted data", encoding="utf-8")
+    (closeout / "index.json").write_text("{}", encoding="utf-8")
+    (closeout / "unrelated.md").touch()
     custom_logs = area["root"] / "run logs"
     CLI.denise.write_joined_settings(run_dir, {}, logs_dir=custom_logs)
     monkeypatch.chdir(closeout)
@@ -4297,7 +4336,24 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     argv = first["argv"]
     assert argv[:4] == ["--model", "opus", "--effort", "high"]
     assert "--resume" not in argv
-    policy = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    policy = settings["sandbox"]["filesystem"]
+    allowed = settings["permissions"]["allow"]
+    evidence_commands = [
+        f"cat -- '{(run_dir / 'manifest.json').as_posix()}'",
+        f"cat -- '{(closeout / 'report-0001.md').as_posix()}'",
+        f"cat -- '{(closeout / 'index.json').as_posix()}'",
+        "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md",
+        "git ls-remote --heads origin",
+    ]
+    assert set(allowed) == {
+        *(f"Bash({command})" for command in evidence_commands),
+        "Bash(gh issue view *)",
+        "Bash(gh pr view *)",
+        "Bash(gh pr checks *)",
+    }
+    for command in evidence_commands:
+        assert command in first["stdin"]
     assert str(modern_state.parent / "token") in policy["denyRead"]
     assert str(modern_state.parent / "token") not in first["stdin"]
     assert first["cwd"] == str(area["checkout"])
@@ -4306,6 +4362,9 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "## Minor nits",
         "## Live-run validation",
         "assess every visible entry",
+        "isMinimized",
+        "## Unread evidence",
+        "Prefer plain, single commands",
         "propose one Evidence line",
         "verify whether that exact",
         "example/target#42",

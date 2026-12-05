@@ -3046,8 +3046,37 @@ def issue_reference(value: str) -> str:
     return f"#{text}" if text.isascii() and text.isdigit() else value
 
 
+POST_RUN_LEDGER = (
+    "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md"
+)
+POST_RUN_REMOTE_HEADS = "git ls-remote --heads origin"
+
+
+def post_run_artifact_commands(run_dir: Path) -> list[str]:
+    """Produce literal reads for the run's exported evidence."""
+    files = [run_dir / "manifest.json", run_dir / "report.md"]
+    closeout = run_dir / "closeout"
+    if not closeout.is_symlink():
+        files.append(closeout / "index.json")
+        files.extend(
+            path
+            for path in sorted(closeout.glob("report-*.md"))
+            if re.fullmatch(r"report-[0-9]+\.md", path.name)
+        )
+    # Claude treats a literal '*' as a permission wildcard. Only emit exact
+    # rules, and skip links so a file outside the run never gains a rule.
+    return [
+        shlex.join(["cat", "--", path.as_posix()])
+        for path in files
+        if not path.is_symlink() and path.is_file() and not re.search(r"[*\r\n]", path.as_posix())
+    ]
+
+
 def post_run_prompt(
-    args: argparse.Namespace, manifest: Mapping[str, Any], run_dir: Path
+    args: argparse.Namespace,
+    manifest: Mapping[str, Any],
+    run_dir: Path,
+    artifact_commands: Sequence[str] = (),
 ) -> tuple[str, Path]:
     try:
         settings = denise.load_joined_settings(run_dir) or {}
@@ -3107,7 +3136,10 @@ def post_run_prompt(
         optional.append(
             f"## Live-run validation\n\nRe-fetch {live} and assess every visible entry against "
             "the served `git_revision` and this run's evidence. Make no changes to the issue or "
-            "its comments.\n\n"
+            "its comments. On GitHub use `gh issue view` with `--json title,body,comments`. "
+            "The comment data includes the GraphQL field `isMinimized`. Assess entries with "
+            "`isMinimized: false`. If the field is missing, report that visibility could not "
+            "be verified.\n\n"
             "- Flag entries ready to complete: needed passes are met with no later failure.\n"
             "- Note entries not exercised, unusual circumstances, expired entries, and the "
             "count still open.\n"
@@ -3132,6 +3164,14 @@ def post_run_prompt(
         "run_report": run_dir / "report.md",
         "closeout": closeout,
         "closeout_status": closeout_status,
+        "artifact_commands": (
+            "Read the exported evidence with these commands, one at a time:\n\n"
+            + "\n".join(f"    {command}" for command in artifact_commands)
+            if artifact_commands
+            else ""
+        ),
+        "ledger_command": POST_RUN_LEDGER,
+        "remote_heads_command": POST_RUN_REMOTE_HEADS,
         "hub_log": hub_log,
         "launcher_hub_log": logs_dir / "hub.log",
         "agent_logs": agent_logs,
@@ -3163,11 +3203,22 @@ def post_run_claude_argv(
     conversation: str | None,
     *,
     unsandboxed: bool,
+    artifact_commands: Sequence[str],
 ) -> list[str]:
     # Legacy state stores the token beside the evidence, so deny that file only.
     token_deny = token_file if token_file.parent == state else token_file.parent
     settings_flag, raw = grants("claude-code", checkout, token_file)
     settings = json.loads(raw)
+    settings["permissions"] = {
+        "allow": [
+            *(f"Bash({command})" for command in artifact_commands),
+            f"Bash({POST_RUN_LEDGER})",
+            f"Bash({POST_RUN_REMOTE_HEADS})",
+            "Bash(gh issue view *)",
+            "Bash(gh pr view *)",
+            "Bash(gh pr checks *)",
+        ]
+    }
     sandbox = settings["sandbox"]
     sandbox["failIfUnavailable"] = not unsandboxed
     sandbox["allowUnsandboxedCommands"] = False
@@ -3344,19 +3395,39 @@ def post_run_events(output: BinaryIO) -> Iterator[dict[str, Any]]:
             yield event
 
 
-def post_run_claude_message(output: BinaryIO) -> tuple[str, str, str | None]:
+@dataclass
+class PostRunMessage:
+    final: str
+    partial: str
+    model: str | None = None
+    denied_tool_calls: int = 0
+    denied_commands: tuple[str, ...] = ()
+
+
+def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
     """Read final and partial assistant text from Claude's stream, excluding tool output."""
     partial: list[str] = []
     streaming: list[str] = []
     final = ""
     model = None
+    denied_tool_calls = 0
+    denied_commands: list[str] = []
     for event in post_run_events(output):
         if event.get("type") == "system" and event.get("subtype") == "init":
             if isinstance(event.get("model"), str):
                 model = event["model"]
-        elif event.get("type") == "result" and not event.get("is_error"):
+        elif event.get("type") == "result":
+            denials = event.get("permission_denials")
+            if isinstance(denials, list):
+                denied_tool_calls = len(denials)
+                denied_commands.clear()
+                for denial in denials:
+                    tool_input = denial.get("tool_input") if isinstance(denial, dict) else None
+                    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                    if isinstance(command, str):
+                        denied_commands.append(command)
             result = event.get("result")
-            if isinstance(result, str):
+            if not event.get("is_error") and isinstance(result, str):
                 final = result.strip()
         elif event.get("type") == "assistant" and isinstance(event.get("message"), dict):
             streaming.clear()
@@ -3383,10 +3454,12 @@ def post_run_claude_message(output: BinaryIO) -> tuple[str, str, str | None]:
                 streaming.append(delta["text"])
     if streaming:
         partial.append("".join(streaming))
-    return final, "\n\n".join(partial), model
+    return PostRunMessage(
+        final, "\n\n".join(partial), model, denied_tool_calls, tuple(denied_commands)
+    )
 
 
-def post_run_codex_message(output: BinaryIO) -> tuple[str, str, str | None]:
+def post_run_codex_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, str] = {}
     completed = False
     for event in post_run_events(output):
@@ -3400,10 +3473,10 @@ def post_run_codex_message(output: BinaryIO) -> tuple[str, str, str | None]:
         elif kind == "turn.completed":
             completed = True
     texts = list(messages.values())
-    return texts[-1].strip() if completed and texts else "", "\n\n".join(texts), None
+    return PostRunMessage(texts[-1].strip() if completed and texts else "", "\n\n".join(texts))
 
 
-def post_run_opencode_message(output: BinaryIO) -> tuple[str, str, str | None]:
+def post_run_opencode_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, list[str]] = {}
     failed = False
     for event in post_run_events(output):
@@ -3414,7 +3487,7 @@ def post_run_opencode_message(output: BinaryIO) -> tuple[str, str, str | None]:
             if isinstance(message_id, str) and isinstance(text, str):
                 messages.setdefault(message_id, []).append(text)
     texts = ["\n\n".join(parts) for parts in messages.values()]
-    return texts[-1].strip() if texts and not failed else "", "\n\n".join(texts), None
+    return PostRunMessage(texts[-1].strip() if texts and not failed else "", "\n\n".join(texts))
 
 
 def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
@@ -3534,7 +3607,8 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             f"WARNING: --allow-unsandboxed permits {harness} post-run without OS-level "
             "shell read/write sandboxing. Treat checkout files and run state as accessible."
         )
-    prompt, logs_dir = post_run_prompt(args, manifest, run_dir)
+    artifact_commands = post_run_artifact_commands(run_dir)
+    prompt, logs_dir = post_run_prompt(args, manifest, run_dir, artifact_commands)
     program = program_for(tools, harness)
     env = common.launch_environment(workdir, env)
     if harness == "codex":
@@ -3555,6 +3629,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             effort,
             conversation,
             unsandboxed=isolation == "unsandboxed",
+            artifact_commands=artifact_commands,
         )
         read_message = post_run_claude_message
     directory = run_dir / "post-run"
@@ -3593,13 +3668,14 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 stop_post_run_child(child)
                 outcome, code = "interrupted", common.EXIT_INTERRUPTED
                 detail = "The review was interrupted."
-        final, partial, observed_model = read_message(output)
-    if code == 0 and final:
-        outcome, report = "completed", final
+        message = read_message(output)
+    if code == 0 and message.final:
+        outcome = "completed_with_denials" if message.denied_tool_calls else "completed"
+        report = message.final
     else:
         if outcome == "failed":
             code = 1
-        report = f"# Incomplete post-run review\n\n{detail}\n\n{final or partial}"
+        report = f"# Incomplete post-run review\n\n{detail}\n\n{message.final or message.partial}"
         if outcome == "failed" and conversation:
             say("If the saved conversation is unavailable, retry with --agent fresh.")
     report_path = directory / "report.md"
@@ -3607,15 +3683,24 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     record = {
         "agent": args.agent,
         "harness": harness,
-        "model": observed_model or model or None,
+        "model": message.model or model or None,
         "start": started,
         "end": datetime.now(UTC).isoformat(),
         "outcome": outcome,
+        "denied_tool_calls": message.denied_tool_calls,
+        "denied_commands": message.denied_commands,
         "isolation": isolation,
         "unsandboxed_override": isolation == "unsandboxed",
         **(preflight.row() if preflight is not None else {}),
     }
     write_post_run_file(directory / "record.json", json.dumps(record, indent=2) + "\n")
+    if message.denied_tool_calls:
+        # start-run.py inherits the review child's stdout after shutdown.
+        print(
+            f"WARNING: post-run review had {message.denied_tool_calls} permission denials. "
+            f"See {directory / 'record.json'}.",
+            flush=True,
+        )
     say(f"post-run {outcome}. Report: {report_path}")
     return code
 
