@@ -4348,7 +4348,6 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     ]
     assert set(allowed) == {
         *(f"Bash({command})" for command in evidence_commands),
-        "Bash(git --no-pager log -1 --oneline)",
         "Bash(gh issue view *)",
         "Bash(gh pr view *)",
         "Bash(gh pr checks *)",

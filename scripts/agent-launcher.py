@@ -3214,7 +3214,6 @@ def post_run_claude_argv(
             *(f"Bash({command})" for command in artifact_commands),
             f"Bash({POST_RUN_LEDGER})",
             f"Bash({POST_RUN_REMOTE_HEADS})",
-            "Bash(git --no-pager log -1 --oneline)",
             "Bash(gh issue view *)",
             "Bash(gh pr view *)",
             "Bash(gh pr checks *)",
