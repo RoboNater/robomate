@@ -64,8 +64,9 @@ A test reading repository files must find them relative to its own file (as
 `git archive` copy has no `.git`, so a test that runs git against the checkout
 (for example `test_role_principle_and_decision_ownership_across_docs_and_guides`,
 which runs `git grep` with `cwd=ROOT`) finds no repository, or a different one
-above `$M`; such tests also use the `git worktree add` fallback. A
-subprocess-hub mutation run is slow: with the fix removed, a test such as
+above `$M`; such tests also use the `git worktree add` fallback.
+
+A subprocess-hub mutation run is slow: with the fix removed, a test such as
 `tests/test_main.py`'s may fail only by waiting out its bound (about 60 s per
 test, about 2 minutes for the `bb72365` pair). That is the expected failure,
 not a hang, so budget for it rather than abandoning the run.

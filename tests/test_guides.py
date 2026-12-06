@@ -764,24 +764,13 @@ def test_no_served_worker_guide_contains_a_merge_command() -> None:
 
 @pytest.mark.parametrize(
     "guide",
-    [
-        "worker.md",
-        "implementer.md",
-        "reviewer.md",
-        "rebase.md",
-        "orchestrator.md",
-        "closeout.md",
-        "README.md",
-        "forge/github.md",
-        "forge/gitlab.md",
-        "forge/orchestrator-github.md",
-        "forge/orchestrator-gitlab.md",
-    ],
+    sorted(CHECKED_IN_GUIDES.rglob("*.md")),
+    ids=lambda path: path.relative_to(CHECKED_IN_GUIDES).as_posix(),
 )
-def test_served_guides_hold_no_robomate_toolchain_recipes(guide: str) -> None:
+def test_served_guides_hold_no_robomate_toolchain_recipes(guide: Path) -> None:
     """#737: guides describe any target; robomate's toolchain and CI stay in AGENTS.md."""
 
-    text = (CHECKED_IN_GUIDES / guide).read_text(encoding="utf-8")
+    text = guide.read_text(encoding="utf-8")
     for fragment in (
         "uv run --locked",
         "PYTEST_XDIST_AUTO_NUM_WORKERS",
@@ -796,7 +785,9 @@ def test_served_guides_hold_no_robomate_toolchain_recipes(guide: str) -> None:
         "testing-patterns",
         "ci-windows-step-logs",
     ):
-        assert fragment not in text, f"guides/{guide} carries robomate-specific {fragment!r}"
+        assert fragment not in text, (
+            f"{guide.relative_to(CHECKED_IN_GUIDES)} carries robomate-specific {fragment!r}"
+        )
 
 
 def test_served_gitlab_reviewer_guide_builds_review_url_from_note_id() -> None:
