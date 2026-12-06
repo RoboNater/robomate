@@ -35,6 +35,7 @@ import pytest
 from agent_hub_common import discovery, registry
 from agent_hub_common.launcher_observations import permission_diagnostic
 from fake_harness import (
+    CODEX_TEXT_ID_LINE,
     ID_LINES,
     IDS,
     SUPERVISED_MAX_RESUMES,
@@ -502,6 +503,50 @@ def test_claude_code_start_and_resume_stream_their_output(
     assert first["argv"][-1].startswith("Join robomate as bob, implementer.")
     assert_streaming_claude_argv(second["argv"], resume=conversation)
     assert second["argv"][-1] == CLI.continuation("bob", "implementer", joined=True)
+
+
+def test_codex_start_and_resume_print_json_events_and_keep_prompt_on_stdin(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#790: both codex exec launches use --json, and the prompt stays on stdin."""
+
+    use_harness("codex", monkeypatch)
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    active = {"workflow": workflow(), "agents": [agent_row(context="c1")]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, active, active, released))
+
+    assert (
+        invoke(
+            start_words(area, "bob", "implementer", "codex"),
+            programs=programs(area),
+            reader=hub,
+            workspace=workspace_of(area),
+        )
+        == 0
+    )
+
+    first, second = launches(area)
+    assert "--json" in first["argv"] and "--json" in second["argv"]
+    assert first["argv"][-1] == "-" and second["argv"][-1] == "-"
+    assert first["stdin"].startswith("Join robomate as bob, implementer.")
+    assert second["stdin"] == CLI.continuation("bob", "implementer", joined=True)
+    assert "resume" in second["argv"] and IDS["codex"] in second["argv"]
+    # The start's thread.started JSON event supplied the exact conversation ID.
+    conversation_rows = [row for row in rows(area) if row["event"] == "conversation"]
+    assert conversation_rows[-1]["conversation_id"] == IDS["codex"]
+
+
+def test_codex_conversation_id_accepts_text_and_json_output() -> None:
+    """#790: older text logs keep working while --json supplies thread.started."""
+
+    assert LAUNCHER.conversation_in("codex", CODEX_TEXT_ID_LINE) == IDS["codex"]
+    assert LAUNCHER.conversation_in("codex", ID_LINES["codex"]) == IDS["codex"]
+    assert (
+        LAUNCHER.conversation_in("codex", '{"type":"thread.started","thread_id":"thread-name"}')
+        is None
+    )
 
 
 def test_hanging_opencode_reports_pending_before_exit(
@@ -4024,7 +4069,7 @@ def test_interactive_codex_start_captures_its_conversation_for_resume_and_ask(
     monkeypatch.delenv("FAKE_CODEX_ROLLOUT")
     resume = ["resume", "bob", "--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
     assert invoke(resume, programs=programs(area), reader=snapshotting(hub)) == 0
-    assert launches(area)[1]["argv"][-3:] == ["resume", conversation, "-"]
+    assert launches(area)[1]["argv"][-4:] == ["resume", "--json", conversation, "-"]
     assert invoke(["ask", "bob", "--hub", str(area["checkout"])], programs=programs(area)) == 0
     assert launches(area)[2]["argv"][-1] == conversation
 

@@ -460,8 +460,13 @@ def main(argv: list[str]) -> int:
         with open(log, "a", encoding="utf-8") as stream:
             stream.write(json.dumps(record) + "\n")
     if harness == "codex":
-        # Codex prints its session ID; the launcher records it for resume.
-        print(f"session id: {uuid.uuid4()}", flush=True)
+        # Codex names the thread before its first turn (#790): text mode prints
+        # `session id:`, and --json prints a thread.started event.
+        thread_id = str(uuid.uuid4())
+        if "--json" in words:
+            print(json.dumps({"type": "thread.started", "thread_id": thread_id}), flush=True)
+        else:
+            print(f"session id: {thread_id}", flush=True)
     if harness == "claude-code" and "--verbose" in words and "stream-json" in words:
         # A headless Claude Code launch prints one JSON event per line as it
         # happens (#770); the launcher relays each line to the agent's log.

@@ -371,9 +371,11 @@ IDS = {
     "antigravity": "conv-1234abcd",
     "devin": "brisk-otter",
 }
-# What each harness prints that carries its conversation ID.
+# What each harness prints that carries its conversation ID. Codex prints a
+# thread.started event for --json, and a text `session id:` line otherwise (#790).
 ID_LINES = {
-    "codex": f"session id: {CODEX_ID}",
+    "codex": json.dumps({"type": "thread.started", "thread_id": CODEX_ID}),
     "opencode": json.dumps({"type": "step_start", "sessionID": IDS["opencode"]}),
     "antigravity": json.dumps({"type": "init", "conversation_id": IDS["antigravity"]}),
 }
+CODEX_TEXT_ID_LINE = f"session id: {CODEX_ID}"
