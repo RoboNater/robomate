@@ -1,6 +1,7 @@
 """Console entry point for the hub service."""
 
 import asyncio
+import logging
 import os
 import signal
 import socket
@@ -19,6 +20,8 @@ from agent_hub_common.startup import stage
 from agent_hub_common.stdio import escape_unencodable_output
 
 from .app import create_app
+
+logger = logging.getLogger(__name__)
 
 # How long `robomate up` waits for the child hub to bind and run startup
 # before it fails fast instead of hanging (#301). The parent already holds
@@ -97,6 +100,18 @@ class HubServer(uvicorn.Server):
         if self.on_shutdown_start is not None:
             self.on_shutdown_start()
         await super().shutdown(sockets=sockets)
+
+    async def on_tick(self, counter: int) -> bool:
+        # Windows' Proactor can close a listener on an accept error (#690).
+        # asyncio.Server.is_serving() still returns True after losing the socket.
+        # Proactor shutdown can close it again safely. Selector loops keep the
+        # listener open on accept errors and need a valid descriptor at shutdown.
+        for listener in self.servers:
+            if any(sock.fileno() == -1 for sock in listener.sockets or ()):
+                message = "HTTP listening socket closed unexpectedly. Shutting down the hub."
+                logger.error(message)
+                raise RuntimeError(message)
+        return await super().on_tick(counter)
 
     @contextmanager
     def capture_signals(self) -> Iterator[None]:
