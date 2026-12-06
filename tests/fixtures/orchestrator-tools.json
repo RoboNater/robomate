@@ -163,7 +163,7 @@
   },
   {
     "name": "wait_for_event",
-    "description": "Wait for and lease the oldest event. On event=null, call again.\n\n        Omit timeout_s to use the bridge's effective wait profile (join.wait_profile).\n        ack: the delivery_id of the event just handled. It still acks after\n        the delivery lease has expired, so a long action \u2014 merging, say \u2014 is\n        not redone once it has finished.\n        ",
+    "description": "Wait for and lease the oldest event. On event=null, call again.\n\n        Omit timeout_s to use the bridge's effective wait profile (join.wait_profile).\n        ack: the delivery_id of the event just handled. It still acks after\n        the delivery lease has expired, so a long action — merging, say — is\n        not redone once it has finished.\n        ",
     "inputSchema": {
       "properties": {
         "timeout_s": {
@@ -204,7 +204,7 @@
   },
   {
     "name": "assign_task",
-    "description": "Assign work to an idle worker and wake its pending NEXT.\n\n        Refused while the workflow is escalated.\n\n        event_id: the durable event whose handling causes this assignment.\n        role: implementer, reviewer, rebase or closeout \u2014 the guide the worker fetches.\n        A post-merge CLOSE-OUT is always role \"closeout\", never \"implementer\".\n        pr_head_sha: the PR head a review or rebase is bound to.\n        ",
+    "description": "Assign work to an idle worker and wake its pending NEXT.\n\n        Refused while the workflow is escalated.\n\n        event_id: the durable event whose handling causes this assignment.\n        role: implementer, reviewer, rebase or closeout — the guide the worker fetches.\n        A post-merge CLOSE-OUT is always role \"closeout\", never \"implementer\".\n        pr_head_sha: the PR head a review or rebase is bound to.\n        ",
     "inputSchema": {
       "properties": {
         "agent": {
@@ -266,7 +266,7 @@
   },
   {
     "name": "check_merge_gate",
-    "description": "Read the PR's head, CI, base freshness and mergeability before merging.\n\n        expected_head_sha: the approved head \u2014 the reviewer's reviewed_head_sha,\n        or the head_sha of a rebase that reported no conflict_files.\n        Waits up to 60 s while CI or mergeability is still settling. Call it\n        immediately before merging; earlier results are advisory. Refused while\n        the workflow is escalated.\n        ",
+    "description": "Read the PR's head, CI, base freshness and mergeability before merging.\n\n        expected_head_sha: the approved head — the reviewer's reviewed_head_sha,\n        or the head_sha of a rebase that reported no conflict_files.\n        Waits up to 60 s while CI or mergeability is still settling. Call it\n        immediately before merging; earlier results are advisory. Refused while\n        the workflow is escalated.\n        ",
     "inputSchema": {
       "properties": {
         "pr_url": {
@@ -475,7 +475,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask the operator a question and set the workflow to escalated.\n\n        The answer arrives as a user_answered event naming the question_id.\n        Ask again while escalated to add another question.\n        Bind waiting_on_task_id only for a wait/cancel/reassign question about\n        that unfinished task, never for restricted-action authorization.\n        ",
+    "description": "Ask the operator a question and set the workflow to escalated.\n\n        The answer arrives as a user_answered event naming the question_id.\n        Ask again while escalated to add another question.\n        Bind waiting_on_task_id for a wait/cancel/reassign question about an\n        unfinished task, or waiting_on_agent for recovery if a lost worker's\n        return to the same workspace would settle it. Never bind a question\n        seeking restricted-action authorization.\n        ",
     "inputSchema": {
       "properties": {
         "question": {
@@ -508,6 +508,18 @@
           ],
           "default": null,
           "title": "Waiting On Task Id"
+        },
+        "waiting_on_agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Waiting On Agent"
         }
       },
       "required": [
@@ -526,7 +538,7 @@
   },
   {
     "name": "withdraw_question",
-    "description": "Withdraw your session's task-wait question after the task completes.\n\n        Cite its later task_completed event and explain why no decision remains.\n        Never withdraw a question still needing operator authority. This gives\n        no operator answer; resume explicitly when no questions remain open.\n        ",
+    "description": "Withdraw your session's question when its bound task or worker settles it.\n\n        Cite a later task_completed or matching same-workspace agent_checked_in\n        event and explain why no decision remains.\n        Never withdraw a question still needing operator authority. This gives\n        no operator answer; resume explicitly when no questions remain open.\n        ",
     "inputSchema": {
       "properties": {
         "question_id": {

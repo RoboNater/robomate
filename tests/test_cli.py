@@ -28,7 +28,14 @@ import pytest
 import robomate.cli as cli
 from agent_hub.database import database, initialize_database
 from agent_hub.store import HubStore
-from agent_hub_common import SCHEMA_VERSION, AgentProfile, MetaKeys, TaskState, WorkflowStatus
+from agent_hub_common import (
+    SCHEMA_VERSION,
+    AgentProfile,
+    MetaKeys,
+    TaskState,
+    WorkflowStatus,
+    to_iso,
+)
 from agent_hub_common.discovery import (
     BINDING_FILENAME,
     Binding,
@@ -5297,6 +5304,35 @@ def test_status_state_and_questions_are_their_own_lines_and_inbox_is_opt_in(
     # --brief still prints the inbox it was asked for.
     cli._status(False, None, brief=True, inbox=True)
     assert "Merge or wait?" in capsys.readouterr().out
+
+
+def test_inbox_and_brief_status_show_worker_return(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    profile = AgentProfile(workspace_id="workspace")
+    hub_store.register_worker("bob", profile)
+    frozen_clock.advance(60)
+    hub_store.sweep(60)
+    question = hub_store.ask_user(
+        "Wait for Bob?", None, actor="alice", session="s1", waiting_on_agent="bob"
+    )
+    _patch_status_hub(tmp_path, monkeypatch, hub_store)
+    cli._status(False, None, brief=True)
+    assert "rejoined at" not in capsys.readouterr().out
+
+    hub_store.register_worker("bob", profile)
+    _patch_status_hub(
+        tmp_path, monkeypatch, hub_store, questions=hub_store.open_operator_questions()
+    )
+    notice = f"bob rejoined at {to_iso(frozen_clock())}"
+    cli._status(False, None, brief=True)
+    assert f"[{question}] {notice}" in capsys.readouterr().out
+    cli._inbox(False, None)
+    assert f"    {notice}\n" in capsys.readouterr().out
 
 
 def test_status_step_pr_and_stored_gate_describe_the_run(

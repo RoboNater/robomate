@@ -737,6 +737,9 @@ def _project_operator_question(row: Row, workflow_runs: Mapping[str, str]) -> di
     waiting_task = _id_token(row["waiting_on_task_id"])
     if waiting_task is not None:
         record["waiting_on_task_id"] = waiting_task
+    waiting_agent = _identifier(row["waiting_on_agent"])
+    if waiting_agent is not None:
+        record["waiting_on_agent"] = waiting_agent
     if state == "answered":
         record["answered_at"] = str(row["answered"])
         answered_by = _identifier(row["answered_by"])
@@ -803,7 +806,7 @@ def _select_columns(source: str) -> str:
     if source == "operator_question":
         return (
             "id AS row_id, workflow_id, asked, actor, answered, answered_by,"
-            " waiting_on_task_id, withdrawn, withdrawn_by, settling_event_id"
+            " waiting_on_task_id, waiting_on_agent, withdrawn, withdrawn_by, settling_event_id"
         )
     if source == "closeout_report":
         return "rowid AS row_id, workflow_id, author, report_id, submitted_at, timing"
@@ -1402,6 +1405,8 @@ def format_timeline_record(record: Mapping[str, Any], *, scoped_to_run: bool = F
                 parts.append(f"settling_event=#{record['settling_event_id']}")
         if record.get("waiting_on_task_id"):
             parts.append(f"task={_short_id(record['waiting_on_task_id'])}")
+        if record.get("waiting_on_agent"):
+            parts.append(f"worker={record['waiting_on_agent']}")
     elif source == "closeout_report":
         parts.append("closeout_report")
         if record.get("author"):

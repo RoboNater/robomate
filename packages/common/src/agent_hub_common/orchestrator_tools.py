@@ -219,13 +219,16 @@ class OrchestratorTools:
         question: str,
         options: list[str] | None = None,
         waiting_on_task_id: str | None = None,
+        waiting_on_agent: str | None = None,
     ) -> dict[str, int]:
         """Ask the operator a question and set the workflow to escalated.
 
         The answer arrives as a user_answered event naming the question_id.
         Ask again while escalated to add another question.
-        Bind waiting_on_task_id only for a wait/cancel/reassign question about
-        that unfinished task, never for restricted-action authorization.
+        Bind waiting_on_task_id for a wait/cancel/reassign question about an
+        unfinished task, or waiting_on_agent for recovery if a lost worker's
+        return to the same workspace would settle it. Never bind a question
+        seeking restricted-action authorization.
         """
         raise NotImplementedError
 
@@ -235,9 +238,10 @@ class OrchestratorTools:
         reason: str,
         event_id: PositiveId,
     ) -> dict[str, Any]:
-        """Withdraw your session's task-wait question after the task completes.
+        """Withdraw your session's question when its bound task or worker settles it.
 
-        Cite its later task_completed event and explain why no decision remains.
+        Cite a later task_completed or matching same-workspace agent_checked_in
+        event and explain why no decision remains.
         Never withdraw a question still needing operator authority. This gives
         no operator answer; resume explicitly when no questions remain open.
         """

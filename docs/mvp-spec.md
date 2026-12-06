@@ -1114,16 +1114,20 @@ terminal runs stay in history. The run-scoped `workflow_abandoned` control event
 wakes Alice to reconcile the queue and cannot source an assignment.
 
 For a question solely about waiting for, canceling or reassigning an unfinished
-task, `ask_user` may also carry `waiting_on_task_id`. It records that task and
-the current event-id boundary. `withdraw_question(question_id, reason, event_id)`
-lets the asking actor/session close that question only after a later matching
-`task_completed` event and a completed task. DB schema v18 retains the withdrawal
-time, actor/session, reason and settling event; its answer fields stay NULL.
+task, `ask_user` may carry `waiting_on_task_id`. For a recovery question settled
+by a lost worker returning, it may instead carry `waiting_on_agent`. The hub
+records that worker's workspace identity and the current event-id boundary.
+`withdraw_question(question_id, reason, event_id)` lets the asking actor/session
+close a bound question after a later `task_completed` event and a completed
+task, or after a later `agent_checked_in` from the bound worker in the same
+workspace and run. `robomate inbox` and `robomate status` show that check-in
+time while the question is open. The hub retains the withdrawal time,
+actor/session, reason and settling event. Its answer fields stay NULL.
 The inbox and status count only questions neither answered nor withdrawn.
 `hub.operator_answer` reports `status: withdrawn`, never operator authority;
 `hub.answer` refuses a withdrawn question. The workflow remains escalated until
 explicitly resumed with no questions open, and the resume decision distinguishes
-operator answers from withdrawals. Authority questions must never carry a task-wait
+operator answers from withdrawals. Authority questions must never carry a wait
 binding or be withdrawn to bypass review, CI or operator-only actions (#131/#132).
 Legacy questions and another session's questions still require an operator answer.
 
@@ -1190,8 +1194,8 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `reply`, `set_task_state`, `release_agent`, `log_decision` | orchestrator | unchanged |
 | `set_workflow_status` | orchestrator | `done` requires `run_id`, fresh delivery evidence and typed close-out (§7.3); `escalated` refused (-32602), since only `ask_user` escalates; leaving `escalated` refused (-32002) while any operator question is open, and its decision row distinguishes answered and withdrawn questions, each tied to it by `operator_question.resumed_by` (DB schema v16); with none open, a legacy escalation resumes (#132) |
 | `check_merge_gate` | orchestrator | forge-dispatched by the hub's forge in `hub.json` (§10): `gitlab` → `GitLabGate`, anything else → GitHub; persists a CI watch for an open change request with pending, cancelled or no-checks CI, or unknown mergeability (#621, #810); same report shape; refused (-32002) while `escalated`, naming the open question ids (#132) |
-| `ask_user(question, options?, waiting_on_task_id?)` | orchestrator | Holds the question, sets `escalated` with an attributed decision row, returns `question_id`; optional task-wait binding allows withdrawal on later completion (#171) |
-| `withdraw_question(question_id, reason, event_id)` | orchestrator | Closes the asking session's bound task-wait question on a later matching completion event, preserving withdrawal provenance without operator authority; resume remains explicit (#171) |
+| `ask_user(question, options?, waiting_on_task_id?, waiting_on_agent?)` | orchestrator | Holds the question, sets `escalated` with an attributed decision row, and returns `question_id`. An optional binding allows withdrawal after task completion (#171) or a lost worker's return to the same workspace (#502). |
+| `withdraw_question(question_id, reason, event_id)` | orchestrator | Closes the asking session's bound question on a later matching completion or check-in event. The hub records the withdrawal without granting operator authority. Resume remains explicit. |
 | `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` |
 | `robomate answer <id> <text>` / `--option N` | operator (CLI, not MCP) | **new** (#130): answers one question through `hub.answer` with the operator credential and prints a confirmation; `robomate status` shows the open-question count |
 

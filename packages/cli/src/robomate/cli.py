@@ -1862,6 +1862,10 @@ def _headline_lines(
         lines.append(
             _status_field("Questions", f"{questions} open operator question{plural}{hint}")
         )
+        for recovery in status.get("operator_question_worker_returns", []):
+            notice = _worker_return_notice(recovery)
+            if notice:
+                lines.append(f"{' ' * _STATUS_FIELD_WIDTH}[{recovery['question_id']}] {notice}")
     else:
         # Absent from a hub older than #130, which may still be running.
         lines.append(_status_field("Questions", "not reported by this hub"))
@@ -2288,6 +2292,13 @@ def _open_questions(url: str, token: str) -> list[dict[str, Any]]:
     return questions
 
 
+def _worker_return_notice(question: dict[str, Any]) -> str | None:
+    agent, rejoined_at = question.get("waiting_on_agent"), question.get("worker_rejoined_at")
+    if isinstance(agent, str) and isinstance(rejoined_at, str):
+        return f"{_printable(agent)} rejoined at {_printable(rejoined_at)}"
+    return None
+
+
 def _inbox_lines(questions: list[dict[str, Any]]) -> list[str]:
     """Render open questions exactly as `robomate inbox` does."""
 
@@ -2303,6 +2314,9 @@ def _inbox_lines(questions: list[dict[str, Any]]) -> list[str]:
         )
         for line in _printable(question["question"]).splitlines() or [""]:
             lines.append(f"    {line}")
+        notice = _worker_return_notice(question)
+        if notice:
+            lines.append(f"    {notice}")
         for number, option in enumerate(question["options"] or [], start=1):
             lines.append(f"    --option {number}: {_printable(option)}")
     lines.append('Answer with: robomate answer <id> "<text>"  or  robomate answer <id> --option N')

@@ -24,6 +24,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v35 is #502's worker-wait operator question binding.
 # v34 is #453's abandonment audit and workflow/event CHECK changes.
 # v33 is #723's run attribution (workflow_id on event/decision/message),
 # `agent_released` event kind and `recorded` event state for hub-only records.
@@ -59,7 +60,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 
 class DatabaseVersionError(RuntimeError):
@@ -315,6 +316,8 @@ CREATE TABLE IF NOT EXISTS operator_question (
     answered_by TEXT,
     resumed_by INTEGER,
     waiting_on_task_id TEXT,
+    waiting_on_agent TEXT,
+    waiting_on_workspace_id TEXT,
     asked_after_event_id INTEGER NOT NULL DEFAULT 0,
     withdrawn TEXT,
     withdrawn_by TEXT,
@@ -747,10 +750,12 @@ def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
 
 
 def _migrate_question_withdrawal(connection: sqlite3.Connection) -> None:
-    # Legacy questions have no task binding and cannot be withdrawn.
+    # Legacy questions keep their existing bindings. New bindings default to NULL.
     columns = _columns(connection, "operator_question")
     for name, spec in {
         "waiting_on_task_id": "TEXT",
+        "waiting_on_agent": "TEXT",
+        "waiting_on_workspace_id": "TEXT",
         "asked_after_event_id": "INTEGER NOT NULL DEFAULT 0",
         "withdrawn": "TEXT",
         "withdrawn_by": "TEXT",
