@@ -272,6 +272,66 @@ def test_codex_text_log_followed_by_json_launch_stays_readable(tmp_path: Path) -
     ]
 
 
+def test_codex_json_event_flushes_buffered_text_before_it(tmp_path: Path) -> None:
+    """r1-1: a mixed log without another launcher line keeps file order."""
+    log = tmp_path / "codex_buffered_text_then_json.log"
+    log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000",
+                "codex",
+                "Earlier text answer.",
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "id": "item_0",
+                            "type": "agent_message",
+                            "text": "JSON answer.",
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(log) == [
+        "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+        "TEXT Earlier text answer.",
+        "TEXT JSON answer.",
+    ]
+
+
+def test_codex_json_like_exec_output_is_not_treated_as_an_event(tmp_path: Path) -> None:
+    """r1-1: a text-format command's output can contain a JSON event line."""
+    event_line = json.dumps(
+        {
+            "type": "item.completed",
+            "item": {"id": "item_0", "type": "agent_message", "text": "from command output"},
+        }
+    )
+    log = tmp_path / "codex_json_in_exec_output.log"
+    log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000",
+                "exec",
+                "/bin/bash -lc 'cat event.json' in /home/USER/run",
+                " succeeded in 5ms:",
+                event_line,
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(log) == [
+        "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+        "CALL exec /bin/bash -lc 'cat event.json' in /home/USER/run",
+        f"ok [exec: /bin/bash -lc 'cat event.json'] (5ms) {event_line}",
+    ]
+
+
 def test_codex_json_log_sniffs_without_a_launcher_line(tmp_path: Path) -> None:
     """#790: a bare thread.started line selects the Codex JSON parser."""
     log = tmp_path / "codex_json_only.log"

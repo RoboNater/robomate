@@ -1404,14 +1404,18 @@ class CodexParser(HarnessParser):
         return self._text.has_idle_pending or self._json.has_idle_pending
 
     def feed(self, line: str) -> list[Entry]:
-        if self._is_json_event(line):
-            return self._json.feed(line)
-        return self._text.feed(line)
+        if self._text.in_exec_output or not self._is_json_event(line):
+            # Text exec output can itself contain a line that looks like a
+            # JSON event; it belongs to the command's output, not the stream.
+            return self._text.feed(line)
+        # Keep file order: whatever the text parser buffered came before this
+        # event, so flush it first (a mixed log need not repeat a launcher line).
+        return [*self._text.flush(), *self._json.feed(line)]
 
     def feed_split(self, line: str) -> tuple[list[Entry], list[Entry]]:
-        if self._is_json_event(line):
-            return self._json.feed_split(line)
-        return self._text.feed_split(line)
+        if self._text.in_exec_output or not self._is_json_event(line):
+            return self._text.feed_split(line)
+        return self._text.flush(), self._json.feed(line)
 
     def flush(self) -> list[Entry]:
         return [*self._text.flush(), *self._json.flush()]
