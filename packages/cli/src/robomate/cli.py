@@ -1333,6 +1333,36 @@ def _last_call_text(activity: dict[str, Any]) -> str:
     return f"{_printable(kind)} {when}"
 
 
+def _heard_from_this_hub(agent: dict[str, Any]) -> bool:
+    """The hub's additive heard-from signal (#785); older hubs are unchanged."""
+
+    heard = agent.get("heard_since_start")
+    return True if heard is None else bool(heard)
+
+
+_AGENT_LIFE_LABELS = {
+    "alive": "alive",
+    "not_heard": "not heard from since restart",
+    "stalled": "STALLED",
+    "lost": "lost",
+    "released": "released",
+}
+
+
+def _agent_life_state(agent: dict[str, Any]) -> str:
+    """One closed-set lifecycle state for the headline and agent lines (#785)."""
+
+    if agent.get("status") == "released":
+        return "released"
+    if agent.get("stalled"):
+        return "stalled"
+    if not agent.get("alive", True):
+        return "lost"
+    if not _heard_from_this_hub(agent):
+        return "not_heard"
+    return "alive"
+
+
 def _idle_after_s(status: dict[str, Any]) -> float:
     """The hub's idle threshold, or the shipped default for an older hub (#660)."""
 
@@ -1496,7 +1526,21 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
     orchestrator = status.get("orchestrator") or {}
     alice = status.get("orchestrator_activity")
     alice_name: str | None = None
-    if isinstance(alice, dict) and alice.get("state") not in (None, "not_seen"):
+    # A not_seen state is shown only when something proves Alice exists: her
+    # joined row, the dispatcher's session, or her restored last call.
+    alice_known = bool(
+        orchestrator
+        or (isinstance(alice, dict) and (alice.get("last_call_actor") or alice.get("actor")))
+        or any(
+            isinstance(agent, dict) and agent.get("standing_role") == "orchestrator"
+            for agent in status.get("agents") or []
+        )
+    )
+    if (
+        isinstance(alice, dict)
+        and alice.get("state") is not None
+        and (alice.get("state") != "not_seen" or alice_known)
+    ):
         name = (
             orchestrator.get("name")
             or alice.get("last_call_actor")
@@ -1505,7 +1549,17 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
         )
         alice_name = str(name)
         holding = alice.get("holding")
-        extra = f"holding {_printable(str(holding))}" if holding else "-"
+        if holding:
+            extra = f"holding {_printable(str(holding))}"
+        elif alice.get("state") != "finished" and alice.get("bridge") in (
+            "not_seen",
+            "disconnected",
+        ):
+            # #785: her row stays idle, but a silent bridge is not plainly
+            # alive. A finished run keeps its end state, like released workers.
+            extra = "not heard from since restart"
+        else:
+            extra = "-"
         rows.append((alice_name, alice, extra))
     for agent in status.get("agents") or []:
         if not isinstance(agent, dict):
@@ -1531,6 +1585,8 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
             extra = "released"
         elif agent.get("status") is not None and not agent.get("alive", True):
             extra = "lost"
+        elif not _heard_from_this_hub(agent):
+            extra = "not heard from since restart"
         else:
             extra = "-"
         rows.append((str(agent.get("name") or "-"), activity, extra))
@@ -1858,20 +1914,18 @@ def _headline_lines(
     else:
         lines.append(_gate_line(status.get("gate")))
     agents = [agent for agent in status.get("agents") or [] if isinstance(agent, dict)]
-    alive = sum(
-        1
-        for agent in agents
-        if agent.get("alive") and agent.get("status") != "released" and not agent.get("stalled")
-    )
-    stalled = sum(1 for agent in agents if agent.get("stalled"))
-    released = sum(1 for agent in agents if agent.get("status") == "released")
-    lost = sum(
-        1 for agent in agents if agent.get("status") != "released" and not agent.get("alive")
-    )
+    states = [_agent_life_state(agent) for agent in agents]
+    alive = states.count("alive")
+    stalled = states.count("stalled")
+    released = states.count("released")
+    lost = states.count("lost")
+    not_heard = states.count("not_heard")
     queue = status.get("queue_length")
     if not isinstance(queue, int) or isinstance(queue, bool):
         queue = len(status.get("queue") or [])
     summary = f"{alive} alive · {stalled} stalled · {lost} lost"
+    if not_heard:
+        summary += f" · {not_heard} not heard from since restart"
     if released:
         summary += f" · {released} released"
     lines.append(_status_field("Agents", f"{summary}    Queue: {queue}"))
@@ -2097,12 +2151,10 @@ def _status(
         permission_line((status.get("orchestrator") or {}).get("name", "alice"))
     print(f"Agents: {len(status['agents'])}")
     for agent in status["agents"]:
-        life = (
-            "released" if agent["status"] == "released" else "alive" if agent["alive"] else "lost"
-        )
-        if agent.get("stalled"):
+        state = _agent_life_state(agent)
+        if state == "stalled":
             stalled = True
-            life = "STALLED"
+        life = _AGENT_LIFE_LABELS[state]
         print(
             f"  {agent['name']}: {agent['harness']} / {agent['model']}  {life}"
             f"  task {agent['current_task'] or '-'}"

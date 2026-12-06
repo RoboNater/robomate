@@ -607,6 +607,14 @@ start. `--json` adds `state`, `bridge`, `bridge_age_s`, `last_call_at`,
 `last_call_actor` and `last_call_restored` to `orchestrator_activity` and
 leaves `orchestrator.last_seen`, which is bridge liveness, as it was.
 
+A hub restart also resets what status can call plainly alive (#785). Status
+reports `not heard from since restart` for an agent this hub process has not
+heard from: a worker with no call in this process and a heartbeat older than
+its start, or Alice when her bridge is not connected. The additive per-agent
+`heard_since_start` carries the same signal in `--json`. The stored `alive`
+lifecycle, the lost rules and the sweep are unchanged; restart reconciliation
+is still #18.
+
 The threshold relates to the other limits like this: `HUB_LOST_AFTER_S` (180 s)
 catches a bridge that stopped; `stall_after_min` catches a live bridge whose
 harness stopped working; `max_task_lease_min` (120 minutes) caps one task

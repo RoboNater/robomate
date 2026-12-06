@@ -11,6 +11,7 @@ from agent_hub.database import database, initialize_database
 from agent_hub.protocol import A2AProtocol
 from agent_hub.store import DEFAULT_GOAL, HubStore
 from agent_hub_common import (
+    AgentProfile,
     AgentStatus,
     EventKind,
     HubSettings,
@@ -745,6 +746,52 @@ def test_status_lists_workers_that_checked_in_before_the_workflow(
     assert bob["name"] == "bob" and bob["stalled"] is False
     assert bob["activity"]["suppressed"] == "no_workflow"
     assert store.sweep_stalls() == [] and store.stall_episodes() == []
+
+
+def test_a_restarted_status_does_not_present_unheard_agents_as_alive(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    """#785: a pre-restart heartbeat is no evidence for the new hub process."""
+
+    path = tmp_path / "hub.db"
+    first = make_store(path, clock)
+    instance = worker(first)
+    first.join_orchestrator("alice", SESSION, AgentProfile(harness="claude-code"))
+    first.note_orchestrator_session("alice", SESSION)
+    with first.orchestrator_call(SESSION, "get_state", 75):
+        pass
+    before = first.status_summary()
+    assert {agent["name"]: agent.get("heard_since_start") for agent in before["agents"]} == {
+        "alice": True,
+        "bob": True,
+    }
+
+    clock.advance(seconds=30)
+    restarted = HubStore(path, clock=clock)
+    restarted.activity.mark_started(clock())
+    status = restarted.status_summary()
+    agents = {agent["name"]: agent for agent in status["agents"]}
+    # The stored lifecycle is kept for existing consumers; only the additive
+    # heard-from signal says this process has seen nothing.
+    assert agents["bob"]["alive"] is True and agents["bob"].get("heard_since_start") is False
+    assert agents["alice"]["alive"] is True and agents["alice"].get("heard_since_start") is False
+    assert status["orchestrator_activity"]["bridge"] == "not_seen"
+
+    # A worker's first call is enough, with no heartbeat this process saw.
+    restarted.note_worker_call("bob", instance, "await_assignment")
+    # Her session is accepted, but no heartbeat reached this process yet.
+    restarted.note_orchestrator_session("alice", SESSION)
+    status = restarted.status_summary()
+    agents = {agent["name"]: agent for agent in status["agents"]}
+    assert agents["bob"].get("heard_since_start") is True
+    assert status["orchestrator_activity"]["bridge"] == "disconnected"
+    assert agents["alice"].get("heard_since_start") is False
+
+    restarted.note_orchestrator_heartbeat(SESSION)
+    status = restarted.status_summary()
+    agents = {agent["name"]: agent for agent in status["agents"]}
+    assert agents["alice"].get("heard_since_start") is True
+    assert status["orchestrator_activity"]["bridge"] == "connected"
 
 
 def test_status_names_the_idle_threshold_for_the_not_listening_hint(hub: HubStore) -> None:

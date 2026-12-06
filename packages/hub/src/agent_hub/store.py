@@ -1671,6 +1671,12 @@ class HubStore:
         the latest progress note, its timestamps and the harness session log
         path. All additive, so wire `hub.schema_version` stays 1 and no
         migration is needed.
+
+        `heard_since_start` is additive too (#785): whether this hub process
+        has heard from the agent, shown beside the stored `alive` lifecycle so
+        status does not present pre-restart heartbeats as a live agent. The
+        lifecycle, sweep and loss rules are unchanged; restart reconciliation
+        stays #18.
         """
         now = self._now()
         with database(self.path) as connection:
@@ -1686,7 +1692,8 @@ class HubStore:
             agents = []
             for row in connection.execute(
                 "SELECT name, standing_role, harness, harness_source, model, effort,"
-                " effort_source, status, current_task_id FROM agent ORDER BY name"
+                " effort_source, status, current_task_id, last_heartbeat,"
+                " worker_instance_id FROM agent ORDER BY name"
             ):
                 assessed = assessment["agents"].get(row["name"], assessment["orchestrator"]) or {}
                 task_row = (
@@ -1708,6 +1715,11 @@ class HubStore:
                         "effort_source": row["effort_source"],
                         "status": row["status"],
                         "alive": row["status"] != AgentStatus.LOST.value,
+                        # Additive for #785: this process's own evidence, not
+                        # the stored lifecycle. Keep `alive` for consumers.
+                        "heard_since_start": self._heard_since_start(
+                            row, assessed, self.activity.started
+                        ),
                         "current_task": row["current_task_id"],
                         "stalled": bool(assessed.get("stalled", False)),
                         "activity": assessed or None,
@@ -1880,6 +1892,33 @@ class HubStore:
             "orchestrator_activity": assessment["orchestrator"],
             "assessed_at": to_iso(now),
         }
+
+    def _heard_since_start(
+        self, row: Row, assessed: Mapping[str, Any], started: datetime | None
+    ) -> bool:
+        """Whether this hub process has heard from the agent (#785).
+
+        A worker counts when this process recorded a call from its current
+        instance or its durable heartbeat is at or after the process start.
+        Alice's stored heartbeat can predate the restart, so her bridge state
+        decides: only `connected` counts as plainly alive. This is a read-only
+        display signal; it changes no lifecycle, lease or sweep rule.
+        """
+
+        if row["standing_role"] == StandingRole.ORCHESTRATOR.value:
+            bridge = assessed.get("bridge")
+            if bridge is not None:
+                return bool(bridge == CONNECTED)
+        record = self.activity.worker(row["name"], row["worker_instance_id"] or "")
+        if record is not None and record.last_call is not None:
+            return True
+        heartbeat = row["last_heartbeat"]
+        if not started or not heartbeat:
+            return False
+        # Stored timestamps are millisecond precision; a heartbeat written at
+        # the process's own start must not look earlier by its microseconds.
+        start_floor = started.replace(microsecond=started.microsecond // 1000 * 1000)
+        return _parse_timestamp(heartbeat) >= start_floor
 
     def _statement_reference(
         self, connection: Connection, statement_sha256: str | None

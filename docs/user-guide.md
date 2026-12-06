@@ -776,7 +776,11 @@ Agents:    3 alive · 0 stalled · 0 lost    Queue: 0
   way is never written back; binding still comes only from a submitted result.
   With a recorded PR, `--live` uses it and makes no branch query. Both use only
   your existing `gh`/`glab` login.
-- `Agents` counts alive, stalled, lost and released agents and the queue length.
+- `Agents` counts alive, stalled, lost, released and not-heard agents and the
+  queue length. Right after a hub restart, an agent whose last heartbeat or
+  call predates this hub process is shown as `not heard from since restart`
+  and is not counted alive until it contacts the hub again; the stored
+  `alive` lifecycle and the lost and sweep rules are unchanged.
   **`--activity`** adds one line per agent, the orchestrator included: the last
   hub call or action, its UTC time and age, and the task it concerns or
   `holding`.
@@ -798,7 +802,9 @@ SHA, review rounds used, current and last task, `delivery_state`,
 `unresolved_findings`, `incomplete_closeout_steps`, `retrospective_submitted_count`
 and `retrospective_expected_count`), a `gate` object (or `null`), and
 per agent `last_call_at`, `last_progress_at`, `last_progress_age_s`,
-`current_task_role`, `latest_note`, `latest_note_escaped` and `session_log`.
+`current_task_role`, `latest_note`, `latest_note_escaped`, `session_log` and
+`heard_since_start` (whether this hub process has heard from the agent;
+`alive` remains the stored lifecycle).
 The top-level `idle_after_s` is the hub's not-listening threshold.
 `--live` adds `live_gate` and `live_gate_error`; a `live_gate` reading carries
 its `pr_url` and `pr_found_by_branch` so tools can tell a branch lookup from a

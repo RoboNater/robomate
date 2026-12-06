@@ -1970,7 +1970,11 @@ def test_status_renders_seeded_workflow_and_agents(
             "  session 5f0c6f0e-8f3c-4d57-9d0a-0b8b1c1e2f3a\n"
         ) in result.stdout, result.stdout
         assert "last seen" not in result.stdout
-        assert f"bob: codex / gpt-6-sol  alive  task {task.id}" in result.stdout
+        # #785: the seeded rows predate this hub process, so none is plainly alive.
+        assert f"bob: codex / gpt-6-sol  not heard from since restart  task {task.id}" in (
+            result.stdout
+        )
+        assert "1 not heard from since restart" in result.stdout
         assert "dave: unknown / unknown  released" in result.stdout
         assert f"{task.id}: implementer  bob  input-required" in result.stdout
         assert "Pending questions: 1" in result.stdout
@@ -5846,6 +5850,71 @@ def test_status_settles_released_lost_and_done_without_a_nudge(
         "stop it, then start a fresh launcher for the next queued or new run" in done
     )
     assert "not listening" not in done
+
+
+def test_status_after_a_restart_does_not_count_unheard_agents_alive(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#785: headline, agent lines and --json show the restart gap until contact."""
+
+    database_path = tmp_path / "hub.db"
+    initialize_database(database_path)
+    first = HubStore(database_path)
+    frozen_clock.install(first)
+    first.start_workflow("Build issue #785")
+    bob = first.register_worker("bob", AgentProfile(harness="codex", model="gpt-6-sol"))
+    task = first.assign_task("bob", "implementer", "IMPLEMENT", "Do it")
+    first.join_orchestrator("alice", "s-1", AgentProfile(harness="claude-code", model="opus"))
+    first.note_orchestrator_session("alice", "s-1")
+    with first.orchestrator_call("s-1", "get_state", 75):
+        pass
+    first.status_summary()
+    frozen_clock.advance(600)
+
+    restarted = HubStore(database_path)
+    frozen_clock.install(restarted)
+    restarted.activity.mark_started(frozen_clock())
+    _patch_status_hub(tmp_path, monkeypatch, restarted)
+
+    cli._status(False, None)
+    out = capsys.readouterr().out
+    assert "0 alive · 0 stalled · 0 lost · 2 not heard from since restart" in out
+    assert f"bob: codex / gpt-6-sol  not heard from since restart  task {task.id}" in out
+    assert "alice: claude-code / opus  not heard from since restart" in out
+    assert "bridge not seen by this hub" in out
+
+    payload = json.loads(_inproc_cli(monkeypatch, capsys, tmp_path, {}, "status", "--json").stdout)
+    agents = {agent["name"]: agent for agent in payload["agents"]}
+    assert agents["bob"]["alive"] is True and agents["bob"].get("heard_since_start") is False
+    assert agents["alice"]["alive"] is True and agents["alice"].get("heard_since_start") is False
+
+    # Right after the restart, before any session is accepted, --activity must
+    # not present Alice as plainly alive either (r1-2).
+    cli._status(False, None, activity=True)
+    out = capsys.readouterr().out
+    alice_line = next(line for line in out.splitlines() if line.startswith("  alice"))
+    assert "not heard from since restart" in alice_line
+
+    # Her session is accepted but no heartbeat has reached this process: a
+    # disconnected bridge is still not plainly alive.
+    restarted.note_orchestrator_session("alice", "s-1")
+    cli._status(False, None, activity=True)
+    out = capsys.readouterr().out
+    assert "0 alive · 0 stalled · 0 lost · 2 not heard from since restart" in out
+    assert "bridge disconnected" in out
+    alice_line = next(line for line in out.splitlines() if line.startswith("  alice"))
+    assert "not heard from since restart" in alice_line
+
+    assert restarted.heartbeat("bob", bob.worker_instance_id, None)
+    restarted.note_orchestrator_heartbeat("s-1")
+    cli._status(False, None)
+    out = capsys.readouterr().out
+    assert "2 alive · 0 stalled · 0 lost" in out
+    assert f"bob: codex / gpt-6-sol  alive  task {task.id}" in out
+    assert "alice: claude-code / opus  alive" in out
 
 
 def test_status_shows_a_lost_bridge_without_a_nudge(
