@@ -211,16 +211,19 @@ interrupt path, so the log gains the child's `exit` before the `stop`. When
 an owned headless harness exits on POSIX, the launcher cleans up descendants
 in its private process group. An orphan `stop` checks that the live harness
 matches the recorded process name and still leads the recorded group and
-session before signalling the group. An older row without a group still
-stops only its verified PID. POSIX interactive launches keep the controlling
-terminal and use that same PID-based path.
+session before sending immediate SIGKILL to the group. If the leader has
+already exited, `stop` leaves the group alone because it cannot verify the
+identity. An older row without a group sends SIGTERM to its verified PID,
+with SIGKILL after a grace period if needed. POSIX interactive launches keep
+the controlling terminal and use that same PID-based path.
 
 On Windows, harnesses start suspended, enter a per-launch job, and then run.
 The job includes descendants of wrappers such as npm's `.cmd` scripts.
 The launcher closes the job on exit, which kills remaining job members.
 An attached `stop` terminates the launcher because Windows has no console-safe
 per-process SIGTERM. It then checks the named job, which can be stopped even
-if its root PID is gone. A launch recorded before job support instead uses
+if its root PID is gone. If the job already closed, `stop` reports that and
+fills in the missing exit row. A launch recorded before job support instead uses
 `taskkill /T /F` against its verified live root PID. If the containing
 Windows job forbids nesting, the harness launch fails before it runs.
 
@@ -232,19 +235,18 @@ own launch appended: when they contain a successful `join` tool call it writes
 the launch's `joined` row before the `exit` row, and a following resume keeps
 the bounded takeover continuation (#571). An older launch row without that
 offset gets no `joined` row, because its telemetry cannot be told apart from
-another launch's; the resume then sends the plain join line. When neither is
-running it reports that and changes nothing. A PID whose name changed, or an
-older launch row with no recorded process identity, may have been reused:
-`stop` leaves it alone (exit 4) and says so rather than guessing; the process
-name is the check recovery already applies for PID-based stops, and #176
+another launch's; the resume then sends the plain join line. If there is no
+running recorded PID or job to check, `stop` reports that. A live PID may
+have been reused if its name changed or the launch row has no process
+identity. `stop` reports this and exits 4 without signalling the PID. #176
 tracks a stronger creation identity.
 
 After `stop` or Ctrl-C, a following `resume` passes the recorded-exit guard
 without `--confirm-stopped`. Keep `--confirm-stopped` for real unknowns: a
 SIGKILLed launcher with no stop afterwards, a host crash where the harness is
-gone too, or a log written before this change. A stop never changes hub state and never
-replaces the stopped supervisor: `start` again for the next workflow, and use
-`resume` only inside the same one.
+gone too, or a log written before this change. A stop never changes hub state
+or replaces the stopped supervisor. Run `start` again for the next workflow
+and use `resume` only inside the same one.
 
 ### Asking an agent
 

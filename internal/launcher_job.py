@@ -142,8 +142,8 @@ def start_in_job(argv: list[str], **kwargs: Any) -> tuple[subprocess.Popen[str],
         raise
 
 
-def stop_named_job(name: str) -> None:
-    """Stop a recorded job if still open. Its last close already kills the tree."""
+def stop_named_job(name: str) -> bool:
+    """Terminate a recorded job, returning False when it has already closed."""
 
     if _JOB_NAME.fullmatch(name) is None:
         raise OSError("invalid recorded robomate harness job name")
@@ -154,7 +154,7 @@ def stop_named_job(name: str) -> None:
     if not handle:
         error = ctypes.get_last_error()
         if error == _ERROR_FILE_NOT_FOUND:
-            return
+            return False
         raise ctypes.WinError(error)
     try:
         win32job.TerminateJobObject(handle, signal.SIGTERM)
@@ -162,3 +162,4 @@ def stop_named_job(name: str) -> None:
         raise OSError(f"could not terminate the recorded harness job: {exc}") from exc
     finally:
         win32api.CloseHandle(handle)
+    return True

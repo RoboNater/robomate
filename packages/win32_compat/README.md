@@ -1,7 +1,7 @@
 # robomate-win32-compat
 
-A ctypes stand-in for the pywin32 calls that `mcp` makes on Windows (#181). MIT,
-like the rest of the repository.
+A ctypes stand-in for the Windows job calls used by `mcp` (#181) and the
+agent launcher (#601). MIT, like the rest of the repository.
 
 ## Why it exists
 
@@ -12,8 +12,9 @@ them to put each stdio server that `stdio_client` spawns, and that server's
 descendants, in a kill-on-close Job Object.
 
 This package is a Windows-only dependency of `agent-hub` and `worker-mcp` and
-provides those four modules with exactly the names `mcp` uses. It implements the
-calls against the documented Win32 `kernel32` API. Job handles are
+provides those four modules with the names `mcp` uses. The agent launcher
+reuses these calls for harness jobs. The implementation calls the documented
+Win32 `kernel32` API. Job handles are
 `PyHANDLE`-like objects that close at most once and close on garbage
 collection, because `mcp` relies on collection to close the job after a normal
 shutdown.

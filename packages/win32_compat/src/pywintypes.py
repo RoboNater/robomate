@@ -1,4 +1,4 @@
-"""pywintypes subset for mcp (#181); see _robomate_win32."""
+"""Handle and error types for mcp and the agent launcher."""
 
 from _robomate_win32 import PyHANDLE, error
 

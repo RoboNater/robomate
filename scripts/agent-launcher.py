@@ -1306,7 +1306,7 @@ def record_stopped_join(
 def record_stopped_exit(
     log: Path, agent: str, launch: Mapping[str, Any], pid: int, **tree: object
 ) -> None:
-    """Write the exit row for a harness ``stop`` terminated in the launcher's place."""
+    """Write a missing exit row after ``stop`` confirms cleanup."""
 
     common.log_session(
         log,
@@ -1326,11 +1326,11 @@ def record_stopped_exit(
     )
 
 
-def stop_recorded_job(name: str) -> None:
+def stop_recorded_job(name: str) -> bool:
     from launcher_job import stop_named_job
 
     try:
-        stop_named_job(name)
+        return stop_named_job(name)
     except OSError as exc:
         raise common.Stop(
             common.EXIT_CANNOT_RESUME, "stop_unconfirmed", f"Could not stop job {name!r}: {exc}"
@@ -1358,8 +1358,8 @@ def stop_orphaned(log: Path, agent: str) -> int:
     if os.name == "nt" and isinstance(job, str):
         # The per-launch name identifies the job without trusting a numeric
         # PID. Killing the launcher normally already closed its last handle.
-        stop_recorded_job(job)
-        record_orphan_stop(log, agent, rows, last, pid, job=job)
+        stopped = stop_recorded_job(job)
+        record_orphan_stop(log, agent, rows, last, pid, already_stopped=not stopped, job=job)
         return 0
     if not process_alive(pid):
         say(
@@ -1406,16 +1406,25 @@ def stop_orphaned(log: Path, agent: str) -> int:
 
 
 def record_orphan_stop(
-    log: Path, agent: str, rows: list[dict[str, Any]], last: int, pid: int, **tree: object
+    log: Path,
+    agent: str,
+    rows: list[dict[str, Any]],
+    last: int,
+    pid: int,
+    *,
+    already_stopped: bool = False,
+    **tree: object,
 ) -> None:
     launch = rows[last]
     if launch_joined(log, agent, launch):
         record_stopped_join(log, agent, launch, launch_conversation(rows, last))
     record_stopped_exit(log, agent, launch, pid, **tree)
-    say(
-        f"stopped {agent}'s recorded harness pid {pid}; wrote an exit row marked "
-        '"stopped_by": "agent-launcher stop".'
+    status = (
+        f"{agent}'s recorded harness job had already closed"
+        if already_stopped
+        else f"stopped {agent}'s recorded harness pid {pid}"
     )
+    say(f'{status}; wrote an exit row marked "stopped_by": "agent-launcher stop".')
 
 
 def latest_launch_overridden(rows: Sequence[Mapping[str, Any]], agent: str) -> bool:
