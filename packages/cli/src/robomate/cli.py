@@ -3056,6 +3056,19 @@ def main() -> None:
         metavar="CHECKOUT",
         help="assert the robomate source checkout resolved by the harness PATH",
     )
+    uninstall = commands.add_parser(
+        "uninstall", help="remove robomate MCP entries, skills, rules, and excludes"
+    )
+    uninstall.add_argument("harness", nargs="?", choices=HARNESSES)
+    uninstall.add_argument(
+        "--all", action="store_true", help="uninstall from all supported harnesses"
+    )
+    uninstall.add_argument(
+        "--scope", choices=("user", "project"), default="user", help="config scope (default: user)"
+    )
+    uninstall.add_argument(
+        "--dry-run", action="store_true", help="show what would change without writing"
+    )
     certify = commands.add_parser("certify", help="measure an installed harness on an isolated hub")
     certify.add_argument("harness", choices=HARNESSES)
     certify.add_argument("--mode", help="supported execution mode; Devin desktop uses Local")
@@ -3178,6 +3191,22 @@ def main() -> None:
             except ProbeError as exc:
                 print(f"robomate: {exc}", file=sys.stderr)
                 raise SystemExit(2) from exc
+            if exit_code:
+                raise SystemExit(exit_code)
+        elif args.command == "uninstall":
+            escape_unencodable_output()
+            from .uninstall import run_uninstall
+
+            if args.all and args.harness is not None:
+                uninstall.error("give either a harness or --all, not both")
+            if not args.all and args.harness is None:
+                uninstall.error("choose a harness or pass --all")
+            exit_code = run_uninstall(
+                args.harness,
+                all_harnesses=args.all,
+                scope=args.scope,
+                dry_run=args.dry_run,
+            )
             if exit_code:
                 raise SystemExit(exit_code)
         elif args.command == "certify":

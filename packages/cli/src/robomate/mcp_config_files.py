@@ -9,6 +9,7 @@ import re
 import stat
 import tempfile
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -222,30 +223,37 @@ def _atomic_write(path: Path, content: bytes, mode: int | None, *, shareable: bo
 
 
 def apply_updates(
-    updates: list[tuple[Snapshot, bytes]], backup_root: Path, *, shareable: set[Path]
+    updates: Sequence[tuple[Snapshot, bytes | None]],
+    backup_root: Path,
+    *,
+    shareable: set[Path],
+    backup_prefix: str = "install-",
 ) -> list[Path]:
-    """Back up changed originals once, then replace files and roll back on failure."""
+    """Back up changed originals once, then replace or remove files and roll back on failure."""
     changed = [(snapshot, content) for snapshot, content in updates if snapshot.original != content]
     backups: list[Path] = []
-    written: list[tuple[Snapshot, bytes, int | None]] = []
+    written: list[tuple[Snapshot, bytes | None, int | None]] = []
     try:
         for snapshot, content in changed:
             path = snapshot.path
             if Snapshot.read(path).original != snapshot.original:
                 raise ValueError(
-                    f"{path} changed during install; retry with the current configuration"
+                    f"{path} changed during update; retry with the current configuration"
                 )
-            path.parent.mkdir(parents=True, exist_ok=True)
             mode = None
             if snapshot.original is not None:
                 mode = stat.S_IMODE(path.stat().st_mode)
                 backup_root.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(
-                    dir=backup_root, prefix="install-", suffix=f"-{path.name}", delete=False
+                    dir=backup_root, prefix=backup_prefix, suffix=f"-{path.name}", delete=False
                 ) as stream:
                     stream.write(snapshot.original)
                     backups.append(Path(stream.name))
-            _atomic_write(path, content, mode, shareable=path in shareable and mode is None)
+            if content is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(path, content, mode, shareable=path in shareable and mode is None)
             written.append((snapshot, content, mode))
     except (OSError, ValueError) as exc:
         failures = []
@@ -257,6 +265,7 @@ def apply_updates(
                 if snapshot.original is None:
                     path.unlink()
                 else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
                     _atomic_write(path, snapshot.original, mode)
             except (OSError, ValueError) as rollback_error:
                 failures.append(str(rollback_error))
