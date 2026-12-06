@@ -721,7 +721,11 @@ def forge_hosts(workdir: Path) -> list[str]:
 
 
 def grants(
-    harness: str, workdir: Path, token_file: Path | None, uv_cache: Path | None = None
+    harness: str,
+    workdir: Path,
+    token_file: Path | None,
+    uv_cache: Path | None = None,
+    lane_tmp: Path | None = None,
 ) -> list[str]:
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
@@ -730,7 +734,8 @@ def grants(
     worktree's own git roots plus the uv cache, never the whole common
     directory. Other harnesses' grants are measured in M3 (§9.2): none here.
     An agent's own isolated ``uv_cache`` (#285) replaces the shared one and is
-    also writable inside Claude Code's sandbox.
+    also writable inside Claude Code's sandbox. ``lane_tmp`` (#796) is writable
+    too, because it can now live outside the run directory.
     """
 
     if harness == "claude-code":
@@ -743,8 +748,9 @@ def grants(
         filesystem: dict[str, list[str]] = {}
         if token_file is not None:
             filesystem["denyRead"] = [str(token_file.parent)]
-        if uv_cache is not None:
-            filesystem["allowWrite"] = [str(uv_cache)]
+        writable = [str(path) for path in (lane_tmp, uv_cache) if path is not None]
+        if writable:
+            filesystem["allowWrite"] = writable
         if filesystem:
             sandbox["filesystem"] = filesystem
         return ["--settings", json.dumps({"sandbox": sandbox}, separators=(",", ":"))]
@@ -759,6 +765,8 @@ def grants(
     cache = str(uv_cache) if uv_cache is not None else default_uv_cache()
     if cache:
         roots.append(cache)
+    if lane_tmp is not None:
+        roots.append(str(lane_tmp))
     return [
         "-c",
         "sandbox_mode=workspace-write",
@@ -2220,7 +2228,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, args.harness)
-    granted = grants(args.harness, workdir, place.token_file, identity.uv_cache)
+    granted = grants(args.harness, workdir, place.token_file, identity.uv_cache, identity.lane_tmp)
     granted += identity.bridge_flags()
     granted += hub_flags(args.harness, place)
     with agent_lock(log):
@@ -2357,7 +2365,7 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, harness)
-    granted = grants(harness, workdir, place.token_file, identity.uv_cache)
+    granted = grants(harness, workdir, place.token_file, identity.uv_cache, identity.lane_tmp)
     granted += identity.bridge_flags()
     granted += hub_flags(harness, place)
     rows = saved_rows(log)

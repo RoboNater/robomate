@@ -270,6 +270,8 @@ generation refuses to overwrite a file. A relative `run_dir` is resolved under `
 repository = "git@github.com:your-org/your-repo.git"
 run_parent_dir = "~/working"
 run_dir = "01-issue-42"
+# Optional short root for lane tmp directories, e.g. when the run path is long.
+# lane_tmp_root = "/tmp/robomate-lanes"
 account = "your-user"
 reservations = "409"
 bob_harness = "claude"
@@ -490,23 +492,33 @@ declared identity: `HUB_HARNESS`, `HUB_HARNESS_VERSION` (from the CLI's own
 pinned model is recorded with source `env`. Codex forwards no variable to an
 MCP server unless told, so its launch names them in `-c mcp_servers.robomate.env.*`.
 Each agent also gets an owner-only `UV_CACHE_DIR=<run_dir>/tmp/<agent>/uv-cache`
-(#285), granted to its sandbox, and the run's `PYTEST_XDIST_AUTO_NUM_WORKERS`.
+(#285), granted to its sandbox, as is its lane tmp directory, plus the run's
+`PYTEST_XDIST_AUTO_NUM_WORKERS`.
 The launcher sets them in the harness's environment directly, with the
 host's own path spelling, so no shell needs an export line. Its launch rows
-record them, and `agent-launcher.py resume` applies them again. The cache's
-parent, `<run_dir>/tmp/<agent>`, is the agent's lane tmp directory exported as
-`TMPDIR`, `TEMP` and `TMP`. On Linux, Claude Code's bridge sockets
-(`claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock`) allow that
-directory at most 72 bytes: `start-run.py` reports an over-long one and
+record them, and `agent-launcher.py resume` applies them again. By default the
+cache's parent, `<run_dir>/tmp/<agent>`, is the agent's lane tmp directory
+exported as `TMPDIR`, `TEMP` and `TMP`. Set the opt-in `lane_tmp_root` run key
+to move only that directory to `<root>/<run_id>/<agent>`, so a long run or lane
+name doesn't have to fit the socket limit; `UV_CACHE_DIR` stays in `run_dir`.
+`start-run.py` creates each per-agent directory with an exclusive create and
+mode `0700` on POSIX, refuses a root or directory another user owns or a
+pre-existing run directory, records each path in the launcher's launch rows,
+and prints `<root>/<run_id>` at the end for the operator to remove when it is
+no longer needed. On Linux, Claude Code's bridge sockets
+(`claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock`) allow the lane
+tmp directory at most 72 bytes: `start-run.py` reports an over-long one and
 refuses it before any agent starts, and `agent-launcher.py start` and `resume`
-refuse it too. Pick a shorter `run_parent_dir`/`run_dir`, or repair a saved
-value with `agent-launcher.py resume <agent> --lane-tmp-dir <shorter directory>`.
+refuse it too. Pick a shorter `lane_tmp_root`, `run_parent_dir` or `run_dir`,
+or repair a saved value with `agent-launcher.py resume <agent>
+--lane-tmp-dir <shorter directory>`.
 
 Key run options
 
 | Key | Purpose |
 |---|---|
 | `repository`, `run_parent_dir`, `run_dir` | The clone is `<run_dir>/<hub_name>`; new optional `hub_name` and `hub_port` (0: first free from 8420). |
+| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses another user's root or a pre-existing run directory, records each path and prints the run's path at the end. The files are left for you to remove. |
 | `issue` / `work_file` | Mutually exclusive. The statement goes to `robomate submit`, with the counter text below. |
 | `account` | Required. The statement ends with `Forge comment identity account: <account>.`, which Alice uses for comment identities. |
 | `reservations` | Adds the reservations issue and counter procedure to the statement; without the key it says no issue was supplied. |
