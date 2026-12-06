@@ -18,7 +18,11 @@ and PowerShell::
         --config run-config.toml --issue 42 --generate-config next-run.toml
 
 TOML keys use underscores and CLI options hyphens; the command line overrides
-the file, and either ``issue`` or ``work_file`` selects the work.
+the file, and either ``issue`` or ``work_file`` selects the work. For an issue
+it reads the issue's state from the forge before anything starts, prints its
+number and title, and refuses a closed issue or one a merged change request
+already closes unless ``--allow-closed-issue`` is given; an unreadable forge
+only warns.
 The ``[policy]`` keys and
 ``--policy k=v``, go to ``robomate submit --policy`` over the configuration
 layers. The repository is cloned to ``<run_dir>/<hub_name>``; the hub keeps its
@@ -43,7 +47,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -85,6 +89,7 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "account": "",
     "reservations": "",
     "forge": "",
+    "allow_closed_issue": False,
     "alice_harness": "claude",
     "alice_model": "",
     "alice_effort": "",
@@ -135,6 +140,8 @@ COMMENTS = {
     "account": "The forge account the agents name in their comments.",
     "reservations": "Optional shared-counter reservations issue (N, #N or OWNER/REPO#N).",
     "forge": "github or gitlab; empty lets robomate up detect it from the origin.",
+    "allow_closed_issue": "Start even when the issue is closed or a merged change request "
+    "closes it.",
     "alice_harness": "claude, codex, opencode, antigravity or devin; model and effort optional.",
     "denise_settings_from": "Denise inherits from alice, bob (default) or charlie, or none.",
     "denise_harness": "Doctor harness override: claude, codex, opencode or antigravity.",
@@ -595,6 +602,286 @@ def read_work(path: Path) -> str:
     if not text:
         raise ValueError(f"work_file {path} is empty; write the statement of work first")
     return text
+
+
+# -- the issue preflight ---------------------------------------------------------------
+
+
+class IssueReadError(RuntimeError):
+    """The forge could not be read: the preflight warns and continues."""
+
+
+@dataclass(frozen=True)
+class MergedPullRequest:
+    """A merged change request the forge reports as closing the selected issue."""
+
+    number: int
+    url: str
+
+
+@dataclass(frozen=True)
+class IssueState:
+    """The selected issue's state and the merged change requests closing it."""
+
+    number: int
+    title: str
+    closed: bool
+    merged_pull_requests: tuple[MergedPullRequest, ...] = ()
+
+
+#: One read-only forge call, at most; a slower forge degrades to a warning.
+ISSUE_READ_TIMEOUT_S = 30.0
+#: `nodes` carries each closing PR's own state, so one GraphQL query answers both rules.
+_GITHUB_ISSUE_QUERY = (
+    "query($owner:String!,$name:String!,$number:Int!){"
+    "repository(owner:$owner,name:$name){issue(number:$number){"
+    "number state title "
+    "closedByPullRequestsReferences(first:20){nodes{number state url}}}}}"
+)
+#: A lane name such as `j3025-i502` names the issue it was prepared for (#849).
+_LANE_ISSUE = re.compile(r"(?:^|[-_.])i(\d+)(?:$|[-_.])", re.IGNORECASE)
+
+
+def forge_json(command: Sequence[str]) -> Any:
+    """Run one read-only forge CLI command and decode its JSON."""
+
+    try:
+        done = subprocess.run(
+            list(command),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=os.environ | {"NO_COLOR": "1", "GH_PAGER": "cat", "GLAB_NO_UPDATE_NOTIFIER": "1"},
+            timeout=ISSUE_READ_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IssueReadError(f"could not run {command[0]}: {exc}") from None
+    if done.returncode != 0:
+        detail = (done.stderr.strip() or done.stdout.strip() or f"exit {done.returncode}")[-500:]
+        raise IssueReadError(f"{' '.join(command[:3])} failed: {detail}")
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        raise IssueReadError(f"{' '.join(command[:3])} returned no JSON") from None
+
+
+def issue_forge(values: Mapping[str, Any]) -> str:
+    """The configured forge, or the one the repository URL names."""
+
+    configured = str(values["forge"]).strip().lower()
+    if configured:
+        return configured
+    from agent_hub_common.discovery import detect_forge
+
+    return detect_forge(str(values["repository"]))
+
+
+def _github_issue(payload: Any) -> dict[str, Any]:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    repository = data.get("repository") if isinstance(data, dict) else None
+    issue = repository.get("issue") if isinstance(repository, dict) else None
+    if not isinstance(issue, dict):
+        detail = ""
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if isinstance(errors, list) and errors:
+            messages = [
+                str(error.get("message") if isinstance(error, dict) else error)
+                for error in errors[:3]
+            ]
+            detail = ": " + "; ".join(messages)
+        raise IssueReadError(f"gh api graphql returned no issue{detail}")
+    return issue
+
+
+def _merged_nodes(issue: Mapping[str, Any]) -> list[MergedPullRequest]:
+    """The merged closing change requests in a GitHub GraphQL issue payload."""
+
+    refs = issue.get("closedByPullRequestsReferences")
+    nodes = refs.get("nodes") if isinstance(refs, dict) else None
+    if not isinstance(nodes, list):
+        return []
+    merged: list[MergedPullRequest] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        state = str(node.get("state") or "").upper()
+        if state != "MERGED":
+            continue
+        number = node.get("number")
+        url = node.get("url")
+        if not isinstance(number, int) or not isinstance(url, str) or not url:
+            raise IssueReadError("the forge returned a closing PR without number or url")
+        merged.append(MergedPullRequest(number, url))
+    return merged
+
+
+def _read_github_issue(
+    owner: str, name: str, number: int, read_json: Callable[[Sequence[str]], Any]
+) -> IssueState:
+    payload = read_json(
+        [
+            "gh",
+            "api",
+            "graphql",
+            "-f",
+            f"query={_GITHUB_ISSUE_QUERY}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+            "-F",
+            f"number={number}",
+        ]
+    )
+    issue = _github_issue(payload)
+    state = str(issue.get("state") or "").upper()
+    if state not in ("OPEN", "CLOSED"):
+        raise IssueReadError(f"gh api graphql returned an unexpected issue state {state!r}")
+    issue_number = issue.get("number")
+    title = issue.get("title")
+    if not isinstance(issue_number, int) or not isinstance(title, str):
+        raise IssueReadError("gh api graphql returned an issue without number or title")
+    return IssueState(
+        number=issue_number,
+        title=title,
+        closed=state == "CLOSED",
+        merged_pull_requests=tuple(_merged_nodes(issue)),
+    )
+
+
+def _read_gitlab_issue(
+    repository: str, number: int, read_json: Callable[[Sequence[str]], Any]
+) -> IssueState:
+    from agent_hub.gitlab_gate import GitLabGateError, GitLabProject
+
+    try:
+        project = GitLabProject.from_origin(repository)
+    except GitLabGateError as exc:
+        raise IssueReadError(str(exc)) from None
+    issue = read_json(["glab", *project.api(f"issues/{number}")])
+    if not isinstance(issue, dict):
+        raise IssueReadError("glab api returned no issue")
+    state = str(issue.get("state") or "")
+    if state not in ("opened", "closed"):
+        raise IssueReadError(f"glab api returned an unexpected issue state {state!r}")
+    iid = issue.get("iid")
+    title = issue.get("title")
+    if not isinstance(iid, int) or not isinstance(title, str):
+        raise IssueReadError("glab api returned an issue without iid or title")
+    merged: list[MergedPullRequest] = []
+    if state == "opened":
+        closes = read_json(["glab", *project.api(f"issues/{number}/closed_by")])
+        if not isinstance(closes, list):
+            raise IssueReadError("glab api returned no closing merge requests")
+        for merge_request in closes:
+            if not isinstance(merge_request, dict):
+                continue
+            if str(merge_request.get("state") or "").lower() != "merged":
+                continue
+            mr_iid = merge_request.get("iid")
+            url = merge_request.get("web_url")
+            if not isinstance(mr_iid, int) or not isinstance(url, str) or not url:
+                raise IssueReadError("glab api returned a closing MR without iid or url")
+            merged.append(MergedPullRequest(mr_iid, url))
+    return IssueState(
+        number=iid,
+        title=title,
+        closed=state == "closed",
+        merged_pull_requests=tuple(merged),
+    )
+
+
+def read_issue_state(
+    values: Mapping[str, Any], *, read_json: Callable[[Sequence[str]], Any] | None = None
+) -> IssueState:
+    """Read the selected issue and the change requests the forge says close it."""
+
+    read_json = read_json or forge_json
+    number = int(values["issue"])
+    repository = str(values["repository"])
+    forge = issue_forge(values)
+    if forge == "gitlab":
+        return _read_gitlab_issue(repository, number, read_json)
+    if forge != "github":
+        raise IssueReadError(f"the forge for {repository!r} is {forge or 'unknown'}")
+    from agent_hub.forge_preflight import parse_github_slug
+
+    slug = parse_github_slug(repository)
+    if slug is None:
+        raise IssueReadError(f"{repository!r} is not a GitHub repository URL")
+    owner, name = slug.split("/", 1)
+    return _read_github_issue(owner, name, number, read_json)
+
+
+def lane_issue_names(values: Mapping[str, Any]) -> list[tuple[str, str, int]]:
+    """The issue numbers a run_dir or hub name carries in an ``i<N>`` token."""
+
+    named: list[tuple[str, str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for label, name in (
+        ("run_dir", Path(str(values["run_dir"])).name),
+        ("hub_name", hub_name(values)),
+    ):
+        for match in _LANE_ISSUE.finditer(name):
+            issue = int(match.group(1))
+            if (name, issue) in seen:
+                continue
+            seen.add((name, issue))
+            named.append((label, name, issue))
+    return named
+
+
+def preflight_issue(
+    values: Mapping[str, Any], *, read_json: Callable[[Sequence[str]], Any] | None = None
+) -> None:
+    """Stop before pairing when the selected issue is closed or already delivered.
+
+    A reused run config can point at delivered work, and the agents would then
+    spend a run discovering it (#849). The read is best-effort: an offline or
+    unauthenticated forge only warns, because the run can still be legitimate.
+    """
+
+    number = int(values["issue"])
+    if not number:
+        return
+    for label, name, other in lane_issue_names(values):
+        if other != number:
+            say(
+                f"warning: {label} {name!r} names issue #{other}, but this run's issue is "
+                f"#{number}; check for a reused run config"
+            )
+    try:
+        state = read_issue_state(values, read_json=read_json or forge_json)
+    except IssueReadError as exc:
+        say(f"warning: could not check issue #{number} before starting: {exc}; continuing")
+        return
+    state_name = "closed" if state.closed else "open"
+    say(f"issue #{state.number}: {state.title or '(untitled)'} ({state_name})")
+    closing = ", ".join(f"#{pr.number} ({pr.url})" for pr in state.merged_pull_requests)
+    if state.closed:
+        if values["allow_closed_issue"]:
+            say("continuing because --allow-closed-issue was given")
+            return
+        by = f" by merged change request {closing}" if closing else ""
+        raise ValueError(
+            f"issue #{state.number} is closed{by}; refusing to start a run for delivered "
+            "work. Pass --allow-closed-issue to start anyway."
+        )
+    if not state.merged_pull_requests:
+        return
+    if values["allow_closed_issue"]:
+        say(
+            f"warning: issue #{state.number} is still open but merged change request "
+            f"{closing} closes it; continuing because --allow-closed-issue was given"
+        )
+        return
+    raise ValueError(
+        f"issue #{state.number} is still open but merged change request {closing} closes it; "
+        "refusing to redo delivered work. Pass --allow-closed-issue to start anyway."
+    )
 
 
 def toml_literal(value: Any) -> str:
@@ -1470,6 +1757,7 @@ def review_after_shutdown(run: Run) -> None:
 
 def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     validate(values, policy, starting=True)
+    preflight_issue(values)
     run_dir = Path(values["run_dir"])
     name = hub_name(values)
     run = Run(values, policy, run_dir, run_dir / name, name)

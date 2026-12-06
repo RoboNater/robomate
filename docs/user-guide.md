@@ -290,6 +290,13 @@ max_review_rounds = 3
 allow_no_ci = "auto"
 ```
 
+For `issue = N`, `start-run.py` reads the issue from the forge before it
+starts anything. It prints the issue number and title, refuses a closed issue
+and an open issue that a merged change request already closes, and warns when
+the run directory or hub name carries a different `i<N>` (a reused config is
+easy to spot). Pass `--allow-closed-issue` to proceed anyway. A forge it cannot
+read (offline, or `gh`/`glab` missing or unauthenticated) only warns.
+
 A start clones `repository` into `<run_dir>/<hub_name>`. `hub_name` defaults
 to the run directory's name and appears in branch names
 (`robomate/<hub>/<agent>/<label>`). The hub keeps its state, token and the
@@ -504,6 +511,7 @@ Key run options
 | `account` | Required. The statement ends with `Forge comment identity account: <account>.`, which Alice uses for comment identities. |
 | `reservations` | Adds the reservations issue and counter procedure to the statement; without the key it says no issue was supplied. |
 | `forge` | Passed to `robomate up --forge`. Empty (the new default) detects the forge from the origin. |
+| `allow_closed_issue` | Default `false`. An issue run reads the issue from the forge before anything starts, prints its number and title, and refuses a closed issue or an open one a merged change request already closes. Warnings also name a run directory or hub name with a different `i<N>`. Set `true` (`--allow-closed-issue`) to start anyway; an unreadable forge only warns. |
 | `alice_*`, `bob_*`, `charlie_*` harness, model, effort | Passed to `agent-launcher.py start`. Names and roles stay fixed: Alice orchestrator, Bob implementer, Charlie reviewer. |
 | `denise_settings_from`, `denise_*` | Defaults to Bob's settings. Choose Alice, Bob, Charlie or `none`; `none` requires an explicit `denise_harness`. Model and effort inherit only when the harness matches. Empty overrides select the harness defaults when changing harnesses. Effective settings and the log directory are saved to `runs/<run_id>/denise/settings.json`; the doctor command is printed once the team joins and again in the final report. `denise_clean_login = true` (`--denise-clean-login`) requests a separate login for Claude Code or Codex; OpenCode and AntiGravity already use one. See [Consulting Denise](#consulting-denise-about-a-run). |
 | `auto_start` | `false` prints each agent's `agent-launcher.py start ... --interactive` command, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
