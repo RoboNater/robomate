@@ -1648,6 +1648,108 @@ def test_run_finished_covers_done_and_released_runs() -> None:
 
 
 @pytest.mark.parametrize(
+    ("on_done", "at_start", "at_stop", "warned"),
+    [
+        # on_done: standby keeps the worker rows joined after done (#734).
+        ("standby", ("lost", "lost"), ("idle", "busy"), True),
+        # The done transition releases every worker under on_done: release.
+        ("standby", ("idle", "busy"), ("released", "released"), False),
+        ("release", ("idle", "busy"), ("released", "released"), False),
+        # A lost row no longer depends on the hub, so the stop strands nothing.
+        ("standby", ("idle", "busy"), ("lost", "lost"), False),
+    ],
+)
+def test_no_auto_start_standby_warning_before_stopping_hub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    on_done: str,
+    at_start: tuple[str, str],
+    at_stop: tuple[str, str],
+    warned: bool,
+) -> None:
+    """#734: the warning reads the final status, just before it stops the hub.
+
+    The status read just after submit differs from the one at stop, so a warning
+    built from stale startup state fails: the joined-worker case would stay
+    silent and the released/lost cases would warn.
+    """
+
+    run_dir = tmp_path / "scripted run"
+    run_id = "20261206_12345678"
+    values, policy = settings(
+        "--repository", "unused", "--run-dir", str(run_dir),
+        "--hub-name", "scripted", "--account", "test", "--issue", "734",
+        "--no-auto-start", "--policy", f"on_done={on_done}",
+    )  # fmt: skip
+
+    def status(workers: tuple[str, str], workflow_status: str) -> dict[str, Any]:
+        return {
+            "workflow": {
+                "id": 1,
+                "run_id": run_id,
+                "status": workflow_status,
+                "headline": "Scripted work",
+            },
+            "agents": [
+                {"name": "alice", "standing_role": "orchestrator", "status": "idle"},
+                {"name": "bob", "standing_role": "implementer", "status": workers[0]},
+                {"name": "charlie", "standing_role": "reviewer", "status": workers[1]},
+            ],
+        }
+
+    reads = iter([status(at_start, "active"), status(at_stop, "done")])
+    monkeypatch.setattr(START, "hub_status", lambda _: next(reads, status(at_stop, "done")))
+    monkeypatch.setattr(START, "check_mcp_entry", lambda *a, **k: None)
+    monkeypatch.setattr(START, "check_lane_tmp", lambda _: None)
+    monkeypatch.setattr(
+        START,
+        "probe_versions",
+        lambda _: {"claude-code": "2.1.999", "codex": "0.999.0"},
+    )
+    monkeypatch.setattr(
+        START, "ensure_checkout", lambda _, path: path.mkdir(parents=True, exist_ok=True)
+    )
+    monkeypatch.setattr(START, "persist_denise_settings", lambda _: None)
+    monkeypatch.setattr(START, "check_sandbox_overrides", lambda _: None)
+    monkeypatch.setattr(START, "print_denise_hint", lambda *a, **k: None)
+    monkeypatch.setattr(START, "stop_agents", lambda _: None)
+
+    class Hub:
+        returncode = 0
+
+        def poll(self) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def start_hub(run: Any) -> dict[str, Any]:
+        run.hub = Hub()
+        return {}
+
+    monkeypatch.setattr(START, "start_hub", start_hub)
+    monkeypatch.setattr(START, "submit", lambda run, _: setattr(run, "run_id", run_id))
+
+    downs: list[str] = []
+
+    def robomate(checkout: Path, *words: str, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if words[:1] == ("down",):
+            downs.append("down")
+        return subprocess.CompletedProcess([str(checkout), *words], 0, "worktree\n", "")
+
+    monkeypatch.setattr(START, "robomate", robomate)
+
+    assert START.start(values, policy) == 0
+    printed = capsys.readouterr().out
+    assert downs == ["down"], printed
+    assert ("still joined" in printed) is warned, printed
+    if warned:
+        # The warning precedes the stop it describes.
+        assert printed.index("still joined") < printed.index("hub scripted stopped")
+
+
+@pytest.mark.parametrize(
     ("mode", "status", "launcher_exit", "review_exit", "skip", "expected"),
     [
         ("off", "done", 0, 0, None, 0),

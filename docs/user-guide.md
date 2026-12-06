@@ -312,7 +312,13 @@ run is done, or its agents are released, even after every launcher it started
 has exited; only then does it report the run's status, where its closeout
 reports are, a runnable `agent-launcher.py ask` command for each agent and
 Denise's doctor command again, and stop the hub if it started it. A launcher you
-resumed by hand therefore keeps its hub. Restart a stopped hub with
+resumed by hand therefore keeps its hub until the run ends. That stop also comes
+under `on_done: standby`, which keeps worker rows joined at `done`: a worker you
+started by hand (`auto_start = false`) or resumed by hand after start-run's own
+launchers exit is stranded when start-run stops the hub. start-run warns when a
+worker is still `idle` or `busy` at that stop; start each agent fresh with the
+next run. Keeping the hub past `done` is post-MVP
+([#842](https://github.com/RoboNater/robomate/issues/842)). Restart a stopped hub with
 `robomate up` in the clone; its state is kept. After a launcher fails, the
 command prints the `agent-launcher.py resume <agent>` line to run while the
 hub is up; it does not exit on that failure while the run is unfinished, so
@@ -903,7 +909,12 @@ the queued work unsafe to start, stop the agents and their launchers first while
 leaving the hub running. Then abandon the live run and restart Alice only after
 fixing the problem. With the queue empty, `on_done: release` releases workers
 cooperatively and Alice exits. Under `standby`, the agents stay joined for later
-work.
+work. That depends on the hub staying up: `scripts/start-run.py` stops the hub it
+started when the run is `done`, so a worker you started by hand under
+`auto_start = false`, or resumed by hand after start-run's own launchers exit,
+is left without a hub. start-run warns when a worker row is still `idle` or
+`busy` as it stops the hub; start each agent fresh with the next run. Keeping
+the hub past `done` is post-MVP ([#842](https://github.com/RoboNater/robomate/issues/842)).
 
 ### Reading retrospective reports
 

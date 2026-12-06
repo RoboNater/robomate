@@ -140,7 +140,14 @@ The launcher supervises one workflow (#465, M3 Step 6). It pins the workflow it
 first sees, follows it through `done` or a worker's release, then stops with a
 message naming a fresh `start` for the next run. `on_done: standby` and a
 queued run keep the hub's agent rows joined, but they do not extend
-supervision: start each agent again when the next run is active. A fresh
+supervision: start each agent again when the next run is active. Those rows
+also do not outlive a foreground `scripts/start-run.py`, which stops the hub it
+started when the current workflow reaches `done`; under `standby` that stop
+strands a worker started by hand under `auto_start = false`, or resumed by hand
+after start-run's own launchers exit, unless it is started again with the next
+run. start-run warns when a worker row is still `idle` or `busy` as it stops
+the hub; keeping the hub past `done` is post-MVP
+([#842](https://github.com/RoboNater/robomate/issues/842)). A fresh
 `start` always begins a new conversation and sends only the join line, so an
 earlier run's conversation, task or kickoff is never adopted. If the hub moves
 to the successor workflow while a child still runs (the pinned run finished and
@@ -465,7 +472,11 @@ manual retry command with the same review settings.
 
 - Supervision is per workflow (#465, M3 Step 6). `on_done: standby` and a queued
   run keep hub rows, but each next run needs a fresh `start`; an earlier run's
-  conversation is never reused as its supervisor. There is no persistent
+  conversation is never reused as its supervisor. A foreground `start-run.py`
+  stops the hub it started at `done` and warns when a worker row is still
+  joined, so standby workers it did not launch itself need a fresh start with
+  the next run; keeping the hub up is post-MVP
+  ([#842](https://github.com/RoboNater/robomate/issues/842)). There is no persistent
   cross-run supervision and no `robomate supervisor` subcommand in the MVP
   (§9.4).
 - Interactive capture and hub-free `ask` follow the [adapter
