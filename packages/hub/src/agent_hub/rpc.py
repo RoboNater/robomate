@@ -43,6 +43,7 @@ from .rpc_errors import NOT_FOUND as NOT_FOUND
 from .rpc_errors import OPERATOR_REQUIRED as OPERATOR_REQUIRED
 from .rpc_errors import PAYLOAD_TOO_LARGE as PAYLOAD_TOO_LARGE
 from .rpc_errors import error_code
+from .store import Claimant
 
 logger = logging.getLogger(__name__)
 
@@ -567,6 +568,11 @@ class RpcDispatcher:
                     }
                 )
             reported_path = (params.workspace_path or "").strip() or None
+            claimant = Claimant(
+                bridge_path=reported_path,
+                bridge_workspace_id=params.profile.workspace_id,
+                explicit=params.workspace_explicit,
+            )
             workspace_path: str | None
             workspace_kind: str | None
             workspace_id: str | None
@@ -605,14 +611,17 @@ class RpcDispatcher:
                 workspace_path = None
                 workspace_kind = None
                 workspace_id = params.profile.workspace_id
-            self._check_session(*caller, takeover=params.takeover)
+            current = self._check_session(*caller, takeover=params.takeover)
             self.ops.store.join_orchestrator(
                 name,
                 caller[1],
                 params.profile,
                 workspace_path=workspace_path,
                 workspace_kind=workspace_kind,
+                claimant=claimant,
+                superseding=current is not None and current.session != caller[1],
             )
+            self.orchestrator = current
             profile = self._negotiate_wait(
                 params.profile.harness, params.profile.harness_source, ad
             )
@@ -868,7 +877,7 @@ class RpcDispatcher:
                 self.ops.store.expire_event_leases(event["delivery_id"])
 
     async def _detach_session(self, actor: str, session: str) -> None:
-        self._check_session(actor, session, detaching=True)
+        self.orchestrator = self._check_session(actor, session, detaching=True)
         # Keep ownership and the explicit takeover requirement. Detach may
         # also arrive before the bridge's first operation reached this hub.
         self.ops.store.activity.orchestrator_detached(session)
@@ -956,20 +965,20 @@ class RpcDispatcher:
 
     def _check_session(
         self, actor: str, session: str, *, takeover: bool = False, detaching: bool = False
-    ) -> None:
+    ) -> OrchestratorSession | None:
         if session in self._superseded_sessions:
             raise RpcError(CONFLICT, "superseded by a newer orchestrator session")
-        if self.orchestrator is None:
+        current = self.orchestrator
+        if current is None:
             recorded = self.ops.store.joined_orchestrator()
             if recorded is not None:
-                self.orchestrator = OrchestratorSession(
+                current = OrchestratorSession(
                     recorded.name,
                     recorded.worker_instance_id,
                     datetime.fromisoformat(recorded.last_seen),
                     recorded.harness,
                     recorded.harness_source,
                 )
-        current = self.orchestrator
         if current is not None:
             if current.session == session:
                 if current.actor != actor:
@@ -981,6 +990,7 @@ class RpcDispatcher:
                 raise RpcError(
                     CONFLICT, "an orchestrator is already attached; join with takeover=true"
                 )
+        return current
 
     def _accept_session(
         self,
@@ -991,8 +1001,7 @@ class RpcDispatcher:
         joined: OrchestratorSession | None = None,
         resume: WaitAdvertisement | None = None,
     ) -> OrchestratorSession:
-        self._check_session(actor, session, takeover=takeover)
-        current = self.orchestrator
+        current = self._check_session(actor, session, takeover=takeover)
         if current is not None and current.session != session:
             self._superseded_sessions.add(current.session)
             self.ops.store.expire_event_leases()
