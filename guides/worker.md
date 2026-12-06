@@ -129,7 +129,7 @@ in progress must be set aside, commit it to the work branch.
 Keep scratch outside the worktree. Validation scratch, temporary checkouts,
 and validation TEMP belong in the harness's own temporary directory, never
 in the worktree or `closeout/`. Normal repository setup and check caches
-(such as `.venv` and `.pytest_cache`) remain in their usual locations.
+(such as a virtualenv or test cache) remain in their usual locations.
 
 ## Waiting
 
@@ -162,30 +162,27 @@ starting the wait again.
 While implementing, run the affected test files during iteration, then push
 and open (or update) the change request as soon as the work is committed and
 the targeted tests pass, so the project's required CI checks run alongside the
-remaining validation; still run the full `uv run --locked pytest -n auto`
-suite once before submitting. Submit as soon as your own validation passes,
-whatever CI is doing, and say in the result whether CI was pending or passed.
+remaining validation; still run the project's full local suite once before
+submitting, as the project's agent instructions define it. Submit as soon as
+your own validation passes, whatever CI is doing, and say in the result
+whether CI was pending, passed, or had already failed.
 Reviewers do not wait for the project's required
 CI checks by default: they submit the verdict from changed-code tests, the
 issue's acceptance commands and touched entry points, and say in the comment
-and result whether CI was pending or passed at submission; the merge gate
-owns CI and requires the required checks green on the approved head. A reviewer
+and result whether CI was pending, passed, or had already failed at submission;
+the merge gate owns CI and requires the required checks green on the approved
+head. A reviewer
 waits for CI only when the change is material to a platform the project
 supports but the reviewer can't run locally, confirming from CI that the
 relevant tests ran rather than skipped using the project's documented method.
-That exception is the reviewer's, and an implementer never waits for it.
+The reviewer judges materiality from the diff; an assignment never declares a
+change non-material, and test code counts when it launches a subprocess or
+exercises paths, locks or encoding. That exception is the reviewer's, and an
+implementer never waits for it.
 Run a full local suite for review only when CI is absent on that head (pending
 CI is not absent) or the change risks the test harness itself. A clean rebase
 with no hand resolutions relies on CI;
 a rebase with hand resolutions also runs the full suite locally.
-
-`-n auto` uses `PYTEST_XDIST_AUTO_NUM_WORKERS` from the run's launch/resume
-script. The operator sets `pytest_workers` in the run TOML or passes
-`--pytest-workers N`; zero clears the override and uses the CPU count.
-The setting can be edited in a generated script before resuming (the run
-record then retains its original value, like a hand-edited model). Don't
-unset or change it unless the statement or issue names a worker count. Record
-any override, and why, as a departure in your result.
 
 <!-- Long local command: #122, #355. -->
 
@@ -194,74 +191,26 @@ harness, shell tool and sandbox; detached children do not survive every tool
 boundary. A new route means a harness/shell-tool/sandbox combination without
 matching documented evidence, or one whose process-lifetime behaviour has
 changed. Reuse successful evidence for a matching route; do not re-probe on
-every task. For a new route, run the harmless two-call marker probe in [the validation notes](https://github.com/RoboNater/robomate/blob/main/docs/development/long-command-validation.md).
-Neither `nohup` nor `setsid` alone guarantees survival. Do not infer sandbox
-behaviour from an ordinary terminal or an unsandboxed call.
+every task. For a new route, run the harmless two-call marker probe in [the validation notes](https://github.com/RoboNater/robomate/blob/main/docs/development/long-command-validation.md),
+which also carries the retained-session, POSIX and PowerShell capture-and-exit
+recipes. Neither `nohup` nor `setsid` alone guarantees survival. Do not infer
+sandbox behaviour from an ordinary terminal or an unsandboxed call.
 
-For Codex tools that return retained command sessions (`exec_command` and
-`write_stdin`, including calls through `functions.exec`), keep the command in
-the foreground of that session. Start the following with
-`exec_command(yield_time_ms=1000)`; retain its returned `session_id`:
+Start the command in the foreground of the call or session you keep polling;
+never detach it and end the turn. Check for its startup marker on the first
+poll (within 60 s); if it is absent, inspect launch errors and report the
+failed launch. Before launch, choose a finite total validation budget
+appropriate to the suite (for example 30 minutes). At that deadline, a missing
+completion marker or still-running session requires a progress or blocker
+report and investigation, not indefinite polling or a success claim. A missing
+file alone does not prove that a child was killed; avoid launching duplicates
+while its state is uncertain. A recorded exit code is the result: a nonzero
+code is a failed check, and a lost session or missing marker is an incomplete
+check, never a pass. Read the log for failures. Use writable validation scratch
+and, if needed, a cache under the harness temporary directory.
 
-```sh
-D=$(mktemp -d) && echo "$D" && sh -c '
-  printf "started\n" > "$1/started" || exit 1
-  if uv run --locked pytest -n auto > "$1/out.log" 2>&1; then rc=0; else rc=$?; fi
-  printf "%s\n" "$rc" > "$1/rc" || exit 1
-  exit "$rc"
-' sh "$D"
-```
-
-Poll that exact session using `write_stdin(session_id=..., chars="",
-yield_time_ms=30000)` in bounded foreground calls (at most 60 s per call).
-Keep polling until the tool returns the process exit code. If it finishes in
-the first call, inspect that exit code directly. Do not detach the command,
-abandon the session, or end the agent turn while waiting. Read `out.log` and
-`rc` from the printed directory in a separate call; require the tool exit code
-and recorded rc to agree. A nonzero code is a failed check. A lost session or
-missing rc is an incomplete check, never a pass.
-
-For POSIX tools without retained sessions, use the following detached
-fallback where the two-call probe has succeeded on that route. Claude Code
-Bash on Linux without a sandbox has recorded successful evidence, including
-2.1.319 (see the validation notes); matching workers may reuse that evidence.
-For other configurations this is a **fallback only after the two-call
-probe succeeds on that route**. Print the directory and spell it out in each
-poll, because shell variables may not survive between calls:
-
-```sh
-D=$(mktemp -d) && echo "$D" && (nohup sh -c 'printf "started\n" > "$1/started" || exit 1; if uv run --locked pytest -n auto > "$1/out.log" 2>&1; then rc=0; else rc=$?; fi; printf "%s\n" "$rc" > "$1/rc"' sh "$D" >"$D/launcher.log" 2>&1 </dev/null &)
-D='<printed directory>'; for i in $(seq 1 12); do [ -f "$D/rc" ] && break; sleep 5; done; if [ ! -f "$D/started" ]; then echo 'FAILED: no startup marker'; elif [ -f "$D/rc" ]; then cat "$D/rc"; else echo 'INCOMPLETE: no rc; inspect started and launcher.log'; fi
-```
-
-Only on a POSIX host with `setsid` available, and after its own successful
-probe, `setsid nohup` may replace `nohup` in that fallback. It is not a
-portable or universal fix. If detachment fails and no retained session is
-available, use a foreground call that can cover the command or report blocked;
-do not keep relaunching the same validation.
-
-On native Windows, preserve the Git Bash fallback where its probe succeeds,
-or use this PowerShell fallback after probing `Start-Process` on that tool
-route. The child uses UTF-8 for redirected Python diagnostics:
-
-```powershell
-$D = New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) (New-Guid)); "$D"; Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "`$env:PYTHONUTF8 = '1'; 'started' > '$D/started'; uv run --locked pytest -n auto *> '$D/out.log'; `$LASTEXITCODE > '$D/rc'"
-$D = '<printed directory>'; foreach ($i in 1..12) { if (Test-Path "$D/rc") { break }; Start-Sleep 5 }; if (-not (Test-Path "$D/started")) { 'FAILED: no startup marker' } elseif (Test-Path "$D/rc") { Get-Content "$D/rc" } else { 'INCOMPLETE: no rc; inspect started and launch errors' }
-```
-
-For every method, check for `started` on the first poll (within 60 s). If it
-is absent, inspect launch errors and report the failed launch. Before launch,
-choose a finite total validation budget appropriate to the suite (for example
-30 minutes). At that deadline, a missing rc or still-running session requires
-a progress/blocker report and investigation, not indefinite polling or a
-success claim. A missing file alone does not prove that a child was killed;
-avoid launching duplicates while its state is uncertain. Detached fallback
-checks finish only when `rc` exists and pass only when it contains `0`; always
-read the log for failures. Use writable validation scratch and, if needed,
-`UV_CACHE_DIR` under the harness temporary directory.
-
-Keep the agent turn alive until release. These recipes authorize validation
-commands only; they grant no permission to launch agents or hubs.
+Keep the agent turn alive until release. These instructions authorize
+validation commands only; they grant no permission to launch agents or hubs.
 
 <!-- Progress visibility: #170. -->
 
@@ -438,31 +387,9 @@ allowed, only under all of these limits:
   `down` trap before starting the hub, and run start, checks and stop as one
   script (POSIX: `bash <file>` with `set -euo pipefail`): some harnesses give
   each shell call its own network or process lifetime, so a hub started in one
-  call cannot be reached from the next. POSIX sketch (`$S` smoke directory,
-  `$R` the `robomate` entry):
-
-  ```sh
-  set -euo pipefail
-  trap '"$R" down' EXIT
-  "$R" up --port <port> > "$S/up.log" 2>&1 &
-  for i in $(seq 1 60); do grep -q 'running at' "$S/up.log" && break; sleep 0.5; done
-  grep 'running at' "$S/up.log"
-  "$R" status --brief
-  ```
-
-  Windows/PowerShell equivalent:
-
-  ```powershell
-  $ErrorActionPreference = 'Stop'
-  try {
-    Start-Process $R -ArgumentList 'up','--port','<port>' -RedirectStandardOutput "$S/up.log" -RedirectStandardError "$S/up.err" -NoNewWindow
-    for ($i = 0; $i -lt 60 -and -not (Select-String 'running at' "$S/up.log" -Quiet); $i++) { Start-Sleep -Milliseconds 500 }
-    if (-not (Select-String 'running at' "$S/up.log" -Quiet)) { throw 'hub never reached running at' }
-    & $R status --brief
-    if ($LASTEXITCODE -ne 0) { throw "status failed with $LASTEXITCODE" }
-  } finally { & $R down }
-  ```
-
+  call cannot be reached from the next. The [smoke-hub
+  how-to](https://github.com/RoboNater/robomate/blob/main/docs/development/smoke-hub.md)
+  carries the POSIX and PowerShell scripts.
 - Stopped before the task ends, with `robomate down` in the same isolated
   environment, or by stopping the `hub` process you started.
 - Reported in the task result: the commands, the state directory, the port,

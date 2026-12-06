@@ -21,6 +21,7 @@ DOCS = sorted(
     }
 )
 CITED_TEST_DOCS = (
+    ROOT / "docs" / "development" / "regression-check.md",
     ROOT / "docs" / "development" / "testing-patterns.md",
     ROOT / "docs" / "development" / "testing-time-and-waits.md",
 )

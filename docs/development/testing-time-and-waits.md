@@ -326,7 +326,9 @@ matches the CI history is which tests fail. To repair a flaky test:
    test passes just as well if it never reaches the case it guards. Break the
    code that protects against it in a scratch copy of the checkout (remove the
    heartbeat, the grace suppression in `HubStore.sweep`, the expiry guard), run
-   the test, and confirm it fails. If it still passes, it is vacuous: change
+   the test, and confirm it fails. robomate's scratch-copy recipe is
+   [`regression-check.md`](regression-check.md). If it still passes, it is
+   vacuous: change
    what it waits for or counts (see [Wait for the behaviour](#wait-for-the-behaviour-not-a-side-effect-that-precedes-it))
    until the mutation fails it. Name the mutation, and the failure it
    produced, in the PR. Isolate the layer the test claims to cover: a negative

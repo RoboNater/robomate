@@ -546,12 +546,18 @@ CI belongs to the merge gate, not the review round: the merge gate owns CI and
 requires the project's required CI checks green on the approved head; a review
 assignment does not ask the reviewer to wait for CI, and reviewers do not wait
 for the project's required CI checks by default. The reviewer's comment and
-result say whether CI was pending or passed at submission. Only when the change
+result say whether CI was pending, passed, or had already failed at
+submission; the reviewer names a check that has already failed, treats a
+failure the change causes as a blocking finding, and otherwise submits the
+verdict and leaves the failed check to the merge gate. Only when the change
 is material to a platform the project supports but the reviewer can't run
 locally may a review need CI evidence, and the reviewer confirms from CI that
 the relevant tests ran rather than skipped using the project's documented
-method; say so in the assignment. A CI failure after approval takes the
-existing CI-REPAIR route and a re-review of the new head.
+method; say so in the assignment. An assignment may ask for that evidence but
+never declares a change non-material: the reviewer judges materiality from the
+diff, and test code counts when it launches a subprocess or exercises paths,
+locks or encoding. A CI failure after approval takes the existing CI-REPAIR
+route and a re-review of the new head.
 
 For `changes_requested`, assign the implementer an ADDRESS task containing the
 PR URL, verified current head, acceptance criteria, and the blocking finding

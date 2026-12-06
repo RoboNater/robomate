@@ -47,98 +47,40 @@ merge the change request, or rely on the implementer's summary as evidence.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
    repository validation, and touched entry points. Submit the verdict from
    these own checks: do not wait for the project's required CI checks by
-   default. Say in the review comment and result whether CI was pending or
-   passed at submission; the merge gate owns CI and requires the required
-   checks green on the approved head, and a CI failure after approval takes
-   the existing CI-REPAIR route and a re-review of the new head. Wait for CI
-   only when the change is material to a platform the project supports but
-   you can't run locally, and confirm from CI that the relevant tests ran
-   rather than skipped using the project's documented method. When a finding
+   default. Say in the review comment and result whether CI was pending,
+   passed, or had already failed at submission. If a required check had already
+   failed, name it: a failure the change causes is a blocking finding;
+   otherwise submit the verdict and leave it to the merge gate; the merge gate
+   owns CI and requires the required checks green on the approved head. A CI
+   failure after approval takes the existing CI-REPAIR route and a re-review of
+   the new head. Wait for CI only when the change is material to a platform the
+   project supports but you can't run locally, and confirm from CI that the
+   relevant tests ran rather than skipped using the project's documented method.
+   The reviewer judges materiality from the diff; the assignment never declares a
+   change non-material, and test code counts when it launches a subprocess or
+   exercises paths, locks or encoding. When a finding
    asks the implementer to confirm something in CI, name the job or test, and
    confirm that evidence yourself at the reviewed head rather than requiring
    the implementer to wait for it. Run the full
-   suite locally with `uv run --locked pytest -n auto` only when CI is absent
-   on that head (pending CI is not absent) or the change risks the test
-   harness itself. When the change adds or the issue names a regression test,
-   independently confirm that at least one regression test fails with the fix
-   removed. The default recipe is a sandbox-friendly copy:
-   `M=$(mktemp -d)` (an absolute path), `git archive <sha> | tar -x -C "$M"`,
-   restore the pre-fix changed files there (for example
-   `git archive <base> <path> | tar -x -C "$M"`), and run the test from `$M`
-   with the workspace venv, putting the copy's sources first on the import
-   path:
-
-   ```sh
-   PYTHONPATH="$(ls -d "$M"/packages/*/src | paste -sd:)" <workspace>/.venv/bin/python -m pytest …
-   ```
-
-   ```powershell
-   $env:PYTHONPATH = (Get-ChildItem "$M/packages/*/src").FullName -join ';'; <workspace>/.venv/Scripts/python.exe -m pytest …
-   ```
-
-   The entries come before `site-packages`, so the copy's packages win. That
-   matters because the workspace venv's editable installs still point at the
-   workspace; a fresh scratch copy cannot `uv sync` in the sandbox, since PyPI
-   is blocked. Before the mutation run, confirm for each package the change
-   touches that Python loads the copy, and stop if it does not:
-
-   ```sh
-   PYTHONPATH="$(ls -d "$M"/packages/*/src | paste -sd:)" <workspace>/.venv/bin/python -c 'import importlib, sys; m = importlib.import_module(sys.argv[2]); sys.exit(0 if m.__file__.startswith(sys.argv[1]) else 1)' "$M" agent_hub || exit 1
-   ```
-
-   This turns a silent false pass into a stop if a harness ever strips
-   `PYTHON*` variables, or editable installs move to import hooks. The recipe
-   is valid unless the change alters dependencies, entry points or the set of
-   workspace packages (the venv would need rebuilding), or the test under
-   check removes `PYTHONPATH` from a child process (for example the
-   nested-pytest tests `test_isolated_machine_state_strips_launcher_identity`
-   in `tests/test_conftest.py` and
-   `test_no_cwd_bridge_ignores_lane_clone_identity` in
-   `tests/test_workspace.py`). Those cases fall back to `git worktree add`
-   outside the sandbox; everything run in that worktree then also runs outside
-   the sandbox.
-
-   A test reading repository files must find them relative to its own file (as
-   `CHECKED_IN_GUIDES` does) or to the imported package; both then resolve into
-   `$M`. A test that reads a fixed workspace path is not checked by the copy. A
-   `git archive` copy has no `.git`, so a test that runs git against the
-   checkout (for example
-   `test_role_principle_and_decision_ownership_across_docs_and_guides`, which
-   runs `git grep` with `cwd=ROOT`) finds no repository, or a different one
-   above `$M`; such tests also use the `git worktree add` fallback. A
-   subprocess-hub mutation run is slow: with the fix removed, a test such as
-   `tests/test_main.py`'s may fail only by waiting out its bound (about 60 s
-   per test, about 2 minutes for the `bb72365` pair). That is the expected
-   failure, not a hang, so budget for it rather than abandoning the run.
-
-   For every recipe:
-
-   - use an absolute scratch path;
-   - before any edit, run `set -e`, `cd "$M" || exit 1` and
-     `[ "$(pwd)" = "$M" ] || exit 1`;
-   - never `cd "$TMPDIR/…"` in a command whose sandbox mode differs from the
-     one that created the directory;
-   - after the check, confirm `git status --porcelain --untracked-files=no` in
-     the review worktree is empty, so no tracked change remains at the reviewed
-     head.
-
-   Temporary edits in such a scratch copy are allowed and are not "altering
-   production files" as long as nothing is committed or pushed; when a
-   production file must stay untouched, use a test-only `sitecustomize.py` shim
-   in a scratch directory on `PYTHONPATH`, gated by an environment variable,
-   that patches the fix out at interpreter start instead (see #4). Every
-   mutation check ends with a control run in the same copy with the fix
-   restored: it must pass, and the failure without the fix must come from the
-   test's own assertion, not from an environment error. A regression
-   test that passes with and without the fix is a blocking finding against the
-   issue's regression-test acceptance item (see the repair-checklist step 5 in
-   [testing-time-and-waits](https://github.com/RoboNater/robomate/blob/main/docs/development/testing-time-and-waits.md)).
-   Check added or changed tests of the kinds listed in
-   [testing-patterns](https://github.com/RoboNater/robomate/blob/main/docs/development/testing-patterns.md)
-   against the matching recipe. A departure that would fail or hang on the
-   `windows` job (for example `text=True` without `encoding="utf-8"`,
-   `os.kill(pid, 0)` as a liveness check, or asserting `Popen.pid` equals the
-   child's own PID) is a finding, even when Linux passes.
+   suite locally, as the project's agent instructions define it, only when CI
+   is absent on that head (pending CI is not absent) or the change risks the
+   test harness itself. When the change adds or the issue names a regression
+   test, independently confirm that at least one regression test fails with the
+   fix removed and passes with it restored, using the project's documented
+   method for a temporary copy of the checkout; when it documents none, make
+   the copy outside the worktree. Run the project's validation command there,
+   not a copied command. Every mutation check ends with a control run in the
+   same copy with the fix restored: it must pass, and the failure without the
+   fix must come from the test's own assertion, not from an environment error. A
+   regression test that passes with and without the fix is a blocking finding
+   against the issue's regression-test acceptance item.
+   Check added or changed tests against the project's testing documentation,
+   including any recipe for a test that launches a subprocess, checks a process
+   ID or liveness, asserts what a child process receives, runs the project's
+   test tool inside a test, or reads subprocess output or console text. A
+   departure that would fail or hang on a platform the project's required CI
+   runs, but that you can't run locally, is a finding even when your own
+   platform passes.
    Give each negative case input that is valid except for the rule under test.
    When safeguards overlap, neutralize the fallback to show the layer the test
    claims to cover.
@@ -172,7 +114,8 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
 6. Post the assessment with your forge CLI's comment command, identifying
    yourself exactly as `Reviewer agent <name> on behalf of <account>`.
    Include the reviewed full SHA, verdict, findings, and tests, and whether CI
-   was pending or passed at submission. List the statement's and the issue's
+   was pending, passed, or had already failed at submission. List the
+   statement's and the issue's
    acceptance items, each marked met, unmet (blocking), or deferred naming who
    agreed — Alice's `log_decision` or an operator answer (#297). On re-review,
    update the checklist rather than rewriting it. Record the comment URL per the
@@ -269,10 +212,11 @@ Call `submit_result` with:
 - `tests`: objects with the exact `command` and its `status`.
 
 Use `approved` only when there are no blocking findings and the reported SHA is
-still the assigned head. Submit the verdict from your own checks: do not wait
-for the project's required CI checks by default. Say in the review comment and
-result whether CI was pending or passed at submission; the merge gate owns CI
-and requires the required checks green on the approved head. Wait for CI only
+still the assigned head. Submit the verdict from your own checks under the CI
+rule in step 4: do not wait for the project's required CI checks by default,
+and say in the review comment and result whether CI was pending, passed, or had
+already failed at submission; the merge gate owns CI and requires the required
+checks green on the approved head. Wait for CI only
 when the change is material to a platform the project supports but you can't
 run locally (a change that is not material to such a platform never waits), and
 approve only after the relevant checks have passed on that platform at the
@@ -280,14 +224,7 @@ reviewed head, confirming from CI that the relevant tests ran rather than
 skipped using the project's documented method. Cite the CI result or the
 native validation command and outcome; a job that ran and failed before reaching
 those tests, or passed while they skipped,
-is not a pass. To confirm the changed tests actually ran when only a green job
-is available, extract their pytest summary from the Windows job log with
-[ci-windows-step-logs](https://github.com/RoboNater/robomate/blob/main/docs/development/ci-windows-step-logs.md):
-the summary shows the expected test count with `0 skipped`, or proves the
-reported skips exclude the material tests — when the log cannot attribute a
-skip to a non-material test (folded groups, shared-helper or fixture sites,
-missing reasons), establish the material test's Windows outcome with a native
-run. Use `changes_requested` when blocking findings remain.
+is not a pass. Use `changes_requested` when blocking findings remain.
 Use `blocked` when review needs another party's action or the head moved, and
 `failed` when review execution itself failed. Keep the result under 32 KiB and
 put detailed evidence in the change-request comment.
