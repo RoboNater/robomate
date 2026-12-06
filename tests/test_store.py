@@ -814,16 +814,53 @@ def test_a_silent_worker_is_lost_and_its_task_fails(store: HubStore) -> None:
     assert store.sweep(lost_after_s=1) == []
 
 
-def test_a_release_survives_the_worker_restarting(store: HubStore) -> None:
-    # Alice releases at wrap-up; a worker that comes back afterwards has to be
-    # told to stop rather than left polling for work nobody will assign.
+@pytest.mark.parametrize("release_at_done", [False, True])
+async def test_a_release_survives_the_hub_restarting(
+    store: HubStore, release_at_done: bool
+) -> None:
+    bob = store.register_worker("bob")
+    if release_at_done:
+        finish_run(store, "Done", actor="alice", session=None)
+    else:
+        store.release_agent("bob")
+
+    initialize_database(store.path)
+    restarted = HubStore(store.path)
+
+    assert await restarted.await_assignment(
+        bob.context_id, timeout_s=0, worker_instance_id=bob.worker_instance_id
+    ) == Released(agent="bob")
+
+
+@pytest.mark.parametrize("legacy_release", [False, True])
+def test_releasing_a_busy_worker_cancels_its_task(store: HubStore, legacy_release: bool) -> None:
     store.register_worker("bob")
-    store.release_agent("bob")
+    task = store.assign_task("bob", "implementer", "Build", "Do work")
+    if legacy_release:
+        # Older hubs changed the agent status without canceling the task.
+        with database(store.path) as connection:
+            connection.execute("UPDATE agent SET status = 'released' WHERE name = 'bob'")
 
-    returned = store.register_worker("bob", AgentProfile(capabilities=("python",)))
+    released = store.release_agent("bob", actor="alice")
+    assert store.release_agent("bob", actor="alice") == released
 
-    assert returned.status is AgentStatus.RELEASED
-    assert returned.capabilities == ["python"]
+    assert released.status is AgentStatus.RELEASED
+    finished = store.get_task(task.id)
+    assert finished is not None and finished.state is TaskState.CANCELED
+    assert finished.lease_expires is None
+    assert released.current_task_id is None
+    with database(store.path) as connection:
+        (event,) = connection.execute(
+            "SELECT state, workflow_id, payload_json FROM event WHERE kind = ?",
+            (EventKind.TASK_CANCELED.value,),
+        ).fetchall()
+    assert event["state"] == "recorded"
+    assert event["workflow_id"] == task.workflow_id
+    assert json.loads(event["payload_json"]) == {
+        "task_id": task.id,
+        "agent": "bob",
+        "actor": "alice",
+    }
 
 
 def test_checking_in_readmits_a_lost_worker(store: HubStore) -> None:

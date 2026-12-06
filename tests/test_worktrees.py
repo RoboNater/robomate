@@ -499,22 +499,23 @@ async def test_released_agent_accepts_a_different_harness(tmp_path: Path) -> Non
     app, store, _, _, _ = _hub_app_with_repo(tmp_path)
     first = await _send_join(app, instance="bob-codex", profile=CODEX_PROFILE)
     assert first.status_code == 200, first.text
-    task = store.assign_task("bob", "implementer", "IMPLEMENT for #510", "Implement the gate")
-    store.submit_result(task.id, "bob", TaskState.COMPLETED, "done")
+    worktree = first.json()["result"]["metadata"][MetaKeys.WORKSPACE_PATH]
+    store.assign_task("bob", "implementer", "IMPLEMENT for #520", "Fix release")
     store.release_agent("bob")
 
     joined = await _send_join(
         app,
         instance="bob-opencode",
         takeover=False,
-        path=str(tmp_path / "elsewhere"),
+        path=worktree,
         profile=OPENCODE_PROFILE,
     )
     assert joined.status_code == 200, joined.text
     agent = store.agent_by_name("bob")
     assert agent is not None
     assert agent.harness == "opencode"
-    assert agent.status is AgentStatus.RELEASED
+    assert agent.status is AgentStatus.IDLE
+    assert agent.current_task_id is None
 
 
 async def test_orchestrator_join_creates_its_own_worktree(tmp_path: Path) -> None:

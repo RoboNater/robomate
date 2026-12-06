@@ -364,7 +364,7 @@
   },
   {
     "name": "release_agent",
-    "description": "Release a worker; its next NEXT returns the release marker.",
+    "description": "Release a worker and cancel its open task. Its next NEXT returns the release marker.",
     "inputSchema": {
       "properties": {
         "agent": {
