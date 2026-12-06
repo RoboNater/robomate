@@ -1937,6 +1937,33 @@ def test_wait_for_done_keeps_its_last_status_for_the_stop_warning(
     assert run.status == status
 
 
+def test_supervise_keeps_the_join_status_for_the_stop_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """r2-1 on #734: the join loop stores its last read for an interrupted stop."""
+
+    values, _ = settings()
+    run = START.Run(values, {}, tmp_path, tmp_path / "checkout", "test")
+
+    class FinishedProcess:
+        def poll(self) -> int:
+            return 0
+
+    run.agents = {name: FinishedProcess() for name in START.AGENTS}
+    joined = {
+        "orchestrator": {"name": "alice", "session": "s1"},
+        "agents": [
+            {"name": "bob", "activity": {"instance": "i-bob"}},
+            {"name": "charlie", "activity": {"instance": "i-charlie"}},
+        ],
+    }
+    monkeypatch.setattr(START, "hub_status", lambda _, **kw: joined)
+    monkeypatch.setattr(START, "print_denise_hint", lambda *a, **k: None)
+    monkeypatch.setattr(START, "wait_for_done", lambda _: None)
+    assert START.supervise(run) == 0
+    assert run.status == joined
+
+
 def test_supervise_stops_remaining_launchers_when_start_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
