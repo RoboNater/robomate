@@ -3,10 +3,11 @@
 import asyncio
 import time
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -35,8 +36,9 @@ from agent_hub.rpc import (
     require_operator,
 )
 from agent_hub.signals import EVENT_KEY
-from agent_hub.store import DuplicateAgentError, EventRecord, HubStore
+from agent_hub.store import TAKEOVER_REFUSED_REMEDY, DuplicateAgentError, EventRecord, HubStore
 from agent_hub.sweeper import poll_ci_watches
+from agent_hub.worktrees import WorktreeManager
 from agent_hub_common import (
     MAX_MESSAGE_PART_BYTES,
     AgentProfile,
@@ -1751,6 +1753,94 @@ async def test_orchestrator_join_resume_hash_and_explicit_takeover(
     replay = (await call(client, "wait_for_event", other, timeout_s=0))["result"]["event"]
     assert replay["id"] == delivered["id"] and replay["delivery_attempts"] == 2
     assert error_of(await bare_call(app, "join", name="alice"))[0] == INVALID_REQUEST
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["attached", "restarted"])
+async def test_orchestrator_join_checks_held_workspace_and_profile(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    settings: HubSettings,
+    frozen_clock: FrozenClock,
+    tmp_path: Path,
+    restarted: bool,
+) -> None:
+    workspace = tmp_path / "alice"
+    workspace.mkdir()
+    worktrees = Mock(spec=WorktreeManager, common=tmp_path)
+    worktrees.ensure.return_value = (workspace, "alice-worktree")
+    app.state.rpc.worktree_manager = worktrees
+    profile = {
+        "harness": "codex",
+        "harness_version": "1.0",
+        "provider": "openai",
+        "model": "gpt-6.2-sol",
+        "model_source": "env",
+        "effort": "low",
+        "capabilities": ["initial"],
+    }
+    assert "result" in await call(
+        client, "join", name="alice", workspace_path=str(workspace), profile=profile
+    )
+    hub_store.register_worker("bob")
+    delivered = (await call(client, "wait_for_event", timeout_s=0))["result"]["event"]
+    frozen_clock.advance(settings.event_lease_s / 2)
+
+    target = create_app(settings) if restarted else app
+    dispatcher = cast(RpcDispatcher, target.state.rpc)
+    store = cast(HubStore, target.state.store)
+    dispatcher.worktree_manager = worktrees
+    frozen_clock.install(store)
+    async with AsyncExitStack() as stack:
+        if restarted:
+            await stack.enter_async_context(target.router.lifespan_context(target))
+        before_session = dispatcher.orchestrator
+        before_row = store.joined_orchestrator()
+        before_deliveries = store.get_state()["unacked_delivered"]
+        assert before_row is not None
+        assert [event["id"] for event in before_deliveries] == [delivered["id"]]
+
+        # On restart, even a join with the recorded session ID must match when
+        # the workflow is live. An attached session uses the takeover check.
+        headers = (
+            CALLER_HEADERS
+            if restarted
+            else CALLER_HEADERS | {SESSION_HEADER: "0d6f4b5e-1a2b-4c3d-8e9f-a0b1c2d3e4f5"}
+        )
+        params = {"name": "alice", "takeover": not restarted}
+        refused = await bare_call(
+            target,
+            "join",
+            headers,
+            **params,
+            workspace_path=str(tmp_path),
+            profile=profile | {"harness": "claude-code", "provider": "anthropic", "model": "opus"},
+        )
+        code, message = error_of(refused)
+        assert code == CONFLICT
+        assert message.startswith("takeover refused:")
+        assert message.endswith(TAKEOVER_REFUSED_REMEDY)
+        for field in ("workspace", "harness", "provider", "model"):
+            assert f"{field}: held " in message
+        assert dispatcher.orchestrator is before_session
+        assert store.joined_orchestrator() == before_row
+        assert store.get_state()["unacked_delivered"] == before_deliveries
+
+        resumed = await bare_call(
+            target,
+            "join",
+            headers,
+            **params,
+            workspace_path=str(workspace),
+            profile=profile | {"harness_version": "2.0", "effort": "high", "capabilities": ["new"]},
+        )
+        assert resumed["result"]["session"] == headers[SESSION_HEADER]
+        assert dispatcher.orchestrator is not None
+        assert dispatcher.orchestrator.session == headers[SESSION_HEADER]
+        if not restarted:
+            replay = await bare_call(target, "wait_for_event", headers, timeout_s=0)
+            assert replay["result"]["event"]["id"] == delivered["id"]
+            assert replay["result"]["event"]["delivery_attempts"] == 2
 
 
 @pytest.mark.parametrize(
