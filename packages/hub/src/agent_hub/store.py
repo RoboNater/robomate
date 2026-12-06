@@ -1474,7 +1474,10 @@ class HubStore:
         # the run her bridge is the one that fetched the guide text she acted
         # on (#814). Do not attribute a queued run's manifest to the previous
         # run's orchestrator row before this run has ended.
-        if str(workflow_row["status"]) in (WorkflowStatus.DONE.value, WorkflowStatus.ABANDONED.value):
+        if str(workflow_row["status"]) in (
+            WorkflowStatus.DONE.value,
+            WorkflowStatus.ABANDONED.value,
+        ):
             orchestrator = self.joined_orchestrator()
             if orchestrator is not None and orchestrator.bridge_source is not None:
                 bridges.setdefault(orchestrator.name, orchestrator.bridge_source)
