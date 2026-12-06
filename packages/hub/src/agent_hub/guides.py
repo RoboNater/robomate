@@ -8,7 +8,9 @@ bearer-protected like every other non-discovery route (§4.1).
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 from fastapi import HTTPException, Response, status
@@ -82,3 +84,45 @@ def guide_response(guides_dir: Path, role: str, forge: str | None = None) -> Res
     content = content + b"\n\n" + appendix_path.read_bytes()
 
     return Response(content=content, media_type=MEDIA_TYPE)
+
+
+def effective_forge(hub_info: Mapping[str, object] | None, role: str) -> str:
+    """The appendix forge a guide request gets when it names no override (#481).
+
+    Mirrors the `/guides/{role}.md` route: a GitLab hub composes the GitLab
+    appendix for every role, a forge-unknown hub refuses only the orchestrator
+    guide, and everything else falls back to GitHub.
+    """
+
+    forge = hub_info.get("forge") if hub_info is not None else None
+    if forge == "gitlab":
+        return "gitlab"
+    if forge == "unknown" and role == "orchestrator":
+        return "unknown"
+    return "github"
+
+
+def guide_digests(guides_dir: Path, hub_info: Mapping[str, object] | None) -> dict[str, str]:
+    """SHA-256 of every served guide, keyed by role (#814).
+
+    Each digest is computed over the exact bytes the guide route would return
+    for that role, so it matches the `guide_sha256` in a join response or a
+    bridge's `get_role_guide` telemetry event. Roles whose guide or appendix
+    is missing are skipped; they are not servable there.
+    """
+
+    digests: dict[str, str] = {}
+    try:
+        paths = sorted(guides_dir.glob("*.md"))
+    except OSError:
+        return digests
+    for path in paths:
+        role = path.stem
+        if not ROLE_PATTERN.fullmatch(role):
+            continue
+        try:
+            response = guide_response(guides_dir, role, forge=effective_forge(hub_info, role))
+        except HTTPException:
+            continue
+        digests[role] = hashlib.sha256(bytes(response.body)).hexdigest()
+    return digests

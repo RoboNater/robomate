@@ -30,7 +30,16 @@ from agent_hub_common.waits import (
 from mcp.server.fastmcp import FastMCP
 
 from .accounting import McpAccounting
-from .telemetry import HttpIO, TelemetryLog, count_http_exchange, count_http_retry, current_http_io
+from .install_probe import source_identity
+from .telemetry import (
+    GuideText,
+    HttpIO,
+    TelemetryLog,
+    count_http_exchange,
+    count_http_retry,
+    current_http_io,
+    guide_text,
+)
 
 logger = logging.getLogger(__name__)
 RETRYABLE = frozenset({"get_state", "wait_for_event", "check_merge_gate", "assign_task", "reply"})
@@ -280,6 +289,7 @@ class OrchestratorBridge:
                 "profile": asdict(profile),
                 "workspace_path": workspace_path,
                 "workspace_explicit": workspace_explicit,
+                "bridge_source": source_identity(),
             },
             join_ad=ad,
         )
@@ -355,7 +365,10 @@ class OrchestratorBridge:
 
         settings = replace(WorkerSettings.unjoined(cwd=self.cwd, environ={}), agent_name=self.name)
         adapter = WorkerHubClient(settings, self._http())
-        return guide_page(await adapter.get_role_guide(role), page)
+        full = await adapter.get_role_guide(role)
+        # The digest stays that of the complete guide even when the model sees
+        # one page (#814), so it matches the join response and the manifest.
+        return GuideText(guide_page(full, page), guide_text(full).guide_sha256)
 
     async def _heartbeat_loop(self) -> None:
         while True:

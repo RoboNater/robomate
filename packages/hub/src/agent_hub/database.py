@@ -24,6 +24,8 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v36 is #814's `agent.bridge_source_json`, the joining bridge's reported
+# source identity beside the hub's own revision.
 # v35 is #502's worker-wait operator question binding.
 # v34 is #453's abandonment audit and workflow/event CHECK changes.
 # v33 is #723's run attribution (workflow_id on event/decision/message),
@@ -60,7 +62,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 
 class DatabaseVersionError(RuntimeError):
@@ -120,10 +122,21 @@ WORKSPACE_COLUMNS = {
     "workspace_path": "TEXT",
     "workspace_kind": "TEXT CHECK (workspace_kind IN ('worktree', 'clone'))",
 }
+# The joining bridge's reported source identity (#814, v36). Stored as a small
+# JSON object so a manifest can show each agent's bridge beside the hub's
+# revision. Rows written before v36, and joins from bridges that report
+# nothing, hold NULL.
+BRIDGE_SOURCE_COLUMNS = {
+    "bridge_source_json": "TEXT",
+}
 _AGENT_SQL = "".join(
     f"\n    {name} {spec},"
     for name, spec in (
-        PROFILE_COLUMNS | PEER_ADDRESS_COLUMNS | JOIN_COLUMNS | WORKSPACE_COLUMNS
+        PROFILE_COLUMNS
+        | PEER_ADDRESS_COLUMNS
+        | JOIN_COLUMNS
+        | WORKSPACE_COLUMNS
+        | BRIDGE_SOURCE_COLUMNS
     ).items()
 )
 
@@ -503,6 +516,7 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         _migrate_run_identity_and_queue(connection)
         _migrate_workspace_path_and_kind(connection)
         _migrate_workflow_branch(connection)
+        _migrate_bridge_source(connection)
         for table in (
             "closeout_collection",
             "closeout_expected",
@@ -632,6 +646,20 @@ def _migrate_workspace_path_and_kind(connection: sqlite3.Connection) -> None:
 
     columns = _columns(connection, "agent")
     for name, spec in WORKSPACE_COLUMNS.items():
+        if name not in columns:
+            connection.execute(f"ALTER TABLE agent ADD COLUMN {name} {spec}")
+
+
+def _migrate_bridge_source(connection: sqlite3.Connection) -> None:
+    """Add the joining bridge's reported source identity (#814, v36).
+
+    Bridges could not report their checkout, revision or clean/dirty state
+    before v36, and a row written then cannot recover it, so those rows hold
+    NULL until the agent next joins.
+    """
+
+    columns = _columns(connection, "agent")
+    for name, spec in BRIDGE_SOURCE_COLUMNS.items():
         if name not in columns:
             connection.execute(f"ALTER TABLE agent ADD COLUMN {name} {spec}")
 

@@ -8,6 +8,7 @@ import subprocess
 import sysconfig
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
+from typing import Any
 
 PROBE_ENV = "ROBOMATE_INSTALL_PROBE"
 PROBE_CAPABILITY = "robomate.install"
@@ -39,10 +40,10 @@ def pywin32_problem() -> str | None:
     )
 
 
-def source_identity() -> dict[str, str]:
+def source_identity() -> dict[str, Any]:
     """Identify the code serving MCP, including editable and Git tool installs."""
     package = Path(__file__).resolve().parent
-    identity = {"version": version("worker-mcp")}
+    identity: dict[str, Any] = {"version": version("worker-mcp")}
     for root in package.parents:
         if not (root / "uv.lock").is_file() or package != (
             root / "packages" / "worker_mcp" / "src" / "worker_mcp"
@@ -60,6 +61,18 @@ def source_identity() -> dict[str, str]:
                 check=True,
             )
             identity["revision"] = head.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            status = subprocess.run(
+                ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=5,
+                check=True,
+            )
+            identity["dirty"] = bool(status.stdout.strip())
         except (OSError, subprocess.SubprocessError):
             pass
         return identity

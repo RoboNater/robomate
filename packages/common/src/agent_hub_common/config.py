@@ -32,6 +32,15 @@ DEFAULT_LOST_AFTER_S = 180.0
 DEFAULT_SWEEP_INTERVAL_S = 10.0
 DEFAULT_EVENT_LEASE_S = 600.0
 
+# How the guides directory was chosen (#814). The manifest records one of
+# these so a reviewer can tell an explicit override from the default that
+# ships with the hub code or an editable workspace.
+GUIDES_SOURCE_ENV = "HUB_GUIDES_DIR"
+GUIDES_SOURCE_BUNDLED = "bundled"
+GUIDES_SOURCE_EDITABLE = "editable"
+GUIDES_SOURCE_STATE = "state"
+GUIDES_SOURCE_UNKNOWN = "unknown"
+
 
 # The standard logging level names `HUB_LOG_LEVEL` accepts (#652), in the
 # order they are reported back in an error message.
@@ -175,13 +184,17 @@ def _default_state_dir(env: Mapping[str, str]) -> Path:
     return base / "agent-hub"
 
 
-def _default_guides_dir(state_dir: Path) -> Path:
+def _default_guides_dir(state_dir: Path) -> tuple[Path, str]:
     """Locate the guides bundled with the tool or the editable workspace (spec §6).
 
     The workspace's virtual root has no installed distribution. Its common
     package sits at `packages/common/src/agent_hub_common/`, four levels
     below the checkout. A standalone component can still use HUB_GUIDES_DIR
     to supply its guides explicitly.
+
+    The second value names how the directory was chosen (#814): `bundled`
+    (installed tool assets), `editable` (a workspace checkout) or `state`
+    (the fallback outside both).
     """
 
     try:
@@ -191,13 +204,13 @@ def _default_guides_dir(state_dir: Path) -> Path:
     else:
         bundled = Path(str(tool.locate_file("robomate_assets/guides")))
         if bundled.is_dir():
-            return bundled
+            return bundled, GUIDES_SOURCE_BUNDLED
 
     parents = Path(__file__).resolve().parents
     root = parents[4] if len(parents) > 4 else None
     if root is not None and (root / "pyproject.toml").is_file():
-        return root / "guides"
-    return state_dir / "guides"
+        return root / "guides", GUIDES_SOURCE_EDITABLE
+    return state_dir / "guides", GUIDES_SOURCE_STATE
 
 
 def _state_dir(env: Mapping[str, str]) -> Path:
@@ -227,6 +240,9 @@ class HubSettings:
     # Role guides are repo content served over HTTP, not durable state: the hub
     # only reads them (§4.2).
     guides_dir: Path
+    # How `guides_dir` was chosen (#814): HUB_GUIDES_DIR, bundled, editable or
+    # state. Recorded in run manifests so the served guide source is visible.
+    guides_source: str = GUIDES_SOURCE_UNKNOWN
     # Blocking calls are bounded so no agent ever spins: a held request returns
     # empty at the deadline and the caller is told to call again.
     default_wait_s: float = 120.0
@@ -309,7 +325,7 @@ class HubSettings:
         # directory, which an MCP client picks for itself.
         raw_guides_dir = env.get("HUB_GUIDES_DIR", "").strip()
         if not raw_guides_dir:
-            guides_dir = _default_guides_dir(state_dir)
+            guides_dir, guides_source = _default_guides_dir(state_dir)
         else:
             guides_dir = Path(raw_guides_dir).expanduser()
             if not guides_dir.is_absolute():
@@ -317,6 +333,7 @@ class HubSettings:
                     f"HUB_GUIDES_DIR must be an absolute path, got {raw_guides_dir!r}; "
                     "a relative guides directory changes with the working directory"
                 )
+            guides_source = GUIDES_SOURCE_ENV
 
         default_wait_s = _positive_seconds(env, "HUB_DEFAULT_WAIT_S", DEFAULT_WAIT_S)
         max_wait_s = _positive_seconds(env, "HUB_MAX_WAIT_S", DEFAULT_MAX_WAIT_S)
@@ -371,6 +388,7 @@ class HubSettings:
             token=token,
             token_file=_path(env.get("HUB_TOKEN_FILE", "token"), state_dir),
             guides_dir=guides_dir,
+            guides_source=guides_source,
             default_wait_s=default_wait_s,
             max_wait_s=max_wait_s,
             lost_after_s=_positive_seconds(env, "HUB_LOST_AFTER_S", DEFAULT_LOST_AFTER_S),

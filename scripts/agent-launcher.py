@@ -3327,7 +3327,9 @@ def post_run_prompt(
         live = issue_reference(args.live_validation_issue)
         optional.append(
             f"## Live-run validation\n\nRe-fetch {live} and check every visible entry against "
-            "the served `git_revision` and this run's evidence. Make no changes to the issue or "
+            "the served `git_revision` and this run's evidence. `git_revision` is the robomate "
+            "code's revision, not the target repository's; the counting commit is in robomate's "
+            "history and must be at or before it. Make no changes to the issue or "
             "its comments. On GitHub use `gh issue view` with `--json title,body,comments`. "
             "The comment data includes the GraphQL field `isMinimized`. Assess entries with "
             "`isMinimized: false`. If the field is missing, report that visibility could not "
@@ -3337,6 +3339,11 @@ def post_run_prompt(
             "(times, counts or links), and who checked. Note any unusual circumstances. Use "
             "not exercised if the run did not reach the case or its `git_revision` does not "
             "include the counting commit, including when that commit is blank.\n"
+            "- For a guide-dependent entry, the guide text the agents received is what counts. "
+            "Compare the bridge `get_role_guide` events' `guide_sha256` with the manifest's "
+            "`robomate.guides.digests`; do not judge from a guides checkout read after the run. "
+            "If an agent's manifest `bridge` revision differs from the hub's `git_revision`, "
+            "judge against the served digest, not the hub's checkout.\n"
             "- If an entry checks the post-run review itself (for example, it depends on "
             "`post-run/record.json`), report what you did without assigning a result. Leave "
             "that result to the batch review.\n"

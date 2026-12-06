@@ -38,6 +38,7 @@ from .accounting import (
 from .card import build_agent_card
 from .database import initialize_database
 from .gitlab_gate import GitLabGate, GitLabGateError, GitLabProject, UnboundGitLabGate
+from .guides import effective_forge as guide_forge
 from .guides import guide_response
 from .merge_gate import ForgeGate, GitHubProject, MergeGate, MergeGateError, UnboundGitHubGate
 from .orchestrator import OrchestratorOps
@@ -153,6 +154,8 @@ def create_app(
         hub_name=hub_name_for_branches,
         git_common_dir=common_dir,
         detect_host_pauses=resolved.detect_host_pauses,
+        guides_dir=resolved.guides_dir,
+        guides_source=resolved.guides_source,
         issue_url_base=_issue_url_base(gate),
     )
     from .worktrees import WorktreeManager
@@ -202,12 +205,20 @@ def create_app(
         # directory is visible at once, rather than as lost state later.
         logger.info("SQLite database ready at %s", resolved.database_path)
         if resolved.guides_dir.is_dir():
-            logger.info("Serving role guides from %s", resolved.guides_dir)
+            logger.info(
+                "Serving role guides from %s (source %s)",
+                resolved.guides_dir,
+                resolved.guides_source,
+            )
         else:
             # Step 5 authors the guide content; until then, and whenever
             # HUB_GUIDES_DIR points somewhere else than intended, every
             # /guides/{role}.md is a 404 and this line is the only warning.
-            logger.warning("Guides directory %s does not exist", resolved.guides_dir)
+            logger.warning(
+                "Guides directory %s does not exist (source %s)",
+                resolved.guides_dir,
+                resolved.guides_source,
+            )
         if accounting.enabled:
             logger.info(
                 "Call accounting on: call_log in %s%s",
@@ -378,15 +389,11 @@ def create_app(
         # On a forge-unknown hub the orchestrator guide is refused like the
         # join refuses it (#481); worker guides keep the GitHub fallback.
         if forge:
-            effective_forge: str | None = forge
-        elif hub_info is not None and hub_info.get("forge") == "gitlab":
-            effective_forge = "gitlab"
-        elif hub_info is not None and hub_info.get("forge") == "unknown" and role == "orchestrator":
-            effective_forge = "unknown"
+            appendix_forge: str | None = forge
         else:
-            effective_forge = "github"
+            appendix_forge = guide_forge(hub_info, role)
         if not accounting.enabled:
-            return guide_response(resolved.guides_dir, role, forge=effective_forge)
+            return guide_response(resolved.guides_dir, role, forge=appendix_forge)
         call = begin_a2a("get_role_guide")
         # The guide route carries no A2A identity. worker-mcp names itself in a
         # header, which is counted only when it is a registered agent's name.
@@ -394,7 +401,7 @@ def create_app(
         if claimed and store.agent_by_name(claimed) is not None:
             call.actor = claimed
         try:
-            response = guide_response(resolved.guides_dir, role, forge=effective_forge)
+            response = guide_response(resolved.guides_dir, role, forge=appendix_forge)
         except HTTPException as exc:
             call.outcome = "not_found"
             record_http(call, exc.status_code, 0, len(json.dumps({"detail": exc.detail})))

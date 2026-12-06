@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, validate_call
 from pydantic_core import to_jsonable_python
 
 from .accounting import CallAccounting
+from .bridge_source import bridge_revision_warning, sanitize_bridge_source
 from .guides import guide_response
 from .orchestrator import CALLER, Caller, OrchestratorOps
 from .rpc_errors import CONFLICT as CONFLICT
@@ -45,7 +46,7 @@ from .rpc_errors import NOT_FOUND as NOT_FOUND
 from .rpc_errors import OPERATOR_REQUIRED as OPERATOR_REQUIRED
 from .rpc_errors import PAYLOAD_TOO_LARGE as PAYLOAD_TOO_LARGE
 from .rpc_errors import error_code
-from .store import Claimant
+from .store import Claimant, _robomate_revision
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +171,7 @@ class OrchestratorJoin(BaseModel):
     profile: AgentProfile = AgentProfile()
     workspace_path: str | None = None
     workspace_explicit: StrictBool = False
+    bridge_source: dict[str, Any] | None = None
 
 
 class RpcDispatcher:
@@ -631,6 +633,10 @@ class RpcDispatcher:
                 workspace_path = None
                 workspace_kind = None
                 workspace_id = params.profile.workspace_id
+            try:
+                bridge_source = sanitize_bridge_source(params.bridge_source)
+            except ValueError as exc:
+                raise RpcError(INVALID_PARAMS, str(exc)) from exc
             current = self._check_session(*caller, takeover=params.takeover)
             self.ops.store.join_orchestrator(
                 name,
@@ -640,7 +646,10 @@ class RpcDispatcher:
                 workspace_kind=workspace_kind,
                 claimant=claimant,
                 superseding=current is not None and current.session != caller[1],
+                bridge_source=bridge_source,
             )
+            if warning := bridge_revision_warning(bridge_source, _robomate_revision()):
+                logger.warning("Orchestrator %s join: %s", name, warning)
             self.orchestrator = current
             profile = self._negotiate_wait(
                 params.profile.harness, params.profile.harness_source, ad

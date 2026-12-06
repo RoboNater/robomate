@@ -79,6 +79,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from .accounting import note_a2a
+from .bridge_source import bridge_revision_warning, sanitize_bridge_source
 from .closeout import SafeCloseoutError
 from .store import (
     AgentRecord,
@@ -94,6 +95,7 @@ from .store import (
     TaskRecord,
     _json_size_bytes,
     _normalize_part,
+    _robomate_revision,
 )
 
 
@@ -707,7 +709,10 @@ class A2AProtocol:
         raise _invalid(f"metadata.{MetaKeys.KIND} {kind!r} is not a message/send intent on a task")
 
     def _bridge_compatibility(
-        self, agent_name: str, metadata: Mapping[str, Any]
+        self,
+        agent_name: str,
+        metadata: Mapping[str, Any],
+        bridge_source: Mapping[str, Any] | None = None,
     ) -> dict[str, str | None]:
         bridge_version = _profile_text(metadata, MetaKeys.BRIDGE_VERSION)
         if bridge_version is not None and not re.fullmatch(
@@ -725,6 +730,11 @@ class A2AProtocol:
         warnings = []
         if bridge_version is not None and hub_version != UNKNOWN and bridge_version != hub_version:
             warnings.append(f"bridge version mismatch (bridge {bridge_version}, hub {hub_version})")
+        # #814: two commits with the same package version pass the comparison
+        # above silently. Name a reported commit that differs from the code
+        # this hub runs, so the mismatch is visible at join and in the manifest.
+        if warning := bridge_revision_warning(bridge_source, _robomate_revision()):
+            warnings.append(warning)
         if fingerprint is None:
             warnings.append("bridge did not report a result schema fingerprint")
         elif fingerprint != hub_fingerprint:
@@ -772,7 +782,11 @@ class A2AProtocol:
         if not isinstance(raw_takeover, bool):
             raise _invalid(f"metadata.{MetaKeys.TAKEOVER} must be a boolean")
         takeover = raw_takeover
-        compatibility = self._bridge_compatibility(agent_name, metadata)
+        try:
+            bridge_source = sanitize_bridge_source(metadata.get(MetaKeys.BRIDGE_SOURCE))
+        except ValueError as exc:
+            raise _invalid(str(exc)) from exc
+        compatibility = self._bridge_compatibility(agent_name, metadata, bridge_source)
         profile = _profile(metadata)
         ad = self._wait_advertisement(metadata)
         launch_mode = self._harness_mode(metadata)
@@ -857,6 +871,7 @@ class A2AProtocol:
             }
             | ({"wait_advertisement": asdict(ad)} if ad is not None else {})
             | ({"harness_mode": launch_mode} if launch_mode is not None else {})
+            | ({"bridge_source": bridge_source} if bridge_source is not None else {})
             | {
                 key: metadata[key]
                 for key in (MetaKeys.BRIDGE_VERSION, MetaKeys.RESULT_SCHEMA_SHA256)
@@ -909,6 +924,7 @@ class A2AProtocol:
             workspace_kind=workspace_kind,
             claimant=claimant,
             bridge_compatibility=compatibility,
+            bridge_source=bridge_source,
         )
         if registered and compatibility["warning"]:
             logger.warning("Worker %s registration: %s", agent_name, compatibility["warning"])
