@@ -767,9 +767,10 @@ Give two or three options, a one-sentence recommendation, and the exact
 worker prompt or action you will take if it is
 accepted so the operator can approve it in one word.
 
-Then keep calling `wait_for_event` until an answer or settling event arrives
-for that question. Never end the turn to wait for the operator, and do not
-stop when the wall-time rail expires: that is itself an escalation. Handle and
+Then keep calling `wait_for_event` until the `user_answered` event for that
+`question_id` arrives or a later event settles its wait binding. Never end the
+turn to wait for the operator, and keep waiting if the wall-time rail expires.
+That expiry is itself an escalation. Handle and
 ack other events meanwhile, but do not release workers, advance the escalated
 route, or silently expand scope.
 
