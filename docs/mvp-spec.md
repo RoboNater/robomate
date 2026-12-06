@@ -832,7 +832,13 @@ permissions, which certification catches per harness.
   - `on_done: release | standby` (default `release`). `release` releases workers when a run
     ends with the queue empty; `standby` keeps them joined for the next queued run. With a
     queued run waiting, workers stay for it under either value. Idle holds cost tokens, so
-    `release` is the default when the queue is empty.
+    `release` is the default when the queue is empty. `standby` depends on the hub staying
+    up: a foreground `scripts/start-run.py` stops the hub it started when the current run
+    reaches `done`, so it warns when a worker row is still `idle` or `busy` at that stop,
+    which strands a standby worker the command did not launch itself (hand-started under
+    `auto_start = false`, or hand-resumed after its own launchers exit). Start each agent
+    fresh with the next run; keeping the hub up past `done` is post-MVP
+    ([#842](https://github.com/RoboNater/robomate/issues/842)).
   - the hub's forge (§4, §10) applies; it is not a policy field.
 - Operator policy defaults come from the configuration layers (§4): the hub's `config.toml`,
   then the repository's, then the user's; `robomate submit --policy k=v` overrides per run.
@@ -1385,7 +1391,11 @@ or MCP. The `robomate` CLI gains no launch command in M2.
 M3 Step 6 keeps the launcher a script and **per workflow**: it follows one workflow through
 terminal state and release, then stops, and the stop message names a fresh `start` for the
 next queued or new run. `on_done: standby` and queued runs keep hub rows but do not extend
-supervision; a fresh start never adopts an earlier workflow's conversation, task or kickoff,
+supervision; a foreground `start-run.py` also stops the hub it started at `done` and warns
+when a worker row is still `idle` or `busy`, so standby workers it did not launch itself
+need a fresh start with the next run (keeping the hub up is post-MVP
+[#842](https://github.com/RoboNater/robomate/issues/842)); a fresh start never adopts an
+earlier workflow's conversation, task or kickoff,
 an automatic resume stops when the hub moved to a successor workflow, and a manual `resume`
 refuses a different hub or workflow. If a standby conversation is still live when the next
 run activates, stop its launcher before starting the fresh one, so the conversation and its

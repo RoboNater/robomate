@@ -1119,7 +1119,11 @@ def supervise(run: Run) -> int:
     )
     while len(joined) < len(run.agents):
         remaining = max(0.001, deadline - time.monotonic())
-        status = hub_status(run.checkout, timeout_s=remaining) or {}
+        read = hub_status(run.checkout, timeout_s=remaining)
+        if read is not None:
+            # An interrupt during startup still leaves stop_hub the newest rows.
+            run.status = read
+        status = read or {}
         orchestrator = status.get("orchestrator")
         if (
             isinstance(orchestrator, dict)
@@ -1224,6 +1228,8 @@ def wait_for_done(run: Run) -> None:
                     return
         else:
             unreadable = 0
+            # stop_hub reads this after an interrupt, when report never ran.
+            run.status = status
             if run_finished(status):
                 return
         time.sleep(5 * POLL_S)
@@ -1249,12 +1255,45 @@ def stop_agents(run: Run) -> None:
                 process.wait()
 
 
+def warn_joined_workers_before_stop(run: Run) -> None:
+    """Warn when stopping this hub leaves joined workers without one (#734).
+
+    ``on_done: standby`` keeps worker rows joined after a run is done. Stopping
+    the hub this command started strands a worker whose last-read status is
+    ``idle`` or ``busy``: nobody serves its bridge or the next run. ``released``
+    and ``lost`` rows no longer depend on the hub, and under ``on_done: release``
+    the done transition releases every worker, so this stays silent there. The
+    status is the last one this command read: ``supervise`` and ``wait_for_done``
+    store theirs, and ``report`` refreshes it before a normal stop, so an
+    interrupted wait also sees the newest rows. An idle row does not prove the
+    harness still runs, but it is the case where the stop strands it.
+    """
+
+    workers = [
+        row
+        for row in (run.status or {}).get("agents") or []
+        if isinstance(row, dict)
+        and row.get("standing_role") != "orchestrator"
+        and row.get("status") in ("idle", "busy")
+    ]
+    if not workers:
+        return
+    names = ", ".join(str(row.get("name")) for row in workers)
+    verb = "is" if len(workers) == 1 else "are"
+    say(
+        f"warning: {names} {verb} still joined; stopping the hub this command started "
+        "strands the worker(s). Under on_done: standby, start each agent fresh with the "
+        "next run"
+    )
+
+
 def stop_hub(run: Run) -> None:
     """Stop only the hub this command started, with ``robomate down``."""
 
     if run.hub is None:
         return
     if run.hub.poll() is None:
+        warn_joined_workers_before_stop(run)
         done = robomate(run.checkout, "down", check=False)
         if done.returncode != 0:
             say(f"robomate down failed: {done.stderr.strip() or done.stdout.strip()}")
