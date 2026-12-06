@@ -1112,13 +1112,9 @@ class HubStore:
     def _clear_stale_releases(self, connection: Connection) -> None:
         """Make a newly live run take returning workers (r1-1).
 
-        `on_done: release` (and Alice's explicit `release_agent`) leaves workers
-        `released` when a run ends. `_readmitted` keeps that sticky across
-        `join`, so without clearing, the next run's returning workers would
-        get `release: true` from their first `await_assignment`. A new live run
-        clears it to `lost` (unavailable) without a loss event or task failure.
-        Only a fresh check-in makes the worker idle again. Free the instance
-        slot so a returning bridge can check in without takeover (#279).
+        A new live run marks previously released workers `lost` (unavailable)
+        without a loss event or task failure. Free the old instance slot so it
+        cannot serve the new run; a fresh check-in makes the worker idle (#279).
         """
 
         connection.execute(
@@ -3413,7 +3409,7 @@ class HubStore:
                     " standing_role = ?, harness_source = ?, effort = ?, effort_source = ?"
                     " WHERE name = ?",
                     (
-                        _readmitted(previous, current).value,
+                        (AgentStatus.BUSY if current else AgentStatus.IDLE).value,
                         now,
                         instance_id,
                         now,
@@ -3603,7 +3599,7 @@ class HubStore:
         return DEFAULT_MAX_TASK_LEASE_MIN
 
     def release_agent(self, name: str, actor: str | None = None) -> AgentRecord:
-        """Mark an agent released so its next assignment wait returns release.
+        """Cancel held work and mark the agent released until a fresh check-in.
 
         The production orchestrator always passes its actor; direct store calls
         (tests, scripts) that pass None store UNKNOWN as an explicit marker
@@ -3614,12 +3610,30 @@ class HubStore:
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             agent = self._require_agent(connection, name)
-            if agent.status == AgentStatus.RELEASED:
+            already_released = agent.status == AgentStatus.RELEASED
+            if already_released and agent.current_task_id is None:
                 return agent
+            released_by = actor if actor is not None else UNKNOWN
+            # A repeat release also repairs older released rows with held work.
+            task_id = self._open_task_id(connection, agent.current_task_id)
+            if task_id is not None:
+                task = self._require_task(connection, task_id)
+                self._finish(
+                    connection,
+                    task_id,
+                    TaskState.CANCELED,
+                    {"status": TaskState.CANCELED.value, "summary": f"Worker {name} was released."},
+                )
+                self._add_recorded_event(
+                    connection,
+                    EventKind.TASK_CANCELED,
+                    {"task_id": task_id, "agent": name, "actor": released_by},
+                    task.workflow_id,
+                )
             live = self._live_row(connection)
             workflow_id = str(live["id"]) if live is not None else None
             connection.execute(
-                "UPDATE agent SET status = ? WHERE name = ?",
+                "UPDATE agent SET status = ?, current_task_id = NULL WHERE name = ?",
                 (AgentStatus.RELEASED.value, name),
             )
             if workflow_id is not None:
@@ -3641,13 +3655,17 @@ class HubStore:
                     " closeout_expected.author)",
                     (name,),
                 )
-            self._add_recorded_event(
-                connection,
-                EventKind.AGENT_RELEASED,
-                {"agent": name, "released_by": actor if actor is not None else UNKNOWN},
-                workflow_id,
-            )
+            if not already_released:
+                self._add_recorded_event(
+                    connection,
+                    EventKind.AGENT_RELEASED,
+                    {"agent": name, "released_by": released_by},
+                    workflow_id,
+                )
             released = self._require_agent(connection, name)
+        if task_id is not None:
+            self._clear_worker_diagnostics(name)
+            self.signals.notify(task_key(task_id))
         self.signals.notify(context_key(agent.context_id))
         return released
 
@@ -6042,21 +6060,6 @@ def _claimant_mismatches(row: Row, profile: AgentProfile, claimant: Claimant) ->
     ):
         mismatches.append(f"model: held {row['model']}, claimant {profile.model}")
     return mismatches
-
-
-def _readmitted(previous: AgentStatus, open_task: str | None) -> AgentStatus:
-    """Status for a worker that has just re-announced itself with READY.
-
-    A release outlives the connection it was issued on. Alice ends the workflow
-    by releasing her workers, so one that restarts afterwards has to be told to
-    stop; resetting it to idle would leave it polling for work nobody is left to
-    assign. Every other prior status — including `lost` — is what check-in
-    exists to clear.
-    """
-
-    if previous is AgentStatus.RELEASED:
-        return AgentStatus.RELEASED
-    return AgentStatus.BUSY if open_task else AgentStatus.IDLE
 
 
 # Evidence copied into an episode and its event: ages and IDs, never text.
