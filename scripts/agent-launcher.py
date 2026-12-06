@@ -3318,24 +3318,23 @@ def post_run_prompt(
     if args.live_validation_issue:
         live = issue_reference(args.live_validation_issue)
         optional.append(
-            f"## Live-run validation\n\nRe-fetch {live} and assess every visible entry against "
+            f"## Live-run validation\n\nRe-fetch {live} and check every visible entry against "
             "the served `git_revision` and this run's evidence. Make no changes to the issue or "
             "its comments. On GitHub use `gh issue view` with `--json title,body,comments`. "
             "The comment data includes the GraphQL field `isMinimized`. Assess entries with "
             "`isMinimized: false`. If the field is missing, report that visibility could not "
             "be verified.\n\n"
-            "- Flag entries ready to complete: needed passes are met with no later failure.\n"
-            "- Note entries not exercised, unusual circumstances, expired entries, and the "
-            "count still open.\n"
-            "- For an entry exercised whose counting commit is at or before this run's "
-            "`git_revision`, propose one Evidence line with date, run ID, PR, pass or fail, the "
-            "observed fact (times, counts or links), and who checked. Skip entries whose "
-            "counting commit is after this run's `git_revision` or blank: they do not apply and "
-            "need no Evidence line.\n"
+            "- For each entry, report one result (pass, fail or not exercised) in a postable "
+            "Evidence line for the batch review. Include the date, run ID, PR, observed fact "
+            "(times, counts or links), and who checked. Note any unusual circumstances. Use "
+            "not exercised if the run did not reach the case or its `git_revision` does not "
+            "include the counting commit, including when that commit is blank.\n"
+            "- If an entry checks the post-run review itself (for example, it depends on "
+            "`post-run/record.json`), report what you did without assigning a result. Leave "
+            "that result to the batch review.\n"
             "- Propose a new entry, using the issue's template and anchored on durable post-run "
             "artifacts (not discarded temporary logs), when this run's PR introduces a live "
-            "check whose failure would be silent and that ordinary runs can hit.\n\n"
-            "Propose any follow-up for a failure.\n"
+            "check whose failure would be silent and that ordinary runs can hit.\n"
         )
     values = {
         "run_id": manifest["run_id"],
