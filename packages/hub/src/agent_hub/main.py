@@ -104,6 +104,8 @@ class HubServer(uvicorn.Server):
     async def on_tick(self, counter: int) -> bool:
         # Windows' Proactor can close a listener on an accept error (#690).
         # asyncio.Server.is_serving() still returns True after losing the socket.
+        # Proactor shutdown can close it again safely. Selector loops keep the
+        # listener open on accept errors and need a valid descriptor at shutdown.
         for listener in self.servers:
             if any(sock.fileno() == -1 for sock in listener.sockets or ()):
                 message = "HTTP listening socket closed unexpectedly. Shutting down the hub."
