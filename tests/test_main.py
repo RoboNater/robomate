@@ -120,6 +120,55 @@ def test_second_sigint_forces_exit() -> None:
         assert server.force_exit
 
 
+async def test_hub_exits_when_accept_error_closes_listener(
+    settings: HubSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    test_loop = cast(Any, loop)  # The injected failure uses asyncio internals.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        if sys.platform == "win32":
+            # Fail an accept completion after startup, as AcceptEx does in #690.
+            # Let the real Proactor callback handle the error and close the socket.
+            proactor = test_loop._proactor
+            real_accept = proactor.accept
+            pending_accept = loop.create_future()
+
+            def accept(sock: socket.socket) -> asyncio.Future[Any]:
+                return pending_accept if sock is listener else real_accept(sock)
+
+            monkeypatch.setattr(proactor, "accept", accept)
+
+            def fail_accept() -> None:
+                pending_accept.set_exception(OSError(0, "Network name deleted", None, 64))
+        else:
+            stop_serving = test_loop._stop_serving
+
+            def stop(sock: socket.socket) -> None:
+                # The selector cannot unregister the closed descriptor during
+                # shutdown. Proactor shutdown tolerates the already closed socket.
+                if sock is not listener or sock.fileno() != -1:
+                    stop_serving(sock)
+
+            monkeypatch.setattr(loop, "_stop_serving", stop)
+
+            def fail_accept() -> None:
+                # Selectors don't close the listener on an accept error. Reproduce
+                # that outcome while unregistering the descriptor before closing it.
+                stop_serving(listener)
+
+        with pytest.raises(RuntimeError, match="HTTP listening socket closed unexpectedly"):
+            try:
+                await asyncio.wait_for(
+                    main.serve_http(settings, [listener], {"hub_id": "accept-error"}, fail_accept),
+                    timeout=LIVENESS_S,
+                )
+            except TimeoutError:
+                pytest.fail("The hub did not exit after losing its listener")
+        assert listener.fileno() == -1
+
+
 def test_hub_entry_point_is_http_only_and_records_socket_peer(tmp_path: Path) -> None:
     port = reserve_port_block(1)
     operator_file = tmp_path / "operator-token"
