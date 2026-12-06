@@ -49,13 +49,14 @@ the approved changes unchanged. If you are unsure whether a file counts, list it
    event kind. Take the value claimed for this issue in the run's
    reservations issue; ask Alice if the claim is missing or conflicts. Any file
    you edit for this is a conflict file.
-5. **Validate the combined change.** Run the affected tests and non-pytest
-   repository checks. With no hand resolutions, rely on CI for the full suite
-   on the new head. With hand resolutions, also run the full suite locally:
-   `uv run --locked pytest -n auto`. CI remains the complete Linux and Windows
-   gate in both cases. Do not wait for forge CI before submitting: submit as
-   soon as your own validation passes, whatever CI is doing, and say in the
-   result whether CI was pending or passed.
+5. **Validate the combined change.** Run the affected tests and the
+   project's non-test repository checks. With no hand resolutions, rely on CI
+   for the full suite on the new head. With hand resolutions, also run the
+   project's full local suite as its agent instructions define it. CI remains
+   the complete gate on every platform the project supports in both cases. Do
+   not wait for forge CI before submitting: submit as soon as your own
+   validation passes, whatever CI is doing, and say in the result whether CI
+   was pending, passed, or had already failed.
 6. **Push and read back the head.** After pushing, confirm the change
    request's head from the forge (see the forge appendix). That value is your
    `head_sha`. That read can lag a push by a few seconds: if it does not match

@@ -43,85 +43,25 @@ change request, or merge it.
    you go.
 5. During iteration, run the affected test files. For each regression test the
    change adds, show it fails with the fix removed or reverted and passes with
-   it. Commit the increment first, then make an absolute scratch copy of the
-   branch head, `M=$(mktemp -d)` (an absolute path),
-   `git archive <sha> | tar -x -C "$M"`, restore
-   the pre-fix changed files there (for example
-   `git archive <base> <path> | tar -x -C "$M"`), and run the test from `$M`
-   with the workspace venv, putting the copy's sources first on the import
-   path:
-
-   ```sh
-   PYTHONPATH="$(ls -d "$M"/packages/*/src | paste -sd:)" <workspace>/.venv/bin/python -m pytest …
-   ```
-
-   ```powershell
-   $env:PYTHONPATH = (Get-ChildItem "$M/packages/*/src").FullName -join ';'; <workspace>/.venv/Scripts/python.exe -m pytest …
-   ```
-
-   The entries come before `site-packages`, so the copy's packages win. That
-   matters because the workspace venv's editable installs still point at the
-   workspace; a fresh scratch copy cannot `uv sync` in the sandbox, since PyPI
-   is blocked. Before the mutation run, confirm for each package the change
-   touches that Python loads the copy, and stop if it does not:
-
-   ```sh
-   PYTHONPATH="$(ls -d "$M"/packages/*/src | paste -sd:)" <workspace>/.venv/bin/python -c 'import importlib, sys; m = importlib.import_module(sys.argv[2]); sys.exit(0 if m.__file__.startswith(sys.argv[1]) else 1)' "$M" agent_hub || exit 1
-   ```
-
-   This turns a silent false pass into a stop if a harness ever strips
-   `PYTHON*` variables, or editable installs move to import hooks. The recipe
-   is valid unless the change alters dependencies, entry points or the set of
-   workspace packages (the venv would need rebuilding), or the test under
-   check removes `PYTHONPATH` from a child process (for example the
-   nested-pytest tests `test_isolated_machine_state_strips_launcher_identity`
-   in `tests/test_conftest.py` and
-   `test_no_cwd_bridge_ignores_lane_clone_identity` in
-   `tests/test_workspace.py`). Those cases fall back to `git worktree add`
-   outside the sandbox; everything run in that worktree then also runs outside
-   the sandbox.
-
-   A test reading repository files must find them relative to its own file (as
-   `CHECKED_IN_GUIDES` does) or to the imported package; both then resolve into
-   `$M`. A test that reads a fixed workspace path is not checked by the copy. A
-   `git archive` copy has no `.git`, so a test that runs git against the
-   checkout (for example
-   `test_role_principle_and_decision_ownership_across_docs_and_guides`, which
-   runs `git grep` with `cwd=ROOT`) finds no repository, or a different one
-   above `$M`; such tests also use the `git worktree add` fallback. A
-   subprocess-hub mutation run is slow: with the fix removed, a test such as
-   `tests/test_main.py`'s may fail only by waiting out its bound (about 60 s
-   per test, about 2 minutes for the `bb72365` pair). That is the expected
-   failure, not a hang, so budget for it rather than abandoning the run.
-
-   For every recipe:
-
-   - use an absolute scratch path;
-   - before any edit, run `set -e`, `cd "$M" || exit 1` and
-     `[ "$(pwd)" = "$M" ] || exit 1`;
-   - never `cd "$TMPDIR/…"` in a command whose sandbox mode differs from the
-     one that created the directory;
-   - after the check, confirm `git status --porcelain --untracked-files=no` in
-     your own worktree is empty, so no mutation was committed or left tracked.
-
-   Every mutation check ends with a control run in the same copy with the fix
+   it, using the project's documented method for a temporary copy of the
+   checkout; when it documents none, make the copy outside the worktree. Run
+   the project's validation command from the copy, not a copied command. Every
+   mutation check ends with a control run in the same copy with the fix
    restored: it must pass, and the failure without the fix must come from the
    test's own assertion, not from an environment error. Name in the change
-   request what was reverted and the failure it produced (see the
-   repair-checklist step 5 in
-   [testing-time-and-waits](https://github.com/RoboNater/robomate/blob/main/docs/development/testing-time-and-waits.md)).
+   request what was reverted and the failure it produced.
    When a test you add or change launches a subprocess, checks a process ID or
    whether a process is alive, asserts what a child process receives
-   (environment, profile, config directory, a stubbed preflight), runs pytest
-   inside a test, or reads subprocess output or prints console text, follow the
-   matching recipe in
-   [testing-patterns](https://github.com/RoboNater/robomate/blob/main/docs/development/testing-patterns.md).
-   These recipes apply on every platform, because the test also runs in the
-   required `windows` job.
+   (environment, profile, config directory, a stubbed preflight), runs the
+   project's test tool inside a test, or reads subprocess output or prints
+   console text, follow the matching recipe in the project's testing
+   documentation. A departure that would fail or hang on a platform the
+   project's required CI runs, but that you can't run locally, is a defect to
+   fix before submitting, even when your own platform passes.
    Push and open (or update) the change request as soon as the work is committed
    and the targeted tests pass, so the project's required CI checks run alongside
-   the remaining validation. Before submitting, run the full
-   `uv run --locked pytest -n auto` suite once, the issue's named acceptance
+   the remaining validation. Before submitting, run the project's full local
+   suite once as its agent instructions define it, the issue's named acceptance
    commands, other repository validation, and every touched entry point; the
    full local suite still runs before `submit_result`. Re-read each edited
    function in final form. Record the exact commands and outcomes.
@@ -140,8 +80,9 @@ are actively validating or waiting. Keep `agent_stalled` diagnostic only.
 Do not wait for forge CI before `submit_result`. Submit as soon as your own
 validation passes, whatever CI is doing, for every implementer task
 (IMPLEMENT, ADDRESS, NONBLOCKING, CI-REPAIR) and for a rebase: say in the
-result whether CI was pending or passed at submission. Alice's merge gate
-checks CI anyway, so a later failure takes the existing CI-REPAIR route. This
+result whether CI was pending, passed, or had already failed at submission.
+Alice's merge gate checks CI anyway, so a later failure takes the existing
+CI-REPAIR route. This
 holds when the change touches a platform only CI can run: the reviewer owns
 that evidence. If a finding asks you to confirm something in CI, it names the
 job or test: read that result if it has finished, or say it is pending and

@@ -119,13 +119,17 @@ the required checks run alongside the remaining validation; the full local
 suite still runs before submission. Reviewers run changed-code tests and issue
 acceptance commands and submit the verdict from those checks: they do not wait
 for the project's required CI checks by default. Say in the review comment and
-result whether CI was pending or passed at submission; the merge gate owns CI
-and requires the required checks green on the approved head. A robomate
+result whether CI was pending, passed, or had already failed at submission;
+name a failed check. A failure the change causes is a blocking finding;
+otherwise submit the verdict and leave it to the merge gate; the merge gate
+owns CI and requires the required checks green on the approved head. A robomate
 reviewer waits for CI only when the change is material to a platform the
 project supports but the reviewer can't run locally. For robomate, that
 CI-only platform is native Windows, run by the `windows` job. A change is
 material to it when it touches subprocess, file-locking, path or encoding
-behaviour there; a guide-only change never waits. The reviewer confirms from
+behaviour there; test code counts when the test itself launches a subprocess
+or exercises paths, locks or encoding, and a guide-only change never waits.
+The reviewer confirms from
 CI that the relevant tests ran rather than skipped using the project's
 documented method — the recipe in
 [`docs/development/ci-windows-step-logs.md`](docs/development/ci-windows-step-logs.md).
@@ -136,9 +140,11 @@ require a local full run too. Other validation and touched entry points still
 run. See the role guides for details.
 
 `-n auto` respects each run's `PYTEST_XDIST_AUTO_NUM_WORKERS`. Don't unset it
-unless the statement names a worker count. Set
+unless the statement or issue names a worker count. Set
 `pytest_workers` in the standard-run TOML or `--pytest-workers N` when preparing
-(0 means CPU count); generated launch and resume scripts carry the setting.
+(0 means CPU count); generated launch and resume scripts carry the setting, and
+the run record keeps its original value if a generated script is edited before
+resuming. Record any override, and why, as a departure in the result.
 CI uses the runner's CPU count. `test`, `windows`, `probe` (50 ms) and `probe-100` (100 ms) are all required.
 
 Don't pipe a check through `tail` or `head` to shorten it: the pipeline
@@ -180,7 +186,8 @@ checkout with an origin remote and `origin/HEAD` set (a GitHub-origin clone
 is preferred; a local-path clone serves with forge `unknown`), stopped before
 the task ends and reported in the result. It never touches the run's hub, its
 `.robomate/`, the machine's `hubs.json` and operator credential, or another
-agent's process.
+agent's process. The start/stop how-to, with the POSIX and PowerShell scripts,
+is [`docs/development/smoke-hub.md`](docs/development/smoke-hub.md).
 
 `uv run robomate up` starts the hub of the checkout it runs in, main checkout or linked worktree (first free port from 8420, reused on restart).
 
@@ -205,6 +212,13 @@ Test patterns ([`docs/development/testing-patterns.md`](docs/development/testing
 that launches a subprocess, checks a process ID or liveness, asserts what a child process receives (environment, profile, config directory, a
 stubbed preflight), runs pytest inside a test, or reads subprocess output or console text. The recipes apply on every platform, not only Windows:
 a test that passes on Linux also runs in the required `windows` job. Clocks and waits stay in the timing policy above.
+
+Regression checks ([`docs/development/regression-check.md`](docs/development/regression-check.md)):
+the scratch-copy recipe for showing a new test fails with the fix removed and
+passes with it restored, with the workspace venv and `packages/*/src` on the
+import path, plus the limits of that recipe and its slow subprocess-hub case.
+The generic rule — a new regression test must fail without the fix — is in the
+served reviewer and implementer guides.
 
 ## Invariants
 
@@ -267,6 +281,12 @@ separately. A reviewer reports every instance of the same defect as one finding.
 When a check or test covers a set (every place that sets an environment
 variable, every role guide), build the set by searching for its producers, not
 from a hand-kept list, and say in the PR how it was found.
+
+A lesson specific to robomate's repository, toolchain or CI platforms goes in
+this file or `docs/development/`; `guides/` holds only process that applies to
+any target repository. When a served guide needs such a specific, keep the
+guide's rule generic — or link a page that states a generic procedure — and put
+the command, test name or platform detail here.
 
 Keep work scoped to the assigned task and report unrelated findings
 separately. An issue that changes behaviour names, under Tests, the commands a

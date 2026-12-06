@@ -136,7 +136,7 @@ def test_implementer_submit_rule_does_not_wait_for_ci() -> None:
             "for every implementer task",
             "IMPLEMENT, ADDRESS, NONBLOCKING, CI-REPAIR",
             "and for a rebase",
-            "say in the result whether CI was pending or passed at submission",
+            "say in the result whether CI was pending, passed, or had already failed at submission",
             "Alice's merge gate checks CI anyway",
             "the existing CI-REPAIR route",
             "when the change touches a platform only CI can run",
@@ -156,7 +156,7 @@ def test_implementer_submit_rule_does_not_wait_for_ci() -> None:
             "Do not wait for forge CI before submitting",
             "submit as soon as your own validation passes",
             "whatever CI is doing",
-            "say in the result whether CI was pending or passed",
+            "say in the result whether CI was pending, passed, or had already failed",
         ),
     )
 
@@ -179,7 +179,7 @@ def test_worker_turn_rule_says_how_to_wait_without_instructing_a_wait() -> None:
 def test_worker_guide_assigns_the_ci_only_exception_to_reviewers() -> None:
     """#798: the CI-only-platform exception is the reviewer's, not the implementer's."""
     worker = read("guides/worker.md")
-    cadence = section(worker, "<!-- Validation cadence: #264. -->", "`-n auto` uses")
+    cadence = section(worker, "<!-- Validation cadence: #264. -->", "<!-- Long local command")
     assert_fragments(
         cadence,
         (
@@ -187,6 +187,10 @@ def test_worker_guide_assigns_the_ci_only_exception_to_reviewers() -> None:
             "whatever CI is doing",
             "That exception is the reviewer's",
             "an implementer never waits for it",
+            "The reviewer judges materiality from the diff",
+            "an assignment never declares a change non-material",
+            "test code counts when it launches a subprocess or exercises",
+            "paths, locks or encoding",
         ),
     )
     progress = section(worker, "<!-- Progress visibility: #170. -->", "## Questions and blockers")
@@ -576,7 +580,16 @@ def test_worker_smoke_hub_exception_states_every_limit() -> None:
         " `unknown`, gate unbound); or use a pytest hub fixture with the preflight"
         " stubbed. - Its own port",
         "- Its own port, never the run hub's. - `robomate up` serves",
-        "} finally { & $R down } ``` - Stopped before the task ends",
+        "in the foreground until the hub stops: start it in the background with its"
+        " output redirected to a file in the smoke directory, wait for its `running at`"
+        " line with a bounded poll rather than a fixed sleep, and stop it with"
+        " `robomate down` from the same isolated environment. Install the `down` trap"
+        " before starting the hub, and run start, checks and stop as one script"
+        " (POSIX: `bash <file>` with `set -euo pipefail`): some harnesses give each"
+        " shell call its own network or process lifetime, so a hub started in one"
+        " call cannot be reached from the next. The [smoke-hub how-to]"
+        "(https://github.com/RoboNater/robomate/blob/main/docs/development/smoke-hub.md)"
+        " carries the POSIX and PowerShell scripts. - Stopped before the task ends",
         "- Stopped before the task ends, with `robomate down` in the same isolated"
         " environment, or by stopping the `hub` process you started. - Reported",
         "- Reported in the task result: the commands, the state directory, the port,"
@@ -601,8 +614,20 @@ def test_worker_smoke_hub_exception_states_every_limit() -> None:
             "run start, checks and stop as one script",
             "`bash <file>` with `set -euo pipefail`",
             "its own network or process lifetime",
-            "POSIX sketch",
-            "Windows/PowerShell equivalent",
+            "carries the POSIX and PowerShell scripts",
+        ),
+    )
+    howto = read("docs/development/smoke-hub.md")
+    assert_fragments(
+        howto,
+        (
+            "POSIX",
+            "Windows/PowerShell",
+            "trap '\"$R\" down' EXIT",
+            "for i in $(seq 1 60); do grep -q 'running at' \"$S/up.log\" && break; sleep 0.5; done",
+            "Start-Process $R -ArgumentList 'up','--port','<port>'",
+            "if (-not (Select-String 'running at' \"$S/up.log\" -Quiet))",
+            "} finally { & $R down }",
         ),
     )
 
@@ -1050,6 +1075,20 @@ def test_agents_md_searches_copies_and_consumers_of_shared_changes() -> None:
     )
 
 
+def test_agents_md_keeps_robomate_specifics_out_of_served_guides() -> None:
+    """#737: a served guide holds process for any target; robomate's specifics stay local."""
+
+    assert_fragments(
+        read("AGENTS.md"),
+        (
+            "A lesson specific to robomate's repository, toolchain or CI platforms goes in",
+            "`guides/` holds only process that applies to any target repository",
+            "keep the guide's rule generic",
+            "link a page that states a generic procedure",
+        ),
+    )
+
+
 def test_testing_doc_isolates_mutation_negative_cases() -> None:
     """#588: a negative case is valid except for the rule it claims to test."""
 
@@ -1063,12 +1102,9 @@ def test_testing_doc_isolates_mutation_negative_cases() -> None:
     )
 
 
-def test_testing_patterns_pointer_reaches_test_write_and_review_steps() -> None:
-    """#651: the recipes are linked where a test is written and where it is checked."""
+def test_project_test_recipes_reach_test_write_and_review_steps() -> None:
+    """#651/#737: served guides point at the project's own test recipes."""
 
-    patterns_link = (
-        "https://github.com/RoboNater/robomate/blob/main/docs/development/testing-patterns.md"
-    )
     implementer_step = section(
         read("guides/implementer.md"),
         "5. During iteration, run the affected test files.",
@@ -1080,8 +1116,9 @@ def test_testing_patterns_pointer_reaches_test_write_and_review_steps() -> None:
         "<!-- Progress visibility: #170. -->",
     )
     for step in (implementer_step, reviewer_step):
-        assert patterns_link in step, "testing-patterns is not linked in the test step"
-        assert step.index("testing-time-and-waits") < step.index(patterns_link)
+        assert_fragments(step, ("the project's testing documentation",))
+        assert "testing-patterns" not in step
+        assert "testing-time-and-waits" not in step
     # The triggers say what the test does, so they stay concrete and platform-neutral.
     assert_fragments(
         implementer_step,
@@ -1093,27 +1130,25 @@ def test_testing_patterns_pointer_reaches_test_write_and_review_steps() -> None:
             "profile",
             "config directory",
             "a stubbed preflight",
-            "runs pytest inside a test",
+            "runs the project's test tool inside a test",
             "reads subprocess output",
             "prints console text",
-            "These recipes apply on every platform",
-            "required `windows` job",
+            "A departure that would fail or hang on a platform the project's required CI runs",
+            "is a defect to fix before submitting, even when your own platform passes",
         ),
     )
     assert_fragments(
         reviewer_step,
         (
-            "Check added or changed tests of the kinds listed",
-            "against the matching recipe",
-            '`text=True` without `encoding="utf-8"`',
-            "`os.kill(pid, 0)` as a liveness check",
-            "asserting `Popen.pid` equals the child's own PID",
-            "is a finding, even when Linux passes",
+            "Check added or changed tests against the project's testing documentation",
+            "runs the project's test tool inside a test",
+            "A departure that would fail or hang on a platform the project's required CI runs",
+            "is a finding even when your own platform passes",
         ),
     )
 
     after_timing = section(read("AGENTS.md"), "Time in tests", "## Invariants")
-    timing_paragraph, patterns_paragraph = after_timing.split("\n\n")[:2]
+    timing_paragraph, patterns_paragraph, regression_paragraph = after_timing.split("\n\n")[:3]
     assert "testing-patterns" not in timing_paragraph
     assert_fragments(
         patterns_paragraph,
@@ -1135,30 +1170,42 @@ def test_testing_patterns_pointer_reaches_test_write_and_review_steps() -> None:
             "Clocks and waits stay in the timing policy above",
         ),
     )
+    assert_fragments(
+        regression_paragraph,
+        (
+            "Regression checks",
+            "[`docs/development/regression-check.md`](docs/development/regression-check.md)",
+            "scratch-copy recipe",
+            "`packages/*/src`",
+            "subprocess-hub case",
+        ),
+    )
 
 
 def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
-    """#611: a step conclusion hides skips; the doc's recipe extracts the summary."""
+    """#611/#737: CI evidence is generic in guides; the log recipe stays in docs."""
 
-    doc_link = (
-        "https://github.com/RoboNater/robomate/blob/main/docs/development/ci-windows-step-logs.md"
-    )
     reviewer = read("guides/reviewer.md")
     approve_step = section(
         reviewer, "Use `approved` only when", "Use `changes_requested` when blocking findings"
     )
-    assert doc_link in approve_step
-    assert approve_step.index("passed while they skipped") < approve_step.index(doc_link)
+    assert "ci-windows-step-logs" not in approve_step
     assert_fragments(
         approve_step,
         (
-            "passed while they skipped, is not a pass",
-            "confirm the changed tests actually ran",
-            "extract their pytest summary from the Windows job log",
-            "expected test count with `0 skipped`",
-            "proves the reported skips exclude the material tests",
-            "cannot attribute a skip to a non-material test",
-            "establish the material test's Windows outcome with a native run",
+            "the project's documented method",
+            (
+                "a job that ran and failed before reaching those tests, or passed while "
+                "they skipped, is not a pass"
+            ),
+            (
+                "approve only after the relevant checks have passed on that platform "
+                "at the reviewed head"
+            ),
+            (
+                "Wait for CI only when the change is material to a platform the project "
+                "supports but you can't run locally"
+            ),
         ),
     )
 
@@ -1233,7 +1280,7 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         "the project's required CI checks",
         "the merge gate owns CI",
         "do not wait for the project's required CI checks by default",
-        "whether CI was pending or passed at submission",
+        "whether CI was pending, passed, or had already failed at submission",
     )
     ci_only_platform = (
         "a platform the project supports",
@@ -1282,9 +1329,26 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "name the job or test",
             "confirm that evidence yourself at the reviewed head",
             "rather than requiring the implementer to wait for it",
+            "If a required check had already failed, name it",
+            "a failure the change causes is a blocking finding",
+            "otherwise submit the verdict and leave it to the merge gate",
+            "The reviewer judges materiality from the diff",
+            "the assignment never declares a change non-material",
+            "test code counts when it launches a subprocess or exercises paths, locks or encoding",
         ),
     )
-    assert_fragments(orchestrator, (ci_repair,))
+    assert_fragments(
+        orchestrator,
+        (
+            ci_repair,
+            "the reviewer names a check that has already failed",
+            "treats a failure the change causes as a blocking finding",
+            "otherwise submits the verdict and leaves the failed check to the merge gate",
+            "never declares a change non-material",
+            "the reviewer judges materiality from the diff",
+            "test code counts when it launches a subprocess or exercises paths, locks or encoding",
+        ),
+    )
     assert_fragments(
         approve,
         (
@@ -1303,7 +1367,7 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "push and open (or update) the change request as soon as the work is committed",
             "so the project's required CI checks run alongside the remaining validation",
             "Submit as soon as your own validation passes, whatever CI is doing",
-            "still run the full `uv run --locked pytest -n auto` suite once before submitting",
+            "still run the project's full local suite once before submitting",
         ),
     )
     agents_validation = section(agents, "## Validation", "```sh")
@@ -1329,7 +1393,13 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "subprocess",
             "file-locking",
             "path or encoding behaviour",
+            "test code counts when the test itself launches a subprocess "
+            "or exercises paths, locks or encoding",
             "a guide-only change never waits",
+            "whether CI was pending, passed, or had already failed at submission",
+            "name a failed check",
+            "A failure the change causes is a blocking finding",
+            "otherwise submit the verdict and leave it to the merge gate",
         ),
     )
     for text in (reviewer, worker, agents):

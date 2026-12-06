@@ -711,7 +711,7 @@ def test_served_implementer_guide_submits_without_waiting_for_ci(forge: str) -> 
             "for every implementer task",
             "IMPLEMENT, ADDRESS, NONBLOCKING, CI-REPAIR",
             "and for a rebase",
-            "say in the result whether CI was pending or passed at submission",
+            "say in the result whether CI was pending, passed, or had already failed at submission",
             "the reviewer owns that evidence",
             "If a finding asks you to confirm something in CI",
             "it names the job or test",
@@ -734,7 +734,7 @@ def test_served_rebase_guide_submits_without_waiting_for_ci(forge: str) -> None:
             "Do not wait for forge CI before submitting",
             "submit as soon as your own validation passes",
             "whatever CI is doing",
-            "say in the result whether CI was pending or passed",
+            "say in the result whether CI was pending, passed, or had already failed",
         )
     )
 
@@ -760,6 +760,43 @@ def test_no_served_worker_guide_contains_a_merge_command() -> None:
             )
             assert "pr merge" not in served
             assert "mr merge" not in served
+
+
+@pytest.mark.parametrize(
+    "guide",
+    [
+        "worker.md",
+        "implementer.md",
+        "reviewer.md",
+        "rebase.md",
+        "orchestrator.md",
+        "closeout.md",
+        "README.md",
+        "forge/github.md",
+        "forge/gitlab.md",
+        "forge/orchestrator-github.md",
+        "forge/orchestrator-gitlab.md",
+    ],
+)
+def test_served_guides_hold_no_robomate_toolchain_recipes(guide: str) -> None:
+    """#737: guides describe any target; robomate's toolchain and CI stay in AGENTS.md."""
+
+    text = (CHECKED_IN_GUIDES / guide).read_text(encoding="utf-8")
+    for fragment in (
+        "uv run --locked",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS",
+        "pytest -n auto",
+        "packages/*/src",
+        ".venv/bin/python",
+        ".venv/Scripts/python",
+        "`windows` job",
+        "native Windows",
+        "bb72365",
+        "testing-time-and-waits",
+        "testing-patterns",
+        "ci-windows-step-logs",
+    ):
+        assert fragment not in text, f"guides/{guide} carries robomate-specific {fragment!r}"
 
 
 def test_served_gitlab_reviewer_guide_builds_review_url_from_note_id() -> None:
@@ -1009,38 +1046,54 @@ def test_served_reviewer_guide_carries_comment_items_deferrals_and_mutations(for
         assert fragment in text
 
 
-@pytest.mark.parametrize(
-    ("role", "worktree"),
-    [("reviewer", "the review worktree"), ("implementer", "your own worktree")],
-)
+@pytest.mark.parametrize("role", ["reviewer", "implementer"])
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
-def test_served_mutation_recipe_is_sandbox_safe(role: str, worktree: str, forge: str) -> None:
-    """#665/#678: archive-copy default, absolute scratch path and pwd guard before edits."""
+def test_served_mutation_rule_points_at_the_project_recipe(role: str, forge: str) -> None:
+    """#665/#678/#737: the generic rule is served; robomate's recipe lives in docs."""
 
     text = " ".join(
         bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
     )
+    fragments = [
+        "fails with the fix removed",
+        "the project's documented method",
+        "control run",
+        "the test's own assertion",
+    ]
+    if role == "reviewer":
+        fragments.append("Do not alter, commit, or push production files")
+    else:
+        fragments.append("Name in the change request what was reverted and the failure it produced")
+    for fragment in fragments:
+        assert fragment in text
+
+
+def regression_check_doc() -> str:
+    path = CHECKED_IN_GUIDES.parent / "docs/development/regression-check.md"
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def test_regression_check_recipe_is_sandbox_safe() -> None:
+    """#665/#678: archive-copy default, absolute scratch path and pwd guard before edits."""
+
+    text = regression_check_doc()
     for fragment in (
-        "`M=$(mktemp -d)` (an absolute path)",
-        '`git archive <sha> | tar -x -C "$M"`',
+        "M=$(mktemp -d)",
+        'git archive <sha> | tar -x -C "$M"',
         "<workspace>/.venv/bin/python -m pytest",
         "editable installs still point at the workspace",
         "fall back to `git worktree add` outside the sandbox",
         'run `set -e`, `cd "$M" || exit 1` and `[ "$(pwd)" = "$M" ] || exit 1`',
         'never `cd "$TMPDIR/…"`',
-        (f"confirm `git status --porcelain --untracked-files=no` in {worktree} is empty"),
+        "confirm `git status --porcelain --untracked-files=no` in your own worktree is empty",
     ):
         assert fragment in text
 
 
-@pytest.mark.parametrize("role", ["implementer", "reviewer"])
-@pytest.mark.parametrize("forge", ["github", "gitlab"])
-def test_served_mutation_recipe_runs_the_copy_sources(role: str, forge: str) -> None:
+def test_regression_check_recipe_runs_the_copy_sources() -> None:
     """#678: the copy's sources win, the import check proves it, and the limit is exact."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
+    text = regression_check_doc()
     for fragment in (
         'PYTHONPATH="$(ls -d "$M"/packages/*/src | paste -sd:)"',
         "$env:PYTHONPATH = (Get-ChildItem \"$M/packages/*/src\").FullName -join ';'",
@@ -1113,12 +1166,18 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
     )
     for fragment in (
         "do not wait for the project's required CI checks by default",
-        "whether CI was pending or passed at submission",
+        "whether CI was pending, passed, or had already failed at submission",
+        "If a required check had already failed, name it",
+        "a failure the change causes is a blocking finding",
+        "otherwise submit the verdict and leave it to the merge gate",
         "the merge gate owns CI",
         "a platform the project supports",
         "the project's documented method",
         "the relevant tests ran rather than skipped",
         "Wait for CI only when the change is material to",
+        "The reviewer judges materiality from the diff",
+        "the assignment never declares a change non-material",
+        "test code counts when it launches a subprocess or exercises paths, locks or encoding",
         "approve only after the relevant checks have passed on that platform at the reviewed head",
         "CI failure after approval takes the existing CI-REPAIR route and a "
         "re-review of the new head",

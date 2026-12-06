@@ -66,6 +66,75 @@ On native Windows, perform the equivalent two-call delayed marker check using
 `Start-Process pwsh` before relying on that fallback; POSIX results do not
 verify PowerShell or Git Bash process lifetime.
 
+## Capture-and-exit recipes
+
+The worker guide chooses a method for the actual harness, shell tool and
+sandbox; these are the concrete capture-and-exit recipes for that choice,
+canned for robomate's own `uv run --locked pytest -n auto` suite. Substitute
+the project's validation command when working on another repository.
+
+For Codex tools that return retained command sessions (`exec_command` and
+`write_stdin`, including calls through `functions.exec`), keep the command in
+the foreground of that session. Start the following with
+`exec_command(yield_time_ms=1000)`; retain its returned `session_id`:
+
+```sh
+D=$(mktemp -d) && echo "$D" && sh -c '
+  printf "started\n" > "$1/started" || exit 1
+  if uv run --locked pytest -n auto > "$1/out.log" 2>&1; then rc=0; else rc=$?; fi
+  printf "%s\n" "$rc" > "$1/rc" || exit 1
+  exit "$rc"
+' sh "$D"
+```
+
+Poll that exact session using `write_stdin(session_id=..., chars="",
+yield_time_ms=30000)` in bounded foreground calls (at most 60 s per call).
+Keep polling until the tool returns the process exit code. If it finishes in
+the first call, inspect that exit code directly. Do not detach the command,
+abandon the session, or end the agent turn while waiting. Read `out.log` and
+`rc` from the printed directory in a separate call; require the tool exit code
+and recorded rc to agree. A nonzero code is a failed check. A lost session or
+missing rc is an incomplete check, never a pass.
+
+For POSIX tools without retained sessions, use the following detached
+fallback where the two-call probe has succeeded on that route. Claude Code
+Bash on Linux without a sandbox has recorded successful evidence, including
+2.1.319 (see the evidence below); matching workers may reuse that evidence.
+For other configurations this is a **fallback only after the two-call
+probe succeeds on that route**. Print the directory and spell it out in each
+poll, because shell variables may not survive between calls:
+
+```sh
+D=$(mktemp -d) && echo "$D" && (nohup sh -c 'printf "started\n" > "$1/started" || exit 1; if uv run --locked pytest -n auto > "$1/out.log" 2>&1; then rc=0; else rc=$?; fi; printf "%s\n" "$rc" > "$1/rc"' sh "$D" >"$D/launcher.log" 2>&1 </dev/null &)
+D='<printed directory>'; for i in $(seq 1 12); do [ -f "$D/rc" ] && break; sleep 5; done; if [ ! -f "$D/started" ]; then echo 'FAILED: no startup marker'; elif [ -f "$D/rc" ]; then cat "$D/rc"; else echo 'INCOMPLETE: no rc; inspect started and launcher.log'; fi
+```
+
+Only on a POSIX host with `setsid` available, and after its own successful
+probe, `setsid nohup` may replace `nohup` in that fallback. It is not a
+portable or universal fix. If detachment fails and no retained session is
+available, use a foreground call that can cover the command or report blocked;
+do not keep relaunching the same validation.
+
+On native Windows, preserve the Git Bash fallback where its probe succeeds,
+or use this PowerShell fallback after probing `Start-Process` on that tool
+route. The child uses UTF-8 for redirected Python diagnostics:
+
+```powershell
+$D = New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) (New-Guid)); "$D"; Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "`$env:PYTHONUTF8 = '1'; 'started' > '$D/started'; uv run --locked pytest -n auto *> '$D/out.log'; `$LASTEXITCODE > '$D/rc'"
+$D = '<printed directory>'; foreach ($i in 1..12) { if (Test-Path "$D/rc") { break }; Start-Sleep 5 }; if (-not (Test-Path "$D/started")) { 'FAILED: no startup marker' } elseif (Test-Path "$D/rc") { Get-Content "$D/rc" } else { 'INCOMPLETE: no rc; inspect started and launch errors' }
+```
+
+For every method, check for `started` on the first poll (within 60 s). If it
+is absent, inspect launch errors and report the failed launch. Before launch,
+choose a finite total validation budget appropriate to the suite (for example
+30 minutes). At that deadline, a missing rc or still-running session requires
+a progress/blocker report and investigation, not indefinite polling or a
+success claim. A missing file alone does not prove that a child was killed;
+avoid launching duplicates while its state is uncertain. Detached fallback
+checks finish only when `rc` exists and pass only when it contains `0`; always
+read the log for failures. Use writable validation scratch and, if needed,
+`UV_CACHE_DIR` under the harness temporary directory.
+
 ## Evidence from 2026-11-08
 
 Run `20261108_83ed3597`, implementation agent bob:
