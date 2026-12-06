@@ -6262,3 +6262,141 @@ def test_status_surfaces_sandbox_preflight_override_from_session_log(
     orch_out = capsys.readouterr().out
     assert "bwrap missing" in orch_out
     assert orch_out.count("sandbox preflight overridden") == 2
+
+
+def _wait_status(
+    tmp_path: Path, hub_store: HubStore, harness: str = "claude-code"
+) -> dict[str, Any]:
+    """A hub.status reading with bob registered and room to inject his wait profile."""
+
+    hub_store.register_worker("bob", AgentProfile(harness=harness, model="m"))
+    return hub_store.status_summary() | {
+        "repo_root": str(tmp_path),
+        "url": "http://hub.test",
+        "origin": "git@github.com:RoboNater/robomate.git",
+        "forge": "github",
+        "default_branch": "main",
+        "hub_id": "hub-1",
+        "orchestrator": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("profile", "warned"),
+    [
+        (
+            {
+                "harness": "claude-code",
+                "mode": "fallback",
+                "max_hold_s": 100.0,
+                "client_budget_s": None,
+                "launch_mode": "print",
+            },
+            True,
+        ),
+        (
+            {
+                "harness": "codex",
+                "mode": "headless",
+                "max_hold_s": 285.0,
+                "client_budget_s": 1900.0,
+                "launch_mode": "headless",
+            },
+            True,
+        ),
+        (
+            {
+                "harness": "claude-code",
+                "mode": "print",
+                "max_hold_s": 1780.0,
+                "client_budget_s": 1900.0,
+                "launch_mode": "print",
+            },
+            False,
+        ),
+        (
+            {
+                "harness": "claude-code",
+                "mode": "fallback",
+                "max_hold_s": 100.0,
+                "client_budget_s": None,
+                "launch_mode": "interactive",
+            },
+            False,
+        ),
+        (
+            {
+                "harness": "claude-code",
+                "mode": "fallback",
+                "max_hold_s": 100.0,
+                "client_budget_s": None,
+            },
+            False,
+        ),
+    ],
+    ids=["print-fallback", "headless-short", "print-full", "interactive-fallback", "manual"],
+)
+def test_status_warns_only_when_a_launched_agents_hold_is_below_its_profile(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    profile: dict[str, Any],
+    warned: bool,
+) -> None:
+    """#775: status names a fallback or short hold, and stays silent at the full profile."""
+
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    status = _wait_status(tmp_path, hub_store, harness=str(profile["harness"]))
+    next(agent for agent in status["agents"] if agent["name"] == "bob")["wait_profile"] = profile
+    monkeypatch.setattr(cli, "find_hub", lambda *a, **kw: HubEndpoint("http://hub.test", "t"))
+    monkeypatch.setattr(cli, "_rpc", lambda *a, **kw: status)
+    monkeypatch.setattr(cli, "_hub_location", lambda *a: (tmp_path, tmp_path / "token"))
+
+    cli._status(False, None)
+    output = capsys.readouterr().out
+    if not warned:
+        assert "WARNING:" not in output
+        return
+    assert "WARNING:" in output
+    hold = profile["max_hold_s"]
+    assert f"negotiated a {hold:g} s hold" in output
+    if profile["mode"] == "fallback":
+        assert "(fallback)" in output
+    assert f"below the {profile['launch_mode']} profile's" in output
+    assert "HUB_MCP_TIMEOUT_S" in output and "HUB_MAX_WAIT_S" in output
+    assert f"robomate install {profile['harness']}" in output
+
+
+def test_status_warns_when_the_orchestrator_fell_back_from_her_profile(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#775: Alice's own negotiated profile is visible, including a fallback."""
+
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    status = _wait_status(tmp_path, hub_store)
+    status["orchestrator"] = {
+        "name": "alice",
+        "session": "s1",
+        "last_seen": "2026-12-06T00:00:00+00:00",
+        "wait_profile": {
+            "harness": "claude-code",
+            "mode": "fallback",
+            "max_hold_s": 100.0,
+            "client_budget_s": None,
+            "launch_mode": "print",
+        },
+    }
+    monkeypatch.setattr(cli, "find_hub", lambda *a, **kw: HubEndpoint("http://hub.test", "t"))
+    monkeypatch.setattr(cli, "_rpc", lambda *a, **kw: status)
+    monkeypatch.setattr(cli, "_hub_location", lambda *a: (tmp_path, tmp_path / "token"))
+
+    cli._status(False, None)
+    output = capsys.readouterr().out
+    assert (
+        "  WARNING: headless claude-code launch negotiated a 100 s hold (fallback),"
+        " below the print profile's 1780 s"
+    ) in output

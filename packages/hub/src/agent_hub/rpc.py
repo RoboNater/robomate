@@ -20,11 +20,13 @@ from agent_hub_common.accounting import CallRecord, hub_id
 from agent_hub_common.orchestrator_tools import OPERATIONS, Timeout
 from agent_hub_common.waits import (
     FALLBACK_WAIT_S,
+    HARNESS_MODE_HEADER,
     MAX_WAIT_S,
     WAIT_ADVERTISEMENT_HEADER,
     EffectiveWaitProfile,
     WaitAdvertisement,
     negotiate_wait,
+    valid_wait_mode,
 )
 from fastapi import BackgroundTasks, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool, validate_call
@@ -97,6 +99,7 @@ class OrchestratorSession:
     harness: str = "unknown"
     harness_source: ModelSource = ModelSource.UNKNOWN
     wait_profile: EffectiveWaitProfile | None = None
+    harness_mode: str | None = None
 
 
 @dataclass(eq=False, slots=True)
@@ -181,6 +184,7 @@ class RpcDispatcher:
         accounting: CallAccounting | None = None,
         guides_dir: Path | None = None,
         worktree_manager: Any | None = None,
+        worker_wait_profiles: Callable[[], Mapping[str, Mapping[str, Any]]] | None = None,
     ) -> None:
         self.ops = ops
         self.hub_info = hub_info
@@ -188,6 +192,9 @@ class RpcDispatcher:
         self.accounting = accounting
         self.guides_dir = guides_dir
         self.worktree_manager = worktree_manager
+        # The hub's in-memory per-worker negotiation (#775); absent on a bare
+        # dispatcher, which then reports no wait profile.
+        self.worker_wait_profiles = worker_wait_profiles
         self._guide_hashes: dict[str, str] = {}
         # Set by the app's lifespan from the operator token file (#128).
         self.operator_token: str | None = None
@@ -265,6 +272,24 @@ class RpcDispatcher:
                 raise RpcError(INVALID_PARAMS, "hub.status takes no params")
             summary = self.ops.store.status_summary()
             session = self.orchestrator
+            if self.worker_wait_profiles is not None:
+                profiles = self.worker_wait_profiles()
+                for agent in summary["agents"]:
+                    worker_profile = profiles.get(agent["name"])
+                    if worker_profile is not None:
+                        agent["wait_profile"] = dict(worker_profile)
+            orchestrator: dict[str, Any] | None = None
+            if session is not None:
+                orchestrator = {
+                    "name": session.actor,
+                    "session": session.session,
+                    "last_seen": session.last_seen.isoformat(),
+                }
+                if session.wait_profile is not None:
+                    orchestrator_profile = asdict(session.wait_profile)
+                    if session.harness_mode is not None:
+                        orchestrator_profile["launch_mode"] = session.harness_mode
+                    orchestrator["wait_profile"] = orchestrator_profile
             return {
                 "repo_root": self.hub_info["repo_root"],
                 # Additive since checkout scope (#147); absent from older hub.json.
@@ -276,13 +301,7 @@ class RpcDispatcher:
                 "forge": self.hub_info["forge"],
                 "url": self.hub_info["url"],
                 "default_branch": self.hub_info["default_branch"],
-                "orchestrator": None
-                if session is None
-                else {
-                    "name": session.actor,
-                    "session": session.session,
-                    "last_seen": session.last_seen.isoformat(),
-                },
+                "orchestrator": orchestrator,
                 **summary,
             }
         if method == "hub.report":
@@ -498,6 +517,7 @@ class RpcDispatcher:
                 raise RpcError(INVALID_REQUEST, "orchestrator session headers are required")
             params = OrchestratorJoin.model_validate(payload.get("params", {}))
             ad = self._wait_advertisement(request)
+            harness_mode = self._harness_mode(request)
             name = validate_agent_name(params.name)
             if name != caller[0]:
                 raise RpcError(INVALID_PARAMS, "join name must match the actor header")
@@ -635,6 +655,7 @@ class RpcDispatcher:
                     params.profile.harness,
                     params.profile.harness_source,
                     profile,
+                    harness_mode=harness_mode,
                 ),
             )
             self.ops.store.renew_event_leases()
@@ -691,7 +712,7 @@ class RpcDispatcher:
                 await self._detach_session(*caller)
             else:
                 ad = self._wait_advertisement(request)
-                self._accept_session(*caller, resume=ad)
+                self._accept_session(*caller, resume=ad, harness_mode=self._harness_mode(request))
                 # Bridge liveness only: never activity (#144).
                 self.ops.store.note_orchestrator_heartbeat(caller[1])
             return {"ok": True}
@@ -744,7 +765,11 @@ class RpcDispatcher:
         if method == "wait_for_event":
             # Validate before clamping. RPC continues to accept numeric strings.
             requested = WaitTimeout.model_validate({"timeout_s": params.get("timeout_s")})
-            current = self._accept_session(*caller, resume=self._wait_advertisement(request))
+            current = self._accept_session(
+                *caller,
+                resume=self._wait_advertisement(request),
+                harness_mode=self._harness_mode(request),
+            )
             limit = current.wait_profile.max_hold_s if current.wait_profile else FALLBACK_WAIT_S
             wait_timeout_s = self.ops.bounded_wait(requested.timeout_s, max_hold_s=limit)
         else:
@@ -957,6 +982,17 @@ class RpcDispatcher:
         except ValueError as exc:
             raise RpcError(INVALID_PARAMS, f"wait_advertisement: {exc}") from exc
 
+    @staticmethod
+    def _harness_mode(request: Request) -> str | None:
+        """The launch mode the orchestrator bridge declared, if it sent one (#775)."""
+
+        raw = request.headers.get(HARNESS_MODE_HEADER)
+        if raw is None:
+            return None
+        if not valid_wait_mode(raw):
+            raise RpcError(INVALID_REQUEST, f"{HARNESS_MODE_HEADER} must be a lowercase identifier")
+        return raw
+
     def _negotiate_wait(
         self, harness: str, source: ModelSource, ad: WaitAdvertisement | None
     ) -> EffectiveWaitProfile:
@@ -1000,6 +1036,7 @@ class RpcDispatcher:
         takeover: bool = False,
         joined: OrchestratorSession | None = None,
         resume: WaitAdvertisement | None = None,
+        harness_mode: str | None = None,
     ) -> OrchestratorSession:
         current = self._check_session(actor, session, takeover=takeover)
         if current is not None and current.session != session:
@@ -1014,6 +1051,8 @@ class RpcDispatcher:
                 current,
                 wait_profile=self._negotiate_wait(current.harness, current.harness_source, resume),
             )
+        if harness_mode is not None and current.harness_mode != harness_mode:
+            current = replace(current, harness_mode=harness_mode)
         self.orchestrator = replace(current, last_seen=now)
         self.ops.store.note_orchestrator_session(actor, session)
         return self.orchestrator

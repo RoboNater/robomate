@@ -1342,6 +1342,15 @@ uses `hub.wait_advertisement` metadata and the orchestrator uses the
 join's wait profile. The bridge
 adds its effective `default_wait_s`.
 
+`robomate status` reports that negotiated profile from hub memory, for workers
+and for the current orchestrator session. It warns when a launched agent's hold
+is the 100 s fallback or below the profile for the mode the launched bridge
+reported, naming the effective and profile holds; a join at its full profile is
+silent. The worker's launch mode travels additively as `hub.harness_mode`
+metadata, and the orchestrator bridge sends it in the `X-Robomate-Harness-Mode`
+header; older hubs ignore both, and the status fields are additive and
+in-memory, so a hub restart or an older status client simply omits them.
+
 The same cap applies to omitted and explicit timeouts for worker NEXT, question
 waits and the orchestrator inbox. A bridge can use its `HUB_DEFAULT_WAIT_S` to
 shorten the omitted wait. Where the bridge leaves the timeout out of the

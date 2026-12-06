@@ -20,9 +20,11 @@ from agent_hub_common.accounting import CallRecord
 from agent_hub_common.discovery import HubEndpoint, discover
 from agent_hub_common.orchestrator_tools import OPERATIONS, OrchestratorTools
 from agent_hub_common.waits import (
+    HARNESS_MODE_HEADER,
     HTTP_MARGIN_S,
     WAIT_ADVERTISEMENT_HEADER,
     WaitAdvertisement,
+    declared_harness_mode,
     default_wait_s,
 )
 from mcp.server.fastmcp import FastMCP
@@ -62,6 +64,9 @@ class OrchestratorBridge:
         self._owns_client = http_client is None
         self.joined = False
         self._wait_advertisement: WaitAdvertisement | None = None
+        # The launch mode this process declared (#775), sent on every hub call so
+        # status can judge a fallback against the profile the launch really used.
+        self.harness_mode = declared_harness_mode(os.environ)
         self._session_started = False
         self._heartbeat: asyncio.Task[None] | None = None
         self._accounting_task: asyncio.Task[None] | None = None
@@ -178,6 +183,8 @@ class OrchestratorBridge:
                 params["timeout_s"] = self.default_wait_s
         timeout = float(params["timeout_s"]) + HTTP_MARGIN_S if method == "wait_for_event" else 75.0
         headers = {"X-Robomate-Actor": self.name, "X-Robomate-Session": self.session}
+        if self.harness_mode is not None:
+            headers[HARNESS_MODE_HEADER] = self.harness_mode
         ad = join_ad
         if method == "wait_for_event" or (method == "hub.heartbeat" and not params.get("detach")):
             ad = self._wait_advertisement

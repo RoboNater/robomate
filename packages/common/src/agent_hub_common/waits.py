@@ -12,9 +12,24 @@ from .models import ModelSource
 
 MAX_WAIT_S = 1800.0
 WAIT_ADVERTISEMENT_HEADER = "X-Robomate-Wait-Advertisement"
+HARNESS_MODE_HEADER = "X-Robomate-Harness-Mode"
 HTTP_MARGIN_S = 15.0
 CLIENT_TIMEOUT_S = 1900
 FALLBACK_WAIT_S = float(MAX_HOLD_DEFAULT_S)
+_MODE_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
+
+
+def valid_wait_mode(value: Any) -> bool:
+    """Whether ``value`` is a launch-mode identifier from the shared vocabulary."""
+
+    return isinstance(value, str) and _MODE_RE.fullmatch(value) is not None
+
+
+def declared_harness_mode(env: Mapping[str, str]) -> str | None:
+    """The launch mode a launcher exported, or None when it named none usable."""
+
+    raw = env.get("HUB_HARNESS_MODE", "").strip()
+    return raw if valid_wait_mode(raw) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,7 +186,7 @@ class WaitAdvertisement:
         if not isinstance(value, dict) or set(value) != {"mode", "client_budget_s"}:
             raise ValueError("wait_advertisement requires mode and client_budget_s")
         mode = value["mode"]
-        if not isinstance(mode, str) or re.fullmatch(r"[a-z][a-z0-9-]{0,31}", mode) is None:
+        if not valid_wait_mode(mode):
             raise ValueError("wait_advertisement mode must be a lowercase identifier")
         return cls(mode, _budget(value["client_budget_s"]))
 

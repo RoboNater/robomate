@@ -40,7 +40,7 @@ from agent_hub_common.discovery import (
     resolve_checkout,
     select_hub,
 )
-from agent_hub_common.waits import HTTP_MARGIN_S
+from agent_hub_common.waits import HTTP_MARGIN_S, declared_harness_mode
 from agent_hub_common.workspace import IDENTITY_FILE, canonical_workspace, read_identity
 
 from .config import WorkerSettings
@@ -231,6 +231,7 @@ class WorkerHubClient:
             metadata[MetaKeys.DETACH] = True
         else:
             metadata.update(self._wait_advertisement_metadata())
+            metadata.update(self._harness_mode_metadata())
         if self.current_task_id is not None:
             metadata[MetaKeys.CURRENT_TASK_ID] = self.current_task_id
         result = await self._post_rpc(
@@ -710,11 +711,27 @@ class WorkerHubClient:
         ad = self.settings.wait_advertisement
         return {MetaKeys.WAIT_ADVERTISEMENT: asdict(ad)} if ad is not None else {}
 
+    def _harness_mode_metadata(self) -> dict[str, Any]:
+        """The launch mode this bridge's environment declares (#775).
+
+        Present only for a launched bridge: the launcher exports
+        ``HUB_HARNESS_MODE``, while an installed MCP entry does not. An
+        unusable value is omitted rather than refused, so a bridge without a
+        budget does not newly fail its join.
+        """
+
+        mode = declared_harness_mode(self.settings.environ or {})
+        return {MetaKeys.HARNESS_MODE: mode} if mode is not None else {}
+
     def _registration_metadata(self) -> dict[str, Any]:
-        return self._wait_advertisement_metadata() | {
-            MetaKeys.BRIDGE_VERSION: installed_version("worker-mcp"),
-            MetaKeys.RESULT_SCHEMA_SHA256: result_schema_fingerprint(*get_args(TaskResult)),
-        }
+        return (
+            self._wait_advertisement_metadata()
+            | self._harness_mode_metadata()
+            | {
+                MetaKeys.BRIDGE_VERSION: installed_version("worker-mcp"),
+                MetaKeys.RESULT_SCHEMA_SHA256: result_schema_fingerprint(*get_args(TaskResult)),
+            }
+        )
 
     def _wait_profile(self, reported: Any) -> dict[str, Any]:
         effective = dict(reported) if isinstance(reported, dict) else {}
@@ -819,6 +836,7 @@ class WorkerHubClient:
                 )
             self.orchestrator.name = clean_name
             self.orchestrator.default_wait_s = self.settings.default_wait_s
+            self.orchestrator.harness_mode = declared_harness_mode(self.settings.environ or {})
             result = await self.orchestrator.register(
                 profile,
                 takeover=takeover,
@@ -1174,6 +1192,7 @@ class WorkerHubClient:
                 "metadata": {
                     MetaKeys.TIMEOUT_S: hold_s,
                     **self._wait_advertisement_metadata(),
+                    **self._harness_mode_metadata(),
                     MetaKeys.WORKER_INSTANCE_ID: self.worker_instance_id,
                 },
             }
@@ -1327,6 +1346,7 @@ class WorkerHubClient:
                     MetaKeys.KIND: "question",
                     MetaKeys.TIMEOUT_S: hold_s,
                     **self._wait_advertisement_metadata(),
+                    **self._harness_mode_metadata(),
                     MetaKeys.SCHEMA_VERSION: SCHEMA_VERSION,
                     MetaKeys.WORKER_INSTANCE_ID: self.worker_instance_id,
                 },

@@ -143,6 +143,32 @@ async def test_worker_registration_checks_bridge_compatibility(
         assert "did not report a result schema fingerprint" in caplog.text
 
 
+async def test_worker_join_reports_the_launch_mode_for_status(
+    app: Any, client: httpx.AsyncClient, worker_settings: WorkerSettings
+) -> None:
+    """#775: the launch mode travels with the join so status can judge a fallback."""
+
+    app.state.rpc.hub_info = {
+        "repo_root": "/repo",
+        "origin": "git@github.com:example/repo.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    configured = replace(worker_settings, environ={"HUB_HARNESS_MODE": "print"})
+    worker = WorkerHubClient(configured, http_client=client)
+    joined = await worker.join("bob", "implementer")
+    assert joined["wait_profile"]["mode"] == "fallback"
+
+    response = await client.post(
+        "/rpc", json={"jsonrpc": "2.0", "id": 1, "method": "hub.status", "params": {}}
+    )
+    assert response.status_code == 200
+    bob = next(agent for agent in response.json()["result"]["agents"] if agent["name"] == "bob")
+    assert bob["wait_profile"]["launch_mode"] == "print"
+    assert bob["wait_profile"]["mode"] == "fallback"
+
+
 def test_worker_instance_id_is_generated_once_per_client_startup(
     worker_settings: WorkerSettings,
 ) -> None:
