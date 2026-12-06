@@ -796,15 +796,25 @@ note is escaped and truncated to one inert line; `--notes` prints the full
 escaped note. Notes are untrusted agent text, are never interpreted, and never
 appear under `--brief`.
 
+When the hub reports a join's negotiated wait profile, `status` adds a
+`WARNING` under a launched agent whose hold is the 100 s fallback or
+negotiated below the profile for the mode its bridge reported, naming the
+effective hold, the profile maximum and the `HUB_MCP_TIMEOUT_S`, client-timeout
+and `HUB_MAX_WAIT_S` settings to check. It judges a fallback only when the
+bridge reported the launch mode: a launched agent at its full profile, a manual
+bridge, and a hub or bridge that does not report the mode stay silent.
+
 `--json` carries the same facts additively: a `run` object (status, created,
 age, branch, PR/MR URL, head and approved SHAs, issue or statement source and
 SHA, review rounds used, current and last task, `delivery_state`,
 `unresolved_findings`, `incomplete_closeout_steps`, `retrospective_submitted_count`
 and `retrospective_expected_count`), a `gate` object (or `null`), and
 per agent `last_call_at`, `last_progress_at`, `last_progress_age_s`,
-`current_task_role`, `latest_note`, `latest_note_escaped`, `session_log` and
+`current_task_role`, `latest_note`, `latest_note_escaped`, `session_log`,
+`wait_profile` and
 `heard_since_start` (whether this hub process has heard from the agent;
-`alive` remains the stored lifecycle).
+`alive` remains the stored lifecycle). The orchestrator object also carries
+`wait_profile` when this hub process negotiated one.
 The top-level `idle_after_s` is the hub's not-listening threshold.
 `--live` adds `live_gate` and `live_gate_error`; a `live_gate` reading carries
 its `pr_url` and `pr_found_by_branch` so tools can tell a branch lookup from a

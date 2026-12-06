@@ -7,6 +7,7 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -1479,6 +1480,57 @@ def _listening_lines(status: dict[str, Any], agent: dict[str, Any]) -> list[str]
     return []
 
 
+def _wait_profile_lines(profile: Any, *, indent: str = "    ") -> list[str]:
+    """Warn when a launched agent's negotiated hold is below its harness profile (#775).
+
+    A fallback is judged only when the bridge reported the mode its launch used;
+    without it the join may be a manual bridge whose short hold says nothing
+    about the profile. A known mode is compared directly, so a short
+    advertisement or hub ceiling is visible wherever the hub report is read.
+    """
+
+    if not isinstance(profile, dict):
+        return []
+    harness = profile.get("harness")
+    mode = profile.get("mode")
+    hold = profile.get("max_hold_s")
+    if (
+        not isinstance(harness, str)
+        or not harness
+        or not isinstance(mode, str)
+        or isinstance(hold, bool)
+        or not isinstance(hold, int | float)
+    ):
+        return []
+    try:
+        hold_s = float(hold)
+    except OverflowError:
+        return []
+    if not math.isfinite(hold_s):
+        return []
+    from agent_hub_common.waits import profile_wait_s
+
+    intended = mode
+    if mode == "fallback":
+        launch = profile.get("launch_mode")
+        if not isinstance(launch, str) or not launch:
+            return []
+        intended = launch
+    if intended == "headless" and harness == "claude-code":
+        intended = "print"
+    full = profile_wait_s(harness, intended)
+    if hold_s >= full:
+        return []
+    kind = "interactive" if intended == "interactive" else "headless"
+    cause = " (fallback)" if mode == "fallback" else ""
+    return [
+        f"{indent}WARNING: {kind} {_printable(harness)} launch negotiated a"
+        f" {hold_s:g} s hold{cause}, below the {_printable(intended)} profile's"
+        f" {full:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and HUB_MAX_WAIT_S,"
+        f" then run robomate install {_printable(harness)}"
+    ]
+
+
 def _orchestrator_nudge_lines(status: dict[str, Any]) -> list[str]:
     """Alice's continuation hint, kept apart from her bridge liveness (#660)."""
 
@@ -2119,10 +2171,6 @@ def _status(
             "  next run: supervision is per workflow; start a fresh launcher for each agent "
             "once it is active"
         )
-    for line in _orchestrator_lines(status):
-        print(line)
-    for line in _orchestrator_nudge_lines(status):
-        print(line)
     # Absent from a hub older than #144, which may still be running.
     stalled = False
     from agent_hub_common.launcher_observations import (
@@ -2133,17 +2181,24 @@ def _status(
     sessions_dir = location[0] / "sessions" if location else None
     hub_id = status.get("hub_id", "")
     workflow_id = workflow.get("id") if workflow else None
+    for line in _orchestrator_lines(status):
+        print(line)
+    for line in _orchestrator_nudge_lines(status):
+        print(line)
 
     def permission_line(agent_name: str) -> None:
         diagnostic = permission_diagnostic(sessions_dir, agent_name, hub_id, workflow_id)
         if diagnostic:
             print(f"  STALLED — {diagnostic}")
 
-    orch_name = (status.get("orchestrator") or {}).get("name")
+    orchestrator = status.get("orchestrator")
+    orch_name = (orchestrator or {}).get("name")
     if isinstance(orch_name, str) and orch_name:
         sandbox_warning = sandbox_override_diagnostic(sessions_dir, orch_name, hub_id, workflow_id)
         if sandbox_warning:
             print(f"  WARNING: {sandbox_warning}")
+        for wait_line in _wait_profile_lines((orchestrator or {}).get("wait_profile"), indent="  "):
+            print(wait_line)
     alice = status.get("orchestrator_activity")
     if alice and alice.get("stalled"):
         stalled = True
@@ -2182,6 +2237,9 @@ def _status(
             log = agent.get("session_log")
             details.append(f"log {_printable(log) if isinstance(log, str) else '-'}")
             print("    " + "  ".join(details))
+        if agent.get("alive", True) and agent.get("status") != "released":
+            for wait_line in _wait_profile_lines(agent.get("wait_profile")):
+                print(wait_line)
         for note_line in _agent_progress_lines(agent, notes=notes):
             print(note_line)
         if agent.get("stalled"):

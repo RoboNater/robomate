@@ -1368,6 +1368,27 @@ async def test_paced_next_preserves_hold_lease_and_stall_progress(
     assert hub_store.assess_activity()["agents"]["bob"].get("holding") is None
 
 
+async def test_invalid_worker_harness_mode_does_not_register(
+    client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    reply = await post(
+        client,
+        "message/send",
+        message(
+            "READY",
+            metadata={
+                MetaKeys.AGENT: "bob",
+                MetaKeys.SCHEMA_VERSION: 1,
+                MetaKeys.OPERATION_ID: "invalid-mode",
+                MetaKeys.HARNESS_MODE: "Print",
+            },
+        ),
+    )
+    assert reply["error"]["code"] == -32602
+    assert MetaKeys.HARNESS_MODE in reply["error"]["message"]
+    assert hub_store.agent_by_name("bob") is None
+
+
 @pytest.mark.hub_settings(default_wait_s=900, max_wait_s=1600)
 @pytest.mark.parametrize("question", [False, True], ids=["next", "question"])
 @pytest.mark.parametrize("requested", [None, 1800, 20], ids=["omitted", "high", "low"])

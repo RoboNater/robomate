@@ -44,10 +44,20 @@ from agent_hub_common import (
     AgentProfile,
     EventKind,
     HubSettings,
+    MetaKeys,
     ReviewerResult,
     ReviewerVerdict,
 )
-from conftest import BASE_URL, CALLER_HEADERS, SESSION, TOKEN, MonotonicClock, join_worker, rpc
+from conftest import (
+    BASE_URL,
+    CALLER_HEADERS,
+    SESSION,
+    TOKEN,
+    MonotonicClock,
+    join_worker,
+    message,
+    rpc,
+)
 from delivery_support import DeliveredForge, seed_delivery
 from fastapi import FastAPI
 from starlette.types import Message, Receive, Scope, Send
@@ -176,6 +186,130 @@ async def test_hub_status_is_compact_and_reports_open_work(
         INVALID_PARAMS,
         "hub.status takes no params",
     )
+
+
+@pytest.mark.hub_settings(max_wait_s=1800)
+@pytest.mark.parametrize(
+    ("mode", "ad", "expected"),
+    [
+        (
+            "print",
+            None,
+            {
+                "harness": "claude-code",
+                "mode": "fallback",
+                "max_hold_s": 100.0,
+                "client_budget_s": None,
+            },
+        ),
+        (
+            "print",
+            {"mode": "print", "client_budget_s": 1900},
+            {
+                "harness": "claude-code",
+                "mode": "print",
+                "max_hold_s": 1780.0,
+                "client_budget_s": 1900.0,
+            },
+        ),
+    ],
+    ids=["fallback", "full"],
+)
+async def test_hub_status_reports_the_negotiated_worker_wait_profile(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    mode: str,
+    ad: dict[str, Any] | None,
+    expected: dict[str, Any],
+) -> None:
+    """#775: a joined worker's negotiated profile and launch mode reach status."""
+
+    dispatcher = cast(RpcDispatcher, app.state.rpc)
+    dispatcher.hub_info = {
+        "repo_root": "/repo",
+        "origin": "git@github.com:example/repo.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    metadata: dict[str, Any] = {
+        MetaKeys.AGENT: "bob",
+        MetaKeys.HARNESS: "claude-code",
+        MetaKeys.HARNESS_SOURCE: "env",
+        MetaKeys.HARNESS_MODE: mode,
+        MetaKeys.SCHEMA_VERSION: 1,
+        MetaKeys.OPERATION_ID: "status-profile",
+        MetaKeys.WORKER_INSTANCE_ID: "bob-1",
+    }
+    if ad is not None:
+        metadata[MetaKeys.WAIT_ADVERTISEMENT] = ad
+    response = await client.post(
+        "/a2a", json=rpc("message/send", message("READY", metadata=metadata))
+    )
+    assert response.status_code == 200
+    joined = response.json()["result"]
+    assert joined["metadata"][MetaKeys.WAIT_PROFILE]["mode"] == expected["mode"]
+
+    result = (await call(client, "hub.status"))["result"]
+    bob = next(agent for agent in result["agents"] if agent["name"] == "bob")
+    assert bob["wait_profile"] == dict(expected) | {"launch_mode": mode}
+
+
+@pytest.mark.hub_settings(max_wait_s=1800)
+async def test_hub_status_reports_the_orchestrator_wait_profile(
+    app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    """#775: Alice's session profile and launch mode are reported for status."""
+
+    from agent_hub_common.waits import HARNESS_MODE_HEADER
+
+    dispatcher = cast(RpcDispatcher, app.state.rpc)
+    dispatcher.hub_info = {
+        "repo_root": "/repo",
+        "origin": "git@github.com:example/repo.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    joined = await call(
+        client,
+        "join",
+        headers={HARNESS_MODE_HEADER: "print"},
+        name="alice",
+        profile={"harness": "claude-code", "harness_source": "env"},
+    )
+    assert joined["result"]["wait_profile"]["mode"] == "fallback"
+
+    result = (await call(client, "hub.status"))["result"]
+    assert result["orchestrator"]["wait_profile"] == {
+        "harness": "claude-code",
+        "mode": "fallback",
+        "max_hold_s": 100.0,
+        "client_budget_s": None,
+        "launch_mode": "print",
+    }
+
+
+async def test_invalid_orchestrator_harness_mode_is_refused(
+    client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    """#775: the additive launch-mode header keeps the shared identifier vocabulary."""
+
+    from agent_hub_common.waits import HARNESS_MODE_HEADER
+
+    result = await call(
+        client,
+        "join",
+        headers={HARNESS_MODE_HEADER: "Print"},
+        name="alice",
+        profile={"harness": "claude-code", "harness_source": "env"},
+    )
+    assert error_of(result) == (
+        INVALID_REQUEST,
+        f"{HARNESS_MODE_HEADER} must be a lowercase identifier",
+    )
+    assert hub_store.joined_orchestrator() is None
 
 
 async def test_hub_status_projection_keeps_an_adversarial_note_and_gate_reading(

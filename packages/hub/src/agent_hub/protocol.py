@@ -68,7 +68,12 @@ from agent_hub_common import (
     validate_agent_name,
 )
 from agent_hub_common.compatibility import installed_version, result_schema_fingerprint
-from agent_hub_common.waits import EffectiveWaitProfile, WaitAdvertisement, negotiate_wait
+from agent_hub_common.waits import (
+    EffectiveWaitProfile,
+    WaitAdvertisement,
+    negotiate_wait,
+    valid_wait_mode,
+)
 from fastapi import Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
@@ -491,7 +496,7 @@ class A2AProtocol:
     # repository context (test hubs, the `hub` entry point): no worktree is
     # created and the bridge's path is echoed.
     worktree_manager: Any | None = None
-    _wait_profiles: dict[str, tuple[str, EffectiveWaitProfile]] = dataclass_field(
+    _wait_profiles: dict[str, tuple[str, EffectiveWaitProfile, str | None]] = dataclass_field(
         default_factory=dict, init=False
     )
 
@@ -503,18 +508,48 @@ class A2AProtocol:
         except ValueError as exc:
             raise _invalid(f"metadata.{MetaKeys.WAIT_ADVERTISEMENT}: {exc}") from exc
 
+    def _harness_mode(self, metadata: Mapping[str, Any]) -> str | None:
+        """The launch mode a bridge declared, if it sent one (#775)."""
+
+        if MetaKeys.HARNESS_MODE not in metadata:
+            return None
+        value = metadata[MetaKeys.HARNESS_MODE]
+        if not valid_wait_mode(value):
+            raise _invalid(f"metadata.{MetaKeys.HARNESS_MODE} must be a lowercase identifier")
+        return str(value)
+
     def _wait_profile(
-        self, agent: AgentRecord, ad: WaitAdvertisement | None, *, new_join: bool = False
+        self,
+        agent: AgentRecord,
+        ad: WaitAdvertisement | None,
+        *,
+        launch_mode: str | None = None,
+        new_join: bool = False,
     ) -> EffectiveWaitProfile:
         current = self._wait_profiles.get(agent.name)
         if not new_join and current is not None and current[0] == agent.worker_instance_id:
+            if launch_mode is not None and current[2] != launch_mode:
+                self._wait_profiles[agent.name] = (current[0], current[1], launch_mode)
             return current[1]
         profile = negotiate_wait(agent.harness, agent.harness_source, ad, self.settings.max_wait_s)
         # An old-client call immediately after restart uses the fallback without
         # binding it. A subsequent resume advertisement can still restore the cap.
         if new_join or ad is not None:
-            self._wait_profiles[agent.name] = (agent.worker_instance_id, profile)
+            self._wait_profiles[agent.name] = (agent.worker_instance_id, profile, launch_mode)
         return profile
+
+    def worker_wait_profiles(self) -> dict[str, dict[str, Any]]:
+        """The negotiated worker profiles, for ``robomate status`` (#775).
+
+        In-memory only, like the negotiation it reports: a hub restart clears
+        it and the status client treats its absence as unreported. Additive, so
+        wire ``hub.schema_version`` stays 1.
+        """
+
+        return {
+            name: asdict(profile) | ({"launch_mode": launch_mode} if launch_mode else {})
+            for name, (_instance, profile, launch_mode) in self._wait_profiles.items()
+        }
 
     async def dispatch(self, payload: Any, remote_addr: str | None = None) -> Response:
         """Route one JSON-RPC request, turning refusals into error responses.
@@ -740,6 +775,7 @@ class A2AProtocol:
         compatibility = self._bridge_compatibility(agent_name, metadata)
         profile = _profile(metadata)
         ad = self._wait_advertisement(metadata)
+        launch_mode = self._harness_mode(metadata)
         join_setup, pin_model, pin_effort = _join_layers(
             self.settings, self.worktree_manager, agent_name
         )
@@ -820,6 +856,7 @@ class A2AProtocol:
                 "setup": join_setup,
             }
             | ({"wait_advertisement": asdict(ad)} if ad is not None else {})
+            | ({"harness_mode": launch_mode} if launch_mode is not None else {})
             | {
                 key: metadata[key]
                 for key in (MetaKeys.BRIDGE_VERSION, MetaKeys.RESULT_SCHEMA_SHA256)
@@ -886,7 +923,7 @@ class A2AProtocol:
             if agent is not None and agent.worker_instance_id == instance:
                 response.metadata = (response.metadata or {}) | {
                     MetaKeys.WAIT_PROFILE: asdict(
-                        self._wait_profile(agent, ad, new_join=registered)
+                        self._wait_profile(agent, ad, launch_mode=launch_mode, new_join=registered)
                     )
                 }
         return response
@@ -908,6 +945,7 @@ class A2AProtocol:
             )
         agent_name = name.strip()
         ad = self._wait_advertisement(metadata)
+        launch_mode = self._harness_mode(metadata)
         if metadata.get(MetaKeys.DETACH) is True:
             # The instance's last word as it shuts down (#115).
             accepted = self.store.detach(agent_name, instance_id)
@@ -921,8 +959,8 @@ class A2AProtocol:
         agent = self.store.agent_by_name(agent_name)
         if agent is not None:
             note_a2a(actor=agent.name)
-            if accepted and agent.worker_instance_id == instance_id and ad is not None:
-                self._wait_profile(agent, ad)
+            if accepted and agent.worker_instance_id == instance_id:
+                self._wait_profile(agent, ad, launch_mode=launch_mode)
         return _agent_message(
             "HEARTBEAT",
             context_id=None if agent is None else agent.context_id,
@@ -1173,7 +1211,11 @@ class A2AProtocol:
             or not 0 <= requested < math.inf
         ):
             raise _invalid(f"metadata.{MetaKeys.TIMEOUT_S} must be finite non-negative seconds")
-        profile = self._wait_profile(agent, self._wait_advertisement(metadata))
+        profile = self._wait_profile(
+            agent,
+            self._wait_advertisement(metadata),
+            launch_mode=self._harness_mode(metadata),
+        )
         return self.settings.bounded_wait(requested, max_hold_s=profile.max_hold_s)
 
     # -- tasks/get and tasks/cancel ----------------------------------------

@@ -177,6 +177,7 @@ def create_app(
         accounting=accounting,
         guides_dir=resolved.guides_dir,
         worktree_manager=worktree_manager,
+        worker_wait_profiles=protocol.worker_wait_profiles,
     )
 
     @asynccontextmanager

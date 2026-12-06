@@ -42,6 +42,7 @@ class MetaKeys(StrEnum):
     CAPABILITIES = "hub.capabilities"
     HARNESS = "hub.harness"
     HARNESS_SOURCE = "hub.harness_source"
+    HARNESS_MODE = "hub.harness_mode"
     HARNESS_VERSION = "hub.harness_version"
     WAIT_ADVERTISEMENT = "hub.wait_advertisement"
     WAIT_PROFILE = "hub.wait_profile"

@@ -264,6 +264,25 @@ async def test_log_decision_retries_connection_failure(
         await bridge.close()
 
 
+async def test_orchestrator_calls_declare_the_launch_mode() -> None:
+    """#775: the bridge sends the launch mode so status can judge a fallback."""
+
+    captured: list[str | None] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        captured.append(request.headers.get("x-robomate-harness-mode"))
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"ok": True}})
+
+    bridge = OrchestratorBridge()
+    bridge.harness_mode = "print"
+    bridge._client = httpx.AsyncClient(transport=httpx.MockTransport(respond), base_url=BASE_URL)
+    try:
+        assert await bridge.call("hub.heartbeat", {"detach": True}) == {"ok": True}
+        assert captured == ["print"]
+    finally:
+        await bridge.close()
+
+
 async def test_empty_read_error_is_reported_and_logged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
