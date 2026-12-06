@@ -21,7 +21,6 @@ references the guide or is truncated, call
 forge appendix, before acting. Call `get_state`. If no run is live and work is
 queued, call `start_workflow()` with no statement. Follow the guide's
 terminal and abandonment instructions. Keep `guide_sha256` for
-`unchanged (<hash>)` on rejoin. On resume, call `join` with your name,
-`role="orchestrator"` and `takeover=true` before `get_state` (no workflow
-authority; require operator request to replace another orchestrator) and follow
-On resume.
+`unchanged (<hash>)` on rejoin. On resume, join with `takeover=true` from the
+matching workspace and launcher profile before `get_state`. Follow the guide
+for refusal, operator-directed replacement, and resume.

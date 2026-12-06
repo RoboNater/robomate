@@ -234,7 +234,7 @@ class DuplicateAgentError(ConflictError):
 
 
 class TakeoverRefusedError(DuplicateAgentError):
-    """Raised when a re-registration would inherit another session's open task (#510)."""
+    """Raised when a different claimant would inherit an open task or workflow."""
 
 
 # The remedy a refused claimant is told, and that #512's launcher matches on the
@@ -3284,14 +3284,7 @@ class HubStore:
                     and bool(previous_instance)
                 ) or current is not None
                 if reclaim and claimant is not None:
-                    mismatches = _claimant_mismatches(row, profile, claimant)
-                    if mismatches:
-                        raise TakeoverRefusedError(
-                            "takeover refused: "
-                            + "; ".join(mismatches)
-                            + ". "
-                            + TAKEOVER_REFUSED_REMEDY
-                        )
+                    _require_matching_claimant(row, profile, claimant)
                 if takeover and current is not None:
                     open_task = self._require_task(connection, current)
                     if open_task.state is TaskState.SUBMITTED:
@@ -5167,6 +5160,8 @@ class HubStore:
         *,
         workspace_path: str | None = None,
         workspace_kind: str | None = None,
+        claimant: Claimant | None = None,
+        superseding: bool = False,
     ) -> None:
         """Record the joined role/profile in the existing agent columns, without a worker event.
 
@@ -5185,6 +5180,12 @@ class HubStore:
             row = connection.execute("SELECT * FROM agent WHERE name = ?", (name,)).fetchone()
             if row is not None and row["standing_role"] != StandingRole.ORCHESTRATOR.value:
                 raise DuplicateAgentError(f"agent {name} is already registered as a worker")
+            # The seat is shared across orchestrator names. Check its durable holder
+            # before updating the role, including after the dispatcher restarts (#523).
+            if claimant is not None:
+                holder = _joined_orchestrator_row(connection)
+                if holder is not None and (superseding or self._live_row(connection) is not None):
+                    _require_matching_claimant(holder, profile, claimant)
             if profile.workspace_id is not None:
                 owner = connection.execute(
                     "SELECT name FROM agent WHERE workspace_id = ? AND name != ? "
@@ -5235,9 +5236,7 @@ class HubStore:
     def joined_orchestrator(self) -> AgentRecord | None:
         """Return the durable session identity of the last explicit orchestrator join."""
         with database(self.path) as connection:
-            row = connection.execute(
-                "SELECT * FROM agent WHERE standing_role = 'orchestrator' AND status = 'idle'"
-            ).fetchone()
+            row = _joined_orchestrator_row(connection)
         return None if row is None else _agent(row)
 
     def note_orchestrator_session(self, actor: str, session: str) -> None:
@@ -5895,6 +5894,21 @@ def _path_within(candidate: str, root: str) -> bool:
     except (OSError, RuntimeError):
         return False
     return path == base or path.startswith(base + os.sep)
+
+
+def _joined_orchestrator_row(connection: Connection) -> Row | None:
+    row: Row | None = connection.execute(
+        "SELECT * FROM agent WHERE standing_role = 'orchestrator' AND status = 'idle'"
+    ).fetchone()
+    return row
+
+
+def _require_matching_claimant(row: Row, profile: AgentProfile, claimant: Claimant) -> None:
+    mismatches = _claimant_mismatches(row, profile, claimant)
+    if mismatches:
+        raise TakeoverRefusedError(
+            "takeover refused: " + "; ".join(mismatches) + ". " + TAKEOVER_REFUSED_REMEDY
+        )
 
 
 def _claimant_mismatches(row: Row, profile: AgentProfile, claimant: Claimant) -> list[str]:

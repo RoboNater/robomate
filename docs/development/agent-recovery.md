@@ -22,9 +22,13 @@ A joined agent recovers by joining again under the same name with
 heartbeats are ignored), and a worker holding a live task gets the task
 reattached and returned in the join response, instead of failing it as
 `worker_lost`. An orchestrator's takeover fences the old session and releases
-its event leases for redelivery; the guide's On resume section reconciles with
-the forge before acting. Takeover grants no workflow authority: an escalated
-or paused workflow stays as it is.
+its event leases for redelivery after the claimant passes the workspace and
+launcher profile check. The hub also applies that check to orchestrator joins
+during a live workflow, including after restart. If the hub replies
+`takeover refused:`, stop and report the listed mismatches to the operator.
+The guide's On resume section reconciles with the forge before acting.
+Takeover grants no workflow authority. An escalated or paused workflow stays
+as it is.
 After joining, the orchestrator calls `get_state`. With no live run and queued
 work, she calls `start_workflow()` without a statement. For abandoned work,
 she follows the served guide's queue, release and standby instructions.

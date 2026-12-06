@@ -616,6 +616,8 @@ async def test_stdio_bridges_drive_one_task_against_a_live_hub(tmp_path: Path) -
             }
             joined = await alice.call_tool("join", {"name": "alice", "role": "orchestrator"})
             assert not joined.isError
+            assert joined.structuredContent is not None
+            alice_workspace = Path(joined.structuredContent["workspace_path"])
             created = await alice.call_tool("start_workflow", {"statement": "One task"})
             assert created.structuredContent is not None
             checked = await bob.call_tool("join", {"name": "bob", "role": "implementer"})
@@ -659,9 +661,10 @@ async def test_stdio_bridges_drive_one_task_against_a_live_hub(tmp_path: Path) -
             assert question.structuredContent is not None
             first_delivery = question.structuredContent["event"]
             assert first_delivery["kind"] == "worker_question"
-            # Start a second bridge while the old one still has the event lease.
+            # Resume from Alice's worktree while the old bridge still has the event lease.
+            replacement = orchestrator.model_copy(update={"cwd": alice_workspace})
             async with (
-                stdio_client(orchestrator) as (new_read, new_write),
+                stdio_client(replacement) as (new_read, new_write),
                 ClientSession(new_read, new_write) as resumed,
             ):
                 await resumed.initialize()
@@ -696,7 +699,7 @@ async def test_stdio_bridges_drive_one_task_against_a_live_hub(tmp_path: Path) -
                 "--join",
                 "--takeover",
             ],
-            cwd=repo,
+            cwd=alice_workspace,
             env=bridge_env,
             capture_output=True,
             text=True,
