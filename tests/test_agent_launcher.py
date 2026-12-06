@@ -5919,13 +5919,17 @@ if config["legacy_windows"]:
     # Model an orphan from before the launcher put Windows harnesses in jobs.
     import subprocess
     cli.common.start_harness = lambda argv, *, headless, **kw: (subprocess.Popen(argv, **kw), None)
-if config["interrupt_on_stdin"]:
+if interrupt_path := config["interrupt_path"]:
     import _thread
     import threading
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1] / "tests"))
+    from timing import wait_until_sync
 
     def interrupt():
-        if sys.stdin.readline():
-            _thread.interrupt_main()
+        wait_until_sync(Path(interrupt_path).exists, "the test triggers KeyboardInterrupt")
+        _thread.interrupt_main()
 
     threading.Thread(target=interrupt, daemon=True).start()
 programs = dict.fromkeys(cli.PROGRAMS, config["command"])
@@ -5948,7 +5952,7 @@ def spawn_background_launcher(
     *,
     legacy_windows: bool = False,
     cmd_shim: bool = False,
-    interrupt_on_stdin: bool = False,
+    interrupt_path: Path | None = None,
 ) -> subprocess.Popen[str]:
     """Run the real launcher in a subprocess, hanging its fake harness (#534)."""
 
@@ -5958,7 +5962,7 @@ def spawn_background_launcher(
     config = {
         "command": fake_command(area, cmd_shim=cmd_shim),
         "legacy_windows": os.name == "nt" and legacy_windows,
-        "interrupt_on_stdin": interrupt_on_stdin,
+        "interrupt_path": str(interrupt_path) if interrupt_path is not None else None,
         "hub_id": HUB,
         "workflow_id": WORKFLOW,
         "run_id": RUN,
@@ -5981,15 +5985,21 @@ def spawn_background_launcher(
             "0",
         ],
     }
-    return subprocess.Popen(
-        [sys.executable, str(helper), str(ROOT / "scripts/agent-launcher.py"), json.dumps(config)],
-        cwd=area["root"],
-        stdin=subprocess.PIPE if interrupt_on_stdin else None,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-    )
+    with (area["root"] / "background-launcher.log").open("wb") as output:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                str(helper),
+                str(ROOT / "scripts/agent-launcher.py"),
+                json.dumps(config),
+            ],
+            cwd=area["root"],
+            env=os.environ | {"PYTHONIOENCODING": "utf-8"},
+            stdout=output,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
 
 
 def kill_background_launcher(process: subprocess.Popen[str], launch: dict[str, Any]) -> None:
@@ -6045,14 +6055,16 @@ def test_stopping_harness_cleans_up_its_descendants(
         encoding="utf-8",
     )
     monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    interrupt_path = area["root"] / "interrupt" if os.name == "nt" and how == "interrupt" else None
     process = spawn_background_launcher(
         area,
         monkeypatch,
         cmd_shim=True,
         legacy_windows=how == "legacy-windows-orphan",
-        interrupt_on_stdin=os.name == "nt" and how == "interrupt",
+        interrupt_path=interrupt_path,
     )
     start = None
+    verified = False
     try:
         start = wait_for_launch(area)
         assert wait_until_sync(
@@ -6060,9 +6072,8 @@ def test_stopping_harness_cleans_up_its_descendants(
             "the fake harness and its signal-ignoring descendant both run",
         )
         if how == "interrupt":
-            if process.stdin is not None:
-                process.stdin.write("interrupt\n")
-                process.stdin.close()
+            if interrupt_path is not None:
+                interrupt_path.touch()
             else:
                 os.kill(start["launcher_pid"], signal.SIGINT)
             assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
@@ -6076,6 +6087,7 @@ def test_stopping_harness_cleans_up_its_descendants(
             lambda: not live_own_pids(fake_supervision.pids),
             f"no fake process survives {how}",
         )
+        verified = True
     finally:
         if process.poll() is None:
             if start is not None:
@@ -6083,6 +6095,14 @@ def test_stopping_harness_cleans_up_its_descendants(
             else:
                 process.kill()
                 process.wait(timeout=LIVENESS_S)
+        if not verified:
+            print(
+                (area["root"] / "background-launcher.log").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            )
+            if process.stderr is not None:
+                print(process.stderr.read())
 
     assert start is not None
     (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
