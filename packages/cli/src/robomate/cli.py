@@ -1526,7 +1526,21 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
     orchestrator = status.get("orchestrator") or {}
     alice = status.get("orchestrator_activity")
     alice_name: str | None = None
-    if isinstance(alice, dict) and alice.get("state") not in (None, "not_seen"):
+    # A not_seen state is shown only when something proves Alice exists: her
+    # joined row, the dispatcher's session, or her restored last call.
+    alice_known = bool(
+        orchestrator
+        or (isinstance(alice, dict) and (alice.get("last_call_actor") or alice.get("actor")))
+        or any(
+            isinstance(agent, dict) and agent.get("standing_role") == "orchestrator"
+            for agent in status.get("agents") or []
+        )
+    )
+    if (
+        isinstance(alice, dict)
+        and alice.get("state") is not None
+        and (alice.get("state") != "not_seen" or alice_known)
+    ):
         name = (
             orchestrator.get("name")
             or alice.get("last_call_actor")
@@ -1537,8 +1551,12 @@ def _activity_lines(status: dict[str, Any]) -> list[str]:
         holding = alice.get("holding")
         if holding:
             extra = f"holding {_printable(str(holding))}"
-        elif alice.get("bridge") == "disconnected":
-            # #785: her row stays idle, but a silent bridge is not plainly alive.
+        elif alice.get("state") != "finished" and alice.get("bridge") in (
+            "not_seen",
+            "disconnected",
+        ):
+            # #785: her row stays idle, but a silent bridge is not plainly
+            # alive. A finished run keeps its end state, like released workers.
             extra = "not heard from since restart"
         else:
             extra = "-"

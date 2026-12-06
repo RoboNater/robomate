@@ -5891,6 +5891,13 @@ def test_status_after_a_restart_does_not_count_unheard_agents_alive(
     assert agents["bob"]["alive"] is True and agents["bob"].get("heard_since_start") is False
     assert agents["alice"]["alive"] is True and agents["alice"].get("heard_since_start") is False
 
+    # Right after the restart, before any session is accepted, --activity must
+    # not present Alice as plainly alive either (r1-2).
+    cli._status(False, None, activity=True)
+    out = capsys.readouterr().out
+    alice_line = next(line for line in out.splitlines() if line.startswith("  alice"))
+    assert "not heard from since restart" in alice_line
+
     # Her session is accepted but no heartbeat has reached this process: a
     # disconnected bridge is still not plainly alive.
     restarted.note_orchestrator_session("alice", "s-1")
