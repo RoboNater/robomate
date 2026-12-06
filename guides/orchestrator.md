@@ -45,8 +45,19 @@ bridge: call `join` with your configured name, `role="orchestrator"` and
 additional operator question for session replacement; it grants no workflow
 authority and never changes the stored goal, policy or operator answers. For a
 different orchestrator, require the operator's replacement request; if the
-identity or intent is unclear, stop and ask the operator. Takeover fences the
-old session and releases event leases.
+identity or intent is unclear, stop and ask the operator.
+
+For a takeover or a join during a live workflow, the hub checks the claimant
+against the stored orchestrator seat, including after a hub restart. Resume
+from the held worktree or use the same explicit clone identity. The hub
+compares `harness` and `provider` when both values are known and `model` when
+both sources are `env`. A `takeover refused:` response means stop and report
+the listed mismatches to the operator. For a planned change of workspace or
+profile, the operator can direct the current orchestrator to run
+`release_agent` for its own name before the replacement joins. A different
+session still needs `takeover=true` while the hub has the prior session in
+memory. Successful takeover fences the old session and releases event leases.
+
 If join references the guide, or the output is truncated or unavailable, fetch
 `get_role_guide(role="orchestrator", page=1)` and read every numbered page,
 including the forge appendix, before acting.

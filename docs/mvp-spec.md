@@ -431,16 +431,27 @@ unjoined session can call besides `whoami`. Its description is the install-free 
   `implementer` accepts implementer, rebase, and closeout tasks; a `reviewer` accepts reviewer
   tasks; `worker` accepts any. The hub refuses an incompatible `assign_task` (-32602, naming
   the agent's standing role).
-- **One orchestrator per hub.** A second orchestrator join is refused unless `takeover`.
+- **One orchestrator per hub.** Replacing the attached session requires `takeover=true`
+  and a claimant that matches any held seat.
 - **Bridge startup:** `robomate mcp` starts unjoined. Only `join` and `whoami`
   are available until registration. Workers join over A2A with a standing role.
   Orchestrators join over RPC with `X-Robomate-Actor` and `X-Robomate-Session`
   (UUID), and the name must match the actor header. Replacing a live
-  orchestrator session requires `takeover=true`,
-  fencing the old session's operations and heartbeats and releasing outstanding event
-  leases for redelivery. Orchestrator operations renew unexpired event delivery leases
-  at the start of the call and while the request stays open. Bridge heartbeats and
-  accounting calls do not renew them, so a silent holder's events remain eligible for
+  orchestrator session requires `takeover=true`. When a join would supersede a
+  session or the hub has a live workflow, the hub checks the claimant against
+  the stored orchestrator seat, even if the join uses a different name or follows
+  a hub restart (#523). The `harness`, `provider`, and `env`-sourced `model`
+  follow the worker matching rules below. A claimant must
+  report a path inside the held worktree or an explicit matching clone identity,
+  depending on how the seat was joined. A mismatch returns `takeover refused:`
+  before changing ownership or event leases. To arrange a different workspace
+  or launcher profile, the operator can direct the current orchestrator to call
+  `release_agent` for its own name before the replacement joins.
+  A successful replacement fences the old session's operations and heartbeats
+  and releases outstanding event leases for redelivery. Orchestrator operations
+  renew unexpired event delivery leases at the start of the call and while the
+  request stays open. Bridge heartbeats and accounting calls do not renew
+  them, so a silent holder's events remain eligible for
   redelivery after expiry. Worker tasks, leases and heartbeats remain unaffected. The
   bridge sends a heartbeat every 30 s. The joined name, standing role and profile use
   existing agent columns; this step adds no DB schema version.
@@ -1122,7 +1133,8 @@ Legacy questions and another session's questions still require an operator answe
   instance ID; an interrupted hold is re-issued. Agents see at most a retried call.
   The hub reloads the last explicitly joined orchestrator's session identity from
   its database. Ordinary calls from a superseded session receive `CONFLICT` after
-  restart. A different session must join with `takeover=true`.
+  restart. A different session must join with `takeover=true`. During a live
+  workflow, any orchestrator join must also match the stored seat (§5).
 - **Agent restart:** join with `takeover` → task reattached (§5).
 - **Orchestrator restart:** join as orchestrator → re-briefing in the join response; the guide's
   "On resume" procedure reconciles durable results, event deliveries, and the
