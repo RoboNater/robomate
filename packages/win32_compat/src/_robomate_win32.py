@@ -1,12 +1,12 @@
-"""ctypes stand-in for the pywin32 calls mcp's stdio client makes (#181).
+"""ctypes stand-in for Windows job calls used by mcp and the agent launcher.
 
 pywin32 bundles adodbapi under LGPL-2.1, so the workspace excludes it
 (`exclude-dependencies` in the root pyproject.toml). mcp.os.win32.utilities
 still imports pywintypes, win32api, win32con and win32job on Windows, and uses
 seven calls from them to put each stdio server it spawns in a kill-on-close
-Job Object. This module implements exactly those calls against kernel32 from
-the documented Win32 API; the four top-level modules re-export them. A name
-mcp does not use is absent, so its use raises AttributeError.
+Job Object. This module implements those calls against kernel32 from the
+documented Win32 API (#181). The four top-level modules re-export the subset,
+which the agent launcher also uses for its harness jobs (#601).
 """
 
 from __future__ import annotations

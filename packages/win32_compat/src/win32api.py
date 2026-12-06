@@ -1,4 +1,4 @@
-"""win32api subset for mcp (#181); see _robomate_win32."""
+"""Process handle calls for mcp and the agent launcher."""
 
 from _robomate_win32 import CloseHandle, OpenProcess
 

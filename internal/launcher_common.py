@@ -27,10 +27,13 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from agent_hub_common.launch_env import path_before_uv_run
 from opencode_headless import OpenCodeConfigError as OpenCodeConfigError
+
+if TYPE_CHECKING:
+    from launcher_job import HarnessJob
 
 _JOURNAL_LOCK = threading.Lock()
 
@@ -562,6 +565,8 @@ class Launcher:
         self.workflow_id: str | None = None
         self.conversation: str | None = None
         self.child: subprocess.Popen[str] | None = None
+        self.child_job: HarnessJob | None = None
+        self.stopped_tree: dict[str, object] = {}
         self.child_exit_at: str | None = None
         self.last_exit_code: int | None = None
         self.pending_launch: tuple[str, dict[str, Any]] | None = None
@@ -716,6 +721,7 @@ class Launcher:
         # A later `stop` compares this with the live process name (#534, #176).
         if self.child is not None:
             fields["process"] = process_identity(self.child.pid)
+            fields.update(harness_tree_fields(self.child, self.child_job, headless=True))
         if self.harness == "opencode":
             fields["launch_id"] = launch_id
         return fields
@@ -766,8 +772,10 @@ class Launcher:
                 trace = PermissionTrace(trace_path, launch_id)
             except OSError:
                 say("permission trace creation failed; local permission observation unavailable")
-        self.child = subprocess.Popen(
+        self.stopped_tree = {}
+        self.child, self.child_job = start_harness(
             argv,
+            headless=True,
             stdin=subprocess.PIPE if launch.stdin is not None else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -780,14 +788,14 @@ class Launcher:
             # agent-launcher.py hands every joining child its hub selection (#247 r1-3).
             env=environment,
         )
-        if self.interrupted:
-            # A signal that landed just before this launch.
-            self.stop_child(wait=True)
         self.log(
             action,
             **self.launch_fields(action, resumes, launch_id),
         )
         self.pending_launch = None
+        if self.interrupted:
+            # A signal that landed just before this launch.
+            self.stop_child(wait=False)
         say(
             f"{action} ({self.harness}) pid {self.child.pid},"
             f" conversation {self.conversation or 'pending'}; launcher pid {os.getpid()}"
@@ -863,13 +871,13 @@ class Launcher:
                     except OSError:
                         say("permission trace cleanup failed")
         else:
-            code = self.child.wait()
+            code = wait_for_harness(self.child)
         self.child_exit_at = datetime.now(UTC).isoformat(timespec="seconds")
+        self.last_exit_code = code
+        self.finish_child()
         relay.join(RELAY_GRACE_S)
         if not relay.is_alive():
             self.provider_observation = list(observation)
-        self.child = None
-        self.last_exit_code = code
         if self.conversation is None and self.harness == "devin":
             found = exported_conversation(self.base)
             if found is not None:
@@ -938,19 +946,40 @@ class Launcher:
         """
 
         child = self.child
-        if child is None or child.poll() is not None:
+        if child is None:
             return
-        child.terminate()
-        if not wait:
-            timer = threading.Timer(CHILD_KILL_AFTER_S, _kill_if_running, args=(child,))
-            timer.daemon = True
-            timer.start()
+        if child.poll() is None:
+            if self.child_job is not None:
+                self.child_job.terminate()
+            else:
+                signal_harness_group(child.pid, signal.SIGTERM)
+                if not wait:
+                    # Escalate on the original child handle. The main thread
+                    # cleans up the rest of the group after the child exits.
+                    timer = threading.Timer(CHILD_KILL_AFTER_S, _kill_if_running, args=(child,))
+                    timer.daemon = True
+                    timer.start()
+        if wait:
+            try:
+                child.wait(timeout=CHILD_KILL_AFTER_S)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            self.finish_child()
+
+    def finish_child(self) -> None:
+        """Clean up descendants before logging the exit or starting a new attempt."""
+        child = self.child
+        if child is None:
             return
-        try:
-            child.wait(timeout=CHILD_KILL_AFTER_S)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
+        job = self.child_job
+        self.stopped_tree = harness_tree_fields(child, job, headless=True)
+        if job is not None:
+            job.close()
+        elif os.name != "nt":
+            finish_harness_group(child.pid)
+        self.child = None
+        self.child_job = None
 
     def interrupt(self, *_: object) -> None:
         """SIGTERM (and, on POSIX, SIGINT/SIGHUP): stop the child and launch nothing more."""
@@ -971,7 +1000,6 @@ class Launcher:
         if child is None:
             return None
         self.stop_child(wait=True)
-        self.child = None
         self.child_exit_at = datetime.now(UTC).isoformat(timespec="seconds")
         return child.returncode
 
@@ -980,7 +1008,13 @@ class Launcher:
 
         if not launch_without_exit(self.args.sessions):
             return
-        self.log("exit", resumes=self.resumes, exit_code=code, exited_at=self.child_exit_at)
+        self.log(
+            "exit",
+            resumes=self.resumes,
+            exit_code=code,
+            exited_at=self.child_exit_at,
+            **self.stopped_tree,
+        )
 
     def interrupted_fallback(self) -> None:
         """Keep an interrupted child's exit row before the launcher stops with 130.
@@ -1148,7 +1182,13 @@ class Launcher:
             # Cheap #223 narrowing: pin a workflow created while the child ran
             # on the exit row when readable; resumable() still enforces pins.
             self.refresh_workflow_id_best_effort()
-            self.log("exit", resumes=resumes, exit_code=exit_code, exited_at=self.child_exit_at)
+            self.log(
+                "exit",
+                resumes=resumes,
+                exit_code=exit_code,
+                exited_at=self.child_exit_at,
+                **self.stopped_tree,
+            )
             if self.interrupted:
                 raise Stop(EXIT_INTERRUPTED, "interrupted", "interrupted")
             if self.resumable(exit_code, resumes) == "done":
@@ -1299,6 +1339,52 @@ class Launcher:
             action = "resume"
 
 
+def start_harness(
+    argv: list[str], *, headless: bool, **kwargs: Any
+) -> tuple[subprocess.Popen[str], HarnessJob | None]:
+    if os.name == "nt":
+        from launcher_job import start_in_job
+
+        return start_in_job(argv, **kwargs)
+    # Interactive launches share the operator's controlling terminal. Moving
+    # one to a new session would break terminal input, Ctrl-C and /dev/tty.
+    return subprocess.Popen(argv, start_new_session=headless, **kwargs), None
+
+
+def harness_tree_fields(
+    child: subprocess.Popen[str], job: HarnessJob | None, *, headless: bool
+) -> dict[str, object]:
+    if job is not None:
+        return {"job": job.name}
+    return {"pgid": child.pid} if headless and os.name != "nt" else {}
+
+
+def wait_for_harness(child: subprocess.Popen[str]) -> int:
+    if os.name != "nt":
+        return child.wait()
+    # Return to Python periodically so Ctrl-C can reach the launcher's
+    # KeyboardInterrupt fallback even if the child ignores the console event.
+    while True:
+        try:
+            return child.wait(timeout=0.2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def signal_harness_group(pgid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(pgid, sig)
+
+
+def finish_harness_group(pgid: int) -> None:
+    # The launcher has reaped the group leader. The group ID stays reserved
+    # while any of its processes remain. A live PID here indicates reuse.
+    try:
+        os.getpgid(pgid)
+    except ProcessLookupError:
+        signal_harness_group(pgid, signal.SIGKILL)
+
+
 def _kill_if_running(child: subprocess.Popen[str]) -> None:
     if child.poll() is None:
         child.kill()
@@ -1365,9 +1451,9 @@ def launch_without_exit(path: Path) -> bool:
 def interrupt_handlers(launcher: Launcher) -> Iterator[None]:
     """Make SIGTERM, and on POSIX SIGINT and SIGHUP, stop the child cleanly (#534).
 
-    A terminal Ctrl-C sends SIGINT to the launcher and its harness; the handler
-    lets the loop write the child's exit and join scan before it stops with
-    130, as SIGTERM already did. Windows keeps the ``KeyboardInterrupt``
+    The POSIX handler stops the harness's separate process group and lets the
+    loop write the join scan and exit before it stops with 130.
+    Windows keeps the ``KeyboardInterrupt``
     fallback: ``os.kill`` there cannot deliver a console-safe SIGINT.
     """
 

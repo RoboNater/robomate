@@ -1,4 +1,4 @@
-"""win32con subset for mcp (#181); see _robomate_win32."""
+"""Process access constants for mcp and the agent launcher."""
 
 from _robomate_win32 import PROCESS_SET_QUOTA, PROCESS_TERMINATE
 

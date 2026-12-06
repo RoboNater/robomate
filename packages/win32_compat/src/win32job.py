@@ -1,4 +1,4 @@
-"""win32job subset for mcp (#181); see _robomate_win32."""
+"""Job object calls for mcp and the agent launcher."""
 
 from _robomate_win32 import (
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
