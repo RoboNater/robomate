@@ -1313,6 +1313,62 @@ def test_task_wait_binding_requires_an_open_task(store: HubStore) -> None:
     assert store.get_state()["workflow"]["status"] == "active"
 
 
+def test_worker_wait_withdrawal_requires_return_to_bound_workspace(
+    store: HubStore, frozen_clock: FrozenClock
+) -> None:
+    profile = AgentProfile(workspace_id="bob-workspace")
+
+    def check_in(agent: str, profile: AgentProfile) -> int:
+        store.register_worker(agent, profile)
+        event = store.next_event()
+        assert event is not None and event.kind == EventKind.AGENT_CHECKED_IN
+        assert event.delivery_id is not None and store.ack_event(event.delivery_id)
+        return event.id
+
+    def lose_worker() -> None:
+        frozen_clock.advance(60)
+        (lost,) = store.sweep(60)
+        assert lost.kind == EventKind.AGENT_LOST
+        delivered = store.next_event()
+        assert delivered is not None and delivered.id == lost.id
+        assert delivered.delivery_id is not None and store.ack_event(delivered.delivery_id)
+
+    old_event = check_in("bob", profile)
+    lose_worker()
+    question_id = store.ask_user(
+        "Wait for Bob or recover the work?",
+        None,
+        actor="alice",
+        session="s1",
+        waiting_on_agent="bob",
+    )
+
+    def refuse(event_id: int) -> None:
+        with pytest.raises(ConflictError, match="later agent_checked_in"):
+            store.withdraw_question(question_id, "Moot", event_id, actor="alice", session="s1")
+        assert store.operator_answer(question_id)["status"] == "unanswered"
+        assert store.open_operator_questions()[0]["worker_rejoined_at"] is None
+
+    refuse(old_event)
+    refuse(check_in("charlie", profile))
+    lose_worker()
+    refuse(check_in("bob", AgentProfile(workspace_id="other-workspace")))
+    lose_worker()
+
+    returned = check_in("bob", profile)
+    assert store.open_operator_questions()[0]["worker_rejoined_at"] == to_iso(frozen_clock())
+    with pytest.raises(ConflictError, match="open operator questions"):
+        store.set_workflow_status(WorkflowStatus.ACTIVE, "Continue", actor="alice", session="s1")
+    store.withdraw_question(question_id, "Bob returned", returned, actor="alice", session="s1")
+    answer = store.operator_answer(question_id)
+    assert answer["status"] == "withdrawn"
+    assert answer["answered"] is None and answer["answer"] is None
+    assert answer["settling_event_id"] == returned
+    assert store.open_operator_questions() == []
+    store.set_workflow_status(WorkflowStatus.ACTIVE, "Retry", actor="alice", session="s1")
+    assert store.get_state()["workflow"]["status"] == "active"
+
+
 class PauseClocks(FakeClock):
     """Independently advance wall and monotonic time without sleeping."""
 

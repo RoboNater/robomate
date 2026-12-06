@@ -261,6 +261,7 @@ class OrchestratorOps(OrchestratorTools):
         question: str,
         options: list[str] | None = None,
         waiting_on_task_id: str | None = None,
+        waiting_on_agent: str | None = None,
     ) -> dict[str, int]:
         caller = self._caller()
         question_id = self.store.ask_user(
@@ -269,6 +270,7 @@ class OrchestratorOps(OrchestratorTools):
             actor=caller.actor,
             session=caller.session,
             waiting_on_task_id=waiting_on_task_id,
+            waiting_on_agent=waiting_on_agent,
         )
         return {"question_id": question_id}
 

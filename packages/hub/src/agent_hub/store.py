@@ -118,6 +118,19 @@ _OPEN_OPERATOR_QUESTION = (
     " FROM operator_question JOIN workflow ON workflow.id = operator_question.workflow_id"
     f" WHERE answered IS NULL AND withdrawn IS NULL AND workflow.status IN ({_LIVE_STATUS_SQL})"
 )
+_WORKER_RETURN_MATCH = (
+    f"checkin.kind = '{EventKind.AGENT_CHECKED_IN.value}'"
+    " AND checkin.workflow_id = operator_question.workflow_id"
+    " AND checkin.id > operator_question.asked_after_event_id"
+    " AND json_extract(checkin.payload_json, '$.agent') = operator_question.waiting_on_agent"
+    " AND json_extract(checkin.payload_json, '$.workspace_id')"
+    " = operator_question.waiting_on_workspace_id"
+)
+_WORKER_REJOINED_AT = (
+    "CASE WHEN waiting_on_agent IS NOT NULL THEN"
+    f" (SELECT checkin.ts FROM event AS checkin WHERE {_WORKER_RETURN_MATCH}"
+    " ORDER BY checkin.id DESC LIMIT 1) END AS worker_rejoined_at"
+)
 # Diagnostic recency is deliberately independent of the workflow's stall
 # thresholds: tuning when to report a stall should not erase recent bad IDs.
 FAILED_TASK_CALL_WINDOW = timedelta(minutes=20)
@@ -1782,9 +1795,13 @@ class HubStore:
             pending_questions = sum(
                 task["state"] == TaskState.INPUT_REQUIRED.value for task in tasks
             )
-            operator_questions = int(
-                connection.execute("SELECT COUNT(*) AS n" + _OPEN_OPERATOR_QUESTION).fetchone()["n"]
-            )
+            questions = connection.execute(
+                "SELECT operator_question.id AS question_id, waiting_on_agent, "
+                + _WORKER_REJOINED_AT
+                + _OPEN_OPERATOR_QUESTION
+                + " ORDER BY operator_question.id"
+            ).fetchall()
+            worker_returns = [dict(row) for row in questions if row["worker_rejoined_at"]]
             run = None
             gate = None
             if workflow is not None:
@@ -1882,7 +1899,8 @@ class HubStore:
             "tasks": tasks,
             "pending_questions": pending_questions,
             # Open `ask_user` questions, which `robomate inbox` lists (#130).
-            "operator_questions": operator_questions,
+            "operator_questions": len(questions),
+            **({"operator_question_worker_returns": worker_returns} if worker_returns else {}),
             "stall_after_min": assessment["stall_after_min"],
             "stall_action_after_min": assessment["stall_action_after_min"],
             # Additive for the operator's "not listening" hint (#660): the same
@@ -2627,6 +2645,7 @@ class HubStore:
         actor: str,
         session: str | None,
         waiting_on_task_id: str | None = None,
+        waiting_on_agent: str | None = None,
     ) -> int:
         """Hold a question for the operator and escalate the workflow.
 
@@ -2646,10 +2665,18 @@ class HubStore:
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             workflow_id = self._require_workflow(connection, "ask_user")
+            if waiting_on_task_id is not None and waiting_on_agent is not None:
+                raise ConflictError("bind the question to either a task or a worker")
             if waiting_on_task_id is not None:
                 task = self._require_open_task(connection, waiting_on_task_id)
                 if task.workflow_id != workflow_id:
                     raise ConflictError("task belongs to another workflow")
+            workspace_id = None
+            if waiting_on_agent is not None:
+                worker = self._require_agent(connection, waiting_on_agent)
+                if worker.status != AgentStatus.LOST or not worker.workspace_id:
+                    raise ConflictError("worker-wait requires a lost worker with a workspace")
+                workspace_id = worker.workspace_id
             question_id = self._ask_operator_question(
                 connection,
                 workflow_id,
@@ -2658,6 +2685,8 @@ class HubStore:
                 actor=actor,
                 session=session,
                 waiting_on_task_id=waiting_on_task_id,
+                waiting_on_agent=waiting_on_agent,
+                waiting_on_workspace_id=workspace_id,
             )
         self.signals.notify(TIMELINE_KEY)
         return question_id
@@ -2672,6 +2701,8 @@ class HubStore:
         actor: str,
         session: str | None,
         waiting_on_task_id: str | None = None,
+        waiting_on_agent: str | None = None,
+        waiting_on_workspace_id: str | None = None,
     ) -> int:
         """Persist question, escalation and decision in the caller's transaction."""
 
@@ -2680,8 +2711,8 @@ class HubStore:
         cursor = connection.execute(
             "INSERT INTO operator_question"
             " (workflow_id, asked, actor, session, question, options_json,"
-            " waiting_on_task_id, asked_after_event_id)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " waiting_on_task_id, waiting_on_agent, waiting_on_workspace_id, asked_after_event_id)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 workflow_id,
                 now,
@@ -2690,6 +2721,8 @@ class HubStore:
                 question,
                 None if options is None else json.dumps(list(options)),
                 waiting_on_task_id,
+                waiting_on_agent,
+                waiting_on_workspace_id,
                 event_boundary,
             ),
         )
@@ -2722,7 +2755,7 @@ class HubStore:
     def withdraw_question(
         self, question_id: int, reason: str, event_id: int, *, actor: str, session: str | None
     ) -> dict[str, Any]:
-        """Close a moot task-wait question without creating operator authority (#171)."""
+        """Close a settled task-wait or worker-wait question without operator authority."""
 
         if not reason.strip():
             raise ValueError("reason must not be empty")
@@ -2741,24 +2774,7 @@ class HubStore:
                 raise ConflictError("only the asking actor and session may withdraw a question")
             if question["answered"] is not None or question["withdrawn"] is not None:
                 raise ConflictError(f"operator question {question_id} is already closed")
-            task_id = question["waiting_on_task_id"]
-            if task_id is None:
-                raise ConflictError(
-                    "only task-wait questions can be withdrawn; wait for the operator"
-                )
-            event = connection.execute("SELECT * FROM event WHERE id = ?", (event_id,)).fetchone()
-            if (
-                event is None
-                or event_id <= question["asked_after_event_id"]
-                or event["kind"] != EventKind.TASK_COMPLETED.value
-                or json.loads(event["payload_json"]).get("task_id") != task_id
-            ):
-                raise ConflictError(
-                    "withdrawal requires a later task_completed event for the waiting task"
-                )
-            task = self._require_task(connection, task_id)
-            if task.workflow_id != question["workflow_id"] or task.state != TaskState.COMPLETED:
-                raise ConflictError("the waiting task has not completed")
+            evidence = self._withdrawal_evidence(connection, question, event_id)
             now = self._now_iso()
             connection.execute(
                 "UPDATE operator_question SET withdrawn = ?, withdrawn_by = ?,"
@@ -2771,7 +2787,7 @@ class HubStore:
                 (
                     now,
                     f"Withdrew operator question {question_id}",
-                    f"Task {task_id} completed in event {event_id}; {reason}",
+                    f"{evidence}; {reason}",
                     actor,
                     session,
                     str(question["workflow_id"]),
@@ -2780,12 +2796,49 @@ class HubStore:
         self.signals.notify(TIMELINE_KEY)
         return {"question_id": question_id, "withdrawn": now, "event_id": event_id}
 
+    def _withdrawal_evidence(self, connection: Connection, question: Row, event_id: int) -> str:
+        agent = question["waiting_on_agent"]
+        if agent is not None:
+            checkin = connection.execute(
+                "SELECT 1 FROM event AS checkin CROSS JOIN operator_question"
+                f" WHERE checkin.id = ? AND operator_question.id = ? AND {_WORKER_RETURN_MATCH}",
+                (event_id, question["id"]),
+            ).fetchone()
+            if checkin is None:
+                raise ConflictError(
+                    "withdrawal requires a later agent_checked_in event for the waiting worker"
+                    " in the same workspace"
+                )
+            return f"Worker {agent} rejoined in event {event_id}"
+
+        task_id = question["waiting_on_task_id"]
+        if task_id is None:
+            raise ConflictError(
+                "only task-wait or worker-wait questions can be withdrawn; wait for the operator"
+            )
+        event = connection.execute("SELECT * FROM event WHERE id = ?", (event_id,)).fetchone()
+        if (
+            event is None
+            or event_id <= question["asked_after_event_id"]
+            or event["kind"] != EventKind.TASK_COMPLETED.value
+            or json.loads(event["payload_json"]).get("task_id") != task_id
+        ):
+            raise ConflictError(
+                "withdrawal requires a later task_completed event for the waiting task"
+            )
+        task = self._require_task(connection, task_id)
+        if task.workflow_id != question["workflow_id"] or task.state != TaskState.COMPLETED:
+            raise ConflictError("the waiting task has not completed")
+        return f"Task {task_id} completed in event {event_id}"
+
     def open_operator_questions(self) -> list[dict[str, Any]]:
         """The questions still waiting for the operator, oldest first."""
 
         with database(self.path) as connection:
             rows = connection.execute(
-                "SELECT operator_question.id, asked, actor, question, options_json"
+                "SELECT operator_question.id, asked, actor, question, options_json,"
+                " waiting_on_agent, "
+                + _WORKER_REJOINED_AT
                 + _OPEN_OPERATOR_QUESTION
                 + " ORDER BY operator_question.id"
             ).fetchall()
@@ -2796,6 +2849,14 @@ class HubStore:
                 "actor": row["actor"],
                 "question": row["question"],
                 "options": None if row["options_json"] is None else json.loads(row["options_json"]),
+                **(
+                    {
+                        "waiting_on_agent": row["waiting_on_agent"],
+                        "worker_rejoined_at": row["worker_rejoined_at"],
+                    }
+                    if row["waiting_on_agent"] is not None
+                    else {}
+                ),
             }
             for row in rows
         ]

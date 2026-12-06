@@ -475,7 +475,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask the operator a question and set the workflow to escalated.\n\n        The answer arrives as a user_answered event naming the question_id.\n        Ask again while escalated to add another question.\n        Bind waiting_on_task_id only for a wait/cancel/reassign question about\n        that unfinished task, never for restricted-action authorization.\n        ",
+    "description": "Ask the operator a question and set the workflow to escalated.\n\n        The answer arrives as a user_answered event naming the question_id.\n        Ask again while escalated to add another question.\n        Bind waiting_on_task_id for a wait/cancel/reassign question about an\n        unfinished task, or waiting_on_agent for recovery if a lost worker's\n        return to the same workspace would settle it. Never bind a question\n        seeking restricted-action authorization.\n        ",
     "inputSchema": {
       "properties": {
         "question": {
@@ -508,6 +508,18 @@
           ],
           "default": null,
           "title": "Waiting On Task Id"
+        },
+        "waiting_on_agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Waiting On Agent"
         }
       },
       "required": [
@@ -526,7 +538,7 @@
   },
   {
     "name": "withdraw_question",
-    "description": "Withdraw your session's task-wait question after the task completes.\n\n        Cite its later task_completed event and explain why no decision remains.\n        Never withdraw a question still needing operator authority. This gives\n        no operator answer; resume explicitly when no questions remain open.\n        ",
+    "description": "Withdraw your session's question when its bound task or worker settles it.\n\n        Cite a later task_completed or matching same-workspace agent_checked_in\n        event and explain why no decision remains.\n        Never withdraw a question still needing operator authority. This gives\n        no operator answer; resume explicitly when no questions remain open.\n        ",
     "inputSchema": {
       "properties": {
         "question_id": {

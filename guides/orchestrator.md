@@ -368,8 +368,9 @@ Handle events as follows:
   change request outside the current MERGE action.
 - `agent_lost` or `lease_expired`: inspect all prior tasks and worker state.
   Reassign only when no matching replacement task exists and the remaining work
-  and qualified worker are unambiguous; otherwise escalate. Never infer
-  liveness from progress messages.
+  and qualified worker are unambiguous; otherwise escalate. For `agent_lost`,
+  bind the escalation to that worker if their return to the same workspace
+  would settle the question. Never infer liveness from progress messages.
 - `agent_stalled`: a diagnostic, not a lifecycle change. The worker's bridge
   still heartbeats, but it made no hub call or task progress for
   `stall_after_min` (the payload names the reasons and ages); it may be in a
@@ -757,16 +758,19 @@ Escalate only with `ask_user(question, options)`. It keeps the question, sets
 the workflow `escalated`, and returns the `question_id`. Ask one concrete
 question with a factual summary. For a question solely about waiting for,
 canceling or reassigning an unfinished task, pass `waiting_on_task_id` to bind
-it to that task. Never bind a question seeking restricted-action authority:
-completion of work cannot authorize skipping review or CI, changing the
-approved head, or performing an operator-only action.
+it to that task. For a recovery question settled by a lost worker's return,
+pass `waiting_on_agent` with the worker's name. The hub binds the lost worker's
+current workspace identity. If the worker has already returned, reconcile
+worker and task state before deciding whether any question remains. Use at
+most one binding. Never bind a question seeking restricted-action authority.
 Give two or three options, a one-sentence recommendation, and the exact
 worker prompt or action you will take if it is
 accepted so the operator can approve it in one word.
 
 Then keep calling `wait_for_event` until the `user_answered` event for that
-`question_id` arrives. Never end the turn to wait for the operator, and do not
-stop when the wall-time rail expires: that is itself an escalation. Handle and
+`question_id` arrives or a later event settles its wait binding. Never end the
+turn to wait for the operator, and keep waiting if the wall-time rail expires.
+That expiry is itself an escalation. Handle and
 ack other events meanwhile, but do not release workers, advance the escalated
 route, or silently expand scope.
 
@@ -774,9 +778,11 @@ If a later `task_completed` event settles a bound task-wait question and the
 remaining action is unambiguous under the existing scope and authority, call
 `withdraw_question(question_id, reason, event_id)` before resuming. For example,
 a completed implementer task settles whether to keep waiting or reassign it;
-continue through the normal review and CI gates. The tool accepts only the
-asking actor/session's question and a later completion event for its bound
-task. It records the reason and event without an operator answer. If any
+continue through the normal review and CI gates. For a worker-wait question,
+cite a later `agent_checked_in` for the bound worker in the same workspace.
+Check the current worker, task and branch before resuming through normal RETRY
+routing. The tool accepts only the asking actor/session's question and records
+the reason and event without an operator answer. If any
 decision or operator authority is still needed, keep waiting for the answer;
 do not withdraw it. A withdrawn question grants no authority, and workers
 must never accept `status: withdrawn` as an operator answer. With no open
