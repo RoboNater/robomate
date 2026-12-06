@@ -4638,7 +4638,7 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "`gh pr diff`",
         "`gh run view`",
         "GitHub Actions step-log downloads are\noutside the post-run review scope",
-        "Log and checkout searches have no dedicated Claude Code allow rules",
+        "The sandbox may deny searches of the listed run logs or `git grep` on\n`origin/main`",
         "propose one Evidence line",
         "verify whether that exact",
         "Run `git ls-remote --heads origin` without adding\narguments",

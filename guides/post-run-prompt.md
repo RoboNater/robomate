@@ -55,9 +55,8 @@ runs with the evidence available.
 When checking a candidate Robomate lesson against the ledger, read the local
 remote-tracking main branch with `${ledger_command}`.
 
-Log and checkout searches have no dedicated Claude Code allow rules. A search
-of the listed run logs or a `git grep` on `origin/main` depends on sandbox
-auto-allow. If a search is denied, use the exported evidence and record any
+The sandbox may deny searches of the listed run logs or `git grep` on
+`origin/main`. If a search is denied, use the exported evidence and record any
 remaining gap below.
 
 ${optional_sections}
