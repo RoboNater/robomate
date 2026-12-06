@@ -6034,6 +6034,8 @@ def test_stopping_harness_cleans_up_its_descendants(
     how: str,
 ) -> None:
     """Exercise job and group ownership, and the Windows orphan fallback through a .cmd shim."""
+    # Let this test's liveness assertion see a leak before the fixture sweeps it.
+    fake_supervision.liveness_s = 3 * LIVENESS_S
     descendant = area["root"] / "descendant.py"
     descendant.write_text(
         "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
