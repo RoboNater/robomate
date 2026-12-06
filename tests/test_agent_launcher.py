@@ -4631,7 +4631,7 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "## Lessons",
         "## Minor nits",
         "## Live-run validation",
-        "assess every visible entry",
+        "check every visible entry",
         "isMinimized",
         "## Unread evidence",
         "Prefer plain, single commands",
@@ -4639,7 +4639,7 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "`gh run view`",
         "GitHub Actions step-log downloads are\noutside the post-run review scope",
         "The sandbox may deny searches of the listed run logs or `git grep` on\n`origin/main`",
-        "propose one Evidence line",
+        "Evidence line for the batch review",
         "verify whether that exact",
         "Run `git ls-remote --heads origin` without adding\narguments",
         "example/target#42",
@@ -4704,6 +4704,26 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     )
     prompt, logs_dir = CLI.post_run_prompt(args, manifest, run_dir)
     assert logs_dir == (run_dir / "logs").resolve()
+    live_validation = prompt.split("## Live-run validation\n", 1)[1].split("\n## ", 1)[0]
+    assert "Make no changes to the issue or its comments." in live_validation
+    for part in (
+        "Re-fetch #800 and check every visible entry",
+        "the served `git_revision` and this run's evidence",
+        "one result (pass, fail or not exercised)",
+        "Evidence line for the batch review",
+        "observed fact (times, counts or links)",
+        "including when that commit is blank",
+        "`post-run/record.json`",
+        "report what you did without assigning a result",
+        "Leave that result to the batch review",
+        "Propose a new entry, using the issue's template",
+        "durable post-run artifacts",
+        "whose failure would be silent",
+        "ordinary runs can hit",
+    ):
+        assert part in live_validation
+    for judgment in ("ready to complete", "expired", "count still open"):
+        assert judgment not in live_validation
     for part in (
         "## Lessons",
         "Propose an addition or update to #3 only when this run's",
@@ -4716,18 +4736,6 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
         "Propose an addition or update to #4 only when this run's",
         "closeout reports, review, or logs surface a candidate minor nit",
         "separate triage for #4 owns full deduplication",
-        "## Live-run validation",
-        "Re-fetch #800",
-        "the served `git_revision`",
-        "Make no changes to the issue or its comments",
-        "Flag entries ready to complete",
-        "needed passes are met with no later failure",
-        "counting commit is after this run's `git_revision` or blank",
-        "they do not apply and need no Evidence line",
-        "Propose a new entry",
-        "durable post-run artifacts",
-        "whose failure would be silent",
-        "ordinary runs can hit",
         "prefer these for exact UTC",
         "targeted queries against the raw launcher logs",
         "an earlier harness's log is kept here beside the current",
@@ -4751,7 +4759,7 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     prompt, _ = CLI.post_run_prompt(args, manifest, run_dir)
     assert "Propose an addition or update to #3 only when" in prompt
     assert "Propose an addition or update to RoboNater/robomate#800 only when" in prompt
-    assert "Re-fetch https://github.com/RoboNater/robomate/issues/800 and assess" in prompt
+    assert "Re-fetch https://github.com/RoboNater/robomate/issues/800 and check" in prompt
     assert "##3" not in prompt
     assert "Re-fetch #https" not in prompt
 
