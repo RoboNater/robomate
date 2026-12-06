@@ -43,6 +43,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -82,6 +83,7 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "repository": "",
     "run_parent_dir": "~/working",
     "run_dir": "",
+    "lane_tmp_root": "",
     "hub_name": "",
     "hub_port": 0,
     "issue": 0,
@@ -128,12 +130,15 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
 }
 FLOAT_KEYS = ("resume_delay_s", "resume_max_delay_s", "resume_total_s", "resume_series_reset_s")
 SECONDS_KEYS = (*FLOAT_KEYS, "join_window_s", "post_run_timeout_s")
-PATH_KEYS = ("run_parent_dir", "work_file", "post_run_prompt_file")
+PATH_KEYS = ("run_parent_dir", "lane_tmp_root", "work_file", "post_run_prompt_file")
 #: Legacy top-level policy keys; this reads them into ``[policy]``.
 POLICY_SHORTHANDS = ("stall_after_min", "stall_action_after_min")
 COMMENTS = {
     "repository": "Clone URL or local path of the target repository.",
     "run_dir": "The run's directory; relative to run_parent_dir unless absolute.",
+    "lane_tmp_root": "Opt-in short root for lane tmp directories, <root>/<run_id>/<agent>; "
+    "empty keeps <run_dir>/tmp/<agent>. Only the lane tmp directory moves; UV_CACHE_DIR "
+    "stays in run_dir.",
     "hub_name": "Hub name (it appears in branch names); empty derives it from run_dir.",
     "hub_port": "0 lets robomate up take the first free port from 8420.",
     "issue": "Select the work with issue = N or work_file = PATH, not both.",
@@ -434,19 +439,112 @@ def harness_of(values: Mapping[str, Any], agent: str) -> str:
     return HARNESS_NAMES[str(values[f"{agent}_harness"]).strip().lower()]
 
 
-def check_lane_tmp(values: Mapping[str, Any]) -> None:
-    """Refuse a Claude Code Linux lane tmp directory longer than its socket allows (#769)."""
+def lane_tmp_path(values: Mapping[str, Any], agent: str, run_id: str) -> Path:
+    """The one lane tmp path for the preflight check and the launch words (#796)."""
+
+    root = str(values["lane_tmp_root"])
+    if not root:
+        return Path(values["run_dir"]) / "tmp" / agent
+    if not run_id:
+        raise ValueError("lane_tmp_root needs the run's id; place the lane directories after start")
+    return Path(root) / run_id / agent
+
+
+def current_uid() -> int:
+    """This process's POSIX user id, or 0 where ownership cannot be checked (Windows)."""
+
+    return os.geteuid() if hasattr(os, "geteuid") else 0
+
+
+def check_lane_tmp(values: Mapping[str, Any], run_id: str = "") -> None:
+    """Refuse a Claude Code Linux lane tmp directory longer than its socket allows (#769, #796)."""
 
     for agent in AGENTS:
-        lane_tmp = Path(values["run_dir"]) / "tmp" / agent
+        lane_tmp = lane_tmp_path(values, agent, run_id)
         problem = launcher_defaults.claude_lane_tmp_problem(
             harness_of(values, agent), lane_tmp, probe=False
         )
         if problem:
-            raise ValueError(
-                f"{problem}.\nChoose a shorter run_parent_dir or run_dir: {agent}'s lane tmp "
-                f"directory must be at most {launcher_defaults.CLAUDE_LANE_TMP_LIMIT} bytes."
+            remedy = (
+                "Choose a shorter lane_tmp_root"
+                if str(values["lane_tmp_root"])
+                else "Choose a shorter run_parent_dir or run_dir"
             )
+            raise ValueError(
+                f"{problem}.\n{remedy}: {agent}'s lane tmp directory must be at most "
+                f"{launcher_defaults.CLAUDE_LANE_TMP_LIMIT} bytes."
+            )
+
+
+def create_lane_tmp_dir(path: Path) -> None:
+    """Create one owner-only lane tmp directory, refusing any pre-existing one (#796).
+
+    A run's directory is unique because its name carries the hub's run id, so
+    anything already there belongs to someone else or to an earlier run.
+    """
+
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ValueError(
+            f"lane tmp directory {path} already exists and is not this run's; "
+            "remove it, or choose another lane_tmp_root"
+        ) from None
+    if os.name != "nt":
+        path.chmod(0o700)
+
+
+def check_lane_tmp_root(root: Path | None) -> None:
+    """Refuse an existing lane tmp root that is not this user's directory (#796)."""
+
+    if root is None:
+        return
+    try:
+        info = root.stat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"lane_tmp_root {root} is not a directory")
+    if os.name != "nt" and info.st_uid != current_uid():
+        raise ValueError(
+            f"lane_tmp_root {root} is owned by uid {info.st_uid}, not this user's uid "
+            f"{current_uid()}; choose a root this user owns"
+        )
+
+
+def prepare_lane_tmp(run: Run) -> None:
+    """Create the opt-in lane tmp directories before any agent starts (#796).
+
+    Only the lane tmp directory moves; each agent's uv cache stays under
+    ``<run_dir>/tmp/<agent>``. The root must be this user's, and the run's own
+    directory is created exclusively; a pre-existing one is refused.
+    """
+
+    values = run.values
+    root_value = str(values["lane_tmp_root"])
+    if not root_value:
+        return
+    if not run.run_id:
+        raise RuntimeError("the hub reported no run id; cannot place lane tmp directories")
+    check_lane_tmp(values, run.run_id)
+    root = Path(root_value)
+    created = False
+    if not root.exists():
+        try:
+            root.mkdir(parents=True, mode=0o700)
+            created = True
+        except FileExistsError:
+            pass  # Another process created it; the ownership check below decides.
+    if created and os.name != "nt":
+        root.chmod(0o700)
+    check_lane_tmp_root(root)
+    lane_dirs = [lane_tmp_path(values, agent, run.run_id) for agent in AGENTS]
+    run_root = lane_dirs[0].parent
+    if any(path.parent != run_root for path in lane_dirs):
+        raise RuntimeError("the lane tmp paths do not share this run's directory")
+    create_lane_tmp_dir(run_root)
+    for lane_tmp in lane_dirs:
+        create_lane_tmp_dir(lane_tmp)
 
 
 def hub_name(values: Mapping[str, Any]) -> str:
@@ -1196,6 +1294,8 @@ def submit(run: Run, status: Mapping[str, Any]) -> None:
 def launch_words(run: Run, agent: str, *, interactive: bool) -> list[str]:
     values = run.values
     harness = harness_of(values, agent)
+    lane_tmp = lane_tmp_path(values, agent, run.run_id)
+    # Only the lane tmp directory moves (#796); the uv cache stays in the run.
     cache = private_dir(run.run_dir / "tmp" / agent) / "uv-cache"
     words = [
         sys.executable,
@@ -1213,7 +1313,7 @@ def launch_words(run: Run, agent: str, *, interactive: bool) -> list[str]:
         "--uv-cache-dir",
         str(cache),
         "--lane-tmp-dir",
-        str(cache.parent),
+        str(lane_tmp),
         "--pytest-workers",
         str(values["pytest_workers"]),
     ]
@@ -1673,6 +1773,11 @@ def report(run: Run) -> bool:
     run_id = run_id or run.run_id
     if isinstance(workflow, dict):
         say(f"run {run_id}: workflow {workflow.get('status')}")
+    if run.values["lane_tmp_root"] and run_id:
+        say(
+            f"lane tmp directories: {Path(str(run.values['lane_tmp_root'])) / str(run_id)} "
+            "(outside the run directory; left for you to remove)"
+        )
     state = status.get("state_dir") if isinstance(status, dict) else None
     state_path = Path(str(state)) if state else run.state_dir
     workflow_id = (workflow or {}).get("id") if isinstance(workflow, dict) else None
@@ -1761,7 +1866,12 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     run_dir = Path(values["run_dir"])
     name = hub_name(values)
     run = Run(values, policy, run_dir, run_dir / name, name)
-    check_lane_tmp(values)
+    if not values["lane_tmp_root"]:
+        # A lane tmp root needs the run id, so that check runs after submit, before agents.
+        check_lane_tmp(values)
+    else:
+        # The root itself is checkable now; its per-run directories need the run id.
+        check_lane_tmp_root(Path(values["lane_tmp_root"]))
     harnesses = {harness_of(values, agent) for agent in AGENTS}
     for harness in sorted(harnesses):
         check_mcp_entry(
@@ -1794,6 +1904,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
         state = run.status.get("state_dir") if isinstance(run.status, dict) else None
         if state:
             run.state_dir = Path(str(state))
+        prepare_lane_tmp(run)
         persist_denise_settings(run)
         check_sandbox_overrides(run)
         if values["auto_start"]:

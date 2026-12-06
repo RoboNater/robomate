@@ -208,6 +208,10 @@ def test_opencode_roots_use_git_common_dir_without_broadening_missing_metadata(
     ]
     assert tmp_path not in roots
     assert allowed_roots(worktree, worktree, worktree).count(worktree.resolve()) == 1
+    # #796: when the lane tmp moves, its uv cache can stay in the run directory.
+    uv_cache = tmp_path / "run" / "tmp" / "bob" / "uv-cache"
+    roots = allowed_roots(worktree, checkout, lane_tmp, uv_cache)
+    assert roots[-2:] == [lane_tmp.resolve(), uv_cache.resolve()]
 
 
 def test_opencode_start_and_resume_preserve_config_with_distinct_policies(
@@ -1310,6 +1314,16 @@ def test_grants_are_flags_for_the_measured_harnesses(
     assert windows["filesystem"] == sandbox["filesystem"]
     assert windows["network"] == sandbox["network"]
     assert CLI.grants("opencode", linked, None) == []
+
+    # #796: both the moved lane tmp directory and the run's uv cache are writable.
+    lane_tmp = tmp_path / "lanes" / "run" / "bob"
+    cache = tmp_path / "run" / "tmp" / "bob" / "uv-cache"
+    words = CLI.grants("codex", linked, area["state"] / "token", cache, lane_tmp)
+    roots = json.loads(words[-1].split("=", 1)[1])
+    assert roots[-2:] == [str(cache), str(lane_tmp)]
+    settings = CLI.grants("claude-code", area["checkout"], area["state"] / "token", cache, lane_tmp)
+    sandbox = json.loads(settings[1])["sandbox"]
+    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache)]
 
 
 def test_launcher_main_configures_output_streams(
@@ -3061,6 +3075,50 @@ def test_resume_lane_tmp_dir_creates_the_new_directory_for_another_harness(
 
     assert code == 0
     assert lane_tmp.is_dir()
+    (launch,) = launches(area)
+    assert launch["env"]["TMPDIR"] == str(lane_tmp)
+    manual = next(row for row in rows(area) if row["event"] == "manual_resume")
+    assert manual["lane_tmp_dir"] == str(lane_tmp)
+
+
+def test_resume_reuses_the_lane_tmp_recorded_under_a_start_run_root(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#796: resume keeps the <root>/<run_id>/<agent> directory a start recorded."""
+
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00772"
+    lane_tmp = (area["root"] / "lanes" / "20261206_abcdef01" / "bob").resolve()
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=1),
+        harness="codex",
+        lane_tmp_dir=str(lane_tmp),
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [agent_row()]},
+        {"workflow": live, "agents": [agent_row("released", context="c2")]},
+    )
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    code = invoke(
+        ["resume", "bob", "--hub", str(area["checkout"]), "--read-retry-delay-s", "0"],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )
+
+    assert code == 0
     (launch,) = launches(area)
     assert launch["env"]["TMPDIR"] == str(lane_tmp)
     manual = next(row for row in rows(area) if row["event"] == "manual_resume")

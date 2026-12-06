@@ -78,9 +78,16 @@ def _merge_v2_sources(sources: list[Any]) -> dict[str, Any]:
     return merged
 
 
-def allowed_roots(worktree: Path, hub: Path | None, lane_tmp: Path | None) -> list[Path]:
+def allowed_roots(
+    worktree: Path,
+    hub: Path | None,
+    lane_tmp: Path | None,
+    uv_cache: Path | None = None,
+) -> list[Path]:
     """Use only known roots; a missing metadata field never grants its parent."""
-    if any(root is not None and not root.is_absolute() for root in (worktree, hub, lane_tmp)):
+    if any(
+        root is not None and not root.is_absolute() for root in (worktree, hub, lane_tmp, uv_cache)
+    ):
         raise ValueError("OpenCode permission roots require absolute metadata paths")
     roots = [worktree.resolve()]
     if hub is not None:
@@ -99,6 +106,8 @@ def allowed_roots(worktree: Path, hub: Path | None, lane_tmp: Path | None) -> li
         roots.append(Path(result.stdout.strip()).resolve())
     if lane_tmp is not None:
         roots.append(lane_tmp.resolve())
+    if uv_cache is not None:
+        roots.append(uv_cache.resolve())
     if any("*" in str(root) or "?" in str(root) for root in roots):
         raise ValueError("OpenCode permission roots cannot contain wildcard characters")
     return list(dict.fromkeys(roots))
@@ -460,6 +469,7 @@ def prepare(
     sessions: Path,
     *,
     lane_tmp: Path | None = None,
+    uv_cache: Path | None = None,
     token_file: Path | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Read effective configuration without changing user files, then pin our agent."""
@@ -476,7 +486,7 @@ def prepare(
     # Only explicit launcher/run metadata establishes a temporary root. An
     # ambient UV_CACHE_DIR=/tmp/uv-cache must never grant all of /tmp.
     env["ROBOMATE_PERMISSION_STATUS_DIR"] = str(sessions.parent)
-    roots = allowed_roots(worktree, Path(hub) if hub else None, lane_tmp)
+    roots = allowed_roots(worktree, Path(hub) if hub else None, lane_tmp, uv_cache)
     name = "robomate_headless_" + uuid.uuid4().hex
     overlay = json.loads(env.get("OPENCODE_CONFIG_CONTENT", "{}"))
     token_dir = token_file.resolve().parent if token_file is not None else None
