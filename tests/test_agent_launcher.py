@@ -4618,7 +4618,10 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "Bash(gh issue view *)",
         "Bash(gh pr view *)",
         "Bash(gh pr checks *)",
+        "Bash(gh pr diff *)",
+        "Bash(gh run view *)",
     }
+    assert "Bash(gh api *)" not in allowed
     for command in evidence_commands:
         assert command in first["stdin"]
     assert str(modern_state.parent / "token") in policy["denyRead"]
@@ -4632,8 +4635,13 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "isMinimized",
         "## Unread evidence",
         "Prefer plain, single commands",
+        "`gh pr diff`",
+        "`gh run view`",
+        "GitHub Actions step-log downloads are\noutside the post-run review scope",
+        "The sandbox may deny searches of the listed run logs or `git grep` on\n`origin/main`",
         "propose one Evidence line",
         "verify whether that exact",
+        "Run `git ls-remote --heads origin` without adding\narguments",
         "example/target#42",
         "https://github.com/example/target/pull/6",
         "a" * 40,

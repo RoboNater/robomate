@@ -3401,6 +3401,8 @@ def post_run_claude_argv(
             "Bash(gh issue view *)",
             "Bash(gh pr view *)",
             "Bash(gh pr checks *)",
+            "Bash(gh pr diff *)",
+            "Bash(gh run view *)",
         ]
     }
     sandbox = settings["sandbox"]
