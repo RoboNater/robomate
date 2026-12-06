@@ -191,7 +191,9 @@ re-runs the sandbox preflight for Claude Code and Codex and refuses on failure
 unless `--allow-unsandboxed` is passed again explicitly. On Linux,
 `--lane-tmp-dir` replaces a saved lane tmp directory that is too long for
 Claude Code's bridge sockets (72 bytes); the new directory is used, checked
-and recorded for later resumes. What recovery captured is
+and recorded for later resumes. A new run avoids the limit by setting
+`start-run.py`'s opt-in `lane_tmp_root` key
+([user guide](../user-guide.md#scripted-run-start)). What recovery captured is
 kept for the operator in `sessions/<agent>-resume.md`; the agent receives
 only the fixed continuation, never a path into the hub's state. After the
 first launch, supervision continues with a fresh backoff budget.

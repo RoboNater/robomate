@@ -759,6 +759,7 @@ class Launcher:
                 cwd,
                 self.args.sessions,
                 lane_tmp=getattr(getattr(self.args, "identity", None), "lane_tmp", None),
+                uv_cache=getattr(getattr(self.args, "identity", None), "uv_cache", None),
                 token_file=self.args.token_file,
             )
             launch_id = uuid.uuid4().hex

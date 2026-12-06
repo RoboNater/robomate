@@ -16,10 +16,12 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -491,6 +493,204 @@ def test_a_long_claude_lane_tmp_is_reported_before_anything_starts(
     error = capsys.readouterr().err
     assert f"lane tmp directory {lane_tmp} is {len(str(lane_tmp))} bytes" in error
     assert "at most 72" in error
+    assert not run_dir.exists()
+
+
+def lane_values(tmp_path: Path, lane_root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Settings for an all-Codex lane, so the Linux Claude length check does not apply."""
+
+    return settings(
+        "--run-dir", str(tmp_path / "run"), "--lane-tmp-root", str(lane_root),
+        "--alice-harness", "codex", "--bob-harness", "codex", "--charlie-harness", "codex",
+    )  # fmt: skip
+
+
+def test_lane_tmp_root_is_shared_by_the_check_and_the_launch_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#796: one helper builds the path the check sees and the launcher receives."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    run_dir = Path(values["run_dir"])
+    run = START.Run(values, policy, run_dir, tmp_path / "checkout", "run")
+    run.versions = {"codex": "0.999.0"}
+    run.run_id = "20261206_abcdef01"
+    checked: list[Path] = []
+
+    def problem(harness: str, lane_tmp: Path | None, *args: Any, **kwargs: Any) -> None:
+        assert lane_tmp is not None
+        checked.append(lane_tmp)
+        return None
+
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", problem)
+    START.check_lane_tmp(values, run.run_id)
+
+    assert checked == [lane_root / run.run_id / agent for agent in START.AGENTS]
+    for agent in START.AGENTS:
+        words = START.launch_words(run, agent, interactive=False)
+        lane_tmp = Path(words[words.index("--lane-tmp-dir") + 1])
+        cache = Path(words[words.index("--uv-cache-dir") + 1])
+        assert lane_tmp == lane_root / run.run_id / agent
+        # Only the lane tmp directory moves; the uv cache stays in the run.
+        assert cache == run_dir / "tmp" / agent / "uv-cache"
+
+
+def test_two_runs_with_the_same_root_and_lane_name_get_different_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#796: the run id in the path keeps two runs (and their agents) apart."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run_dir = Path(values["run_dir"])
+
+    runs = []
+    for run_id in ("20261206_aaaaaaaa", "20261207_bbbbbbbb"):
+        run = START.Run(values, policy, run_dir, tmp_path / "checkout", "run")
+        run.run_id = run_id
+        START.prepare_lane_tmp(run)
+        runs.append(run)
+
+    first, second = runs
+    assert first.run_id != second.run_id
+    for run in runs:
+        for agent in START.AGENTS:
+            lane_tmp = lane_root / run.run_id / agent
+            assert lane_tmp.is_dir()
+            if os.name != "nt":
+                assert lane_tmp.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_preexisting_lane_tmp_run_directory_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#796: a directory this run did not create is never reused for lane sockets."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+    (lane_root / run.run_id).mkdir()
+
+    with pytest.raises(ValueError, match="already exists and is not this run's"):
+        START.prepare_lane_tmp(run)
+
+
+def test_a_preexisting_lane_tmp_run_directory_is_refused_before_agents_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#796: the refusal runs after submit but before any launcher starts."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    run_id = "20261206_abcdef01"
+    (lane_root / run_id).mkdir()
+    values, policy = settings(
+        "--run-dir", str(tmp_path / "run"), "--lane-tmp-root", str(lane_root),
+        "--repository", "https://github.com/o/r.git", "--account", "bot", "--issue", "7",
+        "--alice-harness", "codex", "--bob-harness", "codex", "--charlie-harness", "codex",
+    )  # fmt: skip
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    monkeypatch.setattr(START, "preflight_issue", lambda values: None)
+    monkeypatch.setattr(START, "check_mcp_entry", lambda *args, **kwargs: None)
+    monkeypatch.setattr(START, "probe_versions", lambda values: {"codex": "0.999.0"})
+    monkeypatch.setattr(START, "ensure_checkout", lambda values, checkout: None)
+    monkeypatch.setattr(START, "start_hub", lambda run: {})
+    monkeypatch.setattr(START, "refuse_live_run", lambda status: None)
+    monkeypatch.setattr(
+        START,
+        "robomate",
+        lambda checkout, *words, **kwargs: subprocess.CompletedProcess(
+            words, 0, stdout="worktree\n", stderr=""
+        ),
+    )
+
+    def submit(run: Any, status: Any) -> None:
+        run.run_id = run_id
+
+    monkeypatch.setattr(START, "submit", submit)
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        START,
+        "hub_status",
+        lambda checkout, **kwargs: {
+            "state_dir": str(state),
+            "workflow": {"run_id": run_id, "status": "active"},
+        },
+    )
+    monkeypatch.setattr(START, "persist_denise_settings", lambda run, *a, **k: None)
+    monkeypatch.setattr(START, "check_sandbox_overrides", lambda run: None)
+    monkeypatch.setattr(START, "start_agents", lambda run: pytest.fail("started agents"))
+    monkeypatch.setattr(START, "supervise", lambda run: pytest.fail("supervised agents"))
+    monkeypatch.setattr(START, "stop_hub", lambda run: None)
+
+    with pytest.raises(ValueError, match="already exists and is not this run's"):
+        START.start(values, policy)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory ownership")
+def test_a_lane_tmp_root_owned_by_another_user_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#796: a shared root is refused when another user owns it."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+    owner = START.current_uid()
+    monkeypatch.setattr(START, "current_uid", lambda: owner + 1)
+
+    with pytest.raises(ValueError, match=f"owned by uid {owner}, not this user's uid"):
+        START.prepare_lane_tmp(run)
+    assert not (lane_root / run.run_id).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory ownership")
+def test_a_foreign_lane_tmp_root_is_reported_before_anything_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#796: the root ownership check runs before the run directory or a hub exists."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    owner = START.current_uid()
+    monkeypatch.setattr(START, "current_uid", lambda: owner + 1)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("started work before refusing the lane tmp root")
+
+    monkeypatch.setattr(START, "check_mcp_entry", unexpected)
+    for name in ("probe_versions", "ensure_checkout", "start_hub", "start_agents"):
+        monkeypatch.setattr(START, name, unexpected)
+
+    def unreadable(command: Sequence[str]) -> Any:
+        raise START.IssueReadError("the forge read is not part of this test")
+
+    monkeypatch.setattr(START, "forge_json", unreadable)
+    run_dir = tmp_path / "run"
+
+    code = START.main(
+        [
+            "--run-dir", str(run_dir), "--lane-tmp-root", str(lane_root),
+            "--repository", "https://github.com/o/r.git", "--account", "bot", "--issue", "1",
+            "--alice-harness", "codex", "--bob-harness", "codex",
+            "--charlie-harness", "codex",
+        ]
+    )  # fmt: skip
+
+    assert code == 1
+    error = capsys.readouterr().err
+    assert f"lane_tmp_root {lane_root} is owned by uid {owner}" in error
+    assert "choose a root this user owns" in error
     assert not run_dir.exists()
 
 
@@ -1210,6 +1410,95 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
         "hub.log",
     ]
     assert sorted(path.name for path in (run_dir / "tmp").iterdir()) == ["alice", "bob", "charlie"]
+
+
+def test_a_short_lane_tmp_root_moves_each_agents_tmp_and_is_recorded(
+    smoke: dict[str, Any],
+) -> None:
+    """#796: an over-long default lane tmp moves to <root>/<run_id>/<agent> when opted in."""
+
+    root: Path = smoke["root"]
+    lane_root = Path(
+        tempfile.mkdtemp(prefix="lane-", dir=None if os.name == "nt" else "/tmp")
+    ).resolve()
+    run_name = "scripted-" + "x" * 50
+    try:
+        text = (
+            smoke["config"]
+            .read_text(encoding="utf-8")
+            .replace(
+                'run_dir = "scripted"',
+                f'run_dir = {json.dumps(run_name)}\nhub_name = "scripted"\n'
+                f"lane_tmp_root = {json.dumps(str(lane_root))}",
+            )
+        )
+        config = write(root / "lane-run.toml", text)
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(config),
+             "--issue", "7"],
+            cwd=root,
+            env=smoke["env"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5 * LIVENESS_S,
+        )  # fmt: skip
+
+        run_dir = root / "runs" / run_name
+        checkout = run_dir / "scripted"
+        state = run_dir / "scripted.robomate" / "scripted" / "state"
+        logs = "\n".join(
+            f"--- {path.name} ---\n{path.read_text(encoding='utf-8', errors='replace')[-3000:]}"
+            for path in sorted((run_dir / "logs").glob("*.log"))
+        )
+        assert done.returncode == 0, f"{done.stdout}\n{done.stderr}\n{logs}"
+        assert "workflow done" in done.stdout
+
+        connection = sqlite3.connect(state / "hub.db")
+        try:
+            (run_id,) = connection.execute("SELECT run_id FROM workflow").fetchone()
+        finally:
+            connection.close()
+
+        # The default path really was over Claude Code's limit, so the root is doing the work.
+        for agent in START.AGENTS:
+            assert len(os.fsencode(str(run_dir / "tmp" / agent))) > 72
+
+        launched = [
+            json.loads(line)
+            for line in (root / "harness.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        by_agent = {Path(record["cwd"]).name: record for record in launched}
+        assert sorted(by_agent) == sorted(START.AGENTS)
+        lane_dirs = set()
+        for agent, record in by_agent.items():
+            lane_tmp = Path(record["env"]["TMPDIR"])
+            assert lane_tmp == lane_root / run_id / agent
+            assert lane_tmp.is_dir()
+            lane_dirs.add(lane_tmp)
+            if os.name != "nt":
+                assert lane_tmp.stat().st_mode & 0o777 == 0o700
+                assert len(os.fsencode(str(lane_tmp))) <= 72
+            # The uv cache stays under the run directory.
+            assert Path(record["env"]["UV_CACHE_DIR"]) == run_dir / "tmp" / agent / "uv-cache"
+        assert len(lane_dirs) == len(START.AGENTS)
+
+        # Each launcher's launch row records the directory resume reuses.
+        for agent in START.AGENTS:
+            rows = [
+                json.loads(line)
+                for line in (state / "sessions" / f"{agent}.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            start = next(row for row in rows if row["event"] == "start")
+            assert start["lane_tmp_dir"] == str(lane_root / run_id / agent)
+
+        assert f"lane tmp directories: {lane_root / run_id}" in done.stdout
+        assert checkout.is_dir()
+    finally:
+        shutil.rmtree(lane_root, ignore_errors=True)
 
 
 def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
