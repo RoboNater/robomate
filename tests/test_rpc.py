@@ -1852,6 +1852,43 @@ async def test_assign_task_requires_pr_head_sha_for_reviewer_and_rebase(
     assert metadata[MetaKeys.PR_HEAD_SHA] == HEAD
 
 
+async def test_worker_join_records_bridge_source_and_warns_on_commit_mismatch(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#814: a bridge's own commit is recorded and a mismatch is named."""
+
+    monkeypatch.setattr("agent_hub.protocol._robomate_revision", lambda: "a" * 40)
+    source = {
+        "version": "0.1.0",
+        "checkout": "/bridge/robomate",
+        "revision": "b" * 40,
+        "dirty": False,
+    }
+    metadata: dict[str, Any] = {
+        MetaKeys.AGENT: "bob",
+        MetaKeys.STANDING_ROLE: "implementer",
+        MetaKeys.SCHEMA_VERSION: 1,
+        MetaKeys.OPERATION_ID: "bridge-source-join",
+        MetaKeys.WORKER_INSTANCE_ID: "bob-bridge-1",
+        MetaKeys.BRIDGE_SOURCE: source,
+    }
+
+    response = await client.post(
+        "/a2a", json=rpc("message/send", message("READY", metadata=metadata))
+    )
+
+    joined = response.json()["result"]
+    compatibility = joined["metadata"][MetaKeys.BRIDGE_COMPATIBILITY]
+    assert (
+        f"bridge revision mismatch (bridge {'b' * 40}, hub {'a' * 40})" in compatibility["warning"]
+    )
+    agent = hub_store.agent_by_name("bob")
+    assert agent is not None and agent.bridge_source == source
+
+
 async def test_orchestrator_join_resume_hash_and_explicit_takeover(
     app: FastAPI,
     client: httpx.AsyncClient,
@@ -1861,7 +1898,23 @@ async def test_orchestrator_join_resume_hash_and_explicit_takeover(
 
     hub_store.register_worker("bob")
     delivered = (await call(client, "wait_for_event", timeout_s=0))["result"]["event"]
-    first = (await call(client, "join", name="alice", profile={"model": "known-model"}))["result"]
+    bridge_source = {
+        "version": "0.1.0",
+        "checkout": "/bridge/robomate",
+        "revision": "c" * 40,
+        "dirty": True,
+    }
+    first = (
+        await call(
+            client,
+            "join",
+            name="alice",
+            profile={"model": "known-model"},
+            bridge_source=bridge_source,
+        )
+    )["result"]
+    alice = hub_store.agent_by_name("alice")
+    assert alice is not None and alice.bridge_source == bridge_source
     assert first["guide_sha256"] == hashlib.sha256(first["guide"].encode()).hexdigest()
     assert first["state"]["workflow"]["status"] == "active"
     assert hub_store.status_summary()["agents"][0]["standing_role"] == "orchestrator"

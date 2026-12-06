@@ -22,6 +22,7 @@ from mcp.types import TextContent
 from timing import LIVENESS_S
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
+from worker_mcp.telemetry import guide_text
 from worker_mcp.tools import create_worker_mcp
 
 EXPECTED_TOOLS = {
@@ -482,6 +483,79 @@ async def test_worker_mcp_tool_boundary_writes_telemetry(tmp_path: Path) -> None
     ]
 
 
+async def test_worker_get_role_guide_telemetry_carries_the_guide_digest(
+    tmp_path: Path,
+) -> None:
+    """#814: a worker's guide fetch names the text the bridge received."""
+
+    telemetry_path = tmp_path / "worker.jsonl"
+    settings = WorkerSettings(
+        hub_url="http://hub.example",
+        token="tok",
+        agent_name="bob",
+        telemetry_log=telemetry_path,
+    )
+    client = WorkerHubClient(settings)
+    client._joined = True
+    guide = guide_text("# Implementer\n")
+    client.get_role_guide = AsyncMock(return_value=guide)  # type: ignore[method-assign]
+    server = create_worker_mcp(client)
+
+    result = await server.call_tool("get_role_guide", {"role": "implementer"})
+
+    assert isinstance(result, tuple) and result[1] == {"result": "# Implementer\n"}
+    success = next(
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("tool") == "get_role_guide" and record.get("phase") == "success"
+    )
+    assert success["guide_sha256"] == hashlib.sha256(guide.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_orchestrator_get_role_guide_telemetry_digests_the_full_guide(
+    app: FastAPI, tmp_path: Path
+) -> None:
+    """A paged fetch keeps the digest of the complete served guide (#814)."""
+
+    from agent_hub.guides import guide_response
+
+    guides = Path(__file__).resolve().parents[1] / "guides"
+    telemetry_path = tmp_path / "alice-bridge.jsonl"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        alice = WorkerHubClient(
+            WorkerSettings.unjoined(
+                cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}
+            ),
+            http,
+        )
+        server = create_worker_mcp(alice, include_orchestrator=True)
+        try:
+            joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
+            assert isinstance(joined, tuple) and joined[1]["status"] == "registered"
+            result = await server.call_tool("get_role_guide", {"role": "orchestrator", "page": 1})
+            assert isinstance(result, tuple)
+        finally:
+            await alice.close()
+
+    expected = hashlib.sha256(
+        bytes(guide_response(guides, "orchestrator", forge="github").body)
+    ).hexdigest()
+    success = next(
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("tool") == "get_role_guide" and record.get("phase") == "success"
+    )
+    assert success["guide_sha256"] == expected
+
+
 SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
@@ -706,6 +780,11 @@ async def test_join_guide_can_be_retrieved_separately(
                 "join", {"name": "alice" if role == "orchestrator" else "bob", "role": role}
             )
             assert isinstance(joined, tuple)
+            # #814: the joining bridge reports where its code came from, and
+            # the hub keeps it beside the hub's own revision for the manifest.
+            stored = app.state.store.agent_by_name("alice" if role == "orchestrator" else "bob")
+            assert stored is not None and stored.bridge_source is not None
+            assert stored.bridge_source["version"]
             # 40 KB leaves headroom below supported harness tool-output limits (#632).
             assert len(json.dumps(joined[1]).encode()) < 40000
             if role == "orchestrator":

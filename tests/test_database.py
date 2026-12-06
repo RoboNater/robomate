@@ -569,6 +569,8 @@ def test_the_rebuild_carries_every_row_across(tmp_path: Path, version: int) -> N
     assert agent is not None
     assert agent.capabilities == ["python"]
     assert agent.status is AgentStatus.IDLE
+    # #814: a row written before v36 cannot know its bridge's source.
+    assert agent.bridge_source is None
 
     task = store.get_task("t1")
     assert task is not None

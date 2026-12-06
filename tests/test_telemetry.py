@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -5,7 +6,14 @@ import httpx
 import pytest
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
-from worker_mcp.telemetry import HttpIO, TelemetryLog, current_http_io, mcp_result_bytes
+from worker_mcp.telemetry import (
+    GuideText,
+    HttpIO,
+    TelemetryLog,
+    current_http_io,
+    guide_text,
+    mcp_result_bytes,
+)
 
 
 def _records(path: Path) -> list[dict[str, object]]:
@@ -141,6 +149,32 @@ def test_a_string_result_is_measured_as_its_encoded_text(tmp_path: Path) -> None
     record = _records(path)[-1]
     assert record["mcp_result_bytes"] == len(guide.encode("utf-8"))
     assert "http_status" not in record
+
+
+def test_a_served_guide_result_carries_the_full_text_digest(tmp_path: Path) -> None:
+    """#814: get_role_guide telemetry names the guide text the bridge received."""
+
+    path = tmp_path / "worker.jsonl"
+    telemetry = TelemetryLog(path, agent="bob", worker_instance_id="worker-1")
+    full = "# Full guide ✓\n"
+    page = "# Full guide ✓\n\n(page 1)"
+
+    call_id, started = telemetry.start_tool("get_role_guide")
+    telemetry.finish_tool("get_role_guide", call_id, started, result=guide_text(full))
+    call_id, started = telemetry.start_tool("get_role_guide")
+    telemetry.finish_tool(
+        "get_role_guide",
+        call_id,
+        started,
+        result=GuideText(page, guide_text(full).guide_sha256),
+    )
+
+    successes = [record for record in _records(path) if record.get("phase") == "success"]
+    first, second = successes
+    expected = hashlib.sha256(full.encode("utf-8")).hexdigest()
+    assert first["guide_sha256"] == expected
+    # A page keeps the full guide's digest, not its own.
+    assert second["guide_sha256"] == expected
 
 
 async def test_exchanges_are_charged_only_to_the_call_in_progress() -> None:
