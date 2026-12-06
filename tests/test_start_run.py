@@ -474,6 +474,11 @@ def test_a_long_claude_lane_tmp_is_reported_before_anything_starts(
     for name in ("probe_versions", "ensure_checkout", "start_hub", "start_agents"):
         monkeypatch.setattr(START, name, unexpected)
 
+    def unreadable(command: Sequence[str]) -> Any:
+        raise START.IssueReadError("the forge read is not part of this test")
+
+    monkeypatch.setattr(START, "forge_json", unreadable)
+
     code = START.main(
         [
             "--run-dir", str(run_dir), "--repository", "https://github.com/o/r.git",
