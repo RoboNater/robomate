@@ -1119,7 +1119,11 @@ def supervise(run: Run) -> int:
     )
     while len(joined) < len(run.agents):
         remaining = max(0.001, deadline - time.monotonic())
-        status = hub_status(run.checkout, timeout_s=remaining) or {}
+        read = hub_status(run.checkout, timeout_s=remaining)
+        if read is not None:
+            # An interrupt during startup still leaves stop_hub the newest rows.
+            run.status = read
+        status = read or {}
         orchestrator = status.get("orchestrator")
         if (
             isinstance(orchestrator, dict)
@@ -1224,6 +1228,8 @@ def wait_for_done(run: Run) -> None:
                     return
         else:
             unreadable = 0
+            # stop_hub reads this after an interrupt, when report never ran.
+            run.status = status
             if run_finished(status):
                 return
         time.sleep(5 * POLL_S)
@@ -1257,9 +1263,10 @@ def warn_joined_workers_before_stop(run: Run) -> None:
     ``idle`` or ``busy``: nobody serves its bridge or the next run. ``released``
     and ``lost`` rows no longer depend on the hub, and under ``on_done: release``
     the done transition releases every worker, so this stays silent there. The
-    status is the last one ``wait_for_done`` or the final report read; an idle
-    row does not prove the harness still runs, but it is the case where the stop
-    strands it.
+    status is the last one this command read: ``supervise`` and ``wait_for_done``
+    store theirs, and ``report`` refreshes it before a normal stop, so an
+    interrupted wait also sees the newest rows. An idle row does not prove the
+    harness still runs, but it is the case where the stop strands it.
     """
 
     workers = [

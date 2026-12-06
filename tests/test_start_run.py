@@ -1911,6 +1911,32 @@ def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(
     assert "did not answer" in capsys.readouterr().out
 
 
+def test_wait_for_done_keeps_its_last_status_for_the_stop_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """r1-1 on #734: an interrupted wait leaves stop_hub the newest row status."""
+
+    values, _ = settings()
+    run = START.Run(values, {}, tmp_path, tmp_path / "checkout", "test")
+    status = {
+        "workflow": {"status": "active"},
+        "agents": [{"name": "bob", "standing_role": "implementer", "status": "busy"}],
+    }
+    reads: list[int] = []
+
+    def read(_: Path) -> dict[str, Any]:
+        reads.append(1)
+        if len(reads) > 1:
+            raise KeyboardInterrupt
+        return status
+
+    monkeypatch.setattr(START, "hub_status", read)
+    monkeypatch.setattr(START.time, "sleep", lambda _: None)
+    with pytest.raises(KeyboardInterrupt):
+        START.wait_for_done(run)
+    assert run.status == status
+
+
 def test_supervise_stops_remaining_launchers_when_start_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
