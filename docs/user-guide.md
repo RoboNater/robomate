@@ -109,6 +109,42 @@ Git's local excludes. Commit the portable MCP entry and optional join rule when
 you want to share the setup, then run the installer from each worktree. Use
 user scope to share the skills across worktrees on the same machine.
 
+### Uninstall from a harness
+
+Run `robomate uninstall` **before** `uv tool uninstall robomate` so the command
+is still on `PATH` and can match copied skills against the installed package:
+
+```sh
+robomate uninstall codex
+robomate uninstall --all
+robomate uninstall codex --scope project
+robomate uninstall --all --dry-run
+```
+
+`robomate uninstall` removes only the `robomate` MCP entry, robomate's own
+approvals (such as Codex `[mcp_servers.robomate.tools.*]` tables and Claude
+Code project-server approvals), robomate skills (including retired ones) in the
+selected scope, the `--with-rules` join rule if present, and (for project
+scope) the Git local excludes added by the installer. Other MCP servers,
+unrelated skills, and unrecognized entries are reported as left alone. Every
+modified or removed file and skill is backed up under the robomate state
+directory, and the backup paths are printed. Pass `--dry-run` to preview
+changes without writing anything.
+
+Exit codes: `0` when everything was removed or there was nothing to remove, `1`
+when something was found but left alone, and `2` when a config file could not
+be read or written. Repeating `robomate uninstall` reports nothing to remove
+and exits `0`.
+
+**Deleted checkout or already-uninstalled tool:** `robomate uninstall` does not
+require the harness binary or the original robomate checkout to still exist.
+Dangling skill links that pointed into a deleted robomate checkout or removed
+`uv tool` installation are removed cleanly. If you already ran
+`uv tool uninstall robomate`, run `robomate uninstall --all` from a robomate
+checkout (`uv run --locked --project /path/to/robomate robomate uninstall --all`)
+or reinstall the tool temporarily to clean up remaining entries and dangling
+links.
+
 ## Start the hub and join the agents
 
 From the target repository, start its hub in a terminal you can leave open.

@@ -13,10 +13,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .mcp_config_files import Snapshot
 from .mcp_discovery import HARNESSES, home_dir, opencode_home, user_paths
 
 CURRENT_SKILLS = ("worker", "alice-orchestrator")
 RETIRED_SKILLS = ("alice-relay",)
+ALL_SKILLS = (*CURRENT_SKILLS, *RETIRED_SKILLS)
 
 
 def skill_roots(harness: str, cwd: Path, project: Path | None) -> dict[str, tuple[Path, ...]]:
@@ -166,6 +168,11 @@ def _git(project: Path, *args: str) -> str:
         raise ValueError("timed out checking project skill paths") from exc
 
 
+def _exclude_pattern(relative_posix: str) -> bytes:
+    escaped = "".join("\\" + char if char in "\\*?[] " else char for char in relative_posix)
+    return ("/" + escaped).encode("utf-8")
+
+
 def _project_exclusions(project: Path, paths: list[Path]) -> tuple[Path, bytes]:
     relative = []
     for path in paths:
@@ -175,13 +182,10 @@ def _project_exclusions(project: Path, paths: list[Path]) -> tuple[Path, bytes]:
     if tracked := _git(project, "--literal-pathspecs", "ls-files", "--", *relative):
         raise ValueError(f"tracked skill conflict: {tracked.strip()}")
     exclude = project / _git(project, "rev-parse", "--git-path", "info/exclude").strip()
-    patterns = [
-        "/" + "".join("\\" + char if char in "\\*?[] " else char for char in name)
-        for name in relative
-    ]
+    patterns = [_exclude_pattern(name) for name in relative]
     existing = exclude.read_bytes() if exclude.exists() else b""
     lines = existing.splitlines()
-    additions = [pattern.encode("utf-8") for pattern in patterns if pattern.encode() not in lines]
+    additions = [pattern for pattern in patterns if pattern not in lines]
     return exclude, b"\n".join(additions) + b"\n" if additions else b""
 
 
@@ -213,6 +217,9 @@ def _move(source: Path, destination: Path) -> None:
         if source.is_junction():
             _create_link(source.readlink(), destination)
             source.rmdir()
+        elif source.is_symlink():
+            destination.symlink_to(source.readlink(), target_is_directory=True)
+            source.unlink()
         else:
             shutil.move(source, destination)
 
@@ -332,3 +339,151 @@ def install_skills(
         for path, saved in reversed(list(backups.items())):
             _move(saved, path)
         raise
+
+
+def _link_target(path: Path) -> Path:
+    raw = os.readlink(path)
+    if sys.platform == "win32":
+        raw = raw.removeprefix("\\\\?\\")
+    target = Path(raw)
+    if not target.is_absolute():
+        target = path.parent / target
+    return target.resolve(strict=False)
+
+
+def _is_robomate_checkout(root: Path) -> bool:
+    return (root / "uv.lock").is_file() and (
+        (root / "packages/worker_mcp/src/worker_mcp/main.py").is_file()
+        or (root / "packages/cli/src/robomate/__init__.py").is_file()
+    )
+
+
+def _is_robomate_skill_link(
+    path: Path,
+    name: str,
+    *,
+    known_skills_dir: Path | None,
+    known_checkouts: set[Path],
+) -> tuple[bool, Path]:
+    target = _link_target(path)
+    if known_skills_dir is not None and target == (known_skills_dir / name).resolve(strict=False):
+        return True, target
+    if target.name == name and target.parent.name == "skills":
+        parent = target.parent.parent
+        if parent.name == "robomate_assets":
+            return True, target
+        if target.exists():
+            if _is_robomate_checkout(parent):
+                return True, target
+        elif parent in known_checkouts or any("robomate" in part.lower() for part in parent.parts):
+            return True, target
+    return False, target
+
+
+def _matches_known_skill_copy(path: Path, name: str, known_skills_dir: Path | None) -> bool:
+    if known_skills_dir is None:
+        return False
+    canonical = known_skills_dir / name
+    if not canonical.is_dir():
+        return False
+    try:
+        return _tree(path) == _tree(canonical)
+    except (OSError, ValueError):
+        return False
+
+
+def plan_uninstall_skills(
+    harness: str,
+    scope: str,
+    cwd: Path,
+    project: Path | None,
+    *,
+    known_skills_dir: Path | None,
+    known_checkouts: set[Path],
+) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """Classify discovered robomate skill paths into removable and left-alone items."""
+    roots = skill_roots(harness, cwd, project)[scope]
+    to_remove: list[Path] = []
+    left_alone: list[tuple[Path, str]] = []
+    for root in roots:
+        for name in ALL_SKILLS:
+            path = root / name
+            if not _present(path):
+                continue
+            if _link(path):
+                is_ours, target = _is_robomate_skill_link(
+                    path,
+                    name,
+                    known_skills_dir=known_skills_dir,
+                    known_checkouts=known_checkouts,
+                )
+                if is_ours:
+                    to_remove.append(path)
+                else:
+                    left_alone.append((path, f"link points outside robomate ({target})"))
+            elif _matches_known_skill_copy(path, name, known_skills_dir):
+                to_remove.append(path)
+            else:
+                left_alone.append((path, "does not match a known robomate skill"))
+    return to_remove, left_alone
+
+
+@contextmanager
+def uninstall_skills(
+    to_remove: list[Path],
+    backup_root: Path,
+) -> Iterator[list[tuple[Path, Path]]]:
+    """Back up and remove planned skills, rolling back if a later write fails."""
+    backup: Path | None = None
+    backups: dict[Path, Path] = {}
+    try:
+        for path in to_remove:
+            if not _present(path):
+                continue
+            if backup is None:
+                backup_root.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                backup = Path(
+                    tempfile.mkdtemp(prefix=f"skills-uninstall-{stamp}-", dir=backup_root)
+                )
+            saved = backup / str(len(backups)) / path.name
+            saved.parent.mkdir()
+            _move(path, saved)
+            backups[path] = saved
+        yield list(backups.items())
+    except BaseException:
+        for path, saved in reversed(list(backups.items())):
+            _move(saved, path)
+        raise
+
+
+def plan_exclude_removal(
+    harness: str,
+    cwd: Path,
+    project: Path,
+    *,
+    kept_paths: set[Path],
+) -> tuple[Snapshot, bytes] | None:
+    """Plan removal of installer-added skill patterns from Git local info/exclude."""
+    roots = skill_roots(harness, cwd, project)["project"]
+    patterns: set[bytes] = set()
+    for root in roots:
+        if not root.is_relative_to(project):
+            continue
+        for name in ALL_SKILLS:
+            path = root / name
+            if path in kept_paths:
+                continue
+            patterns.add(_exclude_pattern(path.relative_to(project).as_posix()))
+    if not patterns:
+        return None
+    exclude = project / _git(project, "rev-parse", "--git-path", "info/exclude").strip()
+    if not exclude.exists():
+        return None
+    snapshot = Snapshot.read(exclude)
+    assert snapshot.original is not None
+    lines = snapshot.original.splitlines(keepends=True)
+    kept = [line for line in lines if line.rstrip(b"\r\n") not in patterns]
+    if len(kept) == len(lines):
+        return None
+    return snapshot, b"".join(kept)
