@@ -473,8 +473,26 @@ manual retry command with the same review settings.
   until a tested per-launch MCP-off switch exists.
 - Grants for OpenCode, AntiGravity and Devin, and all grants on Windows and
   macOS, are not measured; M3's `robomate certify` measures them.
-- Codex `-c` values reach a Windows npm `.cmd` shim through `cmd.exe`, which
-  may alter quoted words such as the writable-roots list (#287).
+- Codex `-c` values through a Windows npm `.cmd` shim were checked on native
+  Windows build 10.0.26300 with npm Codex CLI 0.172.0 and Node 24.16.0. A
+  recorder copy of the installed `codex.cmd` preserved exact argv from Python
+  through PowerShell 7.6.10 and Git Bash, including a structured
+  writable-roots list with spaces, an apostrophe and literal double quotes.
+  Codex invoked directly through the shim under PowerShell 7.6.10, with the
+  launcher's structured writable-root argument, showed the extra root in
+  `/status`, allowed writes in the working directory and that root, denied a
+  write outside them under both `--approve-for-me` and workspace-write with
+  `-a on-request`, and displayed the approval prompt for a safe-mode
+  escalation request. Through `scripts/agent-launcher.py start --harness codex
+  --interactive`, PowerShell 7.6.10 with run permissions and Git Bash 5.2.37
+  with `--safe-mode` reached the shim: Codex `/status` showed **Approve for me**
+  and **Ask for approval** respectively, writes in Bob's worktree and both
+  extra roots succeeded, a write outside the roots returned `PermissionError`,
+  and safe mode prompted before an outside write. These are the tested
+  combinations; other Codex, Node, Windows and shell versions, harnesses and
+  launcher entry points were not covered. The quote loss in #287 was in the
+  retired OpenCode PowerShell 5.1 scripts, which #248 removed; it did not occur
+  on this Codex path.
 - Fake-harness tests cover the launcher; live kills on each harness and the
   doctor's real grants are operator evidence.
 
