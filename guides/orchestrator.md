@@ -663,7 +663,9 @@ Route every failed term rather than weakening the invariant:
 
 - `pr_state == merged`: do not merge again. Verify the PR's recorded head is
   the approved head and `merged_sha` is present in this gate reading; log the
-  recovered outcome and go to WRAP-UP.
+  recovered outcome and go to WRAP-UP. When the PR was already merged before
+  this run produced it, record that once here and do not post a second merge
+  record: the PR already carries the record from the run that merged it.
 - `pr_state == closed`: escalate.
 - `head_matches == false`: RE-REVIEW the reported `current_head_sha`, regardless
   of diff size. A forge head-match refusal is the same safe outcome.

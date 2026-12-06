@@ -21,6 +21,7 @@ import sqlite3
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -473,6 +474,11 @@ def test_a_long_claude_lane_tmp_is_reported_before_anything_starts(
     for name in ("probe_versions", "ensure_checkout", "start_hub", "start_agents"):
         monkeypatch.setattr(START, name, unexpected)
 
+    def unreadable(command: Sequence[str]) -> Any:
+        raise START.IssueReadError("the forge read is not part of this test")
+
+    monkeypatch.setattr(START, "forge_json", unreadable)
+
     code = START.main(
         [
             "--run-dir", str(run_dir), "--repository", "https://github.com/o/r.git",
@@ -603,6 +609,260 @@ def test_a_printed_interactive_command_keeps_workspace_setup_one_word(tmp_path: 
     line = START.command_line(START.launch_words(run, "bob", interactive=True))
 
     assert any(word.strip("'\"") == "--workspace-setup=none" for word in line.split())
+
+
+# -- the issue preflight ---------------------------------------------------------------
+
+
+def issue_values(
+    *,
+    issue: int = 849,
+    allow: bool = False,
+    repository: str = "https://github.com/RoboNater/robomate.git",
+    run_dir: str = "/runs/p1029-i849",
+    forge: str = "",
+) -> dict[str, Any]:
+    return dict(START.DEFAULTS) | {
+        "repository": repository,
+        "run_dir": run_dir,
+        "account": "RoboNater",
+        "issue": issue,
+        "forge": forge,
+        "allow_closed_issue": allow,
+    }
+
+
+def github_issue(
+    *,
+    number: int = 849,
+    state: str = "OPEN",
+    title: str = "Do the work",
+    pull_requests: tuple[tuple[int, str, str], ...] = (),
+) -> dict[str, Any]:
+    return {
+        "data": {
+            "repository": {
+                "issue": {
+                    "number": number,
+                    "state": state,
+                    "title": title,
+                    "closedByPullRequestsReferences": {
+                        "nodes": [
+                            {"number": pr, "state": pr_state, "url": url}
+                            for pr, pr_state, url in pull_requests
+                        ]
+                    },
+                }
+            }
+        }
+    }
+
+
+def github_reader(payload: dict[str, Any]) -> Callable[[Sequence[str]], Any]:
+    def read(command: Sequence[str]) -> Any:
+        assert list(command[:3]) == ["gh", "api", "graphql"], command
+        return payload
+
+    return read
+
+
+def test_a_closed_issue_is_refused_and_the_override_lets_it_through(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payload = github_issue(
+        state="CLOSED",
+        title="Already delivered",
+        pull_requests=((830, "MERGED", "https://github.com/RoboNater/robomate/pull/830"),),
+    )
+
+    with pytest.raises(ValueError) as refused:
+        START.preflight_issue(issue_values(), read_json=github_reader(payload))
+
+    message = str(refused.value)
+    assert "issue #849 is closed" in message
+    assert "merged change request #830" in message
+    assert "--allow-closed-issue" in message
+    assert "issue #849: Already delivered (closed)" in capsys.readouterr().out
+
+    START.preflight_issue(issue_values(allow=True), read_json=github_reader(payload))
+    assert "continuing because --allow-closed-issue was given" in capsys.readouterr().out
+
+
+def test_an_open_issue_a_merged_pr_closes_is_refused_then_the_override_warns(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payload = github_issue(
+        pull_requests=((831, "MERGED", "https://github.com/RoboNater/robomate/pull/831"),)
+    )
+
+    with pytest.raises(ValueError, match="still open but merged change request"):
+        START.preflight_issue(issue_values(), read_json=github_reader(payload))
+
+    START.preflight_issue(issue_values(allow=True), read_json=github_reader(payload))
+    out = capsys.readouterr().out
+    assert "warning: issue #849 is still open" in out
+    assert "continuing because --allow-closed-issue was given" in out
+
+
+@pytest.mark.parametrize(
+    "pull_requests",
+    [
+        (),
+        ((832, "OPEN", "https://github.com/RoboNater/robomate/pull/832"),),
+        ((833, "CLOSED", "https://github.com/RoboNater/robomate/pull/833"),),
+    ],
+)
+def test_an_open_issue_without_a_merged_closing_pr_starts_as_before(
+    pull_requests: tuple[tuple[int, str, str], ...],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    payload = github_issue(title="Still to do", pull_requests=pull_requests)
+
+    START.preflight_issue(issue_values(), read_json=github_reader(payload))
+
+    assert "issue #849: Still to do (open)" in capsys.readouterr().out
+
+
+def test_the_github_read_names_the_issue_and_its_closing_pull_requests() -> None:
+    seen: list[Sequence[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        seen.append(command)
+        return github_issue(title="Do the work")
+
+    state = START.read_issue_state(issue_values(), read_json=read)
+
+    assert state == START.IssueState(849, "Do the work", closed=False)
+    command = list(seen[0])
+    assert command[:3] == ["gh", "api", "graphql"]
+    query = command[command.index("-f") + 1]
+    assert "closedByPullRequestsReferences" in query
+    for field in ("owner=RoboNater", "name=robomate", "number=849"):
+        assert field in command
+
+
+def test_a_read_failure_warns_and_continues(capsys: pytest.CaptureFixture[str]) -> None:
+    def unreadable(command: Sequence[str]) -> Any:
+        raise START.IssueReadError("gh is not logged in")
+
+    START.preflight_issue(issue_values(), read_json=unreadable)
+
+    out = capsys.readouterr().out
+    assert "warning: could not check issue #849 before starting" in out
+    assert "gh is not logged in" in out and "continuing" in out
+
+
+def test_a_missing_forge_cli_warns_and_continues(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def missing(*args: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(START.subprocess, "run", missing)
+
+    START.preflight_issue(issue_values())
+
+    out = capsys.readouterr().out
+    assert "warning: could not check issue #849" in out and "continuing" in out
+
+
+def test_a_failed_forge_command_warns_with_its_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def failed(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args[0], 1, "", "HTTP 401: Bad credentials")
+
+    monkeypatch.setattr(START.subprocess, "run", failed)
+
+    START.preflight_issue(issue_values())
+
+    out = capsys.readouterr().out
+    assert "HTTP 401: Bad credentials" in out and "continuing" in out
+
+
+def test_a_local_origin_with_an_explicit_github_forge_only_warns(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    START.preflight_issue(
+        issue_values(repository="/tmp/origin.git", forge="github"),
+        read_json=github_reader(github_issue()),
+    )
+
+    out = capsys.readouterr().out
+    assert "warning: could not check issue #849" in out
+    assert "is not a GitHub repository URL" in out and "continuing" in out
+
+
+def test_a_lane_naming_a_different_issue_warns(capsys: pytest.CaptureFixture[str]) -> None:
+    START.preflight_issue(
+        issue_values(run_dir="/runs/p1029-i502"),
+        read_json=github_reader(github_issue()),
+    )
+
+    out = capsys.readouterr().out
+    assert "warning: run_dir 'p1029-i502' names issue #502" in out
+    assert "this run's issue is #849" in out
+
+
+def test_the_gitlab_read_uses_glab_and_follows_a_merged_closing_mr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        endpoint = command[2]
+        if endpoint.endswith("/closed_by"):
+            return [
+                {
+                    "iid": 44,
+                    "state": "merged",
+                    "web_url": "https://gitlab.example/group/project/-/merge_requests/44",
+                }
+            ]
+        return {"iid": 12, "state": "opened", "title": "GitLab work"}
+
+    with pytest.raises(ValueError, match="merged change request #44"):
+        START.preflight_issue(
+            issue_values(
+                issue=12,
+                repository="https://gitlab.example/group/project.git",
+                forge="gitlab",
+            ),
+            read_json=read,
+        )
+
+    assert "issue #12: GitLab work (open)" in capsys.readouterr().out
+    assert commands[0][:2] == ["glab", "api"]
+    assert commands[0][2] == "projects/group%2Fproject/issues/12"
+    assert commands[1][2] == "projects/group%2Fproject/issues/12/closed_by"
+    assert "--hostname=gitlab.example" in commands[0]
+
+
+def test_start_refuses_a_closed_issue_before_creating_the_run_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    payload = github_issue(state="CLOSED", title="Already delivered")
+    monkeypatch.setattr(START, "forge_json", lambda command: payload)
+
+    code = START.main(
+        [
+            "--repository",
+            "https://github.com/RoboNater/robomate.git",
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--account",
+            "RoboNater",
+            "--issue",
+            "849",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "issue #849: Already delivered (closed)" in captured.out
+    assert "refusing to start a run" in captured.err
+    assert not (tmp_path / "run").exists()
 
 
 # -- end to end ----------------------------------------------------------------------
