@@ -812,6 +812,8 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
         assert argv[argv.index("--model") + 1] == values[f"{agent}_model"]
         if harness == "codex":
             assert argv[:2] == ["exec", "-C"] and argv[-1] == "-"
+            # #790: Codex prints JSONL events so the agent log is parseable.
+            assert "--json" in argv
             assert f"model_reasoning_effort={values['charlie_effort']}" in argv
         else:
             assert argv[-2] == "-p"

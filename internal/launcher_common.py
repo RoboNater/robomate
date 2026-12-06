@@ -328,7 +328,9 @@ def text_launch(harness: str, base: list[str], text: str, session_id: str) -> La
             None,
         )
     if harness == "codex":
-        return Launch([*base, "-"], text)
+        # exec --json prints one event per line, so logs/<agent>.log can be
+        # parsed reliably (#790); the prompt still arrives on standard input.
+        return Launch([*base, "--json", "-"], text)
     if harness == "opencode":
         return Launch([*base, "--format", "json", text], None)
     if harness == "devin":
@@ -355,7 +357,9 @@ def resume_launch(harness: str, base: list[str], conversation: str, text: str) -
             None,
         )
     if harness == "codex":
-        return Launch([*base, "resume", conversation, "-"], text)
+        # resume --json prints the same events as a start, including its
+        # thread.started line (#790); the continuation stays on standard input.
+        return Launch([*base, "resume", "--json", conversation, "-"], text)
     if harness == "opencode":
         return Launch([*base, "--format", "json", "--session", conversation, text], None)
     if harness == "devin":

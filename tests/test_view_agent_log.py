@@ -170,6 +170,135 @@ def test_codex_fixture_expected_output() -> None:
     assert len(filtered) == len(lines) - 2
 
 
+def test_codex_json_fixture_matches_calls_to_results() -> None:
+    """#790: Codex JSONL items match a call to its own result, even out of order."""
+    lines = _render_file(FIXTURES / "codex_json.log")
+    assert lines == [
+        "LAUNCH supervising workflow 00000000000000000000000000000000 (queued); "
+        "this launcher follows one workflow and stops when it ends",
+        "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+        "LAUNCH conversation 00000000-0000-4000-8000-000000000021",
+        "CALL exec /bin/bash -lc 'git status --short --branch'",
+        "CALL exec /bin/bash -lc 'rg -n closeout packages'",
+        "ERR [exec: /bin/bash -lc 'rg -n closeout packages'] (exit 2) "
+        "rg: packages: No such file or directory",
+        "ok [exec: /bin/bash -lc 'git status --short --branch'] ## HEAD (no branch)",
+        'CALL robomate/join {"name": "bob", "role": "implementer"}',
+        'ok [robomate/join] {"status":"registered","next_call":"await_assignment"}',
+        'CALL robomate/await_assignment {"timeout_s": 1800}',
+        'ok [robomate/await_assignment] {"task_id":"task-1"}',
+        'CALL robomate/report_progress {"task_id": '
+        '"00000000000000000000000000000000", "note": "PR opened"}',
+        "ERR [robomate/report_progress] task is already completed",
+        "RAW 2026-12-06T06:30:55.524002Z ERROR codex_api::endpoint::responses_websocket: "
+        "failed to connect to Responses WebSocket stage=Unknown",
+        "TEXT Implemented #790 and opened the PR.",
+        "LAUNCH bob was released by the hub, so this supervisor is finished.",
+    ]
+    # Codex JSON events carry no timestamps; never invent any HH:MM:SS prefix.
+    assert not any(line[:2].isdigit() and line[2:3] == ":" for line in lines)
+
+    filtered = _render_file(FIXTURES / "codex_json.log", hide_waits=True)
+    assert not any(
+        line.startswith(("CALL robomate/await_assignment", "ok [robomate/await_assignment]"))
+        for line in filtered
+    )
+    assert len(filtered) == len(lines) - 2
+
+
+def test_codex_text_log_followed_by_json_launch_stays_readable(tmp_path: Path) -> None:
+    """#790: the viewer keeps reading an older text launch, then a --json resume."""
+    log = tmp_path / "codex_text_then_json.log"
+    log.write_text(
+        "\n".join(
+            [
+                "agent-launcher: start (codex) pid 1000, conversation pending; launcher pid 1000",
+                "OpenAI Codex v0.171.0",
+                "--------",
+                "model: gpt-6.2-sol",
+                "--------",
+                "codex",
+                "Text introduced the work.",
+                "exec",
+                "/bin/bash -lc 'text-cmd' in /home/USER/run",
+                " succeeded in 5ms:",
+                "text-out",
+                "agent-launcher: resume (codex) pid 1001, "
+                "conversation 00000000-0000-4000-8000-000000000021; launcher pid 1000",
+                json.dumps(
+                    {
+                        "type": "thread.started",
+                        "thread_id": "00000000-0000-4000-8000-000000000021",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "id": "item_0",
+                            "type": "command_execution",
+                            "command": "/bin/bash -lc 'json-cmd'",
+                            "aggregated_output": "json-out\n",
+                            "exit_code": 0,
+                            "status": "completed",
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {
+                            "id": "item_1",
+                            "type": "agent_message",
+                            "text": "Resumed under Codex with JSON.",
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(log) == [
+        "LAUNCH start (codex) pid 1000, conversation pending; launcher pid 1000",
+        "TEXT Text introduced the work.",
+        "CALL exec /bin/bash -lc 'text-cmd' in /home/USER/run",
+        "ok [exec: /bin/bash -lc 'text-cmd'] (5ms) text-out",
+        "LAUNCH resume (codex) pid 1001, conversation "
+        "00000000-0000-4000-8000-000000000021; launcher pid 1000",
+        "CALL exec /bin/bash -lc 'json-cmd'",
+        "ok [exec: /bin/bash -lc 'json-cmd'] json-out",
+        "TEXT Resumed under Codex with JSON.",
+    ]
+
+
+def test_codex_json_log_sniffs_without_a_launcher_line(tmp_path: Path) -> None:
+    """#790: a bare thread.started line selects the Codex JSON parser."""
+    log = tmp_path / "codex_json_only.log"
+    log.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "thread.started",
+                        "thread_id": "00000000-0000-4000-8000-000000000021",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "item.completed",
+                        "item": {"id": "item_0", "type": "agent_message", "text": "Joined."},
+                    }
+                ),
+                '{"type":"codex_future_event","value":1}',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _render_file(log) == ["TEXT Joined.", 'RAW {"type":"codex_future_event","value":1}']
+
+
 def test_antigravity_fixture_expected_output() -> None:
     lines = _render_file(FIXTURES / "antigravity.log")
     assert lines == [

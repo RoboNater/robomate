@@ -63,6 +63,31 @@ _CODEX_HEADER_RE = re.compile(r"^OpenAI Codex v\S+")
 _CODEX_MCP_RE = re.compile(r"^mcp:\s+(\S+)\s+(started|\(completed\)|\(failed\))(.*)$")
 _CODEX_EXEC_RESULT_RE = re.compile(r"^ (?:succeeded in (\S+):|exited (-?\d+) in (\S+):)$")
 _CODEX_TOKENS_COUNT_RE = re.compile(r"^[\d,]+$")
+#: ``codex exec --json`` thread events (#790). ``error`` is handled within a
+#: Codex JSON log but is not used for detection: OpenCode also emits one.
+_CODEX_JSON_EVENT_TYPES = frozenset(
+    {
+        "thread.started",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "item.started",
+        "item.updated",
+        "item.completed",
+        "error",
+    }
+)
+_CODEX_JSON_DETECT_TYPES = frozenset(
+    {
+        "thread.started",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "item.started",
+        "item.updated",
+        "item.completed",
+    }
+)
 
 _CLAUDE_QUIET_SYSTEM_SUBTYPES = frozenset(
     {
@@ -750,14 +775,14 @@ def _short_codex_command(command_line: str) -> str:
     return truncate_text(text, 60)
 
 
-class CodexParser(HarnessParser):
+class CodexTextParser(HarnessParser):
     """Best-effort parser for plain-text Codex CLI logs.
 
     Codex results carry no call ID and can arrive out of order, so a result only
     names a command when a single ``exec`` call is open.
     """
 
-    name = "codex"
+    name = "codex-text"
 
     def __init__(self) -> None:
         self._state = "idle"
@@ -1172,6 +1197,229 @@ class CodexParser(HarnessParser):
         return []
 
 
+class CodexJsonParser(HarnessParser):
+    """Parser for ``codex exec --json`` event lines (#790).
+
+    Each thread item has a stable ``item.id``, so a completed call can be shown
+    with the command or MCP tool it belongs to. Codex's events carry no
+    timestamps, so none are invented. Diagnostics on stderr stay plain text and
+    are routed through :class:`CodexTextParser` instead.
+    """
+
+    name = "codex-json"
+
+    def __init__(self) -> None:
+        self._started_items: set[str] = set()
+
+    @staticmethod
+    def _mcp_result_text(result: Any) -> str:
+        """Render an MCP ``CallToolResult`` body, preferring its text content."""
+        if not isinstance(result, dict):
+            return format_result_value(result)
+        content = result.get("content")
+        if isinstance(content, list):
+            parts: list[str] = []
+            for item in content:
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                else:
+                    parts.append(format_result_value(item))
+            joined = " ".join(part for part in parts if part)
+            if joined:
+                return joined
+        return format_result_value(result)
+
+    @staticmethod
+    def _item_call(item: dict[str, Any]) -> tuple[Entry | None, str | None]:
+        """The CALL entry an item describes, and the label its result reuses."""
+        kind = item.get("type")
+        if kind == "command_execution":
+            command = item.get("command")
+            text = command if isinstance(command, str) else format_result_value(command)
+            label = f"exec: {_short_codex_command(text)}" if text else "exec"
+            return Entry(kind="CALL", tool="exec", text=text), label
+        if kind == "mcp_tool_call":
+            server = item.get("server")
+            tool = item.get("tool")
+            name = (
+                "/".join(part for part in (server, tool) if isinstance(part, str) and part) or "mcp"
+            )
+            arguments = item.get("arguments")
+            return (
+                Entry(
+                    kind="CALL",
+                    tool=name,
+                    text=format_tool_input(arguments),
+                    is_wait=is_hub_wait_tool(name, arguments),
+                ),
+                name,
+            )
+        if kind == "file_change":
+            changes = item.get("changes")
+            paths = (
+                [
+                    change["path"]
+                    for change in changes
+                    if isinstance(change, dict) and isinstance(change.get("path"), str)
+                ]
+                if isinstance(changes, list)
+                else []
+            )
+            return Entry(kind="CALL", tool="apply_patch", text=", ".join(paths)), "apply_patch"
+        if kind == "web_search":
+            query = item.get("query")
+            text = query if isinstance(query, str) else format_result_value(query)
+            return Entry(kind="CALL", tool="web_search", text=text), "web_search"
+        return None, None
+
+    def _item_result(self, item: dict[str, Any], label: str | None) -> Entry | None:
+        """The ok/ERR entry for a completed item, matched to ``label``."""
+        kind = item.get("type")
+        status = item.get("status")
+        status = status if isinstance(status, str) else ""
+        if kind == "command_execution":
+            output = item.get("aggregated_output")
+            body = output if isinstance(output, str) else format_result_value(output)
+            exit_code = item.get("exit_code")
+            is_error = status in ("failed", "declined")
+            meta: list[str] = []
+            if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+                is_error = is_error or exit_code != 0
+                if exit_code != 0:
+                    meta.append(f"exit {exit_code}")
+            duration = item.get("duration_ms")
+            if isinstance(duration, int) and not isinstance(duration, bool):
+                meta.append(f"{duration}ms")
+            prefix = f"({', '.join(meta)})" if meta else ""
+            detail = " ".join(part for part in (prefix, body.strip()) if part)
+            return Entry(kind="ERR" if is_error else "ok", tool=label, text=detail)
+        if kind == "mcp_tool_call":
+            error = item.get("error")
+            is_error = status in ("failed", "declined") or bool(error)
+            if is_error:
+                message = error.get("message") if isinstance(error, dict) else None
+                body = message if isinstance(message, str) else format_result_value(error)
+            else:
+                body = self._mcp_result_text(item.get("result"))
+            return Entry(
+                kind="ERR" if is_error else "ok",
+                tool=label,
+                text=body,
+                is_wait=is_hub_wait_tool(label or "", item.get("arguments")),
+            )
+        if kind == "file_change":
+            is_error = status in ("failed", "declined")
+            return Entry(kind="ERR" if is_error else "ok", tool=label, text=status)
+        if kind == "web_search":
+            return Entry(kind="ok", tool=label)
+        return None
+
+    def feed(self, line: str) -> list[Entry]:
+        if not line.strip():
+            return []
+        parsed, obj = _try_parse_json(line)
+        if not parsed or not isinstance(obj, dict):
+            return [Entry(kind="RAW", text=line)]
+
+        event_type = obj.get("type")
+        if event_type in ("thread.started", "turn.started", "turn.completed"):
+            return []
+        if event_type == "turn.failed":
+            error = obj.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
+            body = message if isinstance(message, str) else format_result_value(error)
+            return [Entry(kind="ERR", text=body)]
+        if event_type == "error":
+            message = obj.get("message")
+            body = message if isinstance(message, str) else format_result_value(obj)
+            return [Entry(kind="ERR", text=body)]
+        if event_type not in ("item.started", "item.updated", "item.completed"):
+            return [Entry(kind="RAW", text=line)]
+
+        item = obj.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            return [Entry(kind="RAW", text=line)]
+        item_type = item["type"]
+        if item_type == "agent_message":
+            text = item.get("text")
+            if event_type != "item.completed" or not isinstance(text, str) or not text.strip():
+                return []
+            return [Entry(kind="TEXT", text=text)]
+        if item_type == "reasoning":
+            return []
+
+        call, label = self._item_call(item)
+        if call is None:
+            return [Entry(kind="RAW", text=line)]
+        item_id = item.get("id")
+        item_id = item_id if isinstance(item_id, str) else ""
+        if event_type == "item.started":
+            if item_id:
+                self._started_items.add(item_id)
+            return [call]
+        if event_type == "item.updated":
+            return []
+        entries: list[Entry] = []
+        if not item_id or item_id not in self._started_items:
+            entries.append(call)
+        if item_id:
+            self._started_items.discard(item_id)
+        result = self._item_result(item, label)
+        if result is not None:
+            entries.append(result)
+        return entries
+
+
+class CodexParser(HarnessParser):
+    """Codex logs in text format, ``--json`` format, or both in one log.
+
+    A launch writes JSON events to stdout while Codex still writes diagnostics
+    to stderr, which shares the log, so both kinds of line appear in one file.
+    Each line is routed on its own: known thread events to
+    :class:`CodexJsonParser`, everything else to :class:`CodexTextParser`.
+    """
+
+    name = "codex"
+
+    def __init__(self) -> None:
+        self._text = CodexTextParser()
+        self._json = CodexJsonParser()
+
+    @staticmethod
+    def _is_json_event(line: str) -> bool:
+        parsed, obj = _try_parse_json(line)
+        return bool(
+            parsed
+            and isinstance(obj, dict)
+            and isinstance(obj.get("type"), str)
+            and obj["type"] in _CODEX_JSON_EVENT_TYPES
+        )
+
+    @property
+    def in_exec_output(self) -> bool:
+        return self._text.in_exec_output
+
+    @property
+    def has_idle_pending(self) -> bool:
+        return self._text.has_idle_pending or self._json.has_idle_pending
+
+    def feed(self, line: str) -> list[Entry]:
+        if self._is_json_event(line):
+            return self._json.feed(line)
+        return self._text.feed(line)
+
+    def feed_split(self, line: str) -> tuple[list[Entry], list[Entry]]:
+        if self._is_json_event(line):
+            return self._json.feed_split(line)
+        return self._text.feed_split(line)
+
+    def flush(self) -> list[Entry]:
+        return [*self._text.flush(), *self._json.flush()]
+
+    def flush_idle(self) -> list[Entry]:
+        return [*self._text.flush_idle(), *self._json.flush_idle()]
+
+
 class DevinParser(HarnessParser):
     """Best-effort parser for Devin logs (JSONL if present, otherwise raw text)."""
 
@@ -1235,10 +1483,12 @@ def sniff_harness(line: str) -> str | None:
     parsed, obj = _try_parse_json(line)
     if not parsed or not isinstance(obj, dict):
         return None
+    record_type = obj.get("type")
+    if isinstance(record_type, str) and record_type in _CODEX_JSON_DETECT_TYPES:
+        return "codex"
     event = obj.get("event")
     if isinstance(event, str) and event in _ANTIGRAVITY_DETECT_EVENTS:
         return "antigravity"
-    record_type = obj.get("type")
     if "sessionID" in obj or (
         isinstance(record_type, str)
         and record_type in _OPENCODE_DETECT_TYPES
