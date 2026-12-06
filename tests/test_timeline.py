@@ -1556,6 +1556,12 @@ def _cli_timeline_hub(tmp_path: Path) -> Iterator[_CliTimelineHub]:
             "OPENCODE_CONFIG_CONTENT",
         ) or key.startswith("HUB_"):
             env.pop(key, None)
+    # #828: these tests assert an exact projection of a seeded snapshot, so the
+    # hub's maintenance loop is kept out of the test window, as the in-process
+    # test hubs do. A sweep at the real clock saw a fixture pinned into the past
+    # as live stalled work and appended `agent_stalled` mid-test, so `--tail N`
+    # printed the wrong records and one line too many.
+    env["HUB_SWEEP_INTERVAL_S"] = "3600"
 
     process = start(repo, env)
     try:
@@ -1609,6 +1615,11 @@ def test_cli_log_tail_against_pytest_hub(tmp_path: Path) -> None:
             store.log_decision(f"Tail decision {index}", "r", actor="alice", session="s1")
             for index in range(1, 6)
         ]
+        # #828: the fixture's task and messages are pinned into the past, so a
+        # live worker would look stalled to the hub's real clock and a sweep
+        # would append `agent_stalled` at real now. Retire the worker before
+        # pinning so no background pass can add a record to this run.
+        store.release_agent("bob", actor="alice")
         _pin_run_rows(
             store, wf1, created="2026-11-28T23:59:00.000Z", rest="2026-11-28T23:59:10.000Z"
         )
@@ -1654,6 +1665,10 @@ def test_cli_log_tail_against_pytest_hub(tmp_path: Path) -> None:
             "Note: 1 record(s) with no run excluded"
             " (some may belong to a run that was never recorded)."
         )
+        # #828: run the same assessment the hub's background loop runs. A live
+        # worker with pinned-past progress would open a stall here and append
+        # `agent_stalled` at the real clock, changing the tail below.
+        assert store.sweep_stalls() == []
 
         def run_log(*args: str) -> subprocess.CompletedProcess[str]:
             return _run_cli([CLI, "log", *args], cwd=hub.repo, env=hub.env, capture_output=True)
@@ -1877,6 +1892,9 @@ def test_cli_log_follow_startup_and_tail_start_from_one_snapshot(tmp_path: Path)
                     "UPDATE decision SET ts = ? WHERE id = ?",
                     (f"2026-12-01T10:00:0{index}.000Z", decision_id),
                 )
+        # #828: pinned-past progress would look stalled to the hub's real clock;
+        # retire the worker before pinning so no background pass adds a record.
+        store.release_agent("bob", actor="alice")
         _pin_run_rows(
             store, wf, created="2026-12-01T09:00:00.000Z", rest="2026-12-01T09:00:00.000Z"
         )
@@ -1885,6 +1903,7 @@ def test_cli_log_follow_startup_and_tail_start_from_one_snapshot(tmp_path: Path)
         # from the first page's snapshot must return each exactly once.
         full = store.timeline_page(run_id=run_id, limit=500)["items"]
         assert len(full) >= 8
+        assert store.sweep_stalls() == []
         inserted: dict[str, tuple[str, int]] = {}
 
         def catch_up_writes() -> None:
