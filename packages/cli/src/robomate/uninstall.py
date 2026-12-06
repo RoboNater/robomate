@@ -159,6 +159,24 @@ def _known_skills_dir() -> Path | None:
     return None
 
 
+def _is_harness_configured(client: str, scope: str, project: Path | None) -> bool:
+    try:
+        paths = _scope_config_paths(client, scope, project)
+    except (OSError, ValueError):
+        return True
+    for config_path in paths:
+        if not _present(config_path):
+            continue
+        try:
+            resolved = _project_file(config_path, project, scope)
+            config = Snapshot.read(resolved).config()
+            if any(get_node(config, keys) is not None for keys in _key_paths(client)):
+                return True
+        except (OSError, ValueError):
+            return True
+    return False
+
+
 def _uninstall_harness(
     harness: str,
     *,
@@ -166,6 +184,7 @@ def _uninstall_harness(
     cwd: Path,
     project: Path | None,
     dry_run: bool,
+    excluded_clients: set[str],
 ) -> int:
     updates: list[tuple[Snapshot, bytes | None]] = []
     removed: list[str] = []
@@ -274,13 +293,17 @@ def _uninstall_harness(
                 removed.append(f"join rule: {resolved}")
 
     # 4. Skills (current + retired)
-    skills_to_remove, left_alone_skills = plan_uninstall_skills(
+    def _other_configured(client: str) -> bool:
+        return client not in excluded_clients and _is_harness_configured(client, scope, project)
+
+    skills_to_remove, kept_shared_skills, left_alone_skills = plan_uninstall_skills(
         harness,
         scope,
         cwd,
         project,
         known_skills_dir=_known_skills_dir(),
         known_checkouts=known_checkouts,
+        configured=_other_configured,
     )
     left_alone.extend(left_alone_skills)
     for skill_path in skills_to_remove:
@@ -288,7 +311,7 @@ def _uninstall_harness(
 
     # 5. Git local excludes (project scope)
     if scope == "project" and project is not None:
-        kept_skill_paths = {path for path, _ in left_alone_skills}
+        kept_skill_paths = {path for path, _ in (*left_alone_skills, *kept_shared_skills)}
         try:
             exclude_update = plan_exclude_removal(
                 harness, cwd, project, kept_paths=kept_skill_paths
@@ -320,7 +343,9 @@ def _uninstall_harness(
 
     # 7. Print summary and return exit code
     verb = "would remove" if dry_run else "removed"
-    if errors:
+    if errors and removed:
+        status_text = f"{verb} with errors"
+    elif errors:
         status_text = "error"
     elif left_alone and removed:
         status_text = f"{verb} (some items left alone)"
@@ -334,6 +359,8 @@ def _uninstall_harness(
     print(f"{harness} ({scope}): {status_text}")
     for item in removed:
         print(f"  {verb} {item}")
+    for path, reason in kept_shared_skills:
+        print(f"  kept skill: {path} ({reason})")
     for path, reason in left_alone:
         print(f"  left alone: {path} ({reason})")
     for error in errors:
@@ -361,6 +388,7 @@ def run_uninstall(
         print("robomate: --scope project requires a Git worktree", file=sys.stderr)
         return 2
     targets: tuple[str, ...] = tuple(HARNESSES) if all_harnesses else (harness or "",)
+    excluded_clients = set(targets)
     status = 0
     for client in targets:
         code = _uninstall_harness(
@@ -369,6 +397,7 @@ def run_uninstall(
             cwd=cwd,
             project=project,
             dry_run=dry_run,
+            excluded_clients=excluded_clients,
         )
         status = max(status, code)
     return status

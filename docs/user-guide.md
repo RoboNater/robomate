@@ -133,8 +133,11 @@ changes without writing anything.
 
 Exit codes: `0` when everything was removed or there was nothing to remove, `1`
 when something was found but left alone, and `2` when a config file could not
-be read or written. Repeating `robomate uninstall` reports nothing to remove
-and exits `0`.
+be read or written (other readable items for that harness are still processed
+and reported as `removed with errors`). Skills in roots shared with another
+still-configured harness (such as `~/.claude/skills` or `~/.agents/skills`) are
+kept for that harness until you uninstall it or pass `--all`. Repeating
+`robomate uninstall` reports nothing to remove and exits `0`.
 
 **Deleted checkout or already-uninstalled tool:** `robomate uninstall` does not
 require the harness binary or the original robomate checkout to still exist.

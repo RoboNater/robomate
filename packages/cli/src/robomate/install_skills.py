@@ -375,7 +375,7 @@ def _is_robomate_skill_link(
         if target.exists():
             if _is_robomate_checkout(parent):
                 return True, target
-        elif parent in known_checkouts or any("robomate" in part.lower() for part in parent.parts):
+        elif parent in known_checkouts or "robomate" in parent.name.lower():
             return True, target
     return False, target
 
@@ -400,12 +400,28 @@ def plan_uninstall_skills(
     *,
     known_skills_dir: Path | None,
     known_checkouts: set[Path],
-) -> tuple[list[Path], list[tuple[Path, str]]]:
-    """Classify discovered robomate skill paths into removable and left-alone items."""
+    configured: Callable[[str], bool] | None = None,
+) -> tuple[list[Path], list[tuple[Path, str]], list[tuple[Path, str]]]:
+    """Classify discovered robomate skill paths into removable, kept-shared, and left-alone."""
     roots = skill_roots(harness, cwd, project)[scope]
+    all_roots = (
+        {client: skill_roots(client, cwd, project)[scope] for client in HARNESSES}
+        if configured is not None
+        else {}
+    )
     to_remove: list[Path] = []
+    kept_shared: list[tuple[Path, str]] = []
     left_alone: list[tuple[Path, str]] = []
     for root in roots:
+        sharing = (
+            [
+                client
+                for client, client_roots in all_roots.items()
+                if client != harness and root in client_roots and configured(client)
+            ]
+            if configured is not None
+            else []
+        )
         for name in ALL_SKILLS:
             path = root / name
             if not _present(path):
@@ -417,15 +433,17 @@ def plan_uninstall_skills(
                     known_skills_dir=known_skills_dir,
                     known_checkouts=known_checkouts,
                 )
-                if is_ours:
-                    to_remove.append(path)
-                else:
+                if not is_ours:
                     left_alone.append((path, f"link points outside robomate ({target})"))
-            elif _matches_known_skill_copy(path, name, known_skills_dir):
-                to_remove.append(path)
-            else:
+                    continue
+            elif not _matches_known_skill_copy(path, name, known_skills_dir):
                 left_alone.append((path, "does not match a known robomate skill"))
-    return to_remove, left_alone
+                continue
+            if sharing and name in CURRENT_SKILLS:
+                kept_shared.append((path, f"shared with configured harness: {', '.join(sharing)}"))
+            else:
+                to_remove.append(path)
+    return to_remove, kept_shared, left_alone
 
 
 @contextmanager

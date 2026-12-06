@@ -505,3 +505,158 @@ def test_cli_validation_and_project_scope_requires_git(
         cli.main()
     assert exc3.value.code == 2
     assert "Git worktree" in capsys.readouterr().err
+
+
+def test_shared_skill_root_preserved_for_other_configured_harness(
+    home: Path,
+    fake_bridge: Catalog,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda h: HARNESS_VERSIONS[h])
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(home / "cline/cline_mcp_settings.json"))
+
+    # User scope: claude-code + opencode share ~/.claude/skills
+    assert (
+        install.run_install(
+            "claude-code", scope="user", list_only=False, with_rules=False, asserted=None
+        )
+        == 0
+    )
+    assert (
+        install.run_install(
+            "opencode", scope="user", list_only=False, with_rules=False, asserted=None
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    rc = uninstall.run_uninstall("opencode", all_harnesses=False, scope="user", dry_run=False)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "shared with configured harness: claude-code" in out
+    assert install_skills._present(home / ".claude/skills/worker")
+    assert install_skills._present(home / ".claude/skills/alice-orchestrator")
+    assert not install_skills._present(home / ".config/opencode/skills/worker")
+
+    # Uninstalling claude-code afterwards removes ~/.claude/skills/*
+    rc_claude = uninstall.run_uninstall(
+        "claude-code", all_harnesses=False, scope="user", dry_run=False
+    )
+    assert rc_claude == 0
+    assert not install_skills._present(home / ".claude/skills/worker")
+    assert not install_skills._present(home / ".claude/skills/alice-orchestrator")
+
+    # User scope: codex + cline share ~/.agents/skills
+    assert (
+        install.run_install("codex", scope="user", list_only=False, with_rules=False, asserted=None)
+        == 0
+    )
+    assert (
+        install.run_install("cline", scope="user", list_only=False, with_rules=False, asserted=None)
+        == 0
+    )
+    capsys.readouterr()
+
+    rc_cline = uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False)
+    out_cline = capsys.readouterr().out
+    assert rc_cline == 0
+    assert "shared with configured harness: codex" in out_cline
+    assert install_skills._present(home / ".agents/skills/worker")
+    assert not install_skills._present(home / ".cline/skills/worker")
+
+    # --all removes shared skills across all harnesses
+    assert (
+        install.run_install(
+            "claude-code", scope="user", list_only=False, with_rules=False, asserted=None
+        )
+        == 0
+    )
+    assert (
+        install.run_install(
+            "opencode", scope="user", list_only=False, with_rules=False, asserted=None
+        )
+        == 0
+    )
+    capsys.readouterr()
+    rc_all = uninstall.run_uninstall(None, all_harnesses=True, scope="user", dry_run=False)
+    assert rc_all == 0
+    assert not install_skills._present(home / ".claude/skills/worker")
+    assert not install_skills._present(home / ".agents/skills/worker")
+
+    # Project scope: claude-code + opencode share .claude/skills and its git excludes
+    assert (
+        install.run_install(
+            "claude-code", scope="project", list_only=False, with_rules=False, asserted=None
+        )
+        == 0
+    )
+    assert (
+        install.run_install(
+            "opencode", scope="project", list_only=False, with_rules=False, asserted=None
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    rc_proj = uninstall.run_uninstall(
+        "opencode", all_harnesses=False, scope="project", dry_run=False
+    )
+    out_proj = capsys.readouterr().out
+    assert rc_proj == 0
+    assert "shared with configured harness: claude-code" in out_proj
+    assert install_skills._present(project / ".claude/skills/worker")
+    assert not install_skills._present(project / ".opencode/skills/worker")
+    exclude_bytes = (project / ".git/info/exclude").read_bytes()
+    assert b"/.claude/skills/worker" in exclude_bytes
+    assert b"/.opencode/skills/worker" not in exclude_bytes
+
+
+def test_dangling_link_under_robomate_named_ancestor_left_alone(
+    home: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    unrelated = tmp_path / "robomate-dev/otherproj/skills/worker"
+    unrelated.mkdir(parents=True)
+    own = tmp_path / "robomate-checkout/skills/alice-orchestrator"
+    own.mkdir(parents=True)
+    skills_dir = home / ".claude/skills"
+    skills_dir.mkdir(parents=True)
+    install_skills._create_link(unrelated, skills_dir / "worker")
+    install_skills._create_link(own, skills_dir / "alice-orchestrator")
+    shutil.rmtree(tmp_path / "robomate-dev")
+    shutil.rmtree(tmp_path / "robomate-checkout")
+
+    rc = uninstall.run_uninstall("claude-code", all_harnesses=False, scope="user", dry_run=False)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert install_skills._present(skills_dir / "worker")
+    assert not install_skills._present(skills_dir / "alice-orchestrator")
+    assert "left alone:" in out
+
+
+def test_partial_apply_with_error_reports_removed_with_errors(
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    good = _write(
+        home / ".config/opencode/opencode.json",
+        json.dumps(
+            {
+                "mcp": {
+                    "robomate": {
+                        "type": "local",
+                        "command": ["robomate", "mcp", "--harness", "opencode"],
+                    }
+                }
+            }
+        ),
+    )
+    _write(home / ".config/opencode/opencode.jsonc", "{bad json")
+    rc = uninstall.run_uninstall("opencode", all_harnesses=False, scope="user", dry_run=False)
+    out = capsys.readouterr().out
+    assert rc == 2
+    assert "opencode (user): removed with errors" in out
+    assert _parse_config(good) == {}
