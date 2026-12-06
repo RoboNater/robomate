@@ -208,11 +208,25 @@ workflow or agent state. When a launcher is attached (its OS lock is held),
 `stop` sends it SIGTERM, waits boundedly for the launcher's `stop` row, and
 reports the rows written. On POSIX the launcher exits 130 through its normal
 interrupt path, so the log gains the child's `exit` before the `stop`. When
-no launcher is attached but the newest launch has no `exit` after it and its
-recorded harness PID still runs, `stop` checks the live process name against
-the one recorded at launch, terminates that PID (SIGKILL after the usual
-grace on POSIX), and writes an `exit` row marked
-`"stopped_by": "agent-launcher stop"`. Each launch row records the offset
+an owned headless harness exits on POSIX, the launcher cleans up descendants
+in its private process group. An orphan `stop` checks that the live harness
+matches the recorded process name and still leads the recorded group and
+session before signalling the group. An older row without a group still
+stops only its verified PID. POSIX interactive launches keep the controlling
+terminal and use that same PID-based path.
+
+On Windows, harnesses start suspended, enter a per-launch job, and then run.
+The job includes descendants of wrappers such as npm's `.cmd` scripts.
+The launcher closes the job on exit, which kills remaining job members.
+An attached `stop` terminates the launcher because Windows has no console-safe
+per-process SIGTERM. It then checks the named job, which can be stopped even
+if its root PID is gone. A launch recorded before job support instead uses
+`taskkill /T /F` against its verified live root PID. If the containing
+Windows job forbids nesting, the harness launch fails before it runs.
+
+Exit rows record the process group, job name, or root PID used for cleanup.
+Orphan `stop` marks its exit row `"stopped_by": "agent-launcher stop"`.
+Each headless launch row records the offset
 where that child's bridge telemetry starts, so `stop` reads only the rows its
 own launch appended: when they contain a successful `join` tool call it writes
 the launch's `joined` row before the `exit` row, and a following resume keeps
@@ -222,16 +236,13 @@ another launch's; the resume then sends the plain join line. When neither is
 running it reports that and changes nothing. A PID whose name changed, or an
 older launch row with no recorded process identity, may have been reused:
 `stop` leaves it alone (exit 4) and says so rather than guessing; the process
-name is the check recovery already applies, and #176 tracks a stronger
-creation identity.
+name is the check recovery already applies for PID-based stops, and #176
+tracks a stronger creation identity.
 
 After `stop` or Ctrl-C, a following `resume` passes the recorded-exit guard
 without `--confirm-stopped`. Keep `--confirm-stopped` for real unknowns: a
 SIGKILLed launcher with no stop afterwards, a host crash where the harness is
-gone too, or a log written before this change. On Windows the launcher cannot
-receive a console-safe per-process SIGTERM, so `stop` terminates it and then
-terminates its orphaned harness with the same reuse check, recording the
-`exit` row on the launcher's behalf. A stop never changes hub state and never
+gone too, or a log written before this change. A stop never changes hub state and never
 replaces the stopped supervisor: `start` again for the next workflow, and use
 `resume` only inside the same one.
 
