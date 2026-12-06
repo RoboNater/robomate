@@ -183,7 +183,7 @@ class OrchestratorTools:
         raise NotImplementedError
 
     async def release_agent(self, agent: str) -> dict[str, Any]:
-        """Release a worker; its next NEXT returns the release marker."""
+        """Release a worker and cancel its open task. Its next NEXT returns the release marker."""
         raise NotImplementedError
 
     async def set_workflow_status(

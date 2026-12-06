@@ -464,8 +464,9 @@ unjoined session can call besides `whoami`. Its description is the install-free 
   re-registration that would inherit an open task is refused with `takeover refused:` unless
   the claimant's reported workspace and launcher-supplied `harness`, `provider` and
   `env`-sourced `model` match the held row (#510); `harness_version`, `effort` and
-  `capabilities` are not compared, and `release_agent` followed by a fresh join is the
-  operator path to a different harness.
+  `capabilities` are not compared. The operator path to a different harness is
+  `release_agent` followed by a fresh join. Release cancels any open task held by the
+  worker and clears its assignment. The replacement joins as idle and can take new work.
 - **Profile** (observational, as in PoC §3): `harness`, `harness_version`, `provider`,
   `model`, `effort`, each with a source (`declared` / `install` / `env` / `unknown`, DB
   schema v21), plus
@@ -1204,6 +1205,10 @@ tools and supported operator CLI commands, without consuming events or taking a 
 status changes, attributed to the run. It is never queued, delivered or acknowledged
 through `wait_for_event`, and it is not a task source; `robomate log --timeline` shows it.
 A release with no live run is hub-scoped and labelled as such.
+When an explicit release cancels an open task, the hub also writes a recorded
+`task_canceled` event attributed to the task's run. A worker's existing session
+still receives the release marker after a hub restart, until a fresh join or a
+new run supersedes the release.
 
 **Bridge compatibility (#215).** The additive wire version remains 1, but a
 pre-#215 worker bridge does not understand `closeout_requested`: it interprets

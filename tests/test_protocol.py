@@ -607,19 +607,21 @@ async def test_a_retried_question_still_receives_a_reply_sent_in_the_gap(
     assert hub_store.next_event() is None
 
 
-async def test_a_worker_released_while_away_is_released_when_it_returns(
+async def test_a_released_worker_can_take_work_after_a_fresh_join(
     client: httpx.AsyncClient, hub_store: HubStore
 ) -> None:
     await join_worker(client, "bob")
     hub_store.release_agent("bob")
 
-    # The worker restarts and re-announces itself, as after a crash.
     context_id = await join_worker(client, "bob")
+    task = hub_store.assign_task("bob", "implementer", "Fix #1", "Open a PR")
     response = await client.post(
         "/a2a", json=rpc("message/stream", message("NEXT", context_id=context_id))
     )
 
-    assert sse_results(response)[0]["metadata"][MetaKeys.RELEASE] is True
+    result = sse_results(response)[0]
+    assert result["id"] == task.id
+    assert result["status"]["state"] == "working"
 
 
 async def test_a_streaming_call_on_a_task_must_be_a_question(
