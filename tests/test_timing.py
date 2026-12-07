@@ -69,6 +69,42 @@ async def test_holds_time_out_in_real_time_on_a_frozen_clock(
     assert frozen_clock.elapsed == 0
 
 
+async def test_expired_assignment_holds_yield_between_retries(
+    store: HubStore, frozen_clock: FrozenClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = store.register_worker("bob", worker_instance_id="bob-instance")
+    claim = HubStore._claim_assignment
+    polls = 0
+
+    def slow_claim(self: HubStore, name: str) -> None:
+        nonlocal polls
+        assert claim(self, name) is None
+        polls += 1
+        frozen_clock.advance(LIVENESS_S + 1)
+
+    async def observe_progress() -> int:
+        return polls
+
+    # Holds use the module's monotonic clock rather than the store clock.
+    monkeypatch.setattr("agent_hub.store.monotonic", frozen_clock.monotonic)
+    monkeypatch.setattr(HubStore, "_claim_assignment", slow_claim)
+
+    peer = asyncio.create_task(observe_progress())
+    try:
+        assert await store.await_assignment(agent.context_id, 0) is None
+        assert polls == 1
+        assert not peer.done(), "a zero-timeout read should return immediately"
+
+        for _ in range(3):
+            assert await store.await_assignment(agent.context_id, LIVENESS_S) is None
+
+        assert polls == 4
+        assert peer.done(), "expired positive holds starved the peer during retries"
+        assert 1 < peer.result() < polls
+    finally:
+        await peer
+
+
 async def test_wait_until_returns_the_condition_or_fails_naming_it() -> None:
     assert await wait_until(lambda: 7, "a value is ready") == 7
     started = monotonic()
