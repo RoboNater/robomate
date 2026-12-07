@@ -82,14 +82,19 @@ def check(harness: str, mode: str | None = None) -> None:
         path, uncertainty = harness_path(os.environ)
         if uncertainty:
             print(f"warning: {harness}: {uncertainty}", file=sys.stderr)
-        # A relative PATH entry resolves in the harness worktree. This preflight
-        # runs before the worktree is known and only inspects user-level config.
         path = os.defpath if path is None else path
-        if all(os.path.isabs(part) for part in path.split(os.pathsep)) and not shutil.which(
-            "robomate", path=path
-        ):
+        entries = path.split(os.pathsep)
+        absolute = [part for part in entries if os.path.isabs(part)]
+        # Use full paths so Windows executable lookup also skips the launcher's cwd.
+        if not any(shutil.which(os.path.join(part, "robomate")) for part in absolute):
+            where = "the harness PATH"
+            if len(absolute) != len(entries):
+                where = (
+                    "absolute entries on the harness PATH "
+                    "(relative entries resolve in the worktree)"
+                )
             print(
-                f"warning: {harness}: user-level {entry} uses robomate, which is missing "
-                f"from the harness PATH; {bridge_path_remedy()}",
+                f"warning: {harness}: user-level {entry} uses robomate, which is missing from "
+                f"{where}; {bridge_path_remedy()}",
                 file=sys.stderr,
             )
