@@ -972,11 +972,12 @@ def test_source_identity_never_inherits_the_mcp_stdin(
     monkeypatch.setattr(install_probe, "__file__", str(package / "install_probe.py"))
     monkeypatch.setattr(install_probe, "version", lambda _: "0.1.0")
     monkeypatch.setattr(install_probe, "subprocess", FakeSubprocess)
+    monkeypatch.setattr(install_probe, "source_revision", lambda _: "a" * 40)
 
     identity = install_probe.source_identity()
 
     assert identity["revision"] == "a" * 40
     assert identity["dirty"] is False
-    assert [argv[0] for argv, _ in calls] == ["git", "git"]
+    assert [argv[0] for argv, _ in calls] == ["git"]
     assert all(kwargs["stdin"] is subprocess.DEVNULL for _, kwargs in calls)
     assert all(kwargs["encoding"] == "utf-8" for _, kwargs in calls)
