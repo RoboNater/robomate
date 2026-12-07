@@ -618,6 +618,54 @@ def test_uv_run_added_path_does_not_prove_harness_resolution(
     assert _run("codex", "list", asserted=SOURCE) == 0
 
 
+@pytest.mark.parametrize("depth", ["2", "7", None], ids=["nested", "inherited-depth", "activated"])
+def test_installer_audits_harness_path(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    depth: str | None,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    monkeypatch.setattr(install, "git_project", lambda _: None)
+    probed: list[Path] = []
+
+    def record_probe(argv: list[str], _cwd: Path, *, path: str) -> Catalog:
+        probed.append(Path(argv[0]))
+        return fake_bridge
+
+    monkeypatch.setattr(install, "probe", record_probe)
+
+    venv_bin = CLI.parent
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv_bin.parent))
+    if depth is None:
+        monkeypatch.delenv("UV_RUN_RECURSION_DEPTH", raising=False)
+        monkeypatch.setenv("PATH", str(venv_bin))
+        expected = CLI
+    else:
+        operator_bin = home / "operator bin"
+        operator_bin.mkdir()
+        monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", depth)
+        monkeypatch.setenv("PATH", os.pathsep.join(map(str, (venv_bin, venv_bin, operator_bin))))
+        with pytest.raises(ValueError, match="cannot tell.*caller PATH"):
+            _run("codex", asserted=SOURCE)
+        assert not mcp_discovery.user_paths("codex")[0].exists()
+        expected = operator_bin / CLI.name
+        expected.touch()
+        expected.chmod(0o700)
+
+    assert _run("codex", asserted=SOURCE) == 0
+    capsys.readouterr()
+    assert _run("codex", "list", asserted=SOURCE) == 0
+    audit = capsys.readouterr()
+    assert probed == [expected, expected]
+    if depth is not None:
+        assert "cannot tell" in audit.err
+        expected.unlink()
+        assert _run("codex", "list", asserted=SOURCE) == 1
+        assert "unverified (robomate is missing from the harness PATH" in capsys.readouterr().out
+
+
 def test_toml_update_keeps_mixed_endings(
     fake_bridge: Catalog, home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

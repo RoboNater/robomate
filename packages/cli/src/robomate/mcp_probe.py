@@ -205,8 +205,8 @@ async def _probe(argv: list[str], cwd: Path, timeout: float, path: str | None) -
         and key.upper() not in {"AGENT_NAME", "OPENCODE_CONFIG_CONTENT"}
     }
     if path is not None:
-        if path != env.get("PATH"):
-            env.pop("VIRTUAL_ENV", None)
+        env.pop("VIRTUAL_ENV", None)
+        env.pop("UV_RUN_RECURSION_DEPTH", None)
         env["PATH"] = path
     env[PROBE_ENV] = "1"
     # On Windows a terminated descendant can briefly retain its inherited

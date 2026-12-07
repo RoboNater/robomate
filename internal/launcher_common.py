@@ -29,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from agent_hub_common.launch_env import path_before_uv_run
+from agent_hub_common.launch_env import harness_path
 from opencode_headless import OpenCodeConfigError as OpenCodeConfigError
 
 if TYPE_CHECKING:
@@ -433,38 +433,21 @@ def launch_environment(
 
     ``subprocess.Popen(cwd=...)`` changes the child's working directory but not an
     inherited ``PWD``, which some harnesses (opencode) use to choose their project.
-    The launcher's own uv project venv is not handed on either: ``VIRTUAL_ENV`` and
-    the ``bin``/``Scripts`` entry ``uv run`` prepended to ``PATH`` belong to the
-    launcher, so a harness's own ``uv run`` selects its worktree's environment.
-    A venv directory already on the operator's PATH survives removal of the
-    extra copy that uv adds. Other PATH entries are kept.  If the venv entry
-    was the only one, ``PATH`` is removed rather than left empty, so the child
+    Strip the launcher's activation and uv recursion variables so the harness's
+    own uv uses its worktree. Share PATH selection with the installer so a bridge
+    the operator put on PATH remains available after a direct or single-uv launch.
+    If the only PATH entries were uv's, remove ``PATH`` so the child
     falls back to the OS default search path instead of finding no commands.
     """
 
     result = dict(os.environ if environment is None else environment)
-    if result.get("UV_RUN_RECURSION_DEPTH"):
-        if (path := path_before_uv_run(result)) is not None:
-            result["PATH"] = path
-        else:
-            result.pop("PATH", None)
-        result.pop("VIRTUAL_ENV", None)
-    elif venv := result.pop("VIRTUAL_ENV", None):
-        directories = {
-            os.path.normcase(os.path.realpath(os.path.join(venv, name)))
-            for name in ("bin", "Scripts")
-        }
-        paths = result.get("PATH")
-        if paths is not None:
-            keep = [
-                entry
-                for entry in paths.split(os.pathsep)
-                if os.path.normcase(os.path.realpath(entry)) not in directories
-            ]
-            if keep:
-                result["PATH"] = os.pathsep.join(keep)
-            else:
-                result.pop("PATH", None)
+    path, _ = harness_path(result)
+    if path is None:
+        result.pop("PATH", None)
+    else:
+        result["PATH"] = path
+    result.pop("VIRTUAL_ENV", None)
+    result.pop("UV_RUN_RECURSION_DEPTH", None)
     result["PWD"] = str(Path(workdir).resolve())
     return result
 

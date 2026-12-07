@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_hub_common.discovery import DiscoveryError, GitTimeoutError, resolve_checkout
-from agent_hub_common.launch_env import path_before_uv_run
+from agent_hub_common.launch_env import harness_path
 
 from .mcp_config_files import Settings, Snapshot, jsonc_object
 
@@ -108,16 +108,29 @@ def get_node(config: Settings, keys: tuple[str, ...]) -> Any:
     return node
 
 
+def bridge_path_remedy(expected: Path | None = None) -> str:
+    if expected is None:
+        return "put the intended robomate tool installation first on the harness PATH"
+    return (
+        f"put {expected / ('.venv/Scripts' if os.name == 'nt' else '.venv/bin')} first on the "
+        f"harness PATH after uv sync, or use a local PATH launcher forwarding "
+        f'`uv run --locked --project "{expected}" robomate` with the original arguments and cwd'
+    )
+
+
 def version_for(harness: str) -> tuple[int, int, int] | None:
     command = HARNESSES[harness].command
-    path = path_before_uv_run(os.environ)
-    program = shutil.which(command, path=os.defpath if path is None else path)
+    path, _ = harness_path(os.environ)
+    path = os.defpath if path is None else path
+    program = shutil.which(command, path=path)
     if program is None:
         return None
     args = ["--list-extensions", "--show-versions"] if harness == "cline" else ["--version"]
     try:
         with tempfile.TemporaryDirectory(prefix="robomate-version-") as scratch:
-            env = dict(os.environ)
+            env = dict(os.environ, PATH=path)
+            env.pop("VIRTUAL_ENV", None)
+            env.pop("UV_RUN_RECURSION_DEPTH", None)
             if harness == "opencode":
                 # Some releases open their log even for --version.
                 for variable in ("CONFIG", "DATA", "STATE", "CACHE"):
