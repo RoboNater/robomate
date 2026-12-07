@@ -5753,7 +5753,7 @@ def test_doctor_refuses_unverified_codex_mcp(
             return real_run(argv, **kwargs)
         calls.append(argv)
         if failure == "exit":
-            raise subprocess.CalledProcessError(1, argv, stderr="secret transport\n" + "x" * 300)
+            raise subprocess.CalledProcessError(1, argv, stderr="x" * 300 + "\nsecret transport")
         if failure == "timeout":
             raise subprocess.TimeoutExpired(argv, 30)
         if failure == "type":
@@ -5781,10 +5781,20 @@ def test_doctor_refuses_unverified_codex_mcp(
     error = capsys.readouterr().err
     assert "--clean-login" in error
     if failure == "exit":
-        assert "exit 1" in error and r"secret transport\n" in error
+        assert "exit 1" in error and r"\nsecret transport" in error
         assert "x" * 200 not in error
     else:
         assert "secret transport" not in error
+    failure_types = {
+        "timeout": "TimeoutExpired",
+        "type": "TypeError",
+        "index": "IndexError",
+        "decode": "UnicodeDecodeError",
+        "bad-json": "JSONDecodeError",
+        "bad-shape": "ValueError",
+    }
+    if failure in failure_types:
+        assert failure_types[failure] in error
     if failure != "enabled":
         assert "configuration probe failed" in error and "configuration and version" in error
 

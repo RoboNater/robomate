@@ -2781,10 +2781,10 @@ def codex_mcp_off_flags(
                 raise ValueError("invalid MCP listing")
             return entries
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, IndexError) as exc:
-            detail = ""
+            detail = f" ({type(exc).__name__})"
             if isinstance(exc, subprocess.CalledProcessError):
                 stderr = exc.stderr if isinstance(exc.stderr, str) else ""
-                excerpt = ascii(stderr[:200])
+                excerpt = ascii(stderr[-200:])
                 detail = f" (exit {exc.returncode}; stderr: {excerpt})"
             raise Usage(
                 "Codex MCP configuration probe failed"
