@@ -345,7 +345,7 @@ def test_generated_default_config_reads_back_as_the_defaults(tmp_path: Path) -> 
     assert inherits in text
     assert inherits in " ".join(START.parser().format_help().split())
     assert "Doctor harness override: claude, codex, opencode or antigravity." in text
-    assert "OpenCode consultations use the default effort." in text
+    assert "OpenCode requires version 2.x and a model." in text
     assert "Empty strings and 0 mean unset." in text
     assert "workspace_setup, where" not in text
     # Generation never overwrites.
@@ -1907,7 +1907,7 @@ def test_reported_doctor_command_runs_in_the_native_shell_with_the_hub_down(
         assert "model_reasoning_effort=high" in words
         assert "mcp_servers.robomate.enabled=false" in words
     elif harness == "opencode":
-        assert "inherited effort 'high'" in output and "default effort" in output
+        assert "omits effort 'high'" in result.stdout and "default effort" in result.stdout
         assert "--variant" not in words and "--effort" not in command
         assert words[-2] == "--prompt"
     else:

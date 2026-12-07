@@ -432,8 +432,11 @@ user-facing docs link back to this single statement.
 | OpenCode 2.x | An isolated doctor consultation completed on native Windows (`2.4.2`) after manual model selection and startup-file approval. The earlier `2.4.1` doctor checks on Linux and native Windows were a partial pass because OpenCode repeatedly prompted on granted run roots ([#740](https://github.com/RoboNater/robomate/issues/740)). Doctor uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with tool read and write access on the selected roots, and passes `model` via `OPENCODE_CONFIG_CONTENT`. The interactive grant is fixture-tested; its live check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783). The startup-file read can prompt for external-directory approval. Shell commands prompt and retain OS access. Use on a trusted host. |
 | Devin and a doctor terminal on a worker-only host | Deferred. Run the doctor on the hub host with a supported harness. |
 
-With OpenCode, a team effort setting is printed in a note and omitted from the
-doctor command. The consultation uses the harness default. If the opening prompt
+With OpenCode 2.x, doctor passes the effort as a model variant when a model is
+specified. The variant has not yet been confirmed in an interactive session;
+that check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783).
+Other versions, or a missing model, use the default effort and print a note.
+If the opening prompt
 fails with an unavailable model, select the intended model with `/models` and
 resend the startup prompt. If the effective MCP check fails, check the OpenCode
 version and the generated or managed config, or select another doctor harness.

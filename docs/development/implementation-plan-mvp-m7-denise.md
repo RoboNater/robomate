@@ -364,10 +364,9 @@ Build on [#252](https://github.com/RoboNater/robomate/issues/252) and extend the
 `scripts/start-run.py` and `scripts/agent-launcher.py doctor` path with OpenCode
 and AntiGravity profiles. Test the no-MCP configuration, model and effort
 options, and selected directory grants independently with fake harnesses.
-OpenCode uses the default effort until a live interactive consultation
-verifies support for `agent.build.variant` in `OPENCODE_CONFIG_CONTENT`. Print
-a note naming the inherited effort and omit that option from the doctor
-command. Teams using OpenCode still get a runnable consultation command.
+OpenCode 2.x passes effort as a model variant in `OPENCODE_CONFIG_CONTENT`;
+interactive behavior remains to be confirmed in #783. Other versions and
+consultations without a model use the default effort and print a note.
 
 Use the required `windows` CI job to exercise the reported command through
 PowerShell and Git Bash with fake harnesses. Extend the offline startup tests

@@ -60,7 +60,7 @@ def test_unsupported_inheritance_skips_even_with_explicit_selector(source: str) 
     )
 
 
-@pytest.mark.parametrize("harness", ["devin", "opencode"])
+@pytest.mark.parametrize("harness", ["devin"])
 def test_effort_adapter_capability_is_separate_from_harness_support(
     harness: str,
 ) -> None:
@@ -403,3 +403,12 @@ def test_write_joined_settings_cleans_up_temp_file_on_dump_error(
     with pytest.raises(OSError, match="disk full"):
         DENISE.write_joined_settings(run_dir, {"harness": "codex"})
     assert list((run_dir / "denise").iterdir()) == []
+
+
+def test_opencode_effort_resolves_before_version_is_known() -> None:
+    agents = {**AGENTS, "bob": {"harness": "opencode", "model": "provider/model", "effort": "high"}}
+    inherited = DENISE.resolve_settings(agents)
+    assert inherited["effort"] == "high"
+    assert DENISE.resolve_settings(agents, effort="low")["effort"] == "low"
+    assert DENISE.resolve_doctor_settings(inherited)[0]["effort"] == "high"
+    assert DENISE.resolve_doctor_settings(inherited, effort="low")[0]["effort"] == "low"
