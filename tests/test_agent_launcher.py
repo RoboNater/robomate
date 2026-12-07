@@ -7056,7 +7056,9 @@ def test_opencode_v2_doctor_grants_selected_roots(tmp_path: Path) -> None:
     env = CLI.doctor_opencode_environment(
         {}, tmp_path / "profile", [str(r) for r in roots], v2=True
     )
-    rules = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"]["permissions"]
+    rules: list[dict[str, str]] = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"][
+        "permissions"
+    ]
 
     def effect(action: str, resource: str) -> str:
         return [
