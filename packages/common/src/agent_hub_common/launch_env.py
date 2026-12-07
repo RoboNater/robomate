@@ -7,21 +7,30 @@ from collections.abc import Mapping
 from pathlib import Path
 
 
-def path_before_uv_run(environment: Mapping[str, str]) -> str | None:
-    """Remove the single venv bin entry that uv run adds to PATH.
+def harness_path(environment: Mapping[str, str]) -> tuple[str | None, str | None]:
+    """Return the child PATH and any uncertainty about which entries uv added.
 
-    An intermediate launcher can prepend its own tool directory after uv.
-    Keep any later copy of the venv bin that was already in the caller PATH.
+    Direct launches keep the caller PATH, including an explicitly activated venv.
+    The single-uv route removes one added entry, even if an intermediate launcher
+    prepended another directory. A higher or unfamiliar depth is not a count of
+    entries: it may have been inherited. Exclude every copy of the current uv
+    environment's executable directory in that case.
     """
     path = environment.get("PATH")
     venv = environment.get("VIRTUAL_ENV")
-    if path is None or not venv or not environment.get("UV_RUN_RECURSION_DEPTH"):
-        return path
-    entries = path.split(os.pathsep)
-    bin_dir = Path(venv) / ("Scripts" if os.name == "nt" else "bin")
-    bin_dir = bin_dir.resolve()
-    for index, entry in enumerate(entries):
-        if Path(entry).resolve() == bin_dir:
-            del entries[index]
-            return os.pathsep.join(entries) if entries else None
-    return path
+    depth = environment.get("UV_RUN_RECURSION_DEPTH")
+    if path is None or not venv or not depth:
+        return path, None
+    bin_dir = (Path(venv) / ("Scripts" if os.name == "nt" else "bin")).resolve()
+    single = depth == "1"
+    kept = []
+    removed = False
+    for entry in path.split(os.pathsep):
+        if (not single or not removed) and Path(entry).resolve() == bin_dir:
+            removed = True
+        else:
+            kept.append(entry)
+    uncertainty = None
+    if removed and not single:
+        uncertainty = f"cannot tell which entries for {bin_dir} were on the caller PATH before uv"
+    return os.pathsep.join(kept) if kept else None, uncertainty

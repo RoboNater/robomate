@@ -691,7 +691,7 @@ def test_hanging_opencode_reports_pending_before_exit(
 
 FAKE_HARNESS = (
     """\
-import json, os, stat, sys, time
+import json, os, shutil, stat, sys, time
 """
     + fake_harness.CHILD_PID_RECORD
     + """\
@@ -746,7 +746,7 @@ keys = ("FAKE_MARK", "OPENCODE_CONFIG_CONTENT", "TMPDIR", "ROBOMATE_HUB_URL", "R
         "HUB_HARNESS_VERSION", "HUB_HARNESS_MODE", "HUB_PROVIDER", "HUB_MODEL", "HUB_EFFORT",
         "UV_CACHE_DIR",
         "PYTEST_XDIST_AUTO_NUM_WORKERS", "HUB_TELEMETRY_LOG", "AGENT_NAME", "AGENT_RUNTIME",
-        "PWD", "VIRTUAL_ENV", "PATH", "HOME", "USERPROFILE", "AGY_HOME",
+        "PWD", "VIRTUAL_ENV", "UV_RUN_RECURSION_DEPTH", "PATH", "HOME", "USERPROFILE", "AGY_HOME",
         "OPENCODE_CONFIG", "OPENCODE_PERMISSION", "OPENCODE_DISABLE_PROJECT_CONFIG",
         "OPENCODE_DISABLE_CLAUDE_CODE", "HUB_DB_PATH", "ROBOMATE_OPERATOR_TOKEN_FILE",
         "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
@@ -759,7 +759,8 @@ if profile:
             with open(path, encoding="utf-8") as stream:
                 agy_files[name] = json.load(stream)
 record = {"argv": argv, "stdin": stdin, "cwd": os.getcwd(),
-          "env": {k: os.environ.get(k) for k in keys}, "agy_files": agy_files}
+          "env": {k: os.environ.get(k) for k in keys}, "agy_files": agy_files,
+          "bridge_executable": shutil.which("robomate")}
 log = os.environ["FAKE_LOG"]
 count = 0
 if os.path.exists(log):
@@ -1217,9 +1218,17 @@ def test_start_sends_the_join_line_and_resumes_with_takeover(
     assert all(row["hub_id"] == HUB for row in launch_rows)
 
 
-@pytest.mark.parametrize("explicit_bridge_path", [False, True])
+@pytest.mark.parametrize(
+    ("depth", "copies", "retained"),
+    [("1", 1, False), ("1", 2, True), ("2", 2, False), ("7", 2, False), (None, 1, True)],
+    ids=["single", "single-explicit", "nested", "inherited-depth", "activated"],
+)
 def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
-    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, explicit_bridge_path: bool
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    depth: str | None,
+    copies: int,
+    retained: bool,
 ) -> None:
     """#486: opencode takes its project from PWD, so a start elsewhere must not leak it."""
 
@@ -1230,13 +1239,20 @@ def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
     venv_bin.mkdir(parents=True)
     operator_bin = area["root"] / "operator bin"
     operator_bin.mkdir()
+    bridge_name = "robomate.exe" if os.name == "nt" else "robomate"
+    for directory in (venv_bin, operator_bin):
+        bridge = directory / bridge_name
+        bridge.touch()
+        bridge.chmod(0o700)
     monkeypatch.setenv("PWD", str(checkout))
     monkeypatch.setenv("VIRTUAL_ENV", str(launcher_venv))
-    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
-    paths = [str(operator_bin), str(venv_bin)]
-    if explicit_bridge_path:
-        paths.append(str(venv_bin))
-    paths.append(os.environ.get("PATH", ""))
+    if depth is None:
+        monkeypatch.delenv("UV_RUN_RECURSION_DEPTH", raising=False)
+    else:
+        monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", depth)
+    prefix = area["root"] / "launcher tools"
+    prefix.mkdir()
+    paths = [str(prefix), *([str(venv_bin)] * copies), str(operator_bin), os.environ["PATH"]]
     monkeypatch.setenv("PATH", os.pathsep.join(paths))
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
@@ -1260,8 +1276,11 @@ def test_start_and_resume_name_the_worktree_and_drop_the_launcher_venv(
         # The launcher's uv project venv is not handed on; the operator's PATH is.
         assert run["env"]["VIRTUAL_ENV"] is None
         entries = [Path(entry).resolve() for entry in run["env"]["PATH"].split(os.pathsep)]
-        assert (venv_bin.resolve() in entries) is explicit_bridge_path
+        assert (venv_bin.resolve() in entries) is retained
         assert operator_bin.resolve() in entries
+        expected = (venv_bin if retained else operator_bin) / bridge_name
+        assert Path(run["bridge_executable"]).resolve() == expected.resolve()
+        assert run["env"]["UV_RUN_RECURSION_DEPTH"] is None
 
 
 def test_grants_are_flags_for_the_measured_harnesses(

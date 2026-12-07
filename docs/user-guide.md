@@ -78,9 +78,14 @@ The installed argv is `robomate mcp --harness <harness>`. Make the intended
 `robomate` executable available on the harness PATH. A uv tool install normally
 puts it in the tool bin directory. When running from a source checkout, sync it
 and add its `.venv/bin` on Linux or WSL, or `.venv\Scripts` on native Windows,
-to the harness PATH before running the installer. `uv run` adds its own
-temporary PATH entry. The installer checks the PATH inherited by the
-harness. A local PATH launcher can instead forward to
+to the harness PATH before running the installer. Direct Python launches
+keep the caller's PATH, including a directory from an activated venv. The
+installer and joined launcher remove the temporary PATH entry added by a
+single `uv run`. With nested uv or an inherited recursion marker, they
+exclude all copies of the current uv environment's executable directory
+when they cannot tell which copies came from the caller. In that case,
+run from a fresh shell or put a launcher in a separate PATH directory.
+A local PATH launcher can forward to
 `uv run --locked --project <robomate-checkout> robomate` with the original
 arguments and working directory. Run `robomate install <harness> --project
 <robomate-checkout>` to assert which source the entry will use. This option

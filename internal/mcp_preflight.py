@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 
+from agent_hub_common.launch_env import harness_path
 from robomate.mcp_config_files import Snapshot
-from robomate.mcp_discovery import OPENCODE_V1, OPENCODE_V2, get_node, server_keys, user_paths
+from robomate.mcp_discovery import (
+    OPENCODE_V1,
+    OPENCODE_V2,
+    bridge_path_remedy,
+    get_node,
+    server_keys,
+    user_paths,
+)
 from robomate.mcp_timeouts import timeout_problems
 
 _CHECKED_HARNESSES = {"codex", "claude-code", "opencode", "antigravity"}
@@ -23,6 +33,7 @@ def check(harness: str, mode: str | None = None) -> None:
     entry = f"[{dotted}]" if harness == "codex" else f'"{dotted}"'
     found = False
     uncertain = False
+    portable = False
     failures = []
     candidates = (OPENCODE_V1, OPENCODE_V2) if harness == "opencode" else (server_keys(harness),)
     for path in paths:
@@ -51,6 +62,10 @@ def check(harness: str, mode: str | None = None) -> None:
             if harness == "codex" and not ({"command", "url"} & configured.keys()):
                 continue
             found = True
+            command = configured.get("command")
+            if isinstance(command, list):
+                command = command[0] if command else None
+            portable |= command == "robomate"
             if mode not in {None, "interactive"}:
                 failures.extend(timeout_problems(harness, configured, mode))
     remedy = f"Run `robomate install {harness}`"
@@ -63,3 +78,18 @@ def check(harness: str, mode: str | None = None) -> None:
         raise ValueError(
             f"{harness}: user-level {entry} for {mode}: {', '.join(failures)}. {remedy}"
         )
+    if portable:
+        path, uncertainty = harness_path(os.environ)
+        if uncertainty:
+            print(f"warning: {harness}: {uncertainty}", file=sys.stderr)
+        # A relative PATH entry resolves in the harness worktree. This preflight
+        # runs before the worktree is known and only inspects user-level config.
+        path = os.defpath if path is None else path
+        if all(os.path.isabs(part) for part in path.split(os.pathsep)) and not shutil.which(
+            "robomate", path=path
+        ):
+            print(
+                f"warning: {harness}: user-level {entry} uses robomate, which is missing "
+                f"from the harness PATH; {bridge_path_remedy()}",
+                file=sys.stderr,
+            )

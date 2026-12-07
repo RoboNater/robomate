@@ -2049,6 +2049,39 @@ def test_uncheckable_harness_warns(capsys: pytest.CaptureFixture[str]) -> None:
     assert "warning" in capsys.readouterr().err
 
 
+def test_portable_mcp_preflight_checks_the_harness_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        '[mcp_servers.robomate]\ncommand = "robomate"\n', encoding="utf-8"
+    )
+    venv = tmp_path / "launcher venv"
+    venv_bin = venv / ("Scripts" if os.name == "nt" else "bin")
+    operator_bin = tmp_path / "operator bin"
+    venv_bin.mkdir(parents=True)
+    operator_bin.mkdir()
+    name = "robomate.exe" if os.name == "nt" else "robomate"
+    injected = venv_bin / name
+    injected.touch()
+    injected.chmod(0o700)
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "2")
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (venv_bin, venv_bin, operator_bin))))
+
+    START.check_mcp_entry("codex")
+    warning = capsys.readouterr().err
+    assert "cannot tell" in warning
+    assert "missing from the harness PATH" in warning
+    assert "put the intended robomate tool installation first" in warning
+
+    bridge = operator_bin / name
+    bridge.touch()
+    bridge.chmod(0o700)
+    START.check_mcp_entry("codex")
+    assert "missing from the harness PATH" not in capsys.readouterr().err
+
+
 def test_headless_long_hold_entry_must_advertise_its_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
