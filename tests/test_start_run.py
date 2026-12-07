@@ -345,7 +345,7 @@ def test_generated_default_config_reads_back_as_the_defaults(tmp_path: Path) -> 
     assert inherits in text
     assert inherits in " ".join(START.parser().format_help().split())
     assert "Doctor harness override: claude, codex, opencode or antigravity." in text
-    assert "OpenCode consultations use the default effort." in text
+    assert "OpenCode requires version 2.x and a model." in text
     assert "Empty strings and 0 mean unset." in text
     assert "workspace_setup, where" not in text
     # Generation never overwrites.
