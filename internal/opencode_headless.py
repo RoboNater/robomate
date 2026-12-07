@@ -21,7 +21,16 @@ class OpenCodeConfigError(ValueError):
 
 
 _VERSION_MAJOR = re.compile(r"^v?(\d+)(?:\.\d+)*")
-_V2_FS_TOOLS = ("read", "edit", "write", "glob", "grep", "list")
+V2_FS_TOOLS = ("read", "edit", "write", "glob", "grep", "list")
+
+
+def v2_root_allows(action: str, root: Path) -> list[dict[str, str]]:
+    """Allow an action on a root itself and its descendants."""
+    pattern = root.as_posix().rstrip("/")
+    return [
+        {"action": action, "resource": pattern, "effect": "allow"},
+        {"action": action, "resource": f"{pattern}/*", "effect": "allow"},
+    ]
 
 
 def parse_major_version(output: str) -> int | None:
@@ -148,7 +157,7 @@ def _matches_fs_tool(action: object) -> bool:
         return False
     if action in ("*", "external_directory"):
         return True
-    return any(fnmatchcase(tool, action) for tool in _V2_FS_TOOLS)
+    return any(fnmatchcase(tool, action) for tool in V2_FS_TOOLS)
 
 
 def _is_broad_or_outside_resource(resource: object, roots: list[Path]) -> bool:
@@ -285,21 +294,13 @@ def policy_v2(
         {"action": "external_directory", "resource": "*", "effect": "deny"},
     ]
     for root in roots:
-        root_posix = root.as_posix().rstrip("/")
-        permissions.append(
-            {"action": "external_directory", "resource": root_posix, "effect": "allow"}
-        )
-        permissions.append(
-            {"action": "external_directory", "resource": f"{root_posix}/*", "effect": "allow"}
-        )
+        permissions.extend(v2_root_allows("external_directory", root))
 
-    for tool in _V2_FS_TOOLS:
+    for tool in V2_FS_TOOLS:
         for deny_pattern in ("/*", "?:/*", "..", "../*", "*/../*"):
             permissions.append({"action": tool, "resource": deny_pattern, "effect": "deny"})
         for root in roots:
-            root_posix = root.as_posix().rstrip("/")
-            permissions.append({"action": tool, "resource": root_posix, "effect": "allow"})
-            permissions.append({"action": tool, "resource": f"{root_posix}/*", "effect": "allow"})
+            permissions.extend(v2_root_allows(tool, root))
 
     # Re-append inherited filesystem-matching deny/ask rules, plus any narrow
     # relative allow without a leading wildcard that only relaxes a preceding
