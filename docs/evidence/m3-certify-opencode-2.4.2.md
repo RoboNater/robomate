@@ -1,6 +1,6 @@
 # M3 certification evidence: OpenCode 2.4.2 (Linux)
 
-Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: certified on this tuple, 3/3 passing attempts** (2026-12-07).
+Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). The operator authorized the assistant running the session to start each attempt. **Status: certified on this tuple, 3/3 passing attempts** (2026-12-07).
 
 ## OS and mode
 
@@ -57,7 +57,7 @@ robomate certify opencode --mode headless --provider opencode-go --model opencod
 
 ## Excluded attempts
 
-- Batch 1, attempt `48c117f3` (11:57Z): operator-interrupted. The local launch wrapper didn't set `PWD`, and OpenCode 2.4.2 takes its project directory from `$PWD`, so the agent started in the home directory instead of the attempt worktree. The wrapper was fixed to use `launcher_common.launch_environment` (which sets `PWD`, as robomate's own launcher does), and certification restarted with `--new-batch`. Batch 2 is the claim.
+- Batch 1, attempt `48c117f3` (11:57Z): interrupted on purpose (the report records an operator interruption). The local launch wrapper didn't set `PWD`, and OpenCode 2.4.2 takes its project directory from `$PWD`, so the agent started in the home directory instead of the attempt worktree. The wrapper was fixed to use `launcher_common.launch_environment` (which sets `PWD`, as robomate's own launcher does), and certification restarted with `--new-batch`. Batch 2 is the claim.
 
 ## Cleanup
 

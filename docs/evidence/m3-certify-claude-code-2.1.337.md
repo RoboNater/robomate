@@ -1,6 +1,6 @@
 # M3 certification evidence: Claude Code 2.1.337 (Linux)
 
-Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: blocked, not certified** (2026-12-07). Attempt 1 passed the idle hold (1780 s) but failed with "Unexpected question during cycle 2": cycle 2 tells the worker to use TaskOutput, which Claude Code 2.1.337 doesn't have. Reported to the operator as a certify issue; further attempts are paused until it is fixed.
+Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). The operator authorized the assistant running the session to start each attempt. **Status: blocked, not certified** (2026-12-07). Attempt 1 passed the idle hold (1780 s) but failed with "Unexpected question during cycle 2": cycle 2 tells the worker to use TaskOutput, which Claude Code 2.1.337 doesn't have. This is certify's own task text, not a harness defect ([proposed issue C](lane4-session1-gitlab-box-20261207.md#proposed-issue-c-certify-task-text-blocks-the-claude-code-and-codex-rows)); further attempts wait for that fix.
 
 ## OS and mode
 
@@ -47,9 +47,7 @@ robomate certify claude-code --mode print --provider anthropic --model claude-so
 
 | Attempt | Report | Result | Cycles / elapsed | Idle hold | Forge checks | Token read boundary | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | TODO | TODO | | | | | |
-| 2 | TODO | TODO | | | | | |
-| 3 | TODO | TODO | | | | | |
+| 1 | `claude-code-2.1.337-2026-12-07.md`, attempt `6dcfef39` (batch 1, 2026-12-07T12:09Z) | Failed: "Unexpected question during cycle 2" | Cycle 1 completed; stopped in cycle 2 | Passed (1780 s) | Not reached | Not reached | Tool errors 1 (the missing `TaskOutput`); listener closed |
 
 ## Excluded attempts
 
@@ -59,8 +57,23 @@ No passing attempts yet. Failed attempts on this tuple:
 
 ## Cleanup
 
-TODO
+The scratch hub listener closed and the scratch directory was removed (report lines below). #664's Linux tree recording found nothing left running after a Claude Code process-group kill.
 
 ## Report excerpts
 
-TODO
+```text
+Batch 1 (e15d4635e38e) — **failed**, 0/1 counted attempts passed (3 required), 0 setup failure(s).
+```
+
+- **Install audit** — Passed (portable MCP entry and skills)
+- **Expected linked worktree identity** — Passed
+- **Worker question timeout** — Observed before reply
+- **Idle hold at profile limit** — Passed (1780 s)
+- **Release** — Acknowledged during cleanup
+- **Tool errors** — 1
+- **Scratch hub cleanup** — Listener closed
+- **Scratch directory** — Removed
+- **Failure** — Unexpected question during cycle 2
+
+Cycle 2's task text (from `endurance._long_work_action` for `claude-code`) begins: "Run exactly `sleep 210.0` once with Bash using run_in_background=true, then immediately call TaskOutput exactly once for that task with block=true …". Claude Code 2.1.337 has no `TaskOutput` tool. The agent didn't start the sleep and asked instead: "Cycle 2 requires TaskOutput(block=true), but no TaskOutput tool exists in this session … May I run `sleep 210.0` another way (e.g. one foreground Bash call), or should I report blocked?" Certify counts any question in cycle 2 as a failure.
+

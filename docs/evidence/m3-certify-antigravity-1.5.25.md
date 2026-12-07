@@ -1,6 +1,6 @@
 # M3 certification evidence: AntiGravity CLI 1.5.25 (Linux)
 
-Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: certified on this tuple, 3/3 passing attempts** (2026-12-07).
+Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). The operator authorized the assistant running the session to start each attempt. **Status: certified on this tuple, 3/3 passing attempts** (2026-12-07).
 
 ## OS and mode
 

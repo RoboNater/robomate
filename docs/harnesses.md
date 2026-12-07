@@ -10,10 +10,14 @@ listed below. Scripted fixture runs exercise the certifier itself.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | 2.1.312 | Linux | Joined launcher | Shell sandbox with token-directory read deny | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
 | Codex | 0.164.0 | Linux | Joined launcher | Workspace-write with scoped Git roots, guide-only token read boundary | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Claude Code | 2.1.337 | Linux | Print | `claude-code-linux-sandbox-v1`: shell sandbox with token-directory read deny | MVP | Blocked by certify's cycle-2 text (0/1) | [gitlab-box evidence](evidence/m3-certify-claude-code-2.1.337.md) |
+| Codex | 0.174.0 | Linux | Headless | `codex-linux-workspace-write-v1`: workspace-write, guide-only token read boundary | MVP | Blocked by certify's join-line hold (0/2) | [gitlab-box evidence](evidence/m3-certify-codex-0.174.0.md) |
 | Codex | Unverified | Native Windows | Unverified | Unverified | MVP | Unverified | [Native Windows grant issue](https://github.com/RoboNater/robomate/issues/11) |
 | OpenCode | 2.4.1 | Linux | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [OpenCode 2.x observations](harness-investigation-opencode-antigravity.md), [grant measurement](https://github.com/RoboNater/robomate/issues/711) |
+| OpenCode | 2.4.2 | Linux | Headless standalone | `opencode-linux-standalone-v1`: filesystem tool token-directory deny, shell boundary guide-only | MVP | **Certified** (3/3, 2026-12-07) | [gitlab-box evidence](evidence/m3-certify-opencode-2.4.2.md) |
 | OpenCode | 2.4.2 | Native Windows | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [Native Windows measurement](https://github.com/RoboNater/robomate/issues/711) |
 | AntiGravity CLI | 1.2.7 | See investigation | CLI | Early bridge observation. Current launcher token boundary is guide-only. | MVP | Unverified | [Early investigation](harness-investigation-opencode-antigravity.md) |
+| AntiGravity CLI | 1.5.25 | Linux | Headless | `antigravity-linux-skip-permissions-v1`: skip-permissions, guide-only token read boundary | MVP | **Certified** (3/3, 2026-12-07) | [gitlab-box evidence](evidence/m3-certify-antigravity-1.5.25.md) |
 | Devin CLI | 3000.11.3 | Native Windows | CLI | Dangerous mode, guide-only token read boundary | MVP if certified | Unverified | [Devin CLI investigation](harness-investigation-devin-cli.md) |
 | Devin Local | Unverified | Unverified | Desktop | Unverified; shared CLI install | MVP if certified | Unverified | [Devin Local investigation](harness-investigation-devin-cli.md) |
 | Cline | Unverified | Unverified | IDE | Unverified | MVP if certified | Unverified | [M3 certification plan](development/implementation-plan-mvp-m3.md#certification-and-tiers) |
