@@ -3095,6 +3095,8 @@ def test_supervise_reports_hub_exit_without_stopping_live_launchers(
     run.hub = Hub()
     run.agents = {"bob": launcher}
     monkeypatch.setattr(START, "stop_agents", lambda _: pytest.fail("launcher stopped"))
+    monkeypatch.setattr(START, "hub_status", lambda *a, **kw: {"agents": [{"name": "bob"}]})
+    monkeypatch.setattr(START, "print_denise_hint", lambda _: None)
     monkeypatch.setattr(START, "wait_for_done", lambda _: None)
 
     def finish(_: float) -> None:
