@@ -21,10 +21,19 @@ Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: not yet
 | GitLab host | `gitlab-box.local` (GitLab CE 19.6.2) |
 | gh / glab / uv / git / Python | 2.106.0 / 1.135.0 / 0.13.7 / 2.43.0 / 3.12.3 |
 
-`robomate install antigravity --list` and the native version command, recorded before the first attempt:
+`robomate install antigravity --list` and the native version command, recorded 2026-12-07T06:09:38Z (before the first attempt):
 
 ```
-TODO
+$ agy --version
+1.5.25
+$ robomate install antigravity --list
+antigravity 1.5.25 (certification target), scopes user, project
+  effective entry: user (~/.gemini/config/mcp_config.json)
+  timeout timeoutSeconds=1900; bridge budget 1900
+  bridge: ~/.local/bin/robomate (~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/worker_mcp, version 0.1.0, 506376b17b42eef007490871faa6112142d9b744), 24 tools
+  skill current: ~/.gemini/config/skills/worker (linked to ~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/robomate_assets/skills/worker)
+  skill current: ~/.gemini/config/skills/alice-orchestrator (linked to ~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/robomate_assets/skills/alice-orchestrator)
+  current. Approvals: Named server and tool approvals; enabledTools where required
 ```
 
 ## Commands

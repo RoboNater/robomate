@@ -21,10 +21,19 @@ Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: not yet
 | GitLab host | `gitlab-box.local` (GitLab CE 19.6.2) |
 | gh / glab / uv / git / Python | 2.106.0 / 1.135.0 / 0.13.7 / 2.43.0 / 3.12.3 |
 
-`robomate install claude-code --list` and the native version command, recorded before the first attempt:
+`robomate install claude-code --list` and the native version command, recorded 2026-12-07T06:09:34Z (before the first attempt):
 
 ```
-TODO
+$ claude --version
+2.1.337 (Claude Code)
+$ robomate install claude-code --list
+claude-code 2.1.337 (core), scopes user, project
+  effective entry: user (~/.claude.json)
+  timeout timeout=1900000; bridge budget 1900
+  bridge: ~/.local/bin/robomate (~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/worker_mcp, version 0.1.0, 506376b17b42eef007490871faa6112142d9b744), 24 tools
+  skill current: ~/.claude/skills/worker (linked to ~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/robomate_assets/skills/worker)
+  skill current: ~/.claude/skills/alice-orchestrator (linked to ~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/robomate_assets/skills/alice-orchestrator)
+  current. Approvals: Named project-server approval and tool permissions
 ```
 
 ## Commands

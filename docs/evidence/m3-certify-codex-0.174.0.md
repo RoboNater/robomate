@@ -21,10 +21,19 @@ Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: not yet
 | GitLab host | `gitlab-box.local` (GitLab CE 19.6.2) |
 | gh / glab / uv / git / Python | 2.106.0 / 1.135.0 / 0.13.7 / 2.43.0 / 3.12.3 |
 
-`robomate install codex --list` and the native version command, recorded before the first attempt:
+`robomate install codex --list` and the native version command, recorded 2026-12-07T06:09:35Z (before the first attempt):
 
 ```
-TODO
+$ codex --version
+codex-cli 0.174.0
+$ robomate install codex --list
+codex 0.174.0 (core), scopes user, project
+  effective entry: user (~/.codex/config.toml)
+  timeout tool_timeout_sec=1900; bridge budget 1900
+  bridge: ~/.local/bin/robomate (~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/worker_mcp, version 0.1.0, 506376b17b42eef007490871faa6112142d9b744), 24 tools
+  skill current: ~/.agents/skills/worker (linked to ~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/robomate_assets/skills/worker)
+  skill current: ~/.agents/skills/alice-orchestrator (linked to ~/.local/share/uv/tools/robomate/lib/python3.12/site-packages/robomate_assets/skills/alice-orchestrator)
+  current. Approvals: Per-tool approval_mode for the server
 ```
 
 ## Commands
