@@ -7648,3 +7648,40 @@ def test_capture_remedy_and_stop_note_include_allow_unsandboxed_only_when_overri
     clean_stop_err = capsys.readouterr().err
     assert "`agent-launcher.py resume bob`" in clean_stop_err
     assert "--allow-unsandboxed" not in clean_stop_err
+
+
+@pytest.mark.parametrize("version", ["opencode v1.2.0", "opencode v2.4.1"])
+def test_doctor_opencode_effort_version_gate(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: str,
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", version)
+    if "v2" in version:
+        monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    words = [
+        "doctor",
+        "--hub",
+        str(area["checkout"]),
+        "--run",
+        RUN,
+        "--harness",
+        "opencode",
+        "--model",
+        "provider/model",
+        "--effort",
+        "high",
+    ]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    (launch,) = launches(area)
+    content = json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])
+    output = capsys.readouterr().out
+    if "v2" in version:
+        assert content["model"] == "provider/model#high"
+        assert "not yet confirmed in an interactive session" in output
+    else:
+        assert "model" not in content
+        assert "omits effort 'high'" in output
+        assert "--variant" not in launch["argv"]

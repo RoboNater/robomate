@@ -151,8 +151,7 @@ COMMENTS = {
     "denise_settings_from": "Denise inherits from alice, bob (default) or charlie, or none.",
     "denise_harness": "Doctor harness override: claude, codex, opencode or antigravity.",
     "denise_model": "Doctor model override. Inherits from the source when the harness matches.",
-    "denise_effort": "Doctor effort override. OpenCode consultations use the default effort. "
-    "Omit this option for OpenCode.",
+    "denise_effort": "Doctor effort override. OpenCode requires version 2.x and a model.",
     "denise_clean_login": "Use a separate per-run login for Claude Code or Codex. "
     "OpenCode and AntiGravity always use separate profiles.",
     "auto_start": "false prints each agent's interactive start command instead.",

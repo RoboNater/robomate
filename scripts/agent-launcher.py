@@ -3162,6 +3162,29 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     program = program_for(tools, harness)
     if not shutil.which(program[0], path=environment.get("PATH")):
         raise Usage(f"{program[0]} was not found; install {harness} or put it on PATH")
+    oc_v2 = harness == "opencode" and is_opencode_v2(program, environment)
+    if harness == "opencode" and settings["effort"]:
+        effort = settings["effort"]
+        if not oc_v2 or not settings["model"]:
+            reason = "OpenCode is not 2.x" if not oc_v2 else "no model was supplied"
+            settings["effort_note"] = (
+                f"Denise uses the opencode default effort; the consultation omits effort "
+                f"{effort!r} because {reason}"
+            )
+            settings["effort"] = ""
+            print(f"doctor: {settings['effort_note']}", flush=True)
+        elif "#" in settings["model"]:
+            print(
+                "doctor: the model already specifies a variant; interactive use is not yet "
+                "confirmed (see #783)",
+                flush=True,
+            )
+        else:
+            print(
+                "doctor: the effort variant is passed to OpenCode but is not yet confirmed "
+                "in an interactive session (see #783)",
+                flush=True,
+            )
     context = denise.build_joined_context(
         manifest,
         run_dir=run_dir,
@@ -3190,7 +3213,6 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         root["path"] for root in context["access_inventory"]["roots"] if root["mode"] == "write"
     ]
     login = ""
-    oc_v2 = harness == "opencode" and is_opencode_v2(program, environment)
     if effective_clean_login or harness in denise.ISOLATED_HARNESSES:
         # Separate homes keep authentication and MCP configuration scoped to this run.
         profile = Path(doctor_dir["configs"]) / profile_name
@@ -4165,7 +4187,9 @@ def parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--model", default="")
     check.add_argument(
-        "--effort", default="", help="reasoning effort override. Omit this option for OpenCode."
+        "--effort",
+        default="",
+        help="reasoning effort override (OpenCode requires version 2.x and a model).",
     )
     check.add_argument(
         "--remote-worker",

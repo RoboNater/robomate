@@ -31,8 +31,8 @@ HARNESS_NAMES = {
 ISOLATED_HARNESSES = ("opencode", "antigravity")
 DOCTOR_HARNESSES = ("claude-code", "codex", *ISOLATED_HARNESSES)
 # Adapter capabilities, not an allowlist of effort/model values. OpenCode's
-# interactive CLI has no --variant; Devin has no effort flag at all.
-EFFORT_SUPPORTED = {"claude-code", "codex", "antigravity"}
+# version-specific support is checked at launch; Devin has no effort flag.
+EFFORT_SUPPORTED = {"claude-code", "codex", "antigravity", "opencode"}
 
 
 def resolve_settings(
