@@ -703,7 +703,13 @@ def default_uv_cache() -> str | None:
         return None
     try:
         done = subprocess.run(
-            [uv, "cache", "dir"], capture_output=True, text=True, check=False, timeout=10
+            [uv, "cache", "dir"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -2246,7 +2252,14 @@ def setup_workspace(setting: str, workdir: Path, env: Mapping[str, str]) -> None
     if not command.strip():
         return
     done = subprocess.run(
-        command, shell=True, cwd=workdir, env=dict(env), capture_output=True, text=True
+        command,
+        shell=True,
+        cwd=workdir,
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if done.returncode:
         output = (done.stdout + done.stderr).strip()
@@ -2753,6 +2766,7 @@ def codex_mcp_off_flags(
                 env=environment,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 check=True,
                 timeout=30,
             )
@@ -2766,9 +2780,16 @@ def codex_mcp_off_flags(
             ):
                 raise ValueError("invalid MCP listing")
             return entries
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, IndexError) as exc:
+            detail = f" ({type(exc).__name__})"
+            if isinstance(exc, subprocess.CalledProcessError):
+                stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+                excerpt = ascii(stderr[-200:])
+                detail = f" (exit {exc.returncode}; stderr: {excerpt})"
             raise Usage(
-                "Codex MCP configuration probe failed; check the Codex configuration and version; "
+                "Codex MCP configuration probe failed"
+                + detail
+                + "; check the Codex configuration and version; "
                 + remedy
             ) from None
 
