@@ -4998,7 +4998,7 @@ class HubStore:
                     return found
                 remaining = deadline - monotonic()
                 if remaining <= 0:
-                    return None
+                    break
                 wait_step = remaining
                 if next_timeout is not None:
                     dynamic_timeout = next_timeout()
@@ -5006,6 +5006,11 @@ class HubStore:
                         wait_step = min(remaining, dynamic_timeout)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(woken.wait(), wait_step)
+        if timeout_s > 0:
+            # A slow synchronous poll can exhaust the hold before any await.
+            # Give peers and cancellation a turn before a direct caller retries.
+            await asyncio.sleep(0)
+        return None
 
     def begin_shutdown(self) -> None:
         """Wake every `_wait_for` hold so the server can stop within its grace period."""
