@@ -34,6 +34,7 @@ from .merge_gate import (
     MergeGateError,
     PrState,
     _communicate,
+    _forge_failure,
     _merged_sha,
     _poll_gate,
     classify_checks,
@@ -41,7 +42,6 @@ from .merge_gate import (
 from .signals import Signals
 
 GLAB_TIMEOUT_S = 30.0
-_STDERR_LIMIT = 500
 HTTP_ERROR_RE = re.compile(r"\(HTTP\s+([45]\d\d)\)")
 
 
@@ -63,7 +63,6 @@ _SEGMENT_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 _IID_RE = re.compile(r"[1-9][0-9]{0,17}")
 _SCP_ORIGIN_RE = re.compile(r"(?:[^@/:]+@)?(?P<host>[^@/:]+):(?P<path>[^/].*)")
-_URL_LIMIT = 200
 
 
 class GitLabGateError(MergeGateError):
@@ -85,7 +84,9 @@ async def run_glab(args: Sequence[str]) -> GlabResult:
 
     executable = shutil.which("glab")
     if executable is None:
-        raise GitLabGateError("the glab CLI is not on PATH")
+        raise GitLabGateError(
+            "the glab CLI is not on PATH; ask the operator to install it and retry the gate"
+        )
     env = os.environ | {"NO_COLOR": "1", "GLAB_NO_UPDATE_NOTIFIER": "1"}
     process = await asyncio.create_subprocess_exec(
         executable,
@@ -192,9 +193,9 @@ class GitLabProject:
         text = url.strip()
 
         def refuse(reason: str) -> GitLabGateError:
-            shown = text if len(text) <= _URL_LIMIT else text[:_URL_LIMIT] + "..."
             return GitLabGateError(
-                f"refusing merge request URL {shown!r}: {reason}; "
+                f"refusing merge request URL in pr_url: {reason}; "
+                f"use {self.web_url}/-/merge_requests/<iid>. "
                 f"this hub's GitLab project is {self.web_url}"
             )
 
@@ -211,7 +212,7 @@ class GitLabProject:
             raise refuse("userinfo is not accepted")
         host, colon, port = authority.partition(":")
         if colon and port != "443":
-            raise refuse(f"port {port!r} is not accepted; only the default HTTPS port")
+            raise refuse("only the default HTTPS port is accepted")
         if not _HOST_RE.fullmatch(host):
             raise refuse("the host is malformed")
         if host.lower() != self.host:
@@ -371,7 +372,10 @@ class GitLabGate:
         """Report head, CI, base freshness and mergeability for a GitLab MR."""
 
         if not SHA_HEX_40_RE.fullmatch(expected_head_sha):
-            raise ValueError("expected_head_sha must be a 40-character hex commit SHA")
+            raise ValueError(
+                "expected_head_sha must be a 40-character hex commit SHA; "
+                "use the approved review or clean rebase head"
+            )
 
         ref = self.project.parse_mr_url(pr_url)
         expected = expected_head_sha.lower()
@@ -400,7 +404,8 @@ class GitLabGate:
         head = str(mr_data.get("sha", "")).lower()
         if not SHA_HEX_40_RE.fullmatch(head):
             raise GitLabGateError(
-                f"glab api reported an MR head that is not a commit SHA: {head!r}"
+                "glab api reported an MR head that is not a commit SHA; check the MR on GitLab "
+                "and report persistent malformed output to the operator"
             )
 
         base_ref = str(mr_data.get("target_branch", "main"))
@@ -629,9 +634,6 @@ def _describe(args: Sequence[str]) -> str:
 
 
 def _failure(args: Sequence[str], result: GlabResult) -> GitLabGateError:
-    detail = (
-        result.stderr.strip()[:_STDERR_LIMIT]
-        or result.stdout.strip()[:_STDERR_LIMIT]
-        or f"exit {result.returncode}"
+    return GitLabGateError(
+        _forge_failure(_describe(args), result.returncode, result.stderr + result.stdout)
     )
-    return GitLabGateError(f"{_describe(args)} failed: {detail}")

@@ -148,7 +148,7 @@ what prevention costs. Recurrence counts are a rough signal, not a score.
 
 | Lesson | Sources | Recurred | Disposition |
 |---|---|---|---|
-| Fetch the role guide on every assignment, including closeout | [PR 560/1][c560] | — (the worker guide already required it) | tracked: [#564][i564] (actionable error); proposal in [#564 comment][e564]: trial delivering the guide with the assignment if skips keep costing work |
+| Fetch the role guide on every assignment, including closeout | [PR 560/1][c560] | — (the worker guide already required it) | the closeout source rejection now links the closeout guide ([PR #615](https://github.com/RoboNater/robomate/pull/615)); broader diagnostics in [#564][i564]; proposal in [#564 comment][e564]: trial delivering the guide with the assignment if skips keep costing work |
 | Resume a crashed Alice with `takeover=true`, then reconcile | [#3 body/4][c3body] | — | applied: `guides/orchestrator.md`, recovery docs |
 | Name the event that sources CLOSE-OUT | [PR 274][c274] item 3 | — | applied: [#275][i275] |
 | A small implementer model stalled on design-heavy work; repeated unresolved questions mean Alice should inspect progress | [PR 521/1][c521] | — | reference (#434 covers the mistyped-ID spin) |

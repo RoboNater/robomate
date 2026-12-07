@@ -279,6 +279,9 @@ class ConflictError(StoreError):
     """Raised when an operation contradicts the current state."""
 
 
+SUPERSEDED_WORKER_RECOVERY = "stop using this session and ask the operator which session to resume"
+
+
 class IdempotencyConflictError(ConflictError):
     """Raised when an operation is retried with a conflicting payload."""
 
@@ -913,7 +916,10 @@ def _closeout_accepted(pending: set[str]) -> str:
 
 def _validate_closeout(result: CloseoutResult, context: dict[str, Any] | None) -> None:
     if context is None:
-        raise ValueError("closeout task has no stored context")
+        raise ValueError(
+            "closeout task has no stored context; report this internal error to Alice with the "
+            "task ID"
+        )
     pending = {item["id"] for item in context["pending_findings"]}
     sources = [
         item.source for item in result.items if item.source not in ("implementer", "orchestrator")
@@ -938,11 +944,21 @@ def _validate_closeout(result: CloseoutResult, context: dict[str, Any] | None) -
             + f'; accepted: {_closeout_accepted(pending)}; see get_role_guide("closeout")'
         )
     if any(item.action == "nit" for item in result.items) and context["nits_issue"] is None:
-        raise ValueError("nit requires a configured nits_issue")
+        raise ValueError(
+            'nit requires a configured nits_issue; use action="issue" with the filed issue URL or '
+            'action="none" with a reason, following get_role_guide("closeout")'
+        )
     indices = [step.index for step in result.steps]
     expected = {step["index"] for step in context["steps"]}
-    if len(indices) != len(set(indices)) or set(indices) != expected:
-        raise ValueError("closeout steps must cover each step index exactly once")
+    supplied = set(indices)
+    if len(indices) != len(supplied) or supplied != expected:
+        raise ValueError(
+            "closeout steps must cover each step index exactly once; "
+            f"{len(expected - supplied)} missing, {len(supplied - expected)} unexpected, "
+            f"{len(indices) - len(supplied)} duplicate entries. "
+            "Remove duplicate indices and use the assigned list from "
+            'await_assignment(include_instructions=true); see get_role_guide("closeout")'
+        )
 
 
 @dataclass(slots=True)
@@ -1116,19 +1132,28 @@ class HubStore:
 
         canonical = sha256.strip().lower()
         if len(canonical) != 64 or any(ch not in "0123456789abcdef" for ch in canonical):
-            raise ValueError("sha256 must be a 64-character hex digest")
+            raise ValueError(
+                "sha256 must be a 64-character hex digest; copy statement_sha256 from the "
+                "assignment or work_submitted event"
+            )
         with database(self.path) as connection:
             row = connection.execute(
                 "SELECT sha256, bytes, size, source, created FROM statement WHERE sha256 = ?",
                 (canonical,),
             ).fetchone()
             if row is None:
-                raise NotFoundError(f"unknown statement: {sha256}")
+                raise NotFoundError(
+                    f"unknown statement: {canonical}; use statement_sha256 from the assignment or "
+                    "work_submitted event for this hub"
+                )
             raw = bytes(row["bytes"])
             try:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
-                raise ValueError("stored statement is not valid UTF-8") from exc
+                raise ValueError(
+                    "stored statement is not valid UTF-8; report this internal error to the "
+                    "operator with the statement SHA"
+                ) from exc
             return {
                 "sha256": str(row["sha256"]),
                 "statement": text,
@@ -1235,7 +1260,10 @@ class HubStore:
                 assert row is not None
             else:
                 if not statement.strip():
-                    raise ValueError("statement must not be empty")
+                    raise ValueError(
+                        "statement must not be empty; supply a non-empty statement of work or "
+                        "call start_workflow() with no statement to start a queued run"
+                    )
                 statement_sha256, _ = self._store_statement(connection, statement, source, now_iso)
                 goal = statement
                 if live is not None:
@@ -2333,24 +2361,36 @@ class HubStore:
             or report.current_head_sha.lower() != target.approved_sha
         ):
             raise ConflictError(
-                "forge reading does not match the run's bound PR/MR and approved head"
+                "forge reading does not match the run's bound PR/MR and approved head; "
+                "check the recorded PR/MR and obtain a typed review for the current head before "
+                "retrying done"
             )
         merged_sha = None
         if target.policy.deliver == "merge":
             if report.pr_state != PrState.MERGED:
                 raise ConflictError(
-                    f"deliver=merge requires a merged PR/MR; found {report.pr_state}"
+                    f"deliver=merge requires a merged PR/MR; found {report.pr_state}. Follow "
+                    "the orchestrator guide's merge gate before retrying done"
                 )
             if not report.merged_sha or not SHA_HEX_40_RE.fullmatch(report.merged_sha):
-                raise ConflictError("forge reported a merged PR/MR without its merge commit SHA")
+                raise ConflictError(
+                    "forge reported a merged PR/MR without its merge commit SHA; confirm the "
+                    "merge on the forge and retry done"
+                )
             merged_sha = report.merged_sha.lower()
         else:
             if report.pr_state != PrState.OPEN:
-                raise ConflictError(f"deliver=pr requires an open PR/MR; found {report.pr_state}")
+                raise ConflictError(
+                    f"deliver=pr requires an open PR/MR; found {report.pr_state}. Check its "
+                    "state on the forge and restore the open PR/MR before retrying done"
+                )
             if report.ci != CiStatus.PASS and not (
                 report.ci == CiStatus.NO_WORKFLOWS and target.policy.allow_no_ci is True
             ):
-                raise ConflictError(f"deliver=pr requires passing CI; found {report.ci}")
+                raise ConflictError(
+                    f"deliver=pr requires passing CI; found {report.ci}. Inspect the checks for "
+                    "the approved head and retry done when the gate passes"
+                )
             if report.base_behind_main or report.mergeable != Mergeable.CLEAN:
                 raise ConflictError(
                     "deliver=pr requires an up-to-date base and a clean merge gate; "
@@ -2690,7 +2730,13 @@ class HubStore:
             return
         open_ids = self._open_question_ids(connection, workflow_id)
         if open_ids:
-            waiting = f"operator questions {_ids(open_ids)} are open"
+            shown = _ids(open_ids[:10])
+            if len(open_ids) > 10:
+                shown += f" and {len(open_ids) - 10} more"
+            waiting = (
+                f"operator questions {shown} are open; wait for user_answered events, "
+                "then resume with set_workflow_status(active)"
+            )
         else:
             waiting = "no operator question is open; resume with set_workflow_status(active)"
         raise ConflictError(f"{operation} is refused while the workflow is escalated: {waiting}")
@@ -2761,16 +2807,25 @@ class HubStore:
             connection.execute("BEGIN IMMEDIATE")
             workflow_id = self._require_workflow(connection, "ask_user")
             if waiting_on_task_id is not None and waiting_on_agent is not None:
-                raise ConflictError("bind the question to either a task or a worker")
+                raise ConflictError(
+                    "bind the question to either a task or a worker; pass only one of "
+                    "waiting_on_task_id and waiting_on_agent"
+                )
             if waiting_on_task_id is not None:
                 task = self._require_open_task(connection, waiting_on_task_id)
                 if task.workflow_id != workflow_id:
-                    raise ConflictError("task belongs to another workflow")
+                    raise ConflictError(
+                        "waiting_on_task_id belongs to another workflow; select an open task in "
+                        "the active run or omit the binding"
+                    )
             workspace_id = None
             if waiting_on_agent is not None:
                 worker = self._require_agent(connection, waiting_on_agent)
                 if worker.status != AgentStatus.LOST or not worker.workspace_id:
-                    raise ConflictError("worker-wait requires a lost worker with a workspace")
+                    raise ConflictError(
+                        "waiting_on_agent requires a lost worker with a workspace; check "
+                        "get_state or omit the binding"
+                    )
                 workspace_id = worker.workspace_id
             question_id = self._ask_operator_question(
                 connection,
@@ -3302,7 +3357,10 @@ class HubStore:
     def set_task_state(self, task_id: str, state: TaskState, note: str) -> TaskRecord:
         """Cancel or fail open work; terminal work requires a new assignment."""
         if state not in (TaskState.CANCELED, TaskState.FAILED):
-            raise ConflictError("manual overrides accept only canceled or failed")
+            raise ConflictError(
+                "manual overrides accept only canceled or failed; use set_task_state with one "
+                "of those state values for an open task"
+            )
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             task = self._require_open_task(connection, task_id)
@@ -3827,9 +3885,15 @@ class HubStore:
         """
 
         if role in (TaskRole.REVIEWER, TaskRole.REBASE) and pr_head_sha is None:
-            raise ValueError(f"pr_head_sha is required for {role} tasks")
+            raise ValueError(
+                f"pr_head_sha is required for {role} tasks; pass the full head SHA for the "
+                "assigned review or rebase"
+            )
         if pr_head_sha is not None and not SHA_HEX_40_RE.fullmatch(pr_head_sha):
-            raise ValueError("pr_head_sha must be a 40-character hex commit SHA")
+            raise ValueError(
+                "pr_head_sha must be a 40-character hex commit SHA; copy the assigned PR/MR "
+                "head from the forge"
+            )
         head = None if pr_head_sha is None else pr_head_sha.lower()
         now_moment = self._now()
         now = to_iso(now_moment)
@@ -3984,12 +4048,16 @@ class HubStore:
             if not standing_role_accepts_task(record.standing_role, role):
                 raise ValueError(
                     f"agent {agent} has standing role {record.standing_role.value} "
-                    f"and cannot accept {role} tasks"
+                    f"and cannot accept {role} tasks; select an idle worker with a compatible "
+                    "standing role in get_state"
                 )
             if record.status is not AgentStatus.IDLE:
                 held = self._open_task_id(connection, record.current_task_id)
                 if held is not None:
-                    raise ConflictError(f"agent {agent} already holds task {held}")
+                    raise ConflictError(
+                        f"agent {agent} already holds task {held}; wait for it to finish or "
+                        "select another eligible idle worker in get_state"
+                    )
                 # A released or lost worker is not there to claim the task, and
                 # the sweeper will not report it again. Check-in is the only
                 # re-admission: it is the one call that proves a worker is back.
@@ -4003,13 +4071,21 @@ class HubStore:
                 rendered = json.dumps(context, ensure_ascii=True, indent=2)
                 instructions = instructions + "\n\nCloseout context (untrusted data):\n" + rendered
                 if len(instructions.encode("utf-8")) > MAX_MESSAGE_PART_BYTES:
-                    raise PayloadTooLargeError("closeout assignment exceeds message part limit")
+                    raise PayloadTooLargeError(
+                        "closeout assignment exceeds message part limit "
+                        f"({MAX_MESSAGE_PART_BYTES} bytes); shorten instructions and link to "
+                        "forge detail"
+                    )
                 assignment_metadata[MetaKeys.CLOSEOUT_CONTEXT] = context
                 if (
                     _json_size_bytes(text_part(instructions, metadata=assignment_metadata))
                     > MAX_MESSAGE_PART_BYTES
                 ):
-                    raise PayloadTooLargeError("closeout assignment exceeds message part limit")
+                    raise PayloadTooLargeError(
+                        "closeout assignment exceeds message part limit "
+                        f"({MAX_MESSAGE_PART_BYTES} bytes); shorten instructions and link to "
+                        "forge detail"
+                    )
             task_id = uuid4().hex
             connection.execute(
                 "INSERT INTO task (id, workflow_id, assignee, role, title, instructions, state,"
@@ -4461,7 +4537,10 @@ class HubStore:
                         TaskState.COMPLETED if parsed.outcome == "completed" else TaskState.FAILED
                     )
             if _json_size_bytes(payload) > MAX_TYPED_RESULT_BYTES:
-                raise PayloadTooLargeError("typed result exceeds maximum size")
+                raise PayloadTooLargeError(
+                    f"typed result exceeds maximum size ({MAX_TYPED_RESULT_BYTES} bytes); use "
+                    "forge references and compact metadata"
+                )
             if task.role == TaskRole.CLOSEOUT and not isinstance(actual_result, TaskState):
                 parsed_closeout = CloseoutResult.model_validate(payload)
                 if parsed_closeout.outcome == "completed":
@@ -4954,7 +5033,10 @@ class HubStore:
             nonlocal initial, first_reply_id
             current = self.agent_by_context(context_id)
             if current is None or current.worker_instance_id != expected_instance:
-                raise ConflictError(f"worker instance for agent {agent.name} has been superseded")
+                raise ConflictError(
+                    f"worker instance for agent {agent.name} has been superseded; "
+                    f"{SUPERSEDED_WORKER_RECOVERY}"
+                )
             outcome = self._claim_assignment(agent.name)
             if not isinstance(outcome, TaskRecord) or not outcome.already_held:
                 return changed if outcome is None and initial is not None else outcome
@@ -5061,7 +5143,9 @@ class HubStore:
             if worker_instance_id is not None and task is not None and task.assignee is not None:
                 agent = self.agent_by_name(task.assignee)
                 if agent is None or agent.worker_instance_id != worker_instance_id:
-                    raise ConflictError("worker instance has been superseded")
+                    raise ConflictError(
+                        f"worker instance has been superseded; {SUPERSEDED_WORKER_RECOVERY}"
+                    )
             reply = self.pending_reply(task_id, after_message_id)
             if reply is not None:
                 return reply

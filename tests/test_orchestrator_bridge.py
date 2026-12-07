@@ -19,7 +19,7 @@ from agent_hub.signals import EVENT_KEY
 from agent_hub.store import HubStore
 from agent_hub_common import AgentProfile, TaskRole, TaskState
 from agent_hub_common.accounting import CallRecord
-from agent_hub_common.discovery import DiscoveryError, NoHubError
+from agent_hub_common.discovery import DiscoveryError, HubEndpoint, NoHubError
 from conftest import BASE_URL, TOKEN, closed_port_url, record_local_hub, reserve_port_block, rpc
 from fastapi import FastAPI
 from mcp import ClientSession, StdioServerParameters
@@ -225,6 +225,23 @@ async def test_bridge_checks_the_local_hub_identity_before_connecting(
         await bridge.close()
 
 
+async def test_orchestrator_bridge_names_recovery_when_requested_hub_differs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bridge = OrchestratorBridge()
+    bridge._endpoint = HubEndpoint(BASE_URL, TOKEN)
+    other_hub = HubEndpoint("http://other.test", "other-test-token")
+    monkeypatch.setattr("worker_mcp.orchestrator.discover", lambda *args, **kwargs: other_hub)
+    with pytest.raises(ToolError, match="use the configured hub"):
+        await _call(
+            create_orchestrator_mcp(bridge),
+            "join",
+            name="alice",
+            role="orchestrator",
+            hub="other",
+        )
+
+
 @pytest.mark.parametrize("key", [None, "decision-key"])
 @pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout])
 async def test_log_decision_retries_connection_failure(
@@ -308,8 +325,8 @@ async def test_empty_read_error_is_reported_and_logged(
         await bridge.close()
 
 
-@pytest.mark.parametrize("message", ["", "deadline exceeded"])
-async def test_read_timeout_preserves_or_supplies_message(message: str) -> None:
+@pytest.mark.parametrize("message", ["", "private transport detail"])
+async def test_read_timeout_explains_how_to_recover(message: str) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout(message, request=request)
 
@@ -318,7 +335,9 @@ async def test_read_timeout_preserves_or_supplies_message(message: str) -> None:
     try:
         with pytest.raises(httpx.ReadTimeout) as exc:
             await bridge.call("log_decision", {"summary": "s", "rationale": "r"})
-        assert str(exc.value) == (message or "ReadTimeout (hub transport timeout)")
+        assert "ReadTimeout" in str(exc.value)
+        assert "read get_state on reconnection" in str(exc.value)
+        assert "private transport detail" not in str(exc.value)
     finally:
         await bridge.close()
 
@@ -426,7 +445,7 @@ async def test_bridge_close_detaches_its_held_wait(
         late = await client.post(
             "/rpc", json=rpc("hub.heartbeat", {}), headers={"X-Robomate-Session": bridge.session}
         )
-        assert late.json()["error"]["message"] == "orchestrator session detached"
+        assert "ask the operator to resume" in late.json()["error"]["message"]
 
         successor = OrchestratorBridge(http_client=client)
         try:
@@ -884,8 +903,15 @@ async def test_static_bridge_joins_as_orchestrator_and_fences_worker_tools(
             for phrase in ("get_state", "start_workflow()", "Do not end your turn"):
                 assert phrase in again["guide"]
             assert (await _call(server, "whoami"))["standing_role"] == "orchestrator"
-            with pytest.raises(ToolError, match="worker role"):
+            with pytest.raises(ToolError, match="as orchestrator use wait_for_event"):
                 await _call(server, "await_assignment", timeout_s=0)
+            for role, page in (("worker", 1), ("orchestrator", None)):
+                with pytest.raises(
+                    ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'
+                ):
+                    await _call(server, "get_role_guide", role=role, page=page)
+            with pytest.raises(ToolError, match="start at page=1"):
+                await _call(server, "get_role_guide", role="orchestrator", page=0)
             run = await _call(server, "start_workflow", statement="Closeout static bridge")
             await _call(server, "request_closeout_reports", run_id=run["run_id"])
             receipt = await _call(
@@ -1041,7 +1067,17 @@ async def test_prepared_bridge_pages_guide(settings: Any, tmp_path: Path) -> Non
         bridge = OrchestratorBridge(cwd=tmp_path, http_client=http)
         try:
             server = create_orchestrator_mcp(bridge)
+            with pytest.raises(ToolError, match="operator-assigned name and role"):
+                await _call(server, "get_role_guide", role="orchestrator", page=1)
+            with pytest.raises(ToolError, match="ask the operator for the worker bridge"):
+                await _call(server, "join", name="bob", role="worker")
             joined = await _call(server, "join", name="alice", role="orchestrator")
+            with pytest.raises(ToolError, match="use the configured orchestrator name"):
+                await _call(server, "join", name="other", role="orchestrator")
+            with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
+                await _call(server, "get_role_guide", role="orchestrator")
+            with pytest.raises(ToolError, match="start at page=1"):
+                await _call(server, "get_role_guide", role="orchestrator", page=0)
             assert len(json.dumps(joined).encode()) < 40000
             assert "get_role_guide" in joined["guide"]
             for phrase in ("get_state", "start_workflow()", "Do not end your turn"):
@@ -1055,7 +1091,7 @@ async def test_prepared_bridge_pages_guide(settings: Any, tmp_path: Path) -> Non
                 if page == int(header.split("/")[1]):
                     break
             assert "".join(parts) == full
-            with pytest.raises(ToolError, match="only fetch its own guide"):
+            with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
                 await _call(server, "get_role_guide", role="worker", page=1)
         finally:
             await bridge.close()

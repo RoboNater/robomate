@@ -306,7 +306,9 @@ async def test_url_outside_the_bound_project_is_refused_before_any_glab_call(
     runner = FakeGlab({})
     gate, _ = make_gate(runner)
 
-    with pytest.raises(MergeGateError, match="refusing merge request URL"):
+    with pytest.raises(
+        MergeGateError, match="use https://gitlab-box.local/.*/-/merge_requests/<iid>"
+    ):
         await gate.check(url, HEAD_SHA)
 
     assert runner.calls == []
@@ -782,7 +784,7 @@ async def test_error_handling_invalid_sha_reported() -> None:
     )
     gate, clock = make_gate(runner)
 
-    with pytest.raises(GitLabGateError, match="not a commit SHA"):
+    with pytest.raises(GitLabGateError, match="report persistent malformed output"):
         await gate.check(MR_URL, HEAD_SHA)
 
 

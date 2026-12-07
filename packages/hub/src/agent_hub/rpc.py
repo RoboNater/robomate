@@ -29,7 +29,7 @@ from agent_hub_common.waits import (
     valid_wait_mode,
 )
 from fastapi import BackgroundTasks, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, StrictBool, validate_call
+from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError, validate_call
 from pydantic_core import to_jsonable_python
 
 from .accounting import CallAccounting
@@ -144,10 +144,18 @@ def require_operator(headers: Mapping[str, str], expected: str | None) -> None:
     """
 
     if expected is None:
-        raise RpcError(OPERATOR_REQUIRED, "this hub has no operator credential loaded")
+        raise RpcError(
+            OPERATOR_REQUIRED,
+            "this hub has no operator credential loaded; ask the operator to restore operator "
+            "CLI access",
+        )
     candidate = headers.get(OPERATOR_HEADER)
     if candidate is None or not token_matches(candidate.strip(), expected):
-        raise RpcError(OPERATOR_REQUIRED, f"{OPERATOR_HEADER} with the operator token is required")
+        raise RpcError(
+            OPERATOR_REQUIRED,
+            f"{OPERATOR_HEADER} with the operator token is required; ask the operator to run "
+            "the corresponding robomate CLI command",
+        )
 
 
 @dataclass(slots=True)
@@ -225,10 +233,20 @@ class RpcDispatcher:
             return _error(request_id, exc.code, exc.message)
         except Exception as exc:
             code = error_code(exc)
+            message = str(exc)
             if code == INTERNAL_ERROR:
                 logger.exception("Unhandled error serving /rpc")
+                message = "internal hub error; report the failed call to the operator"
+            elif isinstance(exc, ValidationError):
+                error = exc.errors(include_input=False, include_context=False)[0]
+                field = ".".join(str(part) for part in error["loc"])
+                message = f"{field}: {error['msg']}" if field else error["msg"]
+                message = (
+                    f"Argument validation error: {message}. "
+                    "Correct the arguments using the tool schema"
+                )
             self._audit(audit, f"error {code}")
-            return _error(request_id, code, str(exc))
+            return _error(request_id, code, message)
         self._audit(audit, "ok")
         return {"jsonrpc": "2.0", "id": request_id, "result": to_jsonable_python(result)}
 
@@ -260,7 +278,10 @@ class RpcDispatcher:
             or "id" not in payload
             or not _valid_id(payload["id"])
         ):
-            raise RpcError(INVALID_REQUEST, "Invalid Request")
+            raise RpcError(
+                INVALID_REQUEST,
+                "Invalid Request; send a JSON-RPC 2.0 object with a method string and a valid id",
+            )
         headers = request.headers
         caller = parse_caller(headers)
         if caller is not None:
@@ -526,7 +547,11 @@ class RpcDispatcher:
             # Load the guide before changing ownership: a missing appendix must
             # not fence the current session after a failed join.
             if self.guides_dir is None:
-                raise RpcError(NOT_FOUND, "orchestrator guide is unavailable")
+                raise RpcError(
+                    NOT_FOUND,
+                    "orchestrator guide is unavailable; ask the operator to check the hub "
+                    "installation before retrying join",
+                )
             forge = str((self.hub_info or {}).get("forge", "github"))
             try:
                 guide = bytes(guide_response(self.guides_dir, "orchestrator", forge).body).decode(
@@ -750,7 +775,11 @@ class RpcDispatcher:
             return {"recorded": recorded, "rejected": rejected}
         operation = self._operations.get(method)
         if operation is None:
-            raise RpcError(METHOD_NOT_FOUND, "Method not found")
+            raise RpcError(
+                METHOD_NOT_FOUND,
+                "Method not found; use the tool name supplied by the robomate bridge or the "
+                "matching robomate CLI command",
+            )
         # Omitted params mean no arguments; an explicit null is not an object.
         params = payload.get("params", {})
         if not isinstance(params, dict):
@@ -1027,13 +1056,24 @@ class RpcDispatcher:
         if current is not None:
             if current.session == session:
                 if current.actor != actor:
-                    raise RpcError(CONFLICT, "orchestrator session belongs to another actor")
+                    raise RpcError(
+                        CONFLICT,
+                        "orchestrator session belongs to another actor; use the "
+                        "operator-assigned name and session or ask the operator to recover the "
+                        "bridge",
+                    )
                 activity = self.ops.store.activity.orchestrator()
                 if not detaching and activity is not None and activity.detached:
-                    raise RpcError(CONFLICT, "orchestrator session detached")
+                    raise RpcError(
+                        CONFLICT,
+                        "orchestrator session detached; ask the operator to resume the assigned "
+                        "orchestrator bridge",
+                    )
             elif not takeover:
                 raise RpcError(
-                    CONFLICT, "an orchestrator is already attached; join with takeover=true"
+                    CONFLICT,
+                    "an orchestrator is already attached; ask the operator to confirm recovery "
+                    "before using join with takeover=true",
                 )
         return current
 

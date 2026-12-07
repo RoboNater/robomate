@@ -865,6 +865,27 @@ async def test_from_env_settings_join_honors_explicit_workspace(tmp_path: Path) 
 # hubs of one repository without collision.
 
 
+def test_invalid_branch_label_explains_how_to_correct_the_statement() -> None:
+    from agent_hub.branches import BranchError, branch_name
+
+    with pytest.raises(BranchError, match="correct the issue reference or slug") as error:
+        branch_name("hub", "bob", "private detail " * 1500)
+    assert "1 to 40" in str(error.value) and "private detail" not in str(error.value)
+
+
+def test_branch_ref_lookup_failure_routes_recovery_to_the_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_hub.branches import BranchError, ensure_branch_available
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("private git error")
+
+    monkeypatch.setattr("agent_hub.branches.subprocess.run", fail)
+    with pytest.raises(BranchError, match="ask the operator to check Git in the hub checkout"):
+        ensure_branch_available(tmp_path, "robomate/hub/bob/7")
+
+
 def test_branch_label_derivation_prefers_issue_number_and_slugifies() -> None:
     from agent_hub.branches import derive_branch_label
 
@@ -931,7 +952,7 @@ def test_existing_local_ref_is_refused(tmp_path: Path) -> None:
         capture_output=True,
         cwd=common.parent if common.name == ".git" else Path.cwd(),
     )
-    with pytest.raises(ConflictError, match="already exists locally"):
+    with pytest.raises(ConflictError, match="ask the operator to resolve the collision"):
         store.assign_task("bob", "implementer", "Build", "build it")
 
 
@@ -955,7 +976,7 @@ def test_existing_origin_ref_is_refused(tmp_path: Path) -> None:
         capture_output=True,
         cwd=cwd,
     )
-    with pytest.raises(ConflictError, match="already exists on origin"):
+    with pytest.raises(ConflictError, match="ask the operator to resolve the collision"):
         store.assign_task("bob", "implementer", "Build", "build it")
 
 

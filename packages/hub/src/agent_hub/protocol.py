@@ -51,6 +51,7 @@ from a2a.types import TaskState as A2ATaskState
 from agent_hub_common import (
     MAX_MESSAGE_PART_BYTES,
     MAX_TYPED_RESULT_BYTES,
+    SCHEMA_VERSION,
     UNKNOWN,
     WORKER_STANDING_ROLES,
     AgentProfile,
@@ -82,6 +83,7 @@ from .accounting import note_a2a
 from .bridge_source import bridge_revision_warning, sanitize_bridge_source
 from .closeout import SafeCloseoutError
 from .store import (
+    SUPERSEDED_WORKER_RECOVERY,
     AgentRecord,
     Claimant,
     ConflictError,
@@ -125,6 +127,10 @@ logger = logging.getLogger(__name__)
 
 JOIN_TEXT = "READY"
 NEXT_TEXT = "NEXT"
+_INVALID_CLOSEOUT_REQUEST = (
+    "invalid closeout report request; call submit_closeout_report with the requested run_id "
+    "and a report object without credentials"
+)
 SSE_MEDIA_TYPE = "text/event-stream"
 # Proxies that buffer would defeat the point of holding the response open.
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
@@ -183,8 +189,21 @@ class ResultValidationError(ProtocolError):
 class UnsupportedSchemaVersionError(ProtocolError):
     """Raised when an unsupported hub.schema_version is encountered."""
 
-    def __init__(self, version: Any) -> None:
-        super().__init__(InvalidParamsError(message=f"unsupported schema_version: {version!r}"))
+    def __init__(self, version: Any = None, *, missing: bool = False) -> None:
+        # Only small integer versions are useful diagnostics. Never echo arbitrary metadata.
+        shown = f" (got {version})" if type(version) is int and abs(version) < 1000 else ""
+        reason = (
+            f"metadata.{MetaKeys.SCHEMA_VERSION} is required"
+            if missing
+            else f"unsupported schema_version{shown}"
+        )
+        super().__init__(
+            InvalidParamsError(
+                message=f"{reason}; metadata.{MetaKeys.SCHEMA_VERSION} "
+                f"must be integer {SCHEMA_VERSION}. Ask the operator to check the bridge and "
+                "hub versions"
+            )
+        )
 
 
 def _invalid(message: str) -> ProtocolError:
@@ -194,15 +213,15 @@ def _invalid(message: str) -> ProtocolError:
 def _check_schema_version(metadata: Mapping[str, Any]) -> None:
     if MetaKeys.SCHEMA_VERSION in metadata:
         version = metadata[MetaKeys.SCHEMA_VERSION]
-        if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+        if type(version) is not int or version != SCHEMA_VERSION:
             raise UnsupportedSchemaVersionError(version)
 
 
 def _require_schema_version(metadata: Mapping[str, Any]) -> None:
     if MetaKeys.SCHEMA_VERSION not in metadata:
-        raise UnsupportedSchemaVersionError("metadata.hub.schema_version is required")
+        raise UnsupportedSchemaVersionError(missing=True)
     version = metadata[MetaKeys.SCHEMA_VERSION]
-    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+    if type(version) is not int or version != SCHEMA_VERSION:
         raise UnsupportedSchemaVersionError(version)
 
 
@@ -228,10 +247,16 @@ def _require_worker_instance_id(metadata: Mapping[str, Any]) -> str:
 
 def _require_result(metadata: Mapping[str, Any]) -> dict[str, Any]:
     if MetaKeys.RESULT not in metadata or metadata[MetaKeys.RESULT] is None:
-        raise ResultValidationError(f"metadata.{MetaKeys.RESULT} is required")
+        raise ResultValidationError(
+            f"metadata.{MetaKeys.RESULT} is required; use submit_result with the object from "
+            "your assigned role guide"
+        )
     raw_result = metadata[MetaKeys.RESULT]
     if not isinstance(raw_result, dict):
-        raise ResultValidationError(f"metadata.{MetaKeys.RESULT} must be an object")
+        raise ResultValidationError(
+            f"metadata.{MetaKeys.RESULT} must be an object; use submit_result with the schema "
+            "from your assigned role guide"
+        )
     return dict(raw_result)
 
 
@@ -587,7 +612,7 @@ class A2AProtocol:
             PayloadTooLargeError,
         ) as exc:
             if closeout_intent and isinstance(exc, ProtocolError):
-                error = InvalidParamsError(message="invalid closeout report request")
+                error = InvalidParamsError(message=_INVALID_CLOSEOUT_REQUEST)
             elif isinstance(exc, ProtocolError):
                 error = exc.error
             else:
@@ -599,7 +624,7 @@ class A2AProtocol:
             )
         except ProtocolError as exc:
             error = (
-                InvalidParamsError(message="invalid closeout report request")
+                InvalidParamsError(message=_INVALID_CLOSEOUT_REQUEST)
                 if closeout_intent and not isinstance(exc, SafeCloseoutProtocolError)
                 else exc.error
             )
@@ -610,7 +635,10 @@ class A2AProtocol:
             return _error_response(request_id, InvalidRequestError(message=str(exc)))
         except Exception:
             logger.exception("Unhandled error serving %s", method)
-            return _error_response(request_id, InternalError())
+            return _error_response(
+                request_id,
+                InternalError(message="internal hub error; report the failed call to the operator"),
+            )
 
     async def _dispatch(
         self, method: str, payload: Any, request_id: RequestId, remote_addr: str | None
@@ -745,6 +773,8 @@ class A2AProtocol:
                 f"worker {agent_name} registration refused: {warning}. "
                 "Ask the operator to update the bridge install and restart the agents."
             )
+        if warnings:
+            warnings.append("Ask the operator to verify the bridge install matches the hub")
         return {
             "bridge_version": bridge_version,
             "hub_version": hub_version,
@@ -1017,12 +1047,14 @@ class A2AProtocol:
             elif "verdict" in result_dict:
                 typed_result = ReviewerResult.model_validate(result_dict)
             else:
-                raise ValueError("result must specify 'outcome' or 'verdict'")
+                raise ValueError(
+                    "result must specify 'outcome' or 'verdict'; read get_role_guide for your "
+                    "assigned role before retrying submit_result"
+                )
         except ValidationError as exc:
-            first_err = exc.errors()[0]
-            msg = first_err.get("msg", str(exc))
-            loc = ".".join(str(part) for part in first_err.get("loc", []))
-            raise ResultValidationError(f"{loc}: {msg}" if loc else msg) from exc
+            raise ResultValidationError(
+                f"{_first_error(exc)}. Check the result shape in your assigned role guide"
+            ) from exc
         except ValueError as exc:
             raise ResultValidationError(str(exc)) from exc
 
@@ -1281,7 +1313,10 @@ class A2AProtocol:
     ) -> AgentRecord:
         instance_id = _require_worker_instance_id(metadata)
         if instance_id != agent.worker_instance_id:
-            raise _invalid(f"worker instance for agent {agent.name} has been superseded")
+            raise _invalid(
+                f"worker instance for agent {agent.name} has been superseded; "
+                f"{SUPERSEDED_WORKER_RECOVERY}"
+            )
         if agent.status.value == "lost":
             raise _invalid(f"agent {agent.name} is lost; join with a new worker instance")
         return agent
@@ -1308,6 +1343,6 @@ def _validate(model: type[Any], payload: Any) -> Any:
 
 
 def _first_error(exc: ValidationError) -> str:
-    first = exc.errors()[0]
+    first = exc.errors(include_input=False, include_context=False)[0]
     location = ".".join(str(part) for part in first["loc"])
     return f"{location}: {first['msg']}" if location else first["msg"]

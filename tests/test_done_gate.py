@@ -170,7 +170,7 @@ async def test_default_refuses_unmerged_even_with_cached_merge(
     wid, run_id = approved_run(store, pr_url, {"closeout": False})
     store.record_gate_reading(pr_url, HEAD, report=reading(pr_url), elapsed_s=0)
     gate = FakeGate(reading(pr_url, state=state))
-    with pytest.raises(ConflictError, match="requires a merged PR/MR"):
+    with pytest.raises(ConflictError, match="orchestrator guide's merge gate"):
         await done(store, gate, run_id)
     assert gate.calls == 1
     assert store.get_workflow(wid)["status"] == "active"
@@ -198,7 +198,11 @@ async def test_done_fails_closed(store: HubStore, pr_url: str, failure: str | No
         "forge": {},
     }
     gate = FakeGate(replace(reading(pr_url), **changes[failure]), unavailable=failure == "forge")
-    with pytest.raises((ConflictError, MergeGateError)):
+    guidance = {
+        "missing_sha": "confirm the merge on the forge",
+        "forge": "forge unavailable",
+    }.get(failure or "", "check the recorded PR/MR")
+    with pytest.raises((ConflictError, MergeGateError), match=guidance):
         await done(store, gate, run_id)
     assert store.get_workflow(store.get_state()["workflow"]["id"])["status"] == "active"
 
@@ -221,7 +225,15 @@ async def test_pr_delivery_requires_open_approved_clean_head(
     }
     gate = FakeGate(replace(reading(pr_url, state=PrState.OPEN), **changes[failure]))
     if failure:
-        with pytest.raises(ConflictError, match="deliver=pr"):
+        guidance = {
+            "merged": "restore the open PR/MR",
+            "closed": "restore the open PR/MR",
+            "ci": "Inspect the checks for the approved head",
+            "no_ci": "Inspect the checks for the approved head",
+            "stale": "refresh the PR/MR and its approval",
+            "conflict": "refresh the PR/MR and its approval",
+        }[failure]
+        with pytest.raises(ConflictError, match=guidance):
             await done(store, gate, run_id)
         assert store.get_workflow(wid)["status"] == "active"
     else:

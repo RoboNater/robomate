@@ -2,11 +2,15 @@
 
 import json
 
+PAGE_MINIMUM_ERROR = (
+    "page must be at least 1; start at page=1 and follow the page count in the guide"
+)
+
 
 def guide_page(guide: str, page: int) -> str:
     """Return a numbered page; its JSON-escaped content is at most 18 KB."""
     if page < 1:
-        raise ValueError("page must be at least 1")
+        raise ValueError(PAGE_MINIMUM_ERROR)
     pages: list[str] = []
     start = 0
     size = 0

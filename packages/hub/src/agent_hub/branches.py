@@ -67,7 +67,11 @@ def branch_name(hub: str, agent: str, label: str) -> str:
     try:
         validate_agent_name(label)
     except ValueError as exc:
-        raise BranchError(f"invalid branch label {label!r}: {exc}") from exc
+        raise BranchError(
+            "invalid branch label; use a non-reserved name with 1 to 40 lowercase letters, "
+            "digits, hyphens or underscores, starting and ending with a letter or digit. "
+            "Ask the operator to correct the issue reference or slug in the statement"
+        ) from exc
     return f"robomate/{hub}/{agent}/{label}"
 
 
@@ -88,7 +92,10 @@ def _ref_exists(common: Path, ref: str) -> bool:
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         logger.warning("cannot check ref %s in %s: %s", ref, common, exc)
-        raise BranchError(f"cannot check whether branch ref {ref!r} exists: {exc}") from exc
+        raise BranchError(
+            f"cannot check whether branch ref {ref!r} exists; ask the operator to check Git in "
+            "the hub checkout before retrying"
+        ) from exc
     return completed.returncode == 0
 
 
@@ -106,7 +113,13 @@ def ensure_branch_available(common: Path | None, branch: str) -> None:
         return
     local_ref = f"refs/heads/{branch}"
     if _ref_exists(common, local_ref):
-        raise BranchError(f"branch {branch!r} already exists locally ({local_ref})")
+        raise BranchError(
+            f"branch {branch!r} already exists locally ({local_ref}); ask the operator to "
+            "resolve the collision or use a distinct run label"
+        )
     origin_ref = f"refs/remotes/origin/{branch}"
     if _ref_exists(common, origin_ref):
-        raise BranchError(f"branch {branch!r} already exists on origin ({origin_ref})")
+        raise BranchError(
+            f"branch {branch!r} already exists on origin ({origin_ref}); ask the operator to "
+            "resolve the collision or use a distinct run label"
+        )

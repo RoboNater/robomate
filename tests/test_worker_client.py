@@ -410,13 +410,13 @@ async def test_get_role_guide_no_cache(
     worker = WorkerHubClient(worker_settings, http_client=client)
 
     # Invalid slug rejection
-    with pytest.raises(ValueError, match="Role must be a slug"):
+    with pytest.raises(ValueError, match="use the role from the assignment"):
         await worker.get_role_guide("Implementer")
-    with pytest.raises(ValueError, match="Role must be a slug"):
+    with pytest.raises(ValueError, match="use the role from the assignment"):
         await worker.get_role_guide("../traversal")
 
     # Unknown guide -> 404 / FileNotFoundError
-    with pytest.raises(FileNotFoundError, match="not found"):
+    with pytest.raises(FileNotFoundError, match="report the missing guide to the operator"):
         await worker.get_role_guide("reviewer")
 
     # Fetch guide
@@ -488,7 +488,7 @@ async def test_report_progress_and_submit_result(
     assert event is not None and event.payload.get("note") == "50% done"
 
     # Submit result
-    with pytest.raises(ValueError, match="status must be 'completed' or 'failed'"):
+    with pytest.raises(ValueError, match="use the typed result object"):
         await worker.submit_result(task.id, "unknown", "bad status")
 
     res = await worker.submit_result(
@@ -657,19 +657,54 @@ async def test_stream_rpc_json_error_raises_protocol_error(
     assert "not assigned to bob" in exc_info.value.message.lower()
 
 
-@pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(
-    ("error", "message"),
+    ("content_type", "body", "guidance"),
     [
-        (httpx.ReadError, "ReadError (hub connection dropped)"),
-        (httpx.ReadTimeout, "ReadTimeout (hub transport timeout)"),
+        ("text/plain", "private body", "report the unexpected streaming response"),
+        ("application/json", '{"private": "body"}', "report the protocol mismatch"),
+        ("text/event-stream", 'data: ["private"]\n\n', "report the malformed stream"),
+        ("text/event-stream", ": private\n\n", "retry the same wait"),
     ],
 )
-async def test_empty_transport_error_names_type(
-    worker_settings: WorkerSettings, stream: bool, error: type[httpx.TransportError], message: str
+async def test_malformed_wait_response_points_to_recovery(
+    worker_settings: WorkerSettings, content_type: str, body: str, guidance: str
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": content_type}, text=body)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url=BASE_URL
+    ) as client:
+        worker = WorkerHubClient(worker_settings, http_client=client)
+        with pytest.raises(WorkerProtocolError, match=guidance) as error:
+            await worker._stream_rpc("message/stream", {}, 1)
+        assert "private" not in str(error.value)
+
+
+async def test_worker_join_reports_how_to_correct_role_and_identity(
+    client: httpx.AsyncClient, worker_settings: WorkerSettings
+) -> None:
+    worker = WorkerHubClient(worker_settings, http_client=client)
+    with pytest.raises(ValueError, match="use the standing role assigned by the operator"):
+        await worker.join("bob", "private-role")
+    try:
+        await worker.join("bob", "worker")
+        with pytest.raises(ValueError, match="use whoami to check the session"):
+            await worker.join("bob", "implementer")
+    finally:
+        await worker.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ReadError, httpx.ReadTimeout],
+)
+async def test_transport_failure_names_type_and_recovery(
+    worker_settings: WorkerSettings, stream: bool, error: type[httpx.TransportError]
 ) -> None:
     def fail(request: httpx.Request) -> httpx.Response:
-        raise error("", request=request)
+        raise error("private transport detail", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(fail), base_url=BASE_URL) as client:
         worker = WorkerHubClient(replace(worker_settings, max_retries=0), http_client=client)
@@ -678,7 +713,9 @@ async def test_empty_transport_error_names_type(
                 await worker._stream_rpc("test", {}, 1)
             else:
                 await worker._request_with_retry("GET", "/")
-        assert str(exc.value) == message
+        message = str(exc.value)
+        assert error.__name__ in message and "check the session with whoami" in message
+        assert "private transport detail" not in message
 
 
 async def test_retry_on_503(worker_settings: WorkerSettings, tmp_path: Path) -> None:
@@ -1449,7 +1486,7 @@ async def test_restart_during_long_stream_errors_without_replaying_hold_and_brid
         transport=httpx.MockTransport(respond), base_url=BASE_URL
     ) as client:
         worker = WorkerHubClient(worker_settings, http_client=client)
-        with pytest.raises(httpx.ReadError, match="hub restarted"):
+        with pytest.raises(httpx.ReadError, match="check the session with whoami"):
             await worker._stream_rpc("message/stream", {}, 1800)
         assert len(calls) == 1
         assert calls[0].extensions["timeout"]["read"] == 1815
@@ -1581,10 +1618,23 @@ async def test_superseded_held_stream_returns_protocol_error(
     hub_store.register_worker("bob", worker_instance_id="replacement", takeover=True)
     try:
         await wait_until(pending.done, "superseded stream rejected")
-        with pytest.raises(WorkerProtocolError, match="superseded"):
+        with pytest.raises(
+            WorkerProtocolError, match="stop using this session and ask the operator"
+        ):
             await pending
     finally:
         pending.cancel()
+
+
+async def test_closeout_report_client_limit_explains_how_to_shorten_it(
+    worker_settings: WorkerSettings,
+) -> None:
+    from agent_hub_common import MAX_TYPED_RESULT_BYTES
+
+    worker = WorkerHubClient(worker_settings)
+    worker.context_id = "test-context"
+    with pytest.raises(ValueError, match="shorten the summary and use forge links for evidence"):
+        await worker.submit_closeout_report("test-run", {"summary": "x" * MAX_TYPED_RESULT_BYTES})
 
 
 async def test_replaced_instance_cannot_claim_work_when_stream_body_starts_late(

@@ -13,6 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BeforeValidator, Field
 
 from .client import WorkerHubClient
+from .guide_pages import PAGE_MINIMUM_ERROR, guide_page
 from .telemetry import HttpIO, current_http_io
 
 Timeout = Annotated[float, Field(ge=0, le=1800, allow_inf_nan=False)]
@@ -68,7 +69,10 @@ def create_worker_mcp(
 
     def require_joined(resolved: WorkerHubClient) -> None:
         if resolved.standing_role is StandingRole.ORCHESTRATOR:
-            raise RuntimeError("this tool requires a worker role")
+            raise RuntimeError(
+                "this tool requires a worker role; as orchestrator use wait_for_event or "
+                "get_state to follow the run"
+            )
         if not resolved.is_joined:
             raise RuntimeError("Worker has not joined yet; call join(name=..., role=...) first")
 
@@ -130,22 +134,29 @@ def create_worker_mcp(
         resolved = await resolve()
         if resolved.standing_role is StandingRole.ORCHESTRATOR:
             if not resolved.is_joined:
-                raise RuntimeError("orchestrator has not joined")
+                raise RuntimeError(
+                    "orchestrator has not joined; call join with the operator-assigned name and "
+                    "role before fetching the guide"
+                )
             if role != "orchestrator":
-                raise RuntimeError("orchestrator may only fetch its own guide")
+                raise RuntimeError(
+                    "orchestrator may only fetch its own guide; call "
+                    'get_role_guide(role="orchestrator", page=1)'
+                )
             if page is None:
-                raise ValueError("request orchestrator guide pages starting at 1")
+                raise ValueError(
+                    "request orchestrator guide pages starting at 1; call "
+                    'get_role_guide(role="orchestrator", page=1)'
+                )
         else:
             require_joined(resolved)
         if page is not None and page < 1:
-            raise ValueError("page must be at least 1")
+            raise ValueError(PAGE_MINIMUM_ERROR)
         guide = await invoke(
             resolved, "get_role_guide", resolved.get_role_guide(role), {"role": role, "page": page}
         )
         if page is None:
             return guide
-        from .guide_pages import guide_page
-
         return guide_page(guide, page)
 
     @server.tool()

@@ -40,7 +40,7 @@ def test_valid_implementer_result_completed() -> None:
 
 
 def test_implementer_result_completed_requires_pr_url_and_head_sha() -> None:
-    with pytest.raises(ValidationError, match="pr_url"):
+    with pytest.raises(ValidationError, match="include the opened PR/MR URL"):
         ImplementerResult(
             outcome=ImplementerOutcome.COMPLETED,
             pr_url=None,
@@ -48,7 +48,7 @@ def test_implementer_result_completed_requires_pr_url_and_head_sha() -> None:
             summary="Done",
         )
 
-    with pytest.raises(ValidationError, match="pr_url"):
+    with pytest.raises(ValidationError, match="include the opened PR/MR URL"):
         ImplementerResult(
             outcome=ImplementerOutcome.COMPLETED,
             pr_url="",
@@ -56,7 +56,7 @@ def test_implementer_result_completed_requires_pr_url_and_head_sha() -> None:
             summary="Done",
         )
 
-    with pytest.raises(ValidationError, match="head_sha"):
+    with pytest.raises(ValidationError, match="copy the full 40-character hex head SHA"):
         ImplementerResult(
             outcome=ImplementerOutcome.COMPLETED,
             pr_url="https://github.com/org/repo/pull/1",
@@ -139,7 +139,7 @@ def test_valid_reviewer_result_approved() -> None:
 
 
 def test_reviewer_result_approved_requires_reviewed_head_sha_and_empty_blocking_findings() -> None:
-    with pytest.raises(ValidationError, match="reviewed_head_sha"):
+    with pytest.raises(ValidationError, match="give the full 40-character hex SHA you reviewed"):
         ReviewerResult(
             verdict=ReviewerVerdict.APPROVED,
             reviewed_head_sha=None,
@@ -147,7 +147,7 @@ def test_reviewer_result_approved_requires_reviewed_head_sha_and_empty_blocking_
             summary="LGTM",
         )
 
-    with pytest.raises(ValidationError, match="blocking_findings to be empty"):
+    with pytest.raises(ValidationError, match="use verdict=changes_requested"):
         ReviewerResult(
             verdict=ReviewerVerdict.APPROVED,
             reviewed_head_sha=VALID_SHA,
@@ -197,13 +197,13 @@ def test_a_clean_rebase_reports_its_new_head_and_no_conflicts() -> None:
 
 
 def test_a_completed_rebase_requires_its_head_sha() -> None:
-    with pytest.raises(ValidationError, match="head_sha"):
+    with pytest.raises(ValidationError, match="copy the full 40-character hex head SHA"):
         RebaseResult(outcome=ImplementerOutcome.COMPLETED, summary="Rebased")
 
 
 @pytest.mark.parametrize("resolution", [None, "", "   "])
 def test_resolved_conflicts_must_say_how_they_were_resolved(resolution: str | None) -> None:
-    with pytest.raises(ValidationError, match="resolution_summary"):
+    with pytest.raises(ValidationError, match="describe how you resolved the conflicts"):
         RebaseResult(
             outcome=ImplementerOutcome.COMPLETED,
             head_sha=VALID_SHA,

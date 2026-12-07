@@ -191,7 +191,31 @@ class OrchestratorOps(OrchestratorTools):
             elapsed_s=report.elapsed_s,
             workflow_id=workflow_id,
         )
-        return asdict(report)
+        payload = asdict(report)
+        guidance = []
+        if not report.head_matches:
+            guidance.append("Obtain a typed review for current_head_sha before merging.")
+        if report.pr_state == "closed":
+            guidance.append("The merge gate requires an open PR/MR. Escalate with ask_user.")
+        if report.base_behind_main:
+            guidance.append("Assign a rebase for the approved head and check the gate again.")
+        if report.mergeable == "conflicting":
+            guidance.append("Assign a rebase to resolve conflicts and review the resolved head.")
+        elif report.mergeable == "unknown":
+            guidance.append("Recheck the gate after the forge computes mergeability.")
+        if report.ci == "fail":
+            guidance.append(
+                "Read the failed checks and coordinate a fix before rechecking the gate."
+            )
+        elif report.ci in ("pending", "no_checks"):
+            guidance.append("Use wait_for_event for CI on the current head, then recheck the gate.")
+        elif report.ci == "cancelled":
+            guidance.append("Inspect the cancelled checks on the forge and recheck after CI runs.")
+        elif report.ci == "no_workflows":
+            guidance.append("Check the run's allow_no_ci policy before proceeding.")
+        if guidance:
+            payload["guidance"] = guidance
+        return payload
 
     async def reply(self, task_id: str, text: str, message_id: int) -> dict[str, bool]:
         applied = self.store.reply(task_id, text, message_id=message_id)

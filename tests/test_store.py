@@ -29,6 +29,7 @@ from agent_hub.store import (
     TaskRecord,
 )
 from agent_hub_common import (
+    MAX_TYPED_RESULT_BYTES,
     AgentProfile,
     AgentStatus,
     EventKind,
@@ -349,7 +350,7 @@ def test_a_malformed_head_sha_is_refused_before_anything_is_assigned(
 ) -> None:
     store.register_worker("bob")
 
-    with pytest.raises(ValueError, match="pr_head_sha"):
+    with pytest.raises(ValueError, match="copy the assigned PR/MR head from the forge"):
         store.assign_task("bob", "reviewer", "Review", "Review it", pr_head_sha=sha)
 
     assert store.tasks() == []
@@ -394,7 +395,7 @@ def test_a_second_assignment_to_a_busy_agent_is_refused(store: HubStore) -> None
     store.register_worker("bob")
     assign(store)
 
-    with pytest.raises(ConflictError, match="already holds"):
+    with pytest.raises(ConflictError, match="select another eligible idle worker in get_state"):
         assign(store)
 
 
@@ -1349,6 +1350,56 @@ def test_task_wait_binding_requires_an_open_task(store: HubStore) -> None:
             store.ask_user("Wait?", None, actor="alice", session="s1", waiting_on_task_id=task)
     assert store.open_operator_questions() == []
     assert store.get_state()["workflow"]["status"] == "active"
+
+
+def test_question_binding_errors_describe_the_allowed_target(store: HubStore) -> None:
+    store.register_worker("bob")
+    task_id = assign(store)
+    with pytest.raises(ConflictError, match="pass only one of waiting_on_task_id"):
+        store.ask_user(
+            "Wait?",
+            None,
+            actor="alice",
+            session="s1",
+            waiting_on_agent="bob",
+            waiting_on_task_id=task_id,
+        )
+    with pytest.raises(ConflictError, match="requires a lost worker with a workspace"):
+        store.ask_user("Wait?", None, actor="alice", session="s1", waiting_on_agent="bob")
+    assert store.open_operator_questions() == []
+    assert store.get_state()["workflow"]["status"] == "active"
+
+
+def test_task_from_another_run_is_an_invalid_question_binding(store: HubStore) -> None:
+    store.register_worker("bob")
+    task_id = assign(store)
+    queued = store.start_workflow("Queued work")
+    with database(store.path) as connection:
+        connection.execute("UPDATE task SET workflow_id = ? WHERE id = ?", (queued, task_id))
+    with pytest.raises(ConflictError, match="select an open task in the active run"):
+        store.ask_user("Wait?", None, actor="alice", session="s1", waiting_on_task_id=task_id)
+    assert store.open_operator_questions() == []
+
+
+def test_manual_task_override_names_valid_states_and_call(store: HubStore) -> None:
+    store.register_worker("bob")
+    task_id = assign(store)
+    with pytest.raises(ConflictError, match="use set_task_state with one of those state values"):
+        store.set_task_state(task_id, TaskState.COMPLETED, "Done")
+
+
+def test_result_over_cap_after_model_defaults_points_to_forge_references(store: HubStore) -> None:
+    from agent_hub.store import PayloadTooLargeError
+
+    store.register_worker("bob")
+    task_id = assign(store)
+    payload = {"outcome": "failed", "summary": ""}
+    overhead = len(json.dumps(payload, separators=(",", ":")).encode())
+    payload["summary"] = "x" * (MAX_TYPED_RESULT_BYTES - overhead)
+    with pytest.raises(PayloadTooLargeError, match="use forge references and compact metadata"):
+        store.submit_result(task_id, "bob", payload)
+    task = store.get_task(task_id)
+    assert task is not None and task.result is None
 
 
 def test_worker_wait_withdrawal_requires_return_to_bound_workspace(
@@ -2482,8 +2533,19 @@ def test_get_statement_returns_bytes_verbatim_and_unknown_is_not_found(tmp_path:
     assert got["statement"] == text
     assert got["sha256"] == sha
     assert got["size"] == len(text.encode("utf-8"))
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match="use statement_sha256 from the assignment"):
         store.get_statement("0" * 64)
+    with pytest.raises(ValueError, match="copy statement_sha256 from the assignment"):
+        store.get_statement("wrong-sha")
+
+
+def test_corrupt_statement_explains_how_to_report_it(store: HubStore) -> None:
+    queued = store.start_workflow("Work to queue")
+    sha = store.get_workflow(queued)["statement_sha256"]
+    with database(store.path) as connection:
+        connection.execute("UPDATE statement SET bytes = ? WHERE sha256 = ?", (b"\xff", sha))
+    with pytest.raises(ValueError, match="report this internal error to the operator"):
+        store.get_statement(sha)
 
 
 def test_get_workflow_returns_row_and_unknown_is_not_found(tmp_path: Path) -> None:

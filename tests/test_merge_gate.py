@@ -789,7 +789,7 @@ async def test_only_a_pr_url_reaches_gh(url: str) -> None:
     gh = FakeGh()
     merge_gate, _ = gate(gh)
 
-    with pytest.raises(ValueError, match="pull request URL"):
+    with pytest.raises(ValueError, match="copy the PR link from GitHub"):
         await merge_gate.check(url, HEAD)
 
     assert gh.calls == []
@@ -800,7 +800,7 @@ async def test_a_malformed_expected_head_is_refused(sha: str) -> None:
     gh = FakeGh()
     merge_gate, _ = gate(gh)
 
-    with pytest.raises(ValueError, match="expected_head_sha"):
+    with pytest.raises(ValueError, match="use the approved review or clean rebase head"):
         await merge_gate.check(PR, sha)
 
     assert gh.calls == []
@@ -932,7 +932,7 @@ async def test_url_outside_the_bound_repository_is_refused_before_any_gh_call(
     gh = FakeGh()
     merge_gate, _ = bound_gate(gh)
 
-    with pytest.raises(MergeGateError, match="refusing pull request URL"):
+    with pytest.raises(MergeGateError, match="use https://github.com/octo/sandbox/pull/<number>"):
         await merge_gate.check(url, HEAD)
 
     assert gh.calls == []
@@ -1008,10 +1008,12 @@ async def test_a_gate_that_cannot_be_read_raises_rather_than_reporting(fake: Fak
 
 
 async def test_a_gh_failure_names_the_call_and_its_error() -> None:
-    merge_gate, _ = gate(FakeGh(checks=GhResult(1, "", "HTTP 401: Bad credentials\n")))
+    merge_gate, _ = gate(FakeGh(checks=GhResult(1, "", "HTTP 401: private-forge-output\n")))
 
-    with pytest.raises(MergeGateError, match=r"gh pr checks failed: HTTP 401: Bad credentials"):
+    with pytest.raises(MergeGateError, match=r"gh pr checks failed: HTTP 401") as error:
         await merge_gate.check(PR, HEAD)
+    assert "verify forge access from the hub" in str(error.value)
+    assert "private-forge-output" not in str(error.value)
 
 
 # -- the real runner ---------------------------------------------------------
@@ -1082,13 +1084,14 @@ async def test_run_gh_keeps_mcp_stdin_and_stdout_out_of_reach(
     assert result.returncode == 3
 
 
-async def test_run_gh_without_gh_on_path_is_a_gate_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("runner", [run_gh, run_glab])
+async def test_forge_cli_missing_from_path_is_a_gate_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: Any
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
 
-    with pytest.raises(MergeGateError, match="not on PATH"):
-        await run_gh(["--version"])
+    with pytest.raises(MergeGateError, match="ask the operator to install it"):
+        await runner(["--version"])
 
 
 # -- the MCP tool ------------------------------------------------------------
@@ -1108,12 +1111,37 @@ async def test_the_mcp_tool_reports_the_gate_as_plain_json(tmp_path: Path) -> No
     assert report["ci"] == "pass"
     assert report["mergeable"] == "clean"
     assert report["base_behind_main"] is True
+    assert report["guidance"] == ["Assign a rebase for the approved head and check the gate again."]
     assert report["pr_state"] == "open"
     assert report["checks"] == [
         {"name": "check-0", "bucket": "pass", "link": "https://ci.example/0"}
     ]
     with pytest.raises(Exception, match="validation error"):
         await server.call_tool("check_merge_gate", {"pr_url": PR, "expected_head_sha": "abc"})
+
+
+@pytest.mark.parametrize(
+    ("gh", "guidance"),
+    [
+        (FakeGh(view=view(head=PUSHED)), "Obtain a typed review for current_head_sha"),
+        (FakeGh(view=view(pr_state="CLOSED")), "Escalate with ask_user"),
+        (FakeGh(view=view(mergeable="CONFLICTING")), "review the resolved head"),
+        (FakeGh(view=view(mergeable="UNKNOWN")), "forge computes mergeability"),
+        (FakeGh(checks=checks("fail")), "Read the failed checks"),
+        (FakeGh(checks=checks("pending")), "Use wait_for_event for CI on the current head"),
+        (FakeGh(checks=NO_CHECKS), "Use wait_for_event for CI on the current head"),
+        (FakeGh(checks=checks("cancel")), "Inspect the cancelled checks"),
+        (FakeGh(checks=NO_CHECKS, workflows=workflows(0)), "allow_no_ci policy"),
+    ],
+)
+async def test_gate_reading_explains_the_next_step(
+    store: HubStore, gh: FakeGh, guidance: str
+) -> None:
+    merge_gate, _ = gate(gh)
+    merge_gate.poll_timeout_s = 0
+    result = await OrchestratorOps(store, merge_gate).check_merge_gate(PR, HEAD)
+    assert "guidance" in result
+    assert any(guidance in instruction for instruction in result["guidance"])
 
 
 async def test_merged_commit_comes_from_github_not_pr_head() -> None:
