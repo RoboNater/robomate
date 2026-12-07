@@ -1505,8 +1505,12 @@ def supervise(run: Run) -> int:
         prior_orchestrator.get("session") if isinstance(prior_orchestrator, dict) else None
     )
     while len(joined) < len(run.agents):
+        if run.hub is not None and run.hub.poll() is not None:
+            break
         remaining = max(0.001, deadline - time.monotonic())
         read = hub_status(run.checkout, timeout_s=remaining)
+        if run.hub is not None and run.hub.poll() is not None:
+            break
         if read is not None:
             # An interrupt during startup still leaves stop_hub the newest rows.
             run.status = read
@@ -1547,10 +1551,12 @@ def supervise(run: Run) -> int:
             stop_agents(run)
             return 1
         time.sleep(POLL_S)
-    say("all agents joined")
-    print_denise_hint(run)
+    if len(joined) == len(run.agents):
+        say("all agents joined")
+        print_denise_hint(run)
     worst = 0
     pending = dict(run.agents)
+    hub_exit_reported = False
     while pending:
         for agent, process in list(pending.items()):
             code = process.poll()
@@ -1564,7 +1570,15 @@ def supervise(run: Run) -> int:
                     f"see {run.logs_dir / (agent + '.log')}; while the hub runs, resume with: "
                     + resume_hint(run, agent)
                 )
-        time.sleep(POLL_S)
+        if pending and not hub_exit_reported and run.hub is not None and run.hub.poll() is not None:
+            say(
+                f"the hub exited with {run.hub.returncode}; launchers still running: "
+                f"{', '.join(pending)}. Restart with `robomate up` in {run.checkout}, "
+                "or press Ctrl-C to stop the launchers"
+            )
+            hub_exit_reported = True
+        if pending:
+            time.sleep(POLL_S)
     # The launchers this command started are not the only ones that matter: the
     # operator may have resumed one by hand under a new launcher (#491). Keep the
     # hub up until the run itself ends, so that recovery is never cut off.

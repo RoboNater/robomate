@@ -3071,3 +3071,78 @@ def test_start_run_smoke_allow_unsandboxed_per_agent_and_refuses_others(
     bob_log = (refused_dir / "logs" / "bob.log").read_text(encoding="utf-8", errors="replace")
     assert "sandbox preflight failed:" in alice_log or "sandbox preflight failed:" in bob_log
     assert "docs/user-guide.md#linux-sandbox-grants" in (alice_log + bob_log)
+
+
+def test_supervise_reports_hub_exit_without_stopping_live_launchers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    values, _ = settings()
+    run = START.Run(values, {}, tmp_path, tmp_path / "checkout", "test")
+
+    class Hub:
+        returncode = 0
+
+        def poll(self) -> int:
+            return 0
+
+    class Launcher:
+        live = True
+
+        def poll(self) -> int | None:
+            return None if self.live else 0
+
+    launcher = Launcher()
+    run.hub = Hub()
+    run.agents = {"bob": launcher}
+    monkeypatch.setattr(START, "stop_agents", lambda _: pytest.fail("launcher stopped"))
+    monkeypatch.setattr(START, "wait_for_done", lambda _: None)
+
+    def finish(_: float) -> None:
+        output = capsys.readouterr().out
+        assert "the hub exited with 0" in output
+        assert "launchers still running: bob" in output
+        assert "robomate up" in output and str(run.checkout) in output and "Ctrl-C" in output
+        assert launcher.live
+        launcher.live = False
+
+    monkeypatch.setattr(START.time, "sleep", finish)
+    assert START.supervise(run) == 0
+
+
+def test_down_without_launchers_ends_start_run(smoke: dict[str, Any]) -> None:
+    root: Path = smoke["root"]
+    output = root / "down-start-run.out"
+    checkout = root / "runs" / "scripted" / "scripted"
+    with output.open("w", encoding="utf-8") as stream:
+        process = subprocess.Popen(
+            [sys.executable, str(ROOT / 'scripts/start-run.py'), '--config', str(smoke['config']),
+             '--issue', '7', '--no-auto-start'],
+            cwd=root, env=smoke['env'], stdout=stream, stderr=subprocess.STDOUT,
+        )  # fmt: skip
+    try:
+        wait_until_sync(
+            lambda: (
+                "waiting until the run is done" in output.read_text(encoding="utf-8")
+                or process.poll() is not None
+            ),
+            "start-run waits without launchers",
+            timeout_s=3 * LIVENESS_S,
+        )
+        assert process.poll() is None, output.read_text(encoding="utf-8")
+        down = subprocess.run(
+            [sys.executable, "-m", "robomate", "down"],
+            cwd=checkout,
+            env=smoke["env"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3 * LIVENESS_S,
+        )
+        assert down.returncode == 0, down.stdout + down.stderr
+        process.wait(timeout=3 * LIVENESS_S)
+        assert "the hub exited with" in output.read_text(encoding="utf-8")
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
