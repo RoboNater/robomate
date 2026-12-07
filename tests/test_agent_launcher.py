@@ -5735,7 +5735,9 @@ def test_doctor_login_and_no_inherited_hub_selection(
         assert argv[argv.index("--permission-mode") + 1] == "default"
 
 
-@pytest.mark.parametrize("failure", ["enabled", "bad-json", "bad-shape", "exit", "timeout"])
+@pytest.mark.parametrize(
+    "failure", ["enabled", "bad-json", "bad-shape", "exit", "timeout", "type", "index", "decode"]
+)
 def test_doctor_refuses_unverified_codex_mcp(
     area: dict[str, Path],
     run: dict[str, Path],
@@ -5751,9 +5753,15 @@ def test_doctor_refuses_unverified_codex_mcp(
             return real_run(argv, **kwargs)
         calls.append(argv)
         if failure == "exit":
-            raise subprocess.CalledProcessError(1, argv, stderr="secret transport")
+            raise subprocess.CalledProcessError(1, argv, stderr="secret transport\n" + "x" * 300)
         if failure == "timeout":
             raise subprocess.TimeoutExpired(argv, 30)
+        if failure == "type":
+            raise TypeError("invalid output")
+        if failure == "index":
+            raise IndexError("invalid output")
+        if failure == "decode":
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
         body = json.dumps([{"name": "robomate", "enabled": True}])
         if len(calls) > 1:
             body = {"bad-json": "secret transport", "bad-shape": "{}"}.get(failure, body)
@@ -5771,9 +5779,31 @@ def test_doctor_refuses_unverified_codex_mcp(
     )
     assert launches(area) == []
     error = capsys.readouterr().err
-    assert "--clean-login" in error and "secret transport" not in error
+    assert "--clean-login" in error
+    if failure == "exit":
+        assert "exit 1" in error and r"secret transport\n" in error
+        assert "x" * 200 not in error
+    else:
+        assert "secret transport" not in error
     if failure != "enabled":
         assert "configuration probe failed" in error and "configuration and version" in error
+
+
+def test_doctor_codex_reads_utf8_from_real_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = tmp_path / "fake_codex.py"
+    child.write_text(
+        "import sys\n"
+        'sys.stdout.buffer.write(b\'[{"name":"quote\\xe2\\x80\\x9d","enabled":false}]\')\n',
+        encoding="utf-8",
+    )
+    # Model a Windows cp1252 parent even when this test runs on a UTF-8 host.
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
+    flags = CLI.doctor_codex_mcp_flags(
+        [sys.executable, str(child)], environment=dict(os.environ), cwd=str(tmp_path)
+    )
+    assert flags == ["-c", 'mcp_servers={"quote”"={enabled=false}}']
 
 
 def test_doctor_codex_disables_special_names_with_same_launch_settings(
