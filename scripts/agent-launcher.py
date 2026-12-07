@@ -1164,8 +1164,7 @@ def stop_launcher(log: Path, agent: str, pid: int) -> int:
             break
         time.sleep(STOP_POLL_S)
     if not process_alive(pid):
-        # A hard stop (Windows TerminateProcess, SIGKILL) leaves the harness
-        # running and wrote no stop row: finish the job the way the orphan
+        # A hard stop writes no stop row: finish cleanup the way the orphan
         # path does, so a later resume still finds a recorded exit. Never do
         # that while the lock is still held by someone else.
         new = live_rows(log)[before:]
@@ -1214,14 +1213,31 @@ def stop_launcher(log: Path, agent: str, pid: int) -> int:
     )
 
 
-def terminate_recorded(pid: int) -> bool:
-    """Terminate one recorded harness process, boundedly; True once it is gone."""
+def terminate_recorded(pid: int, pgid: int | None) -> bool:
+    """Stop a checked orphan group, or use the legacy path for rows without one."""
 
     try:
-        os.kill(pid, signal.SIGTERM)
+        if os.name == "nt":
+            result = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=common.CHILD_KILL_AFTER_S,
+                check=False,
+            )
+            if result.returncode != 0:
+                return False
+        elif pgid is not None:
+            if os.getpgid(pid) != pgid or os.getsid(pid) != pgid:
+                return False
+            # Signal once while the verified leader is still present. A
+            # graceful signal could let it exit before killing its helpers.
+            os.killpg(pgid, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        return True
-    except OSError as exc:
+        return pgid is None
+    except (OSError, subprocess.TimeoutExpired) as exc:
         say(f"could not signal harness pid {pid}: {exc}")
         return False
     deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
@@ -1229,7 +1245,7 @@ def terminate_recorded(pid: int) -> bool:
         if not process_alive(pid):
             return True
         time.sleep(STOP_POLL_S)
-    if os.name != "nt":
+    if os.name != "nt" and pgid is None:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -1295,8 +1311,10 @@ def record_stopped_join(
     )
 
 
-def record_stopped_exit(log: Path, agent: str, launch: Mapping[str, Any], pid: int) -> None:
-    """Write the exit row for a harness ``stop`` terminated in the launcher's place."""
+def record_stopped_exit(
+    log: Path, agent: str, launch: Mapping[str, Any], pid: int, **tree: object
+) -> None:
+    """Write a missing exit row after ``stop`` confirms cleanup."""
 
     common.log_session(
         log,
@@ -1312,7 +1330,19 @@ def record_stopped_exit(log: Path, agent: str, launch: Mapping[str, Any], pid: i
         exit_code=None,
         exited_at=datetime.now(UTC).isoformat(timespec="seconds"),
         stopped_by="agent-launcher stop",
+        **tree,
     )
+
+
+def stop_recorded_job(name: str) -> bool:
+    from launcher_job import stop_named_job
+
+    try:
+        return stop_named_job(name)
+    except OSError as exc:
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME, "stop_unconfirmed", f"Could not stop job {name!r}: {exc}"
+        ) from exc
 
 
 def stop_orphaned(log: Path, agent: str) -> int:
@@ -1331,6 +1361,13 @@ def stop_orphaned(log: Path, agent: str) -> int:
     pid = launch.get("pid")
     if not isinstance(pid, int) or pid <= 0:
         say(f"Nothing is running for {agent}: the last launch records no harness PID.")
+        return 0
+    job = launch.get("job")
+    if os.name == "nt" and isinstance(job, str):
+        # The per-launch name identifies the job without trusting a numeric
+        # PID. Killing the launcher normally already closed its last handle.
+        stopped = stop_recorded_job(job)
+        record_orphan_stop(log, agent, rows, last, pid, already_stopped=not stopped, job=job)
         return 0
     if not process_alive(pid):
         say(
@@ -1356,21 +1393,46 @@ def stop_orphaned(log: Path, agent: str) -> int:
             f"{recorded!r}; the PID may have been reused. Left it alone. Verify the process "
             "before stopping it; nothing was changed.",
         )
-    if not terminate_recorded(pid):
+    pgid = launch.get("pgid") if os.name != "nt" else None
+    if pgid is not None and (type(pgid) is not int or pgid != pid):
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME,
+            "stop_unidentified",
+            f"{agent}'s recorded group {pgid!r} does not match its leader pid {pid}. "
+            "Left it alone.",
+        )
+    if not terminate_recorded(pid, pgid):
         raise common.Stop(
             common.EXIT_CANNOT_RESUME,
             "stop_unconfirmed",
             f"Could not confirm that {agent}'s harness pid {pid} exited; no exit row was "
             "written. Inspect that process.",
         )
+    tree = {"pgid": pgid} if pgid is not None else {"tree_root_pid": pid} if os.name == "nt" else {}
+    record_orphan_stop(log, agent, rows, last, pid, **tree)
+    return 0
+
+
+def record_orphan_stop(
+    log: Path,
+    agent: str,
+    rows: list[dict[str, Any]],
+    last: int,
+    pid: int,
+    *,
+    already_stopped: bool = False,
+    **tree: object,
+) -> None:
+    launch = rows[last]
     if launch_joined(log, agent, launch):
         record_stopped_join(log, agent, launch, launch_conversation(rows, last))
-    record_stopped_exit(log, agent, launch, pid)
-    say(
-        f"stopped {agent}'s recorded harness pid {pid}; wrote an exit row marked "
-        '"stopped_by": "agent-launcher stop".'
+    record_stopped_exit(log, agent, launch, pid, **tree)
+    status = (
+        f"{agent}'s recorded harness job had already closed"
+        if already_stopped
+        else f"stopped {agent}'s recorded harness pid {pid}"
     )
-    return 0
+    say(f'{status}; wrote an exit row marked "stopped_by": "agent-launcher stop".')
 
 
 def latest_launch_overridden(rows: Sequence[Mapping[str, Any]], agent: str) -> bool:
@@ -2017,13 +2079,23 @@ def run_interactive(
 
     codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
     before = codex_rollouts(codex_home) if row["harness"] == "codex" else set()
-    child = subprocess.Popen(argv, cwd=cwd, env=dict(env))
-    row = row | {"launcher_pid": os.getpid(), "process": common.process_identity(child.pid)}
-    common.log_session(log, event=event, pid=child.pid, interactive=True, **row)
     try:
-        code = child.wait()
-    except KeyboardInterrupt:
-        code = child.wait()
+        child, job = common.start_harness(argv, headless=False, cwd=cwd, env=dict(env))
+    except OSError as exc:
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME, "launch_unavailable", f"Could not start the harness: {exc}"
+        ) from exc
+    tree = common.harness_tree_fields(child, job, headless=False)
+    row = row | {"launcher_pid": os.getpid(), "process": common.process_identity(child.pid)}
+    try:
+        common.log_session(log, event=event, pid=child.pid, interactive=True, **row, **tree)
+        try:
+            code = child.wait()
+        except KeyboardInterrupt:
+            code = child.wait()
+    finally:
+        if job is not None:
+            job.close()
     if row["conversation_id"] is None:
         found = None
         if row["harness"] == "codex":
@@ -2044,7 +2116,7 @@ def run_interactive(
                     allow_unsandboxed=row.get("sandbox_check") == "overridden",
                 )
             )
-    common.log_session(log, event="exit", exit_code=code, interactive=True, **row)
+    common.log_session(log, event="exit", exit_code=code, interactive=True, **row, **tree)
     return code
 
 

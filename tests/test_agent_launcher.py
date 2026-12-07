@@ -1596,6 +1596,7 @@ def test_keyboard_fallback_records_exit_after_a_joined_row(tmp_path: Path) -> No
     launcher.last_exit_code = 1
     launcher.pending_launch = None
     launcher.resumes = 0
+    launcher.stopped_tree = {}
 
     launcher.interrupted_fallback()
 
@@ -1623,6 +1624,7 @@ def test_keyboard_fallback_records_a_launch_lost_to_the_interrupt(tmp_path: Path
         {"resumes": 0, "pid": 4242, "launcher_pid": os.getpid(), "process": "python"},
     )
     launcher.resumes = 0
+    launcher.stopped_tree = {}
 
     launcher.interrupted_fallback()
 
@@ -5990,17 +5992,44 @@ class Reader:
 
 cli.sandbox_preflight = lambda *args, **kwargs: None
 cli.check_mcp_entry = lambda harness, mode=None: None
-# The Windows venv python.exe is a trampoline, not the fake harness process.
-# Stopping that wrapper alone leaves its interpreter running. Use the base
-# interpreter directly so the launch row identifies the fake harness itself.
-python = os.path.join(sys.base_prefix, "python.exe") if os.name == "nt" else sys.executable
-programs = {name: [python, config["fake"]] for name in cli.PROGRAMS}
+if config["legacy_windows"]:
+    # Model an orphan from before the launcher put Windows harnesses in jobs.
+    import subprocess
+    cli.common.start_harness = lambda argv, *, headless, **kw: (subprocess.Popen(argv, **kw), None)
+if interrupt_path := config["interrupt_path"]:
+    import _thread
+    import threading
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1] / "tests"))
+    from timing import wait_until_sync
+
+    def interrupt():
+        wait_until_sync(Path(interrupt_path).exists, "the test triggers KeyboardInterrupt")
+        _thread.interrupt_main()
+
+    threading.Thread(target=interrupt, daemon=True).start()
+programs = dict.fromkeys(cli.PROGRAMS, config["command"])
 raise SystemExit(cli.main(config["words"], programs=programs, reader=Reader()))
 """
 
 
+def fake_command(area: dict[str, Path], *, cmd_shim: bool) -> list[str]:
+    python = getattr(sys, "_base_executable", sys.executable) if os.name == "nt" else sys.executable
+    if os.name == "nt" and cmd_shim:
+        command = area["root"] / "fake-harness.cmd"
+        command.write_text(f'@"{python}" "{area["fake"]}"\n', encoding="utf-8")
+        return [str(command)]
+    return [python, str(area["fake"])]
+
+
 def spawn_background_launcher(
-    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    legacy_windows: bool = False,
+    cmd_shim: bool = False,
+    interrupt_path: Path | None = None,
 ) -> subprocess.Popen[str]:
     """Run the real launcher in a subprocess, hanging its fake harness (#534)."""
 
@@ -6008,7 +6037,9 @@ def spawn_background_launcher(
     helper = area["root"] / "background launcher.py"
     helper.write_text(BACKGROUND_LAUNCHER, encoding="utf-8")
     config = {
-        "fake": str(area["fake"]),
+        "command": fake_command(area, cmd_shim=cmd_shim),
+        "legacy_windows": os.name == "nt" and legacy_windows,
+        "interrupt_path": str(interrupt_path) if interrupt_path is not None else None,
         "hub_id": HUB,
         "workflow_id": WORKFLOW,
         "run_id": RUN,
@@ -6031,13 +6062,30 @@ def spawn_background_launcher(
             "0",
         ],
     }
-    return subprocess.Popen(
-        [sys.executable, str(helper), str(ROOT / "scripts/agent-launcher.py"), json.dumps(config)],
-        cwd=area["root"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    with (area["root"] / "background-launcher.log").open("wb") as output:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                str(helper),
+                str(ROOT / "scripts/agent-launcher.py"),
+                json.dumps(config),
+            ],
+            cwd=area["root"],
+            env=os.environ | {"PYTHONIOENCODING": "utf-8"},
+            stdout=output,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+
+
+def kill_background_launcher(process: subprocess.Popen[str], launch: dict[str, Any]) -> None:
+    # The venv trampoline's handle is not the Windows launcher's own PID.
+    if os.name == "nt":
+        os.kill(launch["launcher_pid"], signal.SIGTERM)
+    else:
+        process.kill()
+    process.wait(timeout=LIVENESS_S)
 
 
 def wait_for_launch(area: dict[str, Path]) -> dict[str, Any]:
@@ -6058,6 +6106,89 @@ def wait_for_launch(area: dict[str, Path]) -> dict[str, Any]:
 
 def stop_words(area: dict[str, Path]) -> list[str]:
     return ["stop", "bob", "--hub", str(area["checkout"])]
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["interrupt", "orphan", "legacy-windows-orphan"]
+    if os.name == "nt"
+    else ["interrupt", "orphan"],
+)
+def test_stopping_harness_cleans_up_its_descendants(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    how: str,
+) -> None:
+    """Exercise job and group ownership, and the Windows orphan fallback through a .cmd shim."""
+    # Let this test's liveness assertion see a leak before the fixture sweeps it.
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    descendant = area["root"] / "descendant.py"
+    descendant.write_text(
+        "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        + fake_harness.CHILD_PID_RECORD
+        + "\ntime.sleep(600)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    interrupt_path = area["root"] / "interrupt" if os.name == "nt" and how == "interrupt" else None
+    process = spawn_background_launcher(
+        area,
+        monkeypatch,
+        cmd_shim=True,
+        legacy_windows=how == "legacy-windows-orphan",
+        interrupt_path=interrupt_path,
+    )
+    start = None
+    verified = False
+    try:
+        start = wait_for_launch(area)
+        assert wait_until_sync(
+            lambda: len(live_own_pids(fake_supervision.pids)) == 2,
+            "the fake harness and its signal-ignoring descendant both run",
+        )
+        if how == "interrupt":
+            if interrupt_path is not None:
+                interrupt_path.touch()
+            else:
+                os.kill(start["launcher_pid"], signal.SIGINT)
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        else:
+            kill_background_launcher(process, start)
+            if os.name != "nt" or how == "legacy-windows-orphan":
+                assert len(live_own_pids(fake_supervision.pids)) == 2
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+
+        assert wait_until_sync(
+            lambda: not live_own_pids(fake_supervision.pids),
+            f"no fake process survives {how}",
+        )
+        verified = True
+    finally:
+        if process.poll() is None:
+            if start is not None:
+                kill_background_launcher(process, start)
+            else:
+                process.kill()
+                process.wait(timeout=LIVENESS_S)
+        if not verified:
+            print(
+                (area["root"] / "background-launcher.log").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            )
+            if process.stderr is not None:
+                print(process.stderr.read())
+
+    assert start is not None
+    (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
+    if os.name != "nt":
+        assert exit_row["pgid"] == start["pgid"] == start["pid"]
+    elif how == "legacy-windows-orphan":
+        assert exit_row["tree_root_pid"] == start["pid"]
+    else:
+        assert exit_row["job"] == start["job"]
 
 
 def test_stop_stops_an_attached_launcher_and_resume_needs_no_confirmation(
@@ -6135,7 +6266,7 @@ def test_stop_terminates_an_orphaned_harness_and_records_its_exit(
 ) -> None:
     """#534: no launcher attached, but the recorded harness PID still runs."""
 
-    process = spawn_background_launcher(area, monkeypatch)
+    process = spawn_background_launcher(area, monkeypatch, legacy_windows=True)
     harness_pid = 0
     try:
         start = wait_for_launch(area)
@@ -6147,8 +6278,7 @@ def test_stop_terminates_an_orphaned_harness_and_records_its_exit(
         fake_pid = wait_until_sync(lambda: pid_file.read_text() or None, "its pid is written")
         assert fake_pid is not None
         assert int(fake_pid) == harness_pid
-        process.kill()
-        process.wait(timeout=LIVENESS_S)
+        kill_background_launcher(process, start)
         assert wait_until_sync(
             lambda: RECOVERY.process_alive(harness_pid),
             "the orphaned fake harness still runs",
@@ -6181,7 +6311,7 @@ def test_stop_records_an_orphaned_harness_join_and_resume_takes_over(
     """#571: the orphan stop writes the launch's joined row before its exit row."""
 
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
-    process = spawn_background_launcher(area, monkeypatch)
+    process = spawn_background_launcher(area, monkeypatch, legacy_windows=True)
     harness_pid = 0
     try:
         start = wait_for_launch(area)
@@ -6190,8 +6320,7 @@ def test_stop_records_an_orphaned_harness_join_and_resume_takes_over(
             lambda: (area["sessions"] / "bob-bridge.jsonl").exists(),
             "the fake harness writes its bridge telemetry",
         )
-        process.kill()
-        process.wait(timeout=LIVENESS_S)
+        kill_background_launcher(process, start)
         assert wait_until_sync(
             lambda: RECOVERY.process_alive(harness_pid),
             "the orphaned fake harness still runs",
@@ -6259,12 +6388,11 @@ def test_stop_leaves_a_reused_harness_pid_alone(
 ) -> None:
     """#534: a live recorded PID whose process name changed is not ours to stop."""
 
-    process = spawn_background_launcher(area, monkeypatch)
+    process = spawn_background_launcher(area, monkeypatch, legacy_windows=True)
     try:
         start = wait_for_launch(area)
         harness_pid = start["pid"]
-        process.kill()
-        process.wait(timeout=LIVENESS_S)
+        kill_background_launcher(process, start)
         monkeypatch.setattr(CLI, "process_name", lambda pid: "unrelated.exe")
 
         assert CLI.main(stop_words(area), programs=programs(area)) == LAUNCHER.EXIT_CANNOT_RESUME
