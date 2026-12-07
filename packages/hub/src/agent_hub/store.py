@@ -59,6 +59,7 @@ from agent_hub_common import (
     utcnow,
     validate_agent_name,
 )
+from agent_hub_common.compatibility import source_revision
 from pydantic import ValidationError
 
 from .activity import (
@@ -183,8 +184,9 @@ _GIT_REVISION_DIRTY: bool | None = None
 def _robomate_source() -> tuple[str, str | None, bool | None]:
     """Where and how clean the robomate checkout manifest writes describe is.
 
-    Returns `(revision, source_path, dirty)`. The revision is `unknown` when
-    the code is not a checkout with both robomate markers. `source_path` names
+    Returns `(revision, source_path, dirty)`. An installed Git distribution
+    supplies its recorded commit when there is no checkout; otherwise the
+    revision is `unknown`. `source_path` names
     the directory `git_revision` was read from, and `dirty` is whether that
     checkout had uncommitted *tracked* changes (`--untracked-files=no`; harness
     scratch is not part of the code revision).
@@ -202,18 +204,9 @@ def _robomate_source() -> tuple[str, str | None, bool | None]:
         # Only a robomate checkout has both markers; an installed wheel's
         # ancestor could be any directory.
         if (repo_root / ".git").exists() and (repo_root / "pyproject.toml").is_file():
-            completed = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=repo_root,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                stdin=subprocess.DEVNULL,
-                timeout=5,
-            )
-            revision = completed.stdout.strip()
-            if len(revision) == 40 and all(ch in "0123456789abcdef" for ch in revision.lower()):
-                _GIT_REVISION = revision.lower()
+            revision = source_revision(repo_root)
+            if revision != UNKNOWN:
+                _GIT_REVISION = revision
                 _GIT_REVISION_PATH = str(repo_root)
                 # A status failure cannot invalidate a revision already read:
                 # keep it and leave `dirty` unknown (#814 review r1-2).
@@ -234,12 +227,12 @@ def _robomate_source() -> tuple[str, str | None, bool | None]:
                 return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
     except Exception:
         pass
-    _GIT_REVISION = UNKNOWN
+    _GIT_REVISION = source_revision(None)
     return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
 
 
 def _robomate_revision() -> str:
-    """The robomate checkout's revision for run manifests; `unknown` when unreadable."""
+    """The robomate source revision for run manifests; `unknown` when unreadable."""
 
     return _robomate_source()[0]
 

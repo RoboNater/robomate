@@ -2339,6 +2339,7 @@ def test_a_status_failure_keeps_the_revision_and_path(
 
     monkeypatch.setattr(store_module, "__file__", str(store_path))
     monkeypatch.setattr(store_module, "subprocess", FakeSubprocess)
+    monkeypatch.setattr(store_module, "source_revision", lambda _: "a" * 40)
     monkeypatch.setattr(store_module, "_GIT_REVISION", None)
     monkeypatch.setattr(store_module, "_GIT_REVISION_PATH", None)
     monkeypatch.setattr(store_module, "_GIT_REVISION_DIRTY", None)
@@ -2346,7 +2347,6 @@ def test_a_status_failure_keeps_the_revision_and_path(
     assert store_module._robomate_source() == ("a" * 40, str(root), None)
     assert calls[0][1]["stdin"] is subprocess.DEVNULL
     assert calls[0][1]["encoding"] == "utf-8"
-    assert calls[1][1]["stdin"] is subprocess.DEVNULL
 
 
 def test_manifest_records_each_agents_bridge_source(tmp_path: Path) -> None:

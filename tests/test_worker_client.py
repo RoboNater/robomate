@@ -79,7 +79,7 @@ async def test_worker_join_worker_and_state(
 
 
 @pytest.mark.parametrize("entry_point", ["join", "join"])
-@pytest.mark.parametrize("case", ["version", "fingerprint", "legacy"])
+@pytest.mark.parametrize("case", ["version", "revision", "fingerprint", "legacy"])
 async def test_worker_registration_checks_bridge_compatibility(
     entry_point: str,
     case: str,
@@ -98,6 +98,8 @@ async def test_worker_registration_checks_bridge_compatibility(
         meta = params["message"]["metadata"]
         if case == "version":
             meta["hub.bridge_version"] = "999.0"
+        elif case == "revision":
+            meta["hub.bridge_source"] = {"revision": "b" * 40}
         elif case == "fingerprint":
             meta["hub.result_schema_sha256"] = "0" * 64
         else:
@@ -105,6 +107,7 @@ async def test_worker_registration_checks_bridge_compatibility(
             meta.pop("hub.result_schema_sha256", None)
         return await post(method, params)
 
+    monkeypatch.setattr("agent_hub.protocol._robomate_revision", lambda: "a" * 40)
     monkeypatch.setattr(worker, "_post_rpc", report_skew)
 
     async def register() -> dict[str, Any]:
@@ -137,6 +140,11 @@ async def test_worker_registration_checks_bridge_compatibility(
         assert compatibility["result_schema_sha256"] == compatibility["hub_result_schema_sha256"]
         assert "bridge version mismatch" in compatibility["warning"]
         assert "bridge version mismatch" in caplog.text
+    elif case == "revision":
+        assert compatibility["status"] == "compatible"
+        assert compatibility["result_schema_sha256"] == compatibility["hub_result_schema_sha256"]
+        assert "bridge revision mismatch" in compatibility["warning"]
+        assert "bridge revision mismatch" in caplog.text
     else:
         assert compatibility["status"] == "unverified"
         assert compatibility["result_schema_sha256"] is None
@@ -1770,3 +1778,61 @@ async def test_worker_takeover_and_heartbeat_restore_only_the_current_instance(
         assert await same_bridge.heartbeat()
         await next_without_advertisement()
         assert durations == [500, 100, 500]
+
+
+@pytest.mark.parametrize("commit", ["b" * 40, None])
+async def test_bridge_compatibility_installed_revision(
+    commit: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+) -> None:
+    from agent_hub import store
+    from agent_hub_common import compatibility
+    from worker_mcp import install_probe
+
+    class Installed:
+        def read_text(self, name: str) -> str:
+            assert name == "direct_url.json"
+            return json.dumps({"vcs_info": {"commit_id": commit}} if commit else {})
+
+        def locate_file(self, name: str) -> Path:
+            return tmp_path / name
+
+    monkeypatch.setattr(compatibility, "distribution", lambda _: Installed())
+    monkeypatch.setattr(install_probe, "distribution", lambda _: Installed())
+    monkeypatch.setattr(
+        install_probe, "__file__", str(tmp_path / "worker_mcp" / "install_probe.py")
+    )
+    monkeypatch.setattr("agent_hub.protocol._robomate_revision", lambda: "a" * 40)
+    worker = WorkerHubClient(worker_settings, http_client=client)
+    joined = await worker.join("bob", "implementer")
+    result = joined["bridge_compatibility"]
+    assert result["status"] == "compatible"
+    assert ("bridge revision mismatch" in (result["warning"] or "")) is (commit is not None)
+    event = hub_store.next_event()
+    assert event is not None and event.payload["bridge_compatibility"] == result
+    assert hub_store.get_state()["agents"][0]["bridge_compatibility"] == result
+    monkeypatch.setattr(store, "__file__", str(tmp_path / "installed" / "agent_hub" / "store.py"))
+    monkeypatch.setattr(store, "_GIT_REVISION", None)
+    monkeypatch.setattr(store, "_GIT_REVISION_PATH", None)
+    monkeypatch.setattr(store, "_GIT_REVISION_DIRTY", None)
+    assert store._robomate_revision() == (commit or "unknown")
+
+
+def test_bridge_compatibility_checkout_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_hub_common import compatibility
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "pyproject.toml").touch()
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        return subprocess.CompletedProcess(argv, 0, stdout="a" * 40 + "\n")
+
+    monkeypatch.setattr(compatibility.subprocess, "run", run)
+    assert compatibility.source_revision(tmp_path) == "a" * 40

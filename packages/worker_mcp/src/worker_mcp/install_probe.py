@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sysconfig
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 from typing import Any
+
+from agent_hub_common.compatibility import source_revision
+from agent_hub_common.constants import UNKNOWN
 
 PROBE_ENV = "ROBOMATE_INSTALL_PROBE"
 PROBE_CAPABILITY = "robomate.install"
@@ -51,19 +53,9 @@ def source_identity() -> dict[str, Any]:
             continue
         identity["checkout"] = str(root)
         identity["skills"] = str(root / "skills")
-        try:
-            head = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "HEAD"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                stdin=subprocess.DEVNULL,
-                timeout=5,
-                check=True,
-            )
-            identity["revision"] = head.stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
+        revision = source_revision(root)
+        if revision != UNKNOWN:
+            identity["revision"] = revision
         try:
             status = subprocess.run(
                 ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
@@ -84,11 +76,10 @@ def source_identity() -> dict[str, Any]:
         identity["skills"] = str(Path(str(tool.locate_file("robomate_assets/skills"))).resolve())
         if problem := pywin32_problem():
             identity["problem"] = problem
-        metadata = tool.read_text("direct_url.json")
-        commit = json.loads(metadata or "{}").get("vcs_info", {}).get("commit_id")
-        if isinstance(commit, str):
-            identity["revision"] = commit
     except (PackageNotFoundError, OSError, ValueError):
         pass
+    revision = source_revision(None)
+    if revision != UNKNOWN:
+        identity["revision"] = revision
     identity["installation"] = str(package)
     return identity
