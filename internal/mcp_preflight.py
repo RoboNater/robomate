@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 
+from agent_hub_common.launch_env import harness_path
 from robomate.mcp_config_files import Snapshot
-from robomate.mcp_discovery import OPENCODE_V1, OPENCODE_V2, get_node, server_keys, user_paths
+from robomate.mcp_discovery import (
+    OPENCODE_V1,
+    OPENCODE_V2,
+    bridge_path_remedy,
+    get_node,
+    server_keys,
+    user_paths,
+)
 from robomate.mcp_timeouts import timeout_problems
 
 _CHECKED_HARNESSES = {"codex", "claude-code", "opencode", "antigravity"}
@@ -23,6 +33,7 @@ def check(harness: str, mode: str | None = None) -> None:
     entry = f"[{dotted}]" if harness == "codex" else f'"{dotted}"'
     found = False
     uncertain = False
+    portable = False
     failures = []
     candidates = (OPENCODE_V1, OPENCODE_V2) if harness == "opencode" else (server_keys(harness),)
     for path in paths:
@@ -51,6 +62,10 @@ def check(harness: str, mode: str | None = None) -> None:
             if harness == "codex" and not ({"command", "url"} & configured.keys()):
                 continue
             found = True
+            command = configured.get("command")
+            if isinstance(command, list):
+                command = command[0] if command else None
+            portable |= command == "robomate"
             if mode not in {None, "interactive"}:
                 failures.extend(timeout_problems(harness, configured, mode))
     remedy = f"Run `robomate install {harness}`"
@@ -63,3 +78,23 @@ def check(harness: str, mode: str | None = None) -> None:
         raise ValueError(
             f"{harness}: user-level {entry} for {mode}: {', '.join(failures)}. {remedy}"
         )
+    if portable:
+        path, uncertainty = harness_path(os.environ)
+        if uncertainty:
+            print(f"warning: {harness}: {uncertainty}", file=sys.stderr)
+        path = os.defpath if path is None else path
+        entries = path.split(os.pathsep)
+        absolute = [part for part in entries if os.path.isabs(part)]
+        # Use full paths so Windows executable lookup also skips the launcher's cwd.
+        if not any(shutil.which(os.path.join(part, "robomate")) for part in absolute):
+            where = "the harness PATH"
+            if len(absolute) != len(entries):
+                where = (
+                    "absolute entries on the harness PATH "
+                    "(relative entries resolve in the worktree)"
+                )
+            print(
+                f"warning: {harness}: user-level {entry} uses robomate, which is missing from "
+                f"{where}; {bridge_path_remedy()}",
+                file=sys.stderr,
+            )

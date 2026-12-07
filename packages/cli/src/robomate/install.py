@@ -6,12 +6,13 @@ import copy
 import os
 import re
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import anyio
-from agent_hub_common.launch_env import path_before_uv_run
+from agent_hub_common.launch_env import harness_path
 from agent_hub_common.waits import CLIENT_TIMEOUT_S, harness_profile
 from worker_mcp.install_probe import source_identity
 from worker_mcp.tools import create_worker_mcp
@@ -23,6 +24,7 @@ from .mcp_discovery import (
     OPENCODE_V1,
     OPENCODE_V2,
     Location,
+    bridge_path_remedy,
     get_node,
     git_project,
     home_dir,
@@ -101,16 +103,6 @@ def _pinned_executable(command: list[str], harness: str) -> Path | None:
     return None
 
 
-def _path_remedy(expected: Path | None) -> str:
-    if expected is None:
-        return "put the intended robomate tool installation first on the harness PATH"
-    return (
-        f"put {expected / ('.venv/Scripts' if os.name == 'nt' else '.venv/bin')} first on the "
-        f"harness PATH after uv sync, or use a local PATH launcher forwarding "
-        f'`uv run --locked --project "{expected}" robomate` with the original arguments and cwd'
-    )
-
-
 async def _local_schemas() -> dict[str, dict[str, Any]]:
     async def unavailable() -> Any:
         raise RuntimeError("catalog inspection does not use a hub")
@@ -124,16 +116,21 @@ def _same_catalog(actual: Catalog) -> bool:
 
 
 def _probe_path(harness: str, cwd: Path, expected: Path | None) -> tuple[Path, Catalog]:
-    path = path_before_uv_run(os.environ)
+    path, uncertainty = harness_path(os.environ)
     path = os.defpath if path is None else path
     executable = shutil.which("robomate", path=path)
     if executable is None:
-        raise ValueError(f"robomate is missing from the harness PATH; {_path_remedy(expected)}")
+        detail = f" ({uncertainty})" if uncertainty else ""
+        raise ValueError(
+            f"robomate is missing from the harness PATH{detail}; {bridge_path_remedy(expected)}"
+        )
+    if uncertainty:
+        print(f"warning: {uncertainty}. Using the remaining harness PATH.", file=sys.stderr)
     executable_path = Path(executable).absolute()
     catalog = probe([str(executable_path), *_argv(harness)[1:]], cwd, path=path)
     if catalog.server.get("name") != "robomate" or not catalog.source:
         raise ProbeError(
-            f"{executable_path} did not identify a robomate source; {_path_remedy(expected)}"
+            f"{executable_path} did not identify a robomate source; {bridge_path_remedy(expected)}"
         )
     return executable_path, catalog
 
@@ -155,16 +152,17 @@ def _source_problem(catalog: Catalog, expected: Path | None, local: dict[str, st
     ):
         return (
             f"PATH resolves to {_source_detail(catalog)}, expected {expected}. "
-            f"{_path_remedy(expected)}"
+            f"{bridge_path_remedy(expected)}"
         )
     if expected is None and catalog.source != local:
         return (
             f"PATH resolves to {_source_detail(catalog)}, expected the running robomate "
-            f"installation. {_path_remedy(None)}"
+            f"installation. {bridge_path_remedy(None)}"
         )
     if (expected is None or local.get("checkout") == str(expected)) and not _same_catalog(catalog):
         return (
-            f"PATH resolves to a different tool catalog or input schema; {_path_remedy(expected)}"
+            "PATH resolves to a different tool catalog or input schema; "
+            f"{bridge_path_remedy(expected)}"
         )
     return None
 
