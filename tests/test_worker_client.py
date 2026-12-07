@@ -1834,5 +1834,5 @@ def test_bridge_compatibility_checkout_revision(
         assert kwargs["stdin"] is subprocess.DEVNULL
         return subprocess.CompletedProcess(argv, 0, stdout="a" * 40 + "\n")
 
-    monkeypatch.setattr(compatibility.subprocess, "run", run)
+    monkeypatch.setattr("agent_hub_common.compatibility.subprocess.run", run)
     assert compatibility.source_revision(tmp_path) == "a" * 40
