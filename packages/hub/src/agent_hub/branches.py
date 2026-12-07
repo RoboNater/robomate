@@ -68,8 +68,9 @@ def branch_name(hub: str, agent: str, label: str) -> str:
         validate_agent_name(label)
     except ValueError as exc:
         raise BranchError(
-            f"invalid branch label; {exc}. Use a name-valid issue slug in the statement before "
-            "assigning work"
+            "invalid branch label; use a non-reserved name with 1 to 40 lowercase letters, "
+            "digits, hyphens or underscores, starting and ending with a letter or digit. "
+            "Ask the operator to correct the issue reference or slug in the statement"
         ) from exc
     return f"robomate/{hub}/{agent}/{label}"
 

@@ -416,7 +416,7 @@ async def test_get_role_guide_no_cache(
         await worker.get_role_guide("../traversal")
 
     # Unknown guide -> 404 / FileNotFoundError
-    with pytest.raises(FileNotFoundError, match="ask Alice if its guide is missing"):
+    with pytest.raises(FileNotFoundError, match="report the missing guide to the operator"):
         await worker.get_role_guide("reviewer")
 
     # Fetch guide
@@ -655,6 +655,44 @@ async def test_stream_rpc_json_error_raises_protocol_error(
     with pytest.raises(WorkerProtocolError) as exc_info:
         await worker.ask_orchestrator(charlie_task.id, "Question?", timeout_s=0.5)
     assert "not assigned to bob" in exc_info.value.message.lower()
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body", "guidance"),
+    [
+        ("text/plain", "private body", "report the unexpected streaming response"),
+        ("application/json", '{"private": "body"}', "report the protocol mismatch"),
+        ("text/event-stream", 'data: ["private"]\n\n', "report the malformed stream"),
+        ("text/event-stream", ": private\n\n", "retry the same wait"),
+    ],
+)
+async def test_malformed_wait_response_points_to_recovery(
+    worker_settings: WorkerSettings, content_type: str, body: str, guidance: str
+) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": content_type}, text=body)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url=BASE_URL
+    ) as client:
+        worker = WorkerHubClient(worker_settings, http_client=client)
+        with pytest.raises(WorkerProtocolError, match=guidance) as error:
+            await worker._stream_rpc("message/stream", {}, 1)
+        assert "private" not in str(error.value)
+
+
+async def test_worker_join_reports_how_to_correct_role_and_identity(
+    client: httpx.AsyncClient, worker_settings: WorkerSettings
+) -> None:
+    worker = WorkerHubClient(worker_settings, http_client=client)
+    with pytest.raises(ValueError, match="use the standing role assigned by the operator"):
+        await worker.join("bob", "private-role")
+    try:
+        await worker.join("bob", "worker")
+        with pytest.raises(ValueError, match="use whoami to check the session"):
+            await worker.join("bob", "implementer")
+    finally:
+        await worker.close()
 
 
 @pytest.mark.parametrize("stream", [False, True])

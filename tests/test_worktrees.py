@@ -865,6 +865,14 @@ async def test_from_env_settings_join_honors_explicit_workspace(tmp_path: Path) 
 # hubs of one repository without collision.
 
 
+def test_invalid_branch_label_explains_how_to_correct_the_statement() -> None:
+    from agent_hub.branches import BranchError, branch_name
+
+    with pytest.raises(BranchError, match="correct the issue reference or slug") as error:
+        branch_name("hub", "bob", "private detail " * 1500)
+    assert "1 to 40" in str(error.value) and "private detail" not in str(error.value)
+
+
 def test_branch_label_derivation_prefers_issue_number_and_slugifies() -> None:
     from agent_hub.branches import derive_branch_label
 

@@ -321,8 +321,8 @@ class OrchestratorBridge:
         name = validate_agent_name(name.strip())
         if self.joined and name != self.name:
             raise ValueError(
-                "this bridge has already joined under another name; use whoami to check the "
-                "session or ask the operator for the correct bridge"
+                "this bridge has already joined under another name; use the configured "
+                "orchestrator name or ask the operator for the correct bridge"
             )
         if hub is not None:
             endpoint = discover(self.cwd or Path.cwd(), selector=hub)

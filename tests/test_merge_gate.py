@@ -1084,13 +1084,14 @@ async def test_run_gh_keeps_mcp_stdin_and_stdout_out_of_reach(
     assert result.returncode == 3
 
 
-async def test_run_gh_without_gh_on_path_is_a_gate_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("runner", [run_gh, run_glab])
+async def test_forge_cli_missing_from_path_is_a_gate_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: Any
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
 
     with pytest.raises(MergeGateError, match="ask the operator to install it"):
-        await run_gh(["--version"])
+        await runner(["--version"])
 
 
 # -- the MCP tool ------------------------------------------------------------
@@ -1139,6 +1140,7 @@ async def test_gate_reading_explains_the_next_step(
     merge_gate, _ = gate(gh)
     merge_gate.poll_timeout_s = 0
     result = await OrchestratorOps(store, merge_gate).check_merge_gate(PR, HEAD)
+    assert "guidance" in result
     assert any(guidance in instruction for instruction in result["guidance"])
 
 

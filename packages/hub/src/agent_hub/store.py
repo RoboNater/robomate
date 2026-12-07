@@ -1140,7 +1140,7 @@ class HubStore:
             ).fetchone()
             if row is None:
                 raise NotFoundError(
-                    f"unknown statement: {sha256}; use statement_sha256 from the assignment or "
+                    f"unknown statement: {canonical}; use statement_sha256 from the assignment or "
                     "work_submitted event for this hub"
                 )
             raw = bytes(row["bytes"])
@@ -2724,8 +2724,11 @@ class HubStore:
             return
         open_ids = self._open_question_ids(connection, workflow_id)
         if open_ids:
+            shown = _ids(open_ids[:10])
+            if len(open_ids) > 10:
+                shown += f" and {len(open_ids) - 10} more"
             waiting = (
-                f"operator questions {_ids(open_ids)} are open; wait for user_answered events, "
+                f"operator questions {shown} are open; wait for user_answered events, "
                 "then resume with set_workflow_status(active)"
             )
         else:

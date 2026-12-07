@@ -1122,8 +1122,8 @@ class WorkerHubClient:
         response = await self._request_with_retry("GET", f"/guides/{clean_role}.md")
         if response.status_code == 404:
             raise FileNotFoundError(
-                "Role guide not found (404); use the assigned role or ask Alice if its guide is "
-                "missing"
+                "Role guide not found (404); use the assigned role or report the missing guide "
+                "to the operator"
             )
         response.raise_for_status()
         return guide_text(response.text)
@@ -1173,10 +1173,7 @@ class WorkerHubClient:
             len(json.dumps(part, ensure_ascii=True).encode("utf-8")) > MAX_MESSAGE_PART_BYTES
             for part in parts
         ):
-            raise ValueError(
-                "closeout message part exceeds 16 KiB; shorten the report and use forge links "
-                "for evidence"
-            )
+            raise ValueError("closeout message part exceeds 16 KiB")
         result = await self._post_rpc(
             "message/send",
             {

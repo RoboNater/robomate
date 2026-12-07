@@ -51,6 +51,7 @@ from a2a.types import TaskState as A2ATaskState
 from agent_hub_common import (
     MAX_MESSAGE_PART_BYTES,
     MAX_TYPED_RESULT_BYTES,
+    SCHEMA_VERSION,
     UNKNOWN,
     WORKER_STANDING_ROLES,
     AgentProfile,
@@ -187,13 +188,19 @@ class ResultValidationError(ProtocolError):
 class UnsupportedSchemaVersionError(ProtocolError):
     """Raised when an unsupported hub.schema_version is encountered."""
 
-    def __init__(self, version: Any) -> None:
+    def __init__(self, version: Any = None, *, missing: bool = False) -> None:
         # Only small integer versions are useful diagnostics. Never echo arbitrary metadata.
         shown = f" (got {version})" if type(version) is int and abs(version) < 1000 else ""
+        reason = (
+            f"metadata.{MetaKeys.SCHEMA_VERSION} is required"
+            if missing
+            else f"unsupported schema_version{shown}"
+        )
         super().__init__(
             InvalidParamsError(
-                message=f"unsupported schema_version{shown}; metadata.{MetaKeys.SCHEMA_VERSION} "
-                "must be integer 1. Ask the operator to check the bridge and hub versions"
+                message=f"{reason}; metadata.{MetaKeys.SCHEMA_VERSION} "
+                f"must be integer {SCHEMA_VERSION}. Ask the operator to check the bridge and "
+                "hub versions"
             )
         )
 
@@ -205,15 +212,15 @@ def _invalid(message: str) -> ProtocolError:
 def _check_schema_version(metadata: Mapping[str, Any]) -> None:
     if MetaKeys.SCHEMA_VERSION in metadata:
         version = metadata[MetaKeys.SCHEMA_VERSION]
-        if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+        if type(version) is not int or version != SCHEMA_VERSION:
             raise UnsupportedSchemaVersionError(version)
 
 
 def _require_schema_version(metadata: Mapping[str, Any]) -> None:
     if MetaKeys.SCHEMA_VERSION not in metadata:
-        raise UnsupportedSchemaVersionError(None)
+        raise UnsupportedSchemaVersionError(missing=True)
     version = metadata[MetaKeys.SCHEMA_VERSION]
-    if not isinstance(version, int) or isinstance(version, bool) or version != 1:
+    if type(version) is not int or version != SCHEMA_VERSION:
         raise UnsupportedSchemaVersionError(version)
 
 
@@ -765,6 +772,8 @@ class A2AProtocol:
                 f"worker {agent_name} registration refused: {warning}. "
                 "Ask the operator to update the bridge install and restart the agents."
             )
+        if warnings:
+            warnings.append("Ask the operator to verify the bridge install matches the hub")
         return {
             "bridge_version": bridge_version,
             "hub_version": hub_version,

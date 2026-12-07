@@ -1351,6 +1351,24 @@ def test_task_wait_binding_requires_an_open_task(store: HubStore) -> None:
     assert store.get_state()["workflow"]["status"] == "active"
 
 
+def test_question_binding_errors_describe_the_allowed_target(store: HubStore) -> None:
+    store.register_worker("bob")
+    task_id = assign(store)
+    with pytest.raises(ConflictError, match="pass only one of waiting_on_task_id"):
+        store.ask_user(
+            "Wait?",
+            None,
+            actor="alice",
+            session="s1",
+            waiting_on_agent="bob",
+            waiting_on_task_id=task_id,
+        )
+    with pytest.raises(ConflictError, match="requires a lost worker with a workspace"):
+        store.ask_user("Wait?", None, actor="alice", session="s1", waiting_on_agent="bob")
+    assert store.open_operator_questions() == []
+    assert store.get_state()["workflow"]["status"] == "active"
+
+
 def test_worker_wait_withdrawal_requires_return_to_bound_workspace(
     store: HubStore, frozen_clock: FrozenClock
 ) -> None:

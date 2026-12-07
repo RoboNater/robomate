@@ -1050,7 +1050,15 @@ async def test_prepared_bridge_pages_guide(settings: Any, tmp_path: Path) -> Non
         bridge = OrchestratorBridge(cwd=tmp_path, http_client=http)
         try:
             server = create_orchestrator_mcp(bridge)
+            with pytest.raises(ToolError, match="operator-assigned name and role"):
+                await _call(server, "get_role_guide", role="orchestrator", page=1)
+            with pytest.raises(ToolError, match="ask the operator for the worker bridge"):
+                await _call(server, "join", name="bob", role="worker")
             joined = await _call(server, "join", name="alice", role="orchestrator")
+            with pytest.raises(ToolError, match="use the configured orchestrator name"):
+                await _call(server, "join", name="other", role="orchestrator")
+            with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
+                await _call(server, "get_role_guide", role="orchestrator")
             assert len(json.dumps(joined).encode()) < 40000
             assert "get_role_guide" in joined["guide"]
             for phrase in ("get_state", "start_workflow()", "Do not end your turn"):

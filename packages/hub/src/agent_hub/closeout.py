@@ -300,6 +300,7 @@ def submit(
     canonical = json.dumps(
         parsed.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
+    contact = "Alice" if kind == "worker" else "the operator"
     with database(store.path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         run = _run(connection, run_id)
@@ -311,12 +312,12 @@ def submit(
         if expected is None or expected["author_kind"] != kind:
             raise ConflictError(
                 "caller is not an expected author in this run; check run_id against the "
-                "closeout request and ask Alice if participation is missing"
+                f"closeout request and ask {contact} if participation is missing"
             )
         if run["status"] not in ("active", "paused", "escalated") or collection["finalized_at"]:
             raise ConflictError(
                 "closeout collection is finalized; submissions require an open collection. Send "
-                "any outstanding item to Alice through the forge"
+                f"any outstanding item to {contact} through the forge"
             )
         if kind == "worker":
             agent = store._require_agent(connection, author)
@@ -338,7 +339,7 @@ def submit(
             if previous["report_json"] != canonical:
                 raise ConflictError(
                     "a different final closeout report is already stored; only an identical "
-                    "retry is accepted. Send corrections to Alice through the forge"
+                    f"retry is accepted. Send corrections to {contact} through the forge"
                 )
             return _receipt(previous, run_id)
         _expire(connection, run["id"], store._now_iso())
@@ -349,7 +350,7 @@ def submit(
         if missing["missing_reason"]:
             raise ConflictError(
                 "closeout submission window has ended for this author; submit while collection "
-                "is open or send outstanding items to Alice through the forge"
+                f"is open or send outstanding items to {contact} through the forge"
             )
         findings: set[str] = set()
         for task in connection.execute(

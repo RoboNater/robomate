@@ -290,10 +290,23 @@ def test_retry_membership_limits_and_secrets(store: HubStore) -> None:
         submit(report())
 
 
+def test_closeout_request_errors_name_the_collection_preconditions(store: HubStore) -> None:
+    live = store.get_state()["workflow"]["run_id"]
+    with pytest.raises(ConflictError, match="Alice can call request_closeout_reports"):
+        store.get_closeout_reports(live)
+    queued = store.get_workflow(store.start_workflow("Later work"))["run_id"]
+    with pytest.raises(ConflictError, match="read run_id and status in get_state"):
+        store.request_closeout_reports(queued, "alice", "session")
+
+
 def test_orchestrator_report_queues_no_inbox_event(store: HubStore) -> None:
     """#610: Alice's own report is its receipt, not an event she must ack."""
     run_id = prepare(store)
     store.submit_closeout_report(run_id, "alice", "alice-session", "orchestrator", report())
+    with pytest.raises(ConflictError, match="Send corrections to the operator"):
+        store.submit_closeout_report(
+            run_id, "alice", "alice-session", "orchestrator", report("Correction")
+        )
     store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
     with database(store.path) as connection:
         authors = [

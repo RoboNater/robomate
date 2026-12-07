@@ -1557,6 +1557,8 @@ async def test_hub_answer_needs_the_operator_and_answers_once(
     """#130: only the operator answers, once, and the orchestrator hears of it."""
 
     cast(RpcDispatcher, app.state.rpc).operator_token = OPERATOR_TOKEN
+    code, message = error_of(await bare_call(app, "hub.answer", question_id=1, answer="yes"))
+    assert code == OPERATOR_REQUIRED and "ask the operator to run" in message
     await call(client, "ask_user", question="Merge?")
 
     # The bearer token every agent holds is not enough, nor are an
@@ -1896,6 +1898,7 @@ async def test_worker_join_records_bridge_source_and_warns_on_commit_mismatch(
     assert (
         f"bridge revision mismatch (bridge {'b' * 40}, hub {'a' * 40})" in compatibility["warning"]
     )
+    assert "verify the bridge install matches the hub" in compatibility["warning"]
     agent = hub_store.agent_by_name("bob")
     assert agent is not None and agent.bridge_source == source
 
@@ -1940,6 +1943,9 @@ async def test_orchestrator_join_resume_hash_and_explicit_takeover(
         == "orchestrator"
     )
     other = {ACTOR_HEADER: "replacement", SESSION_HEADER: "0d6f4b5e-1a2b-4c3d-8e9f-a0b1c2d3e4f5"}
+    wrong_actor = {ACTOR_HEADER: "replacement", SESSION_HEADER: SESSION}
+    code, message = error_of(await call(client, "get_state", wrong_actor))
+    assert code == CONFLICT and "use the operator-assigned name and session" in message
     code, message = error_of(await call(client, "join", other, name="replacement"))
     assert code == CONFLICT and "ask the operator to confirm recovery" in message
     assert error_of(await call(client, "get_state", other))[0] == CONFLICT
@@ -2069,6 +2075,15 @@ async def test_invalid_orchestrator_join_does_not_attach(
     params: dict[str, Any],
 ) -> None:
     assert error_of(await call(client, "join", **params))[0] == INVALID_PARAMS
+    assert app.state.rpc.orchestrator is None
+
+
+async def test_join_with_no_guide_dir_routes_recovery_to_the_operator(
+    app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    app.state.rpc.guides_dir = None
+    code, message = error_of(await call(client, "join", name="alice"))
+    assert code == NOT_FOUND and "check the hub installation before retrying join" in message
     assert app.state.rpc.orchestrator is None
 
 
