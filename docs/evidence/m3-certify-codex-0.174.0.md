@@ -1,6 +1,6 @@
 # M3 certification evidence: Codex 0.174.0 (Linux)
 
-Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: not yet run.** Outcomes below are placeholders.
+Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: blocked, not certified** (2026-12-07). Both attempts failed the idle-hold check because Codex kept the join line's `await_assignment(timeout_s=15)` for every call (218/218 in attempt 1, 60/60 in attempt 2) instead of the task's `timeout_s=1800`. That is an instruction conflict in certify's own join/task text, not a hold defect; reported to the operator as a certify issue. Re-run after certify is fixed.
 
 ## OS and mode
 
@@ -53,7 +53,10 @@ robomate certify codex --mode headless --provider openai --model gpt-6.1-terra -
 
 ## Excluded attempts
 
-None yet.
+No passing attempts yet. Failed attempts on this tuple:
+
+- Batch 1, attempt `39d2aacc` (12:10Z): failed, "Idle hold did not reach the published profile limit".
+- Batch 1, attempt `bca0dab9` (12:30Z): stopped by the operator after the same 15 s pattern (60/60 calls) was confirmed; recorded as interrupted.
 
 ## Cleanup
 

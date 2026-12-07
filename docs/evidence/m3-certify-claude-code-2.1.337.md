@@ -1,6 +1,6 @@
 # M3 certification evidence: Claude Code 2.1.337 (Linux)
 
-Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: not yet run.** Outcomes below are placeholders.
+Operator-driven run on `gitlab-box` (Lane 4, Session 1, #662). **Status: blocked, not certified** (2026-12-07). Attempt 1 passed the idle hold (1780 s) but failed with "Unexpected question during cycle 2": cycle 2 tells the worker to use TaskOutput, which Claude Code 2.1.337 doesn't have. Reported to the operator as a certify issue; further attempts are paused until it is fixed.
 
 ## OS and mode
 
@@ -53,7 +53,9 @@ robomate certify claude-code --mode print --provider anthropic --model claude-so
 
 ## Excluded attempts
 
-None yet.
+No passing attempts yet. Failed attempts on this tuple:
+
+- Batch 1, attempt `6dcfef39` (12:09Z): failed in cycle 2 (see status). Idle hold passed (1780 s); tool errors 1.
 
 ## Cleanup
 
