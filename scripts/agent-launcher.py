@@ -2844,14 +2844,14 @@ def doctor_opencode_environment(
     environment["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
     environment["OPENCODE_DISABLE_CLAUDE_CODE"] = "1"
     if v2:
-        from opencode_headless import _V2_FS_TOOLS, v2_root_allows
+        from opencode_headless import V2_FS_TOOLS, v2_root_allows
 
         rules: list[dict[str, str]] = [{"action": "*", "resource": "*", "effect": "ask"}]
         for root in write_roots:
             pattern = Path(root).as_posix().rstrip("/")
             if "*" in pattern or "?" in pattern:
                 raise Usage("OpenCode consultation directory grants cannot contain wildcards")
-            for tool in (*_V2_FS_TOOLS, "external_directory"):
+            for tool in (*V2_FS_TOOLS, "external_directory"):
                 rules.extend(v2_root_allows(tool, Path(root)))
         content: dict[str, Any] = {
             "mcp": {"servers": {}},
