@@ -17,6 +17,7 @@ from robomate import cli, install, mcp_config_files, mcp_discovery
 from robomate.mcp_config_files import Snapshot, jsonc_object
 from robomate.mcp_probe import Catalog, probe
 from timing import LIVENESS_S, wait_until_sync
+from worker_mcp import install_probe
 from worker_mcp.install_probe import source_identity
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -897,3 +898,37 @@ def test_install_preserves_other_harness_shared_link(
         _run("opencode")
     assert shared.resolve() == source
     assert not (mcp_discovery.opencode_home() / "opencode.json").exists()
+
+
+def test_source_identity_never_inherits_the_mcp_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#814 r1-1: git children during a live join must not read MCP stdin."""
+
+    root = tmp_path / "robomate"
+    package = root / "packages" / "worker_mcp" / "src" / "worker_mcp"
+    package.mkdir(parents=True)
+    (root / "uv.lock").write_text("", encoding="utf-8")
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    class FakeSubprocess:
+        DEVNULL = subprocess.DEVNULL
+        SubprocessError = subprocess.SubprocessError
+
+        @staticmethod
+        def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            calls.append((argv, kwargs))
+            stdout = "a" * 40 + "\n" if "rev-parse" in argv else ""
+            return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(install_probe, "__file__", str(package / "install_probe.py"))
+    monkeypatch.setattr(install_probe, "version", lambda _: "0.1.0")
+    monkeypatch.setattr(install_probe, "subprocess", FakeSubprocess)
+
+    identity = install_probe.source_identity()
+
+    assert identity["revision"] == "a" * 40
+    assert identity["dirty"] is False
+    assert [argv[0] for argv, _ in calls] == ["git", "git"]
+    assert all(kwargs["stdin"] is subprocess.DEVNULL for _, kwargs in calls)
+    assert all(kwargs["encoding"] == "utf-8" for _, kwargs in calls)

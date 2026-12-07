@@ -207,19 +207,28 @@ def _robomate_source() -> tuple[str, str | None, bool | None]:
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                stdin=subprocess.DEVNULL,
                 timeout=5,
             )
             revision = completed.stdout.strip()
             if len(revision) == 40 and all(ch in "0123456789abcdef" for ch in revision.lower()):
                 _GIT_REVISION = revision.lower()
                 _GIT_REVISION_PATH = str(repo_root)
-                status = subprocess.run(
-                    ["git", "status", "--porcelain", "--untracked-files=no"],
-                    cwd=repo_root,
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
+                # A status failure cannot invalidate a revision already read:
+                # keep it and leave `dirty` unknown (#814 review r1-2).
+                try:
+                    status = subprocess.run(
+                        ["git", "status", "--porcelain", "--untracked-files=no"],
+                        cwd=repo_root,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        stdin=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+                except Exception:
+                    return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
                 if status.returncode == 0:
                     _GIT_REVISION_DIRTY = bool(status.stdout.strip())
                 return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY

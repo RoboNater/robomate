@@ -57,6 +57,7 @@ def source_identity() -> dict[str, Any]:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                stdin=subprocess.DEVNULL,
                 timeout=5,
                 check=True,
             )
@@ -69,6 +70,7 @@ def source_identity() -> dict[str, Any]:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                stdin=subprocess.DEVNULL,
                 timeout=5,
                 check=True,
             )

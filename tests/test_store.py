@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -2311,6 +2312,41 @@ def test_done_manifest_keeps_the_sources_recorded_at_start(
     assert done["robomate"] == started["robomate"]
     assert done["git_revision"] == started["git_revision"] == "a" * 40
     assert done["status"] == "done"
+
+
+def test_a_status_failure_keeps_the_revision_and_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#814 r1-2: a failed `git status` leaves `dirty` unknown, not the revision."""
+
+    root = tmp_path / "robomate"
+    store_path = root / "packages" / "hub" / "src" / "agent_hub" / "store.py"
+    store_path.parent.mkdir(parents=True)
+    store_path.write_text("", encoding="utf-8")
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    (root / ".git").mkdir()
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    class FakeSubprocess:
+        DEVNULL = subprocess.DEVNULL
+
+        @staticmethod
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append((argv, kwargs))
+            if "rev-parse" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout="a" * 40 + "\n", stderr="")
+            raise subprocess.TimeoutExpired(argv, 5)
+
+    monkeypatch.setattr(store_module, "__file__", str(store_path))
+    monkeypatch.setattr(store_module, "subprocess", FakeSubprocess)
+    monkeypatch.setattr(store_module, "_GIT_REVISION", None)
+    monkeypatch.setattr(store_module, "_GIT_REVISION_PATH", None)
+    monkeypatch.setattr(store_module, "_GIT_REVISION_DIRTY", None)
+
+    assert store_module._robomate_source() == ("a" * 40, str(root), None)
+    assert calls[0][1]["stdin"] is subprocess.DEVNULL
+    assert calls[0][1]["encoding"] == "utf-8"
+    assert calls[1][1]["stdin"] is subprocess.DEVNULL
 
 
 def test_manifest_records_each_agents_bridge_source(tmp_path: Path) -> None:
