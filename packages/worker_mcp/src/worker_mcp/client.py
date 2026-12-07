@@ -44,8 +44,9 @@ from agent_hub_common.waits import HTTP_MARGIN_S, declared_harness_mode
 from agent_hub_common.workspace import IDENTITY_FILE, canonical_workspace, read_identity
 
 from .config import WorkerSettings
+from .install_probe import source_identity
 from .orchestrator import OrchestratorBridge
-from .telemetry import TelemetryLog, count_http_exchange, count_http_retry
+from .telemetry import TelemetryLog, count_http_exchange, count_http_retry, guide_text
 
 logger = logging.getLogger(__name__)
 
@@ -729,6 +730,7 @@ class WorkerHubClient:
             | self._harness_mode_metadata()
             | {
                 MetaKeys.BRIDGE_VERSION: installed_version("worker-mcp"),
+                MetaKeys.BRIDGE_SOURCE: source_identity(),
                 MetaKeys.RESULT_SCHEMA_SHA256: result_schema_fingerprint(*get_args(TaskResult)),
             }
         )
@@ -1113,7 +1115,7 @@ class WorkerHubClient:
         if response.status_code == 404:
             raise FileNotFoundError(f"Role guide for {clean_role!r} not found (404)")
         response.raise_for_status()
-        return response.text
+        return guide_text(response.text)
 
     async def get_operator_answer(self, question_id: int) -> dict[str, Any]:
         """Read one operator question and its answer from the hub's `/rpc` (#129).

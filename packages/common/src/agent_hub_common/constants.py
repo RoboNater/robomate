@@ -47,6 +47,7 @@ class MetaKeys(StrEnum):
     WAIT_ADVERTISEMENT = "hub.wait_advertisement"
     WAIT_PROFILE = "hub.wait_profile"
     BRIDGE_VERSION = "hub.bridge_version"
+    BRIDGE_SOURCE = "hub.bridge_source"
     RESULT_SCHEMA_SHA256 = "hub.result_schema_sha256"
     BRIDGE_COMPATIBILITY = "hub.bridge_compatibility"
     PROVIDER = "hub.provider"

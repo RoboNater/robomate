@@ -4801,6 +4801,14 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
         "ordinary runs can hit",
     ):
         assert part in live_validation
+    for part in (
+        "`git_revision` is the robomate code's revision",
+        "not the target repository's",
+        "guide text the agents received is what counts",
+        "`robomate.guides.digests`",
+        "do not judge from a guides checkout read after the run",
+    ):
+        assert part in live_validation
     for judgment in ("ready to complete", "expired", "count still open"):
         assert judgment not in live_validation
     for part in (
@@ -4819,6 +4827,17 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
         "targeted queries against the raw launcher logs",
         "an earlier harness's log is kept here beside the current",
         "`<agent>.<n>.jsonl`",
+        "## Robomate source and served guides",
+        "`robomate.revision` in the manifest) is the revision of",
+        "not the target repository's",
+        "whether that tree",
+        "had uncommitted tracked changes in `robomate.dirty`",
+        "`robomate.guides.path` and `robomate.guides.source`",
+        "`bundled`, `editable` or `state`",
+        "`robomate.guides.digests` maps each role",
+        "`get_role_guide` bridge telemetry",
+        "`bridges` object maps every agent",
+        "served text is what counts",
         f": {area['sessions']}\n",
         str(area["sessions"] / "alice.jsonl"),
         str(area["sessions"] / "alice-bridge.jsonl"),

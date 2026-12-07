@@ -5,10 +5,15 @@ the MCP boundary (`mcp_request_bytes`, `mcp_result_bytes` — what enters and
 leaves the model's context) and the A2A boundary (`http_request_bytes`,
 `http_response_bytes`, `http_status`, `http_retries` — what crossed the wire to
 the hub). Sizes only; no payload text is copied into the log.
+
+A served guide is the exception to "sizes only": its result carries the
+digest of the full text (#814), so a reviewer can tell which guide revision an
+agent acted on without copying the guide into telemetry.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Mapping
@@ -25,6 +30,28 @@ import httpx
 import pydantic_core
 
 logger = logging.getLogger(__name__)
+
+
+class GuideText(str):
+    """Served guide markdown plus the SHA-256 of the full guide (#814).
+
+    Paged fetches return one page as the visible text; the digest stays that of
+    the complete guide, matching a join response's `guide_sha256` and the
+    manifest's `robomate.guides.digests`.
+    """
+
+    guide_sha256: str
+
+    def __new__(cls, text: str, guide_sha256: str) -> GuideText:
+        instance = super().__new__(cls, text)
+        instance.guide_sha256 = guide_sha256
+        return instance
+
+
+def guide_text(text: str) -> GuideText:
+    """Wrap a served guide with the digest of that exact UTF-8 text."""
+
+    return GuideText(text, hashlib.sha256(text.encode("utf-8")).hexdigest())
 
 
 def _timestamp() -> str:
@@ -180,6 +207,11 @@ class TelemetryLog:
         logged_task_id = task_id if task_id is not None else result_task_id
         if isinstance(logged_task_id, str):
             common["task_id"] = logged_task_id[:128]
+        # #814: a guide's full-text digest lets a post-run reviewer match the
+        # text an agent received to the manifest even when the page shown is
+        # only part of it.
+        if isinstance(result, GuideText):
+            common["guide_sha256"] = result.guide_sha256
         if error is not None:
             self.emit(
                 "tool_call",

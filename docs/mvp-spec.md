@@ -1594,8 +1594,11 @@ remedies; real harness grants and versions stay with Steps 8–9.
   in the hub's state directory (§4), written atomically when the run starts (as `active` or
   `queued`) and rewritten at its end, so a hub restart in between leaves valid JSON
   ([`docs/poc-lessons.md`](poc-lessons.md)). At start: robomate version and git revision,
-  `hub_id` and name, origin, forge, default branch, statement SHA-256 and source, policy,
-  and the profile of each agent that held a task. At the end it adds the status, PR/MR URL,
+  the revision's source path and tracked-changes flag, the served guides directory with how
+  it was chosen and a digest of each served guide, `hub_id` and name, origin, forge, default
+  branch, statement SHA-256 and source, policy, the profile of each agent that held a task,
+  and the reported bridge source of every agent, the orchestrator included. At the end it
+  adds the status, PR/MR URL,
   and approved and merged SHAs. The terminal report sits beside the manifest.
 - **Accounting on by default** (#7); `call_log` retention bounded (#23), since hubs now live
   for days.

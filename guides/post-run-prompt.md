@@ -39,6 +39,27 @@ ${agent_sessions}
 
 ${artifact_commands}
 
+## Robomate source and served guides
+
+`git_revision` (also `robomate.revision` in the manifest) is the revision of
+the robomate code that ran this hub, not the target repository's. The manifest
+names the checkout it was read from in `robomate.path` and whether that tree
+had uncommitted tracked changes in `robomate.dirty`. A counting commit after
+this revision is therefore after the code that ran the run.
+
+The role guides can come from a different place than the hub code.
+`robomate.guides.path` and `robomate.guides.source`, recorded when the run
+started, name the served directory and how it was chosen (`HUB_GUIDES_DIR`,
+`bundled`, `editable` or `state`); `robomate.guides.digests` maps each role to
+the SHA-256 of the exact text the guide route served then. The manifest's
+`bridges` object maps every agent, the orchestrator included, to where its MCP
+bridge ran from; compare its `revision` with `robomate.revision`, and a
+worker's `bridge_compatibility` warning names a mismatch the hub observed. A
+`get_role_guide` bridge telemetry event carries `guide_sha256`, the digest of
+the full guide text that bridge received; for a guide-dependent entry, that
+served text is what counts, not a checkout or guides directory read after the
+run.
+
 Read the saved closeout reports and give an integrated, high-level summary.
 Describe what the issue asked for, what the PR/MR did, and whether the change
 meets both the letter and intent of the issue.

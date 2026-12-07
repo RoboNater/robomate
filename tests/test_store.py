@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -2240,6 +2241,154 @@ def test_manifest_written_at_start_and_completed_at_done(tmp_path: Path) -> None
     (worker,) = completed["agents"]
     assert worker["name"] == "bob"
     assert worker["workspace_kind"] == "clone" and worker["workspace_path"] == worker_path
+
+
+def test_manifest_records_robomate_source_and_guide_digests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#814: the manifest names the hub code and the exact served guides."""
+
+    import hashlib
+
+    from agent_hub.guides import guide_response
+
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    guides = tmp_path / "guides"
+    guides.mkdir()
+    (guides / "worker.md").write_text("# Worker\n", encoding="utf-8", newline="\n")
+    (guides / "implementer.md").write_text("# Implementer\n", encoding="utf-8", newline="\n")
+    forge = guides / "forge"
+    forge.mkdir()
+    (forge / "github.md").write_text("# GitHub\n", encoding="utf-8", newline="\n")
+    monkeypatch.setattr(store_module, "_robomate_source", lambda: ("a" * 40, "/src/robomate", True))
+    store = HubStore(path, guides_dir=guides, guides_source="editable")
+    store.start_workflow("Manifest sources")
+    run_id = store.get_state()["workflow"]["run_id"]
+    manifest = json.loads((tmp_path / "runs" / run_id / "manifest.json").read_text())
+
+    assert manifest["git_revision"] == "a" * 40
+    expected_digests = {
+        role: hashlib.sha256(bytes(guide_response(guides, role, forge="github").body)).hexdigest()
+        for role in ("implementer", "worker")
+    }
+    assert manifest["robomate"] == {
+        "version": manifest["robomate_version"],
+        "revision": "a" * 40,
+        "path": "/src/robomate",
+        "dirty": True,
+        "guides": {
+            "path": str(guides),
+            "source": "editable",
+            "digests": expected_digests,
+        },
+    }
+
+
+def test_done_manifest_keeps_the_sources_recorded_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#814: the done rewrite keeps the served snapshot, not post-run files."""
+
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    guides = tmp_path / "guides"
+    guides.mkdir()
+    (guides / "worker.md").write_text("# Worker\n", encoding="utf-8", newline="\n")
+    forge = guides / "forge"
+    forge.mkdir()
+    (forge / "github.md").write_text("# GitHub\n", encoding="utf-8", newline="\n")
+    monkeypatch.setattr(store_module, "_robomate_source", lambda: ("a" * 40, "/src", False))
+    store = HubStore(path, guides_dir=guides, guides_source="editable")
+    store.start_workflow("Manifest snapshot")
+    run_id = store.get_state()["workflow"]["run_id"]
+    manifest_path = tmp_path / "runs" / run_id / "manifest.json"
+    started = json.loads(manifest_path.read_text())
+
+    (guides / "worker.md").write_text("# Changed after start\n", encoding="utf-8", newline="\n")
+    finish_run(store, "Done", actor="alice", session=None)
+
+    done = json.loads(manifest_path.read_text())
+    assert done["robomate"] == started["robomate"]
+    assert done["git_revision"] == started["git_revision"] == "a" * 40
+    assert done["status"] == "done"
+
+
+def test_a_status_failure_keeps_the_revision_and_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#814 r1-2: a failed `git status` leaves `dirty` unknown, not the revision."""
+
+    root = tmp_path / "robomate"
+    store_path = root / "packages" / "hub" / "src" / "agent_hub" / "store.py"
+    store_path.parent.mkdir(parents=True)
+    store_path.write_text("", encoding="utf-8")
+    (root / "pyproject.toml").write_text("", encoding="utf-8")
+    (root / ".git").mkdir()
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    class FakeSubprocess:
+        DEVNULL = subprocess.DEVNULL
+
+        @staticmethod
+        def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append((argv, kwargs))
+            if "rev-parse" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout="a" * 40 + "\n", stderr="")
+            raise subprocess.TimeoutExpired(argv, 5)
+
+    monkeypatch.setattr(store_module, "__file__", str(store_path))
+    monkeypatch.setattr(store_module, "subprocess", FakeSubprocess)
+    monkeypatch.setattr(store_module, "_GIT_REVISION", None)
+    monkeypatch.setattr(store_module, "_GIT_REVISION_PATH", None)
+    monkeypatch.setattr(store_module, "_GIT_REVISION_DIRTY", None)
+
+    assert store_module._robomate_source() == ("a" * 40, str(root), None)
+    assert calls[0][1]["stdin"] is subprocess.DEVNULL
+    assert calls[0][1]["encoding"] == "utf-8"
+    assert calls[1][1]["stdin"] is subprocess.DEVNULL
+
+
+def test_manifest_records_each_agents_bridge_source(tmp_path: Path) -> None:
+    """#814: each agent's manifest entry says where its bridge ran from."""
+
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    store = HubStore(path)
+    store.start_workflow("Manifest bridge source")
+    run_id = store.get_state()["workflow"]["run_id"]
+    alice_source = {
+        "version": "0.1.0",
+        "checkout": "/bridge/alice",
+        "revision": "c" * 40,
+        "dirty": True,
+    }
+    store.join_orchestrator("alice", "session-1", AgentProfile(), bridge_source=alice_source)
+    source = {
+        "version": "0.1.0",
+        "checkout": "/bridge/robomate",
+        "revision": "b" * 40,
+        "dirty": False,
+    }
+    store.register_worker("bob", bridge_source=source)
+    task = store.assign_task("bob", "implementer", "Build", "Do work")
+    store.submit_result(
+        task.id,
+        "bob",
+        {
+            "outcome": "completed",
+            "summary": "done",
+            "pr_url": "https://github.com/octo/sandbox/pull/7",
+            "head_sha": "a" * 40,
+        },
+    )
+    finish_run(store, "Done", actor="alice", session=None)
+
+    manifest = json.loads((tmp_path / "runs" / run_id / "manifest.json").read_text())
+
+    (worker,) = manifest["agents"]
+    assert worker["bridge"] == source
+    assert manifest["bridges"] == {"alice": alice_source, "bob": source}
 
 
 def test_on_done_release_vs_standby(tmp_path: Path) -> None:

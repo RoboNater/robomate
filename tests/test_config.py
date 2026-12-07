@@ -33,6 +33,7 @@ def test_settings_have_local_defaults(tmp_path: Path) -> None:
     # Guides are checkout content, not state: the default is the repository's
     # own top-level guides/ directory (§6).
     assert settings.guides_dir == Path(__file__).resolve().parents[1] / "guides"
+    assert settings.guides_source == "editable"
     assert settings.event_lease_s == 600.0
 
 
@@ -75,6 +76,7 @@ def test_the_guides_directory_is_configurable(tmp_path: Path) -> None:
     settings = HubSettings.from_env({"HUB_GUIDES_DIR": str(tmp_path / "elsewhere/guides")})
 
     assert settings.guides_dir == tmp_path / "elsewhere/guides"
+    assert settings.guides_source == "HUB_GUIDES_DIR"
 
 
 def test_relative_state_paths_resolve_against_the_state_directory(tmp_path: Path) -> None:
@@ -219,6 +221,7 @@ def test_guides_fall_back_to_the_state_directory_outside_a_checkout(
     settings = HubSettings.from_env({"HUB_STATE_DIR": str(tmp_path / "state")})
 
     assert settings.guides_dir == tmp_path / "state/guides"
+    assert settings.guides_source == "state"
 
 
 def test_profile_reads_the_launcher_environment() -> None:

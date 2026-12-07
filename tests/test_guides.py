@@ -1,5 +1,6 @@
 """The hub's role-guide route (spec §4.2): static markdown behind the token."""
 
+import hashlib
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from agent_hub.guides import guide_response
+from agent_hub.guides import effective_forge, guide_digests, guide_response
 from agent_hub_common import HubSettings, RebaseResult, TaskRole
 from agent_hub_common.discovery import HubEndpoint
 from conftest import (
@@ -44,6 +45,32 @@ async def test_a_guide_is_served_composed_with_the_default_appendix(
     assert response.status_code == 200
     assert response.text == GUIDE + "\n\n# GitHub Appendix\n"
     assert response.headers["content-type"] == "text/markdown; charset=utf-8"
+
+
+def test_guide_digests_match_the_text_each_route_serves(guides: Path) -> None:
+    """#814: digests use the same bytes a join's `guide_sha256` hashes."""
+
+    digests = guide_digests(guides, None)
+
+    assert set(digests) == {"worker"}
+    served = guide_response(guides, "worker", forge="github")
+    assert digests["worker"] == hashlib.sha256(bytes(served.body)).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("hub_info", "role", "expected"),
+    [
+        (None, "worker", "github"),
+        ({"forge": "github"}, "orchestrator", "github"),
+        ({"forge": "gitlab"}, "worker", "gitlab"),
+        ({"forge": "unknown"}, "worker", "github"),
+        ({"forge": "unknown"}, "orchestrator", "unknown"),
+    ],
+)
+def test_effective_forge_matches_the_route_fallback(
+    hub_info: dict[str, str] | None, role: str, expected: str
+) -> None:
+    assert effective_forge(hub_info, role) == expected
 
 
 async def test_a_guide_requires_the_token(app: FastAPI, guides: Path) -> None:

@@ -79,6 +79,7 @@ from .activity import (
     ActivityTracker,
 )
 from .database import database
+from .guides import guide_digests
 from .merge_gate import CiStatus, GateReport, Mergeable, PrState, ci_may_resolve
 from .signals import EVENT_KEY, TIMELINE_KEY, Signals, context_key, task_key
 from .stored_results import read_result, task_history
@@ -175,19 +176,27 @@ def _robomate_version() -> str:
 
 
 _GIT_REVISION: str | None = None
+_GIT_REVISION_PATH: str | None = None
+_GIT_REVISION_DIRTY: bool | None = None
 
 
-def _git_revision() -> str:
-    """The robomate checkout's revision for run manifests; `unknown` when unreadable.
+def _robomate_source() -> tuple[str, str | None, bool | None]:
+    """Where and how clean the robomate checkout manifest writes describe is.
+
+    Returns `(revision, source_path, dirty)`. The revision is `unknown` when
+    the code is not a checkout with both robomate markers. `source_path` names
+    the directory `git_revision` was read from, and `dirty` is whether that
+    checkout had uncommitted *tracked* changes (`--untracked-files=no`; harness
+    scratch is not part of the code revision).
 
     Computed once per process (r1-4): manifest writes must not shell out on
     every call, and a non-checkout install must not attribute an unrelated
     repository's HEAD to robomate.
     """
 
-    global _GIT_REVISION
+    global _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
     if _GIT_REVISION is not None:
-        return _GIT_REVISION
+        return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
     try:
         repo_root = Path(__file__).resolve().parents[4]
         # Only a robomate checkout has both markers; an installed wheel's
@@ -198,16 +207,41 @@ def _git_revision() -> str:
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                stdin=subprocess.DEVNULL,
                 timeout=5,
             )
             revision = completed.stdout.strip()
             if len(revision) == 40 and all(ch in "0123456789abcdef" for ch in revision.lower()):
                 _GIT_REVISION = revision.lower()
-                return _GIT_REVISION
+                _GIT_REVISION_PATH = str(repo_root)
+                # A status failure cannot invalidate a revision already read:
+                # keep it and leave `dirty` unknown (#814 review r1-2).
+                try:
+                    status = subprocess.run(
+                        ["git", "status", "--porcelain", "--untracked-files=no"],
+                        cwd=repo_root,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        stdin=subprocess.DEVNULL,
+                        timeout=5,
+                    )
+                except Exception:
+                    return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
+                if status.returncode == 0:
+                    _GIT_REVISION_DIRTY = bool(status.stdout.strip())
+                return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
     except Exception:
         pass
     _GIT_REVISION = UNKNOWN
-    return _GIT_REVISION
+    return _GIT_REVISION, _GIT_REVISION_PATH, _GIT_REVISION_DIRTY
+
+
+def _robomate_revision() -> str:
+    """The robomate checkout's revision for run manifests; `unknown` when unreadable."""
+
+    return _robomate_source()[0]
 
 
 def _read_hub_json_for_manifest(state_dir: Path) -> dict[str, Any]:
@@ -221,6 +255,20 @@ def _read_hub_json_for_manifest(state_dir: Path) -> dict[str, Any]:
     except Exception:
         pass
     return {}
+
+
+def _previous_manifest(runs_dir: Path) -> dict[str, Any] | None:
+    """The manifest this run already wrote, when it is readable JSON.
+
+    The start write records the code and guides the run was served from (#814)
+    and the done write must not replace them with a post-run disk state.
+    """
+
+    try:
+        value = json.loads((runs_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 T = TypeVar("T")
@@ -317,6 +365,9 @@ class AgentRecord:
     harness_source: ModelSource = ModelSource.UNKNOWN
     effort: str = UNKNOWN
     effort_source: ModelSource = ModelSource.UNKNOWN
+    # Where the joining bridge said its code came from (#814); None when it
+    # reported nothing.
+    bridge_source: dict[str, Any] | None = None
     reattached_task: dict[str, Any] | None = field(default=None, compare=False)
 
 
@@ -449,6 +500,9 @@ def _agent(row: Row) -> AgentRecord:
         harness_source=ModelSource(row["harness_source"]),
         effort=row["effort"],
         effort_source=ModelSource(row["effort_source"]),
+        bridge_source=_json_object(row["bridge_source_json"])
+        if "bridge_source_json" in keys
+        else None,
     )
 
 
@@ -923,6 +977,11 @@ class HubStore:
     hub_name: str | None = None
     git_common_dir: Path | None = None
     detect_host_pauses: bool = True
+    # Role guides the hub serves (#814): the manifest records their directory,
+    # how it was chosen and a digest of each served guide. None means this
+    # store has no guide context (bare test hubs).
+    guides_dir: Path | None = None
+    guides_source: str = UNKNOWN
     issue_url_base: str | None = field(default=None, kw_only=True)
     _sweep_sample: tuple[datetime, float] | None = field(default=None, init=False)
     _sweep_lost_after_s: float | None = field(default=None, init=False)
@@ -1384,6 +1443,7 @@ class HubStore:
             pr_summary = self._workflow_pr_summary(connection, workflow_id)
             # Profiles of every agent that held a task in this run.
             agents: list[dict[str, Any]] = []
+            bridges: dict[str, dict[str, Any]] = {}
             assignees = [
                 str(r["assignee"])
                 for r in connection.execute(
@@ -1414,9 +1474,45 @@ class HubStore:
                         "workspace_id": agent.workspace_id,
                         "workspace_kind": agent.workspace_kind,
                         "workspace_path": agent.workspace_path,
+                        "bridge": agent.bridge_source,
                     }
                 )
+                if agent.bridge_source is not None:
+                    bridges[agent.name] = agent.bridge_source
+        # The orchestrator holds no task, so `agents` omits her; at the end of
+        # the run her bridge is the one that fetched the guide text she acted
+        # on (#814). Do not attribute a queued run's manifest to the previous
+        # run's orchestrator row before this run has ended.
+        if str(workflow_row["status"]) in (
+            WorkflowStatus.DONE.value,
+            WorkflowStatus.ABANDONED.value,
+        ):
+            orchestrator = self.joined_orchestrator()
+            if orchestrator is not None and orchestrator.bridge_source is not None:
+                bridges.setdefault(orchestrator.name, orchestrator.bridge_source)
         hub_info = _read_hub_json_for_manifest(state_dir)
+        revision, source_path, dirty = _robomate_source()
+        robomate_manifest: dict[str, Any] = {
+            "version": _robomate_version(),
+            "revision": revision,
+            "path": source_path,
+            "dirty": dirty,
+            "guides": None,
+        }
+        if self.guides_dir is not None:
+            robomate_manifest["guides"] = {
+                "path": str(self.guides_dir),
+                "source": self.guides_source,
+                "digests": guide_digests(self.guides_dir, hub_info),
+            }
+        # The start write is the served snapshot (#814); the done rewrite keeps
+        # it rather than recording a guides checkout read after the run.
+        previous_robomate = (_previous_manifest(runs_dir) or {}).get("robomate")
+        if isinstance(previous_robomate, dict) and isinstance(
+            previous_robomate.get("revision"), str
+        ):
+            robomate_manifest = {**robomate_manifest, **previous_robomate}
+            revision = str(robomate_manifest["revision"])
         manifest = {
             "run_id": run_id,
             "workflow_id": workflow_id,
@@ -1440,9 +1536,16 @@ class HubStore:
                 "default_branch": hub_info.get("default_branch"),
                 "url": hub_info.get("url"),
             },
-            "robomate_version": _robomate_version(),
-            "git_revision": _git_revision(),
+            "robomate_version": str(robomate_manifest.get("version") or _robomate_version()),
+            "git_revision": revision,
+            # #814: make the hub code the manifest describes checkable without
+            # the operator's machine: where the revision was read, whether that
+            # tree had tracked changes, and which guides were served with which
+            # digests. Top-level `git_revision`/`robomate_version` stay for
+            # existing readers.
+            "robomate": robomate_manifest,
             "agents": agents,
+            "bridges": bridges,
             "pr_url": pr_summary["pr_url"],
             "approved_sha": pr_summary["approved_sha"],
             "merged_sha": pr_summary["merged_sha"],
@@ -1547,6 +1650,9 @@ class HubStore:
                 agent = _agent(row)
                 summary = asdict(agent)
                 summary.pop("reattached_task", None)
+                # The manifest carries each bridge's source (#814); status keeps
+                # the compatibility warning (including a revision mismatch).
+                summary.pop("bridge_source", None)
                 if row["bridge_compatibility"] is not None:
                     summary["bridge_compatibility"] = json.loads(row["bridge_compatibility"])
                 summary["model_mismatch"] = _model_mismatch(
@@ -3242,6 +3348,7 @@ class HubStore:
         workspace_kind: str | None = None,
         claimant: Claimant | None = None,
         bridge_compatibility: Mapping[str, str | None] | None = None,
+        bridge_source: Mapping[str, Any] | None = None,
     ) -> Any:
         """Register a worker, or re-admit a returning one on its own context.
 
@@ -3261,6 +3368,8 @@ class HubStore:
 
         A compatibility report travels in the check-in event, committed with
         registration so it is visible as soon as the worker can be assigned.
+        `bridge_source` is where the bridge said its code came from (#814);
+        the manifest shows it beside the hub's own revision.
         """
 
         name = validate_agent_name(name)
@@ -3279,6 +3388,7 @@ class HubStore:
             )
         now = self._now_iso()
         instance_id = worker_instance_id or uuid4().hex
+        bridge_source_json = json.dumps(dict(bridge_source)) if bridge_source else None
         profile_values = (
             json.dumps(list(profile.capabilities)),
             profile.harness,
@@ -3296,6 +3406,7 @@ class HubStore:
             profile.harness_source.value,
             profile.effort,
             profile.effort_source.value,
+            bridge_source_json,
         )
         reattached: dict[str, Any] | None = None
         with database(self.path) as connection:
@@ -3339,8 +3450,10 @@ class HubStore:
                     " harness, harness_version, provider, model, model_source, workspace_id,"
                     " workspace_path, workspace_kind,"
                     " declared_model, checkin_remote_addr, last_remote_addr,"
-                    " standing_role, harness_source, effort, effort_source)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " standing_role, harness_source, effort, effort_source,"
+                    " bridge_source_json)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                    " ?, ?)",
                     (
                         name,
                         AgentStatus.IDLE.value,
@@ -3406,7 +3519,8 @@ class HubStore:
                     " model = ?, model_source = ?, workspace_id = ?,"
                     " workspace_path = ?, workspace_kind = ?, declared_model = ?,"
                     " checkin_remote_addr = ?, last_remote_addr = ?,"
-                    " standing_role = ?, harness_source = ?, effort = ?, effort_source = ?"
+                    " standing_role = ?, harness_source = ?, effort = ?, effort_source = ?,"
+                    " bridge_source_json = ?"
                     " WHERE name = ?",
                     (
                         (AgentStatus.BUSY if current else AgentStatus.IDLE).value,
@@ -5280,6 +5394,7 @@ class HubStore:
         workspace_kind: str | None = None,
         claimant: Claimant | None = None,
         superseding: bool = False,
+        bridge_source: Mapping[str, Any] | None = None,
     ) -> None:
         """Record the joined role/profile in the existing agent columns, without a worker event.
 
@@ -5287,6 +5402,8 @@ class HubStore:
         the worker heartbeat/assignment lifecycle. `workspace_path`/`kind`
         (M2 Step 7a, #244) record the orchestrator's worktree (`worktree`) or
         explicit clone (`clone`); None leaves a legacy row without one.
+        `bridge_source` records where the joining bridge said its code came
+        from (#814).
         """
         name = validate_agent_name(name)
         if workspace_kind not in (None, "worktree", "clone"):
@@ -5333,6 +5450,7 @@ class HubStore:
                 },
                 "workspace_path": workspace_path,
                 "workspace_kind": workspace_kind,
+                "bridge_source_json": (json.dumps(dict(bridge_source)) if bridge_source else None),
             }
             if row is None:
                 values = {"name": name, "context_id": uuid4().hex, **values}
