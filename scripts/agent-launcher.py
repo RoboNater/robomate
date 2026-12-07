@@ -3174,11 +3174,13 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             settings["effort"] = ""
             print(f"doctor: {settings['effort_note']}", flush=True)
         elif "#" in settings["model"]:
-            print(
-                "doctor: the model already specifies a variant; interactive use is not yet "
-                "confirmed (see #783)",
-                flush=True,
+            settings["effort_note"] = (
+                f"the model already specifies a variant; omitting effort {effort!r}. "
+                "The model variant is passed but not yet confirmed in an interactive session "
+                "(see #783)"
             )
+            settings["effort"] = ""
+            print(f"doctor: {settings['effort_note']}", flush=True)
         else:
             print(
                 "doctor: the effort variant is passed to OpenCode but is not yet confirmed "

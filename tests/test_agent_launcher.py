@@ -7682,6 +7682,36 @@ def test_doctor_opencode_effort_version_gate(
         assert content["model"] == "provider/model#high"
         assert "not yet confirmed in an interactive session" in output
     else:
-        assert "model" not in content
         assert "omits effort 'high'" in output
-        assert "--variant" not in launch["argv"]
+        context = json.loads((doctor_briefing(run) / "context.json").read_bytes())
+        assert context["settings"]["effort"] == ""
+
+
+def test_doctor_opencode_model_variant_takes_precedence_over_effort(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.1")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    words = [
+        "doctor",
+        "--hub",
+        str(area["checkout"]),
+        "--run",
+        RUN,
+        "--harness",
+        "opencode",
+        "--model",
+        "provider/model#low",
+        "--effort",
+        "high",
+    ]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    (launch,) = launches(area)
+    assert json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["model"] == "provider/model#low"
+    assert "omitting effort 'high'" in capsys.readouterr().out
+    settings = json.loads((doctor_briefing(run) / "context.json").read_bytes())["settings"]
+    assert settings["effort"] == ""
+    assert "omitting effort 'high'" in settings["effort_note"]
