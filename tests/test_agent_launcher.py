@@ -7049,6 +7049,31 @@ def test_opencode_v2_interactive_ask_and_safe_mode(
     assert ask_cfg["model"] == "opencode-go/glm-5.3-flash#low"
 
 
+def test_opencode_v2_doctor_grants_selected_roots(tmp_path: Path) -> None:
+    from fnmatch import fnmatchcase
+
+    roots = [tmp_path / "consultation", tmp_path / "run"]
+    env = CLI.doctor_opencode_environment(
+        {}, tmp_path / "profile", [str(r) for r in roots], v2=True
+    )
+    rules = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"]["permissions"]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    for action in ("read", "edit", "write", "glob", "grep", "list", "external_directory"):
+        for root in roots:
+            assert effect(action, root.as_posix()) == "allow"
+            assert effect(action, (root / "nested" / "file").as_posix()) == "allow"
+        assert effect(action, (tmp_path / "outside" / "file").as_posix()) == "ask"
+    for command in ("hostname", "ps"):
+        assert effect("bash", command) == "ask"
+
+
 def test_opencode_v2_doctor_mcp_verification(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
