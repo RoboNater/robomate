@@ -65,18 +65,30 @@ def _item(source: str = "r1-1", action: str = "none", **kw: str) -> dict[str, An
 
 
 @pytest.mark.parametrize(
-    "items,steps",
+    "items,steps,guidance",
     [
-        ([], [{"index": 0, "done": True}]),
-        ([_item(reason="later"), _item(reason="later")], [{"index": 0, "done": True}]),
-        ([_item("r1-2", reason="later")], [{"index": 0, "done": True}]),
-        ([_item(action="issue")], [{"index": 0, "done": True}]),
-        ([_item(action="nit")], [{"index": 0, "done": True}]),
-        ([_item()], [{"index": 0, "done": True}]),
-        ([_item(reason="later")], []),
-        ([_item(reason="later")], [{"index": 1, "done": True}]),
-        ([_item(reason="later")], [{"index": 0, "done": True}, {"index": 0, "done": True}]),
-        ([_item(reason="later")], [{"index": 0, "done": False}]),
+        ([], [{"index": 0, "done": True}], "missing pending ID"),
+        (
+            [_item(reason="later"), _item(reason="later")],
+            [{"index": 0, "done": True}],
+            "duplicate source",
+        ),
+        ([_item("r1-2", reason="later")], [{"index": 0, "done": True}], "unknown source"),
+        ([_item(action="issue")], [{"index": 0, "done": True}], "include the filed issue"),
+        ([_item(action="nit")], [{"index": 0, "done": True}], "include the filed issue"),
+        ([_item()], [{"index": 0, "done": True}], "explain why no follow-up was filed"),
+        ([_item(reason="later")], [], "1 missing.*await_assignment"),
+        ([_item(reason="later")], [{"index": 1, "done": True}], "1 unexpected.*await_assignment"),
+        (
+            [_item(reason="later")],
+            [{"index": 0, "done": True}, {"index": 0, "done": True}],
+            "1 duplicate.*await_assignment",
+        ),
+        (
+            [_item(reason="later")],
+            [{"index": 0, "done": False}],
+            "explain why the step is outstanding",
+        ),
     ],
 )
 def test_invalid_coverage_leaves_task_open(
@@ -84,6 +96,7 @@ def test_invalid_coverage_leaves_task_open(
     monkeypatch: pytest.MonkeyPatch,
     items: list[dict[str, Any]],
     steps: list[dict[str, Any]],
+    guidance: str,
 ) -> None:
     from agent_hub.database import database
     from agent_hub_common import ResolvedConfig
@@ -94,7 +107,7 @@ def test_invalid_coverage_leaves_task_open(
     _seed_finding(hub_store)
     hub_store.register_worker("bob")
     task = hub_store.assign_task("bob", "closeout", "Close out", "Finish")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=guidance):
         hub_store.submit_result(task.id, "bob", _result(items, steps))
     stored = hub_store.get_task(task.id)
     assert stored and stored.state is TaskState.SUBMITTED and stored.result is None
@@ -208,7 +221,7 @@ def test_reviewer_rejected_and_oversized_snapshot_rolls_back(
         "agent_hub_common.load_config_layers",
         lambda **kw: ResolvedConfig(closeout_steps=("x" * 20000,)),
     )
-    with pytest.raises(PayloadTooLargeError):
+    with pytest.raises(PayloadTooLargeError, match="shorten instructions and link to forge detail"):
         hub_store.assign_task("bob", "closeout", "Close", "Close")
     assert not hub_store.tasks()
     agent = hub_store.agent_by_name("bob")
@@ -285,7 +298,7 @@ async def test_both_bridges_deliver_snapshot_and_result(app: Any, hub_store: Hub
                 server, "await_assignment", timeout_s=0, include_instructions=True
             )
             assert redelivered["closeout_context"] == assigned["closeout_context"]
-            with pytest.raises(WorkerProtocolError, match="steps"):
+            with pytest.raises(WorkerProtocolError, match="1 unexpected.*await_assignment"):
                 await worker.submit_result(
                     delivery["task_id"], _result([], [{"index": 4, "done": True}])
                 )
@@ -552,7 +565,7 @@ def test_nit_with_url_requires_configured_target(hub_store: HubStore) -> None:
     task = hub_store.assign_task("bob", "closeout", "Close", "Close")
     assert task.closeout_context is not None and task.closeout_context["nits_issue"] is None
     result = _result([_item(action="nit", url="https://example.test/issues/4#comment")], [])
-    with pytest.raises(ValueError, match="configured nits_issue"):
+    with pytest.raises(ValueError, match=r'get_role_guide\("closeout"\)'):
         hub_store.submit_result(task.id, "bob", result)
     _assert_open_without_completion(hub_store, task.id)
 

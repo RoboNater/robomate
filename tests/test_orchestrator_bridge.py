@@ -308,8 +308,8 @@ async def test_empty_read_error_is_reported_and_logged(
         await bridge.close()
 
 
-@pytest.mark.parametrize("message", ["", "deadline exceeded"])
-async def test_read_timeout_preserves_or_supplies_message(message: str) -> None:
+@pytest.mark.parametrize("message", ["", "private transport detail"])
+async def test_read_timeout_explains_how_to_recover(message: str) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout(message, request=request)
 
@@ -318,7 +318,9 @@ async def test_read_timeout_preserves_or_supplies_message(message: str) -> None:
     try:
         with pytest.raises(httpx.ReadTimeout) as exc:
             await bridge.call("log_decision", {"summary": "s", "rationale": "r"})
-        assert str(exc.value) == (message or "ReadTimeout (hub transport timeout)")
+        assert "ReadTimeout" in str(exc.value)
+        assert "read get_state on reconnection" in str(exc.value)
+        assert "private transport detail" not in str(exc.value)
     finally:
         await bridge.close()
 
@@ -426,7 +428,7 @@ async def test_bridge_close_detaches_its_held_wait(
         late = await client.post(
             "/rpc", json=rpc("hub.heartbeat", {}), headers={"X-Robomate-Session": bridge.session}
         )
-        assert late.json()["error"]["message"] == "orchestrator session detached"
+        assert "ask the operator to resume" in late.json()["error"]["message"]
 
         successor = OrchestratorBridge(http_client=client)
         try:
@@ -884,8 +886,15 @@ async def test_static_bridge_joins_as_orchestrator_and_fences_worker_tools(
             for phrase in ("get_state", "start_workflow()", "Do not end your turn"):
                 assert phrase in again["guide"]
             assert (await _call(server, "whoami"))["standing_role"] == "orchestrator"
-            with pytest.raises(ToolError, match="worker role"):
+            with pytest.raises(ToolError, match="as orchestrator use wait_for_event"):
                 await _call(server, "await_assignment", timeout_s=0)
+            for role, page in (("worker", 1), ("orchestrator", None)):
+                with pytest.raises(
+                    ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'
+                ):
+                    await _call(server, "get_role_guide", role=role, page=page)
+            with pytest.raises(ToolError, match="start at page=1"):
+                await _call(server, "get_role_guide", role="orchestrator", page=0)
             run = await _call(server, "start_workflow", statement="Closeout static bridge")
             await _call(server, "request_closeout_reports", run_id=run["run_id"])
             receipt = await _call(
@@ -1055,7 +1064,7 @@ async def test_prepared_bridge_pages_guide(settings: Any, tmp_path: Path) -> Non
                 if page == int(header.split("/")[1]):
                     break
             assert "".join(parts) == full
-            with pytest.raises(ToolError, match="only fetch its own guide"):
+            with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
                 await _call(server, "get_role_guide", role="worker", page=1)
         finally:
             await bridge.close()

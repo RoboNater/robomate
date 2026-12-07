@@ -262,20 +262,20 @@ def test_retry_membership_limits_and_secrets(store: HubStore) -> None:
         with pytest.raises(ValueError) as error:
             submit(invalid)
         assert "a-known-credential" not in str(error.value)
-    with pytest.raises(PayloadTooLargeError):
+    with pytest.raises(PayloadTooLargeError, match="use forge links for evidence"):
         submit(report() | {"lessons": ["x" * 8000] * 5})
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match="use the run_id from the closeout request"):
         store.submit_closeout_report("wrong-run", "bob", "bob-instance", "worker", report())
-    for author, session, kind in (
-        ("charlie", "x", "worker"),
-        ("alice", "x", "worker"),
-        ("bob", "wrong", "worker"),
+    for author, session, kind, guidance in (
+        ("charlie", "x", "worker", "check run_id against the closeout request"),
+        ("alice", "x", "worker", "check run_id against the closeout request"),
+        ("bob", "wrong", "worker", "report the mismatch to Alice"),
     ):
-        with pytest.raises(ConflictError):
+        with pytest.raises(ConflictError, match=guidance):
             store.submit_closeout_report(run_id, author, session, kind, report())
     receipt = submit(report())
     assert submit(report()) == receipt
-    with pytest.raises(ConflictError, match="different final"):
+    with pytest.raises(ConflictError, match="only an identical retry is accepted"):
         submit(report("Changed"))
     with database(store.path) as connection:
         assert connection.execute("SELECT count(*) FROM agent_closeout_report").fetchone()[0] == 1
@@ -286,7 +286,7 @@ def test_retry_membership_limits_and_secrets(store: HubStore) -> None:
             == 1
         )
     store.release_agent("bob")
-    with pytest.raises(ConflictError, match="released"):
+    with pytest.raises(ConflictError, match="coordinate recovery with the operator"):
         submit(report())
 
 
@@ -349,7 +349,7 @@ def test_pause_expiry_restart_and_missing(store: HubStore) -> None:
         )
         == "deadline_expired"
     )
-    with pytest.raises(ConflictError, match="window"):
+    with pytest.raises(ConflictError, match="send outstanding items to Alice through the forge"):
         restarted.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
     # Repeated requests cannot extend the bounded collection window.
     assert (
@@ -377,7 +377,7 @@ def test_submission_serializes_against_finalization(store: HubStore) -> None:
     result = store.get_closeout_reports(run_id)
     assert result["finalized"]
     assert ("bob" in result["submitted"]) == (outcome == "accepted")
-    with pytest.raises(ConflictError):
+    with pytest.raises(ConflictError, match="submissions require an open collection"):
         store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
 
 
@@ -541,7 +541,7 @@ async def test_invalid_closeout_report_details_are_safe(
         }
         with pytest.raises(WorkerProtocolError) as error:
             await worker.submit_closeout_report(run_id, bad)
-        assert "closeout finding_id does not refer to a finding in this run" in str(error.value)
+        assert "use an ID from a typed review result" in str(error.value)
         assert "private-id" not in str(error.value)
     finally:
         await worker.close()
@@ -567,9 +567,9 @@ async def test_invalid_closeout_rules_and_error_limit(
         with pytest.raises(WorkerProtocolError) as error:
             await worker.submit_closeout_report(run_id, bad)
         message = str(error.value)
-        assert "an outstanding item needs a URL or a reason" in message
+        assert "link to the issue or comment" in message
         assert "url must be an absolute HTTPS issue or comment reference" in message
-        assert "a verified claim requires evidence" in message
+        assert "set verification=unverified" in message
         assert "private-url" not in message and "private-claim" not in message
         bad = report() | {
             "outstanding_items": [
@@ -693,7 +693,7 @@ def test_early_release_records_missing_without_waiting(store: HubStore) -> None:
         )
         == "agent_released"
     )
-    with pytest.raises(ConflictError, match="released"):
+    with pytest.raises(ConflictError, match="coordinate recovery with the operator"):
         store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
     finish_run(store, "Done", actor="alice", session=None)
     assert store.get_closeout_reports(run_id)["finalized"]

@@ -36,7 +36,6 @@ POLL_TIMEOUT_S = 60.0
 # Matches `gh pr checks --watch`'s own default `--interval`.
 POLL_INTERVAL_S = 10.0
 GH_TIMEOUT_S = 30.0
-_STDERR_LIMIT = 500
 
 # Each part lands in a `gh api` path, so none may be a dot segment or open
 # with a hyphen. The optional `:443` is accepted for parity with the bound
@@ -54,7 +53,6 @@ _OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 _REPO_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _NUMBER_RE = re.compile(r"[1-9][0-9]*")
 _SCP_ORIGIN_RE = re.compile(r"(?:[^@/:]+@)?(?P<host>[^@/:]+):(?P<path>[^/].*)")
-_URL_LIMIT = 200
 
 
 class CiStatus(StrEnum):
@@ -108,7 +106,9 @@ async def run_gh(args: Sequence[str]) -> GhResult:
 
     executable = shutil.which("gh")
     if executable is None:
-        raise MergeGateError("the gh CLI is not on PATH")
+        raise MergeGateError(
+            "the gh CLI is not on PATH; ask the operator to install it and retry the gate"
+        )
     # Never prompt: there is no terminal, and stdin belongs to MCP.
     env = os.environ | {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"}
     process = await asyncio.create_subprocess_exec(
@@ -159,7 +159,10 @@ class PullRequestRef:
         text = url.strip()
         match = PR_URL_RE.fullmatch(text)
         if match is None:
-            raise ValueError(f"not a pull request URL: {url!r}")
+            raise ValueError(
+                "pr_url must be an HTTPS pull request URL ending in /pull/<number>; "
+                "copy the PR link from GitHub"
+            )
         return cls(
             url=text.rstrip("/"),
             host=match["host"],
@@ -263,9 +266,9 @@ class GitHubProject:
         text = url.strip()
 
         def refuse(reason: str) -> MergeGateError:
-            shown = text if len(text) <= _URL_LIMIT else text[:_URL_LIMIT] + "..."
             return MergeGateError(
-                f"refusing pull request URL {shown!r}: {reason}; "
+                f"refusing pull request URL in pr_url: {reason}; "
+                f"use {self.web_url}/pull/<number>. "
                 f"this hub's GitHub repository is {self.web_url}"
             )
 
@@ -282,7 +285,7 @@ class GitHubProject:
             raise refuse("userinfo is not accepted")
         host, colon, port = authority.partition(":")
         if colon and port != "443":
-            raise refuse(f"port {port!r} is not accepted; only the default HTTPS port")
+            raise refuse("only the default HTTPS port is accepted")
         if not _HOST_RE.fullmatch(host):
             raise refuse("the host is malformed")
         if host.lower() != self.host:
@@ -500,7 +503,10 @@ class MergeGate:
         """
 
         if not SHA_HEX_40_RE.fullmatch(expected_head_sha):
-            raise ValueError("expected_head_sha must be a 40-character hex commit SHA")
+            raise ValueError(
+                "expected_head_sha must be a 40-character hex commit SHA; "
+                "use the approved review or clean rebase head"
+            )
         if self.project is not None:
             ref = self.project.parse_pr_url(pr_url)
         else:
@@ -642,8 +648,17 @@ def _describe(args: Sequence[str]) -> str:
 
 
 def _failure(args: Sequence[str], result: GhResult) -> MergeGateError:
-    detail = result.stderr.strip()[:_STDERR_LIMIT] or f"exit {result.returncode}"
-    return MergeGateError(f"{_describe(args)} failed: {detail}")
+    return MergeGateError(_forge_failure(_describe(args), result.returncode, result.stderr))
+
+
+def _forge_failure(command: str, returncode: int, output: str) -> str:
+    # Raw forge output can include credentials. Keep the machine-readable status.
+    match = re.search(r"\bHTTP [45][0-9]{2}\b", output)
+    detail = match[0] if match else f"exit {returncode}"
+    return (
+        f"{command} failed: {detail}. Ask the operator to verify forge access from "
+        "the hub, then retry check_merge_gate"
+    )
 
 
 GitHubGate = MergeGate

@@ -349,7 +349,7 @@ def test_a_malformed_head_sha_is_refused_before_anything_is_assigned(
 ) -> None:
     store.register_worker("bob")
 
-    with pytest.raises(ValueError, match="pr_head_sha"):
+    with pytest.raises(ValueError, match="copy the assigned PR/MR head from the forge"):
         store.assign_task("bob", "reviewer", "Review", "Review it", pr_head_sha=sha)
 
     assert store.tasks() == []
@@ -394,7 +394,7 @@ def test_a_second_assignment_to_a_busy_agent_is_refused(store: HubStore) -> None
     store.register_worker("bob")
     assign(store)
 
-    with pytest.raises(ConflictError, match="already holds"):
+    with pytest.raises(ConflictError, match="select another eligible idle worker in get_state"):
         assign(store)
 
 
@@ -2482,8 +2482,10 @@ def test_get_statement_returns_bytes_verbatim_and_unknown_is_not_found(tmp_path:
     assert got["statement"] == text
     assert got["sha256"] == sha
     assert got["size"] == len(text.encode("utf-8"))
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match="use statement_sha256 from the assignment"):
         store.get_statement("0" * 64)
+    with pytest.raises(ValueError, match="copy statement_sha256 from the assignment"):
+        store.get_statement("wrong-sha")
 
 
 def test_get_workflow_returns_row_and_unknown_is_not_found(tmp_path: Path) -> None:

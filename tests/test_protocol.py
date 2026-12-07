@@ -910,8 +910,34 @@ async def test_a_result_requires_typed_result(
         status_code=400,
     )
 
-    assert "error" in body
     assert body["error"]["code"] == -32602
+    assert "your assigned role guide" in body["error"]["message"]
+
+
+@pytest.mark.parametrize("version", [None, 2, "private-version-content"])
+async def test_mutation_schema_error_explains_wire_requirement(
+    client: httpx.AsyncClient, hub_store: HubStore, version: int | str | None
+) -> None:
+    context_id, task_id = await assigned_context(client, hub_store)
+    meta: dict[str, Any] = {
+        MetaKeys.KIND: "result",
+        MetaKeys.OPERATION_ID: "version-check",
+        MetaKeys.RESULT: {"outcome": "failed", "summary": "Blocked."},
+    }
+    if version is not None:
+        meta[MetaKeys.SCHEMA_VERSION] = version
+    body = await post(
+        client,
+        "message/send",
+        message("done", context_id=context_id, task_id=task_id, metadata=meta),
+        status_code=400,
+    )
+    assert body["error"]["code"] == -32602
+    detail = body["error"]["message"]
+    assert "must be integer 1" in detail and "check the bridge and hub versions" in detail
+    assert "private-version-content" not in detail
+    if version == 2:
+        assert "got 2" in detail
 
 
 HEAD = "0123456789abcdef0123456789abcdef01234567"

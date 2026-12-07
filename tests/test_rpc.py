@@ -588,7 +588,8 @@ async def test_unknown_methods_and_malformed_requests_are_refused(
 ) -> None:
     body = await call(client, "no_such_method")
     assert body["id"] == 1
-    assert error_of(body) == (METHOD_NOT_FOUND, "Method not found")
+    code, message = error_of(body)
+    assert code == METHOD_NOT_FOUND and "tool name supplied by the robomate bridge" in message
     # Operator methods exist only on a hub started by `robomate up`.
     assert error_of(await call(client, "hub.info"))[0] == METHOD_NOT_FOUND
 
@@ -599,9 +600,11 @@ async def test_unknown_methods_and_malformed_requests_are_refused(
         {"jsonrpc": "2.0", "id": 1, "method": 7},
     ):
         response = await client.post("/rpc", json=payload)
-        assert error_of(response.json()) == (INVALID_REQUEST, "Invalid Request")
+        code, message = error_of(response.json())
+        assert code == INVALID_REQUEST and "send a JSON-RPC 2.0 object" in message
     response = await client.post("/rpc", content=b"{not json")
-    assert error_of(response.json()) == (INVALID_REQUEST, "Invalid Request")
+    code, message = error_of(response.json())
+    assert code == INVALID_REQUEST and "send a JSON-RPC 2.0 object" in message
 
     for params in ([1], None, "x"):
         # r1-1: an explicit null is not "no params"; wait_for_event would hold 100 s.
@@ -631,7 +634,7 @@ async def test_every_json_rpc_id_is_echoed_and_other_ids_are_refused(
         invalid = {"jsonrpc": "2.0", "id": invalid_id, "method": "get_state"}
         body = (await client.post("/rpc", json=invalid)).json()
         assert body["id"] is None
-        assert error_of(body) == (INVALID_REQUEST, "Invalid Request")
+        assert error_of(body)[0] == INVALID_REQUEST
     # r2-1: numbers Python parses as non-finite, sent raw since json= refuses them.
     for raw_id in ("1e400", "-1e400", "NaN", "Infinity"):
         raw = f'{{"jsonrpc": "2.0", "id": {raw_id}, "method": "get_state"}}'
@@ -641,7 +644,7 @@ async def test_every_json_rpc_id_is_echoed_and_other_ids_are_refused(
         assert response.status_code == 200
         body = response.json()
         assert body["id"] is None
-        assert error_of(body) == (INVALID_REQUEST, "Invalid Request")
+        assert error_of(body)[0] == INVALID_REQUEST
 
 
 @pytest.mark.parametrize(
@@ -689,7 +692,9 @@ async def test_params_are_validated_with_the_tool_constraints(
 
     assert code == INVALID_PARAMS
     assert "validation error" in text
-    assert f"\n{field}\n" in text
+    assert f"{field}:" in text
+    assert "Correct the arguments using the tool schema" in text
+    assert "input_value" not in text
     assert hub_store.tasks() == []
 
 
@@ -754,7 +759,7 @@ async def test_errors_map_to_stable_codes_with_the_original_message(
     ops.gate = cast(MergeGate, FailingGate(RuntimeError("unexpected")))
     assert error_of(await call(client, "check_merge_gate", pr_url=PR, expected_head_sha=HEAD)) == (
         INTERNAL_ERROR,
-        "unexpected",
+        "internal hub error; report the failed call to the operator",
     )
 
 
@@ -847,7 +852,7 @@ async def test_check_merge_gate_is_dispatched_by_the_hubs_forge(
             await call(client, "check_merge_gate", pr_url=url, expected_head_sha=HEAD)
         )
 
-    assert code == MERGE_GATE_UNAVAILABLE and "recorded" in text
+    assert code == MERGE_GATE_UNAVAILABLE and "verify forge access from the hub" in text
     assert cli.calls == [first_call]
 
 
@@ -1605,7 +1610,8 @@ async def test_hub_answer_refuses_bad_params_unknown_ids_and_no_operator_token(
     app: FastAPI, client: httpx.AsyncClient
 ) -> None:
     body = await bare_call(app, "hub.answer", OPERATOR, question_id=1, answer="yes")
-    assert error_of(body) == (OPERATOR_REQUIRED, "this hub has no operator credential loaded")
+    code, message = error_of(body)
+    assert code == OPERATOR_REQUIRED and "restore operator CLI access" in message
 
     cast(RpcDispatcher, app.state.rpc).operator_token = OPERATOR_TOKEN
     await call(client, "ask_user", question="Merge?")
@@ -1688,7 +1694,9 @@ async def test_escalation_is_left_only_once_the_operator_has_answered(
         assert error_of(body) == (
             CONFLICT,
             (
-                "done is refused while the workflow is escalated: operator questions 1, 2 are open"
+                "done is refused while the workflow is escalated: "
+                "operator questions 1, 2 are open; "
+                "wait for user_answered events, then resume with set_workflow_status(active)"
                 if status == "done"
                 else "workflow is escalated with open operator questions 1, 2; "
                 "wait for their user_answered events before changing its status"
@@ -1698,7 +1706,8 @@ async def test_escalation_is_left_only_once_the_operator_has_answered(
         assert error_of(await call(client, method, **params)) == (
             CONFLICT,
             f"{method} is refused while the workflow is escalated: "
-            "operator questions 1, 2 are open",
+            "operator questions 1, 2 are open; wait for user_answered events, "
+            "then resume with set_workflow_status(active)",
         )
     assert hub_store.tasks() == []
 
@@ -1783,6 +1792,7 @@ async def test_assign_task_refuses_standing_role_mismatch_with_invalid_params(
     )
     assert code == INVALID_PARAMS
     assert "implementer" in text and "reviewer" in text
+    assert "compatible standing role in get_state" in text
 
     ok_rebase = await call(
         client,
@@ -1834,7 +1844,8 @@ async def test_assign_task_requires_pr_head_sha_for_reviewer_and_rebase(
         )
     )
     assert code == INVALID_PARAMS
-    assert text == f"pr_head_sha is required for {role} tasks"
+    assert f"pr_head_sha is required for {role} tasks" in text
+    assert "pass the full head SHA" in text
     assert hub_store.tasks() == []
 
     ok = await call(
@@ -1929,7 +1940,8 @@ async def test_orchestrator_join_resume_hash_and_explicit_takeover(
         == "orchestrator"
     )
     other = {ACTOR_HEADER: "replacement", SESSION_HEADER: "0d6f4b5e-1a2b-4c3d-8e9f-a0b1c2d3e4f5"}
-    assert error_of(await call(client, "join", other, name="replacement"))[0] == CONFLICT
+    code, message = error_of(await call(client, "join", other, name="replacement"))
+    assert code == CONFLICT and "ask the operator to confirm recovery" in message
     assert error_of(await call(client, "get_state", other))[0] == CONFLICT
     assert hub_store.lease_next_event() is None
     replacement = await call(client, "join", other, name="replacement", takeover=True)
@@ -2438,7 +2450,7 @@ async def test_hub_submit_shutdown_during_preflight_queues_nothing(
     body = await asyncio.wait_for(submitting, LIVENESS_S)
     code, message = error_of(body)
     assert code == CONFLICT
-    assert "not queued" in message
+    assert "not queued" in message and "Retry robomate submit" in message
     # The forge checks ran before the stop, and nothing was queued behind them.
     assert hub_store.get_state()["queue"] == []
 

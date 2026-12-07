@@ -27,7 +27,7 @@ def _allow_no_ci_str(value: Any) -> str:
         return "true" if value else "false"
     if value == "auto":
         return "auto"
-    raise ValueError(f"unknown allow_no_ci={value!r}; want one of auto, true, false")
+    raise ValueError("invalid allow_no_ci; set it to auto, true, or false before submitting")
 
 
 def _apply_policy_override(base: dict[str, Any], key: str, value: Any) -> None:
@@ -110,7 +110,10 @@ async def submit_statement(
     """
 
     if not isinstance(statement, str) or not statement.strip():
-        raise ValueError("statement must not be empty")
+        raise ValueError(
+            "statement must not be empty; supply the work description or issue reference to "
+            "robomate submit"
+        )
     data = statement.encode("utf-8")
     if len(data) > MAX_STATEMENT_BYTES:
         raise PayloadTooLargeError(
@@ -191,7 +194,7 @@ async def submit_statement(
     if isinstance(ci_status, Stopped):
         raise ConflictError(
             "the hub is shutting down before the forge preflight finished; "
-            "the statement was not queued"
+            "the statement was not queued. Retry robomate submit once the operator restarts the hub"
         )
     # Resolve `auto` to bool for storage (typed status, not detail text).
     if allow_no_ci_input == "auto":

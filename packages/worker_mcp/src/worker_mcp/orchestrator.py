@@ -259,13 +259,11 @@ class OrchestratorBridge:
                     )
                 )
                 if response_started or not retryable or attempts >= 3:
-                    if not str(exc):
-                        hint = (
-                            "hub transport timeout"
-                            if isinstance(exc, httpx.TimeoutException)
-                            else "hub connection dropped"
-                        )
-                        exc.args = (f"{type(exc).__name__} ({hint})",)
+                    exc.args = (
+                        f"{type(exc).__name__}: hub transport failed; read get_state on "
+                        "reconnection before repeating a mutation. Ask the operator if the hub "
+                        "is still unreachable",
+                    )
                     raise
                 count_http_retry()
                 await asyncio.sleep(0.5 * 2**attempts)
@@ -316,14 +314,23 @@ class OrchestratorBridge:
         from .config import WorkerSettings
 
         if role.strip().lower() != "orchestrator":
-            raise ValueError("this bridge requires role='orchestrator'")
+            raise ValueError(
+                "this bridge requires role='orchestrator'; if assigned a worker role, ask the "
+                "operator for the worker bridge"
+            )
         name = validate_agent_name(name.strip())
         if self.joined and name != self.name:
-            raise ValueError("this bridge has already joined under another name")
+            raise ValueError(
+                "this bridge has already joined under another name; use whoami to check the "
+                "session or ask the operator for the correct bridge"
+            )
         if hub is not None:
             endpoint = discover(self.cwd or Path.cwd(), selector=hub)
             if self._endpoint is not None and self._endpoint != endpoint:
-                raise ValueError("this bridge is already connected to another hub")
+                raise ValueError(
+                    "this bridge is already connected to another hub; use the configured hub or "
+                    "ask the operator for the correct bridge"
+                )
             if self._client is None:
                 self._endpoint = endpoint
                 self._client = httpx.AsyncClient(
@@ -354,11 +361,20 @@ class OrchestratorBridge:
     async def get_role_guide(self, role: str, page: int | None = None) -> str:
         """Fetch the orchestrator guide in numbered pages, including the forge appendix."""
         if not self.joined:
-            raise RuntimeError("orchestrator has not joined")
+            raise RuntimeError(
+                "orchestrator has not joined; call join with the operator-assigned name and "
+                "role before fetching the guide"
+            )
         if role != "orchestrator":
-            raise RuntimeError("orchestrator may only fetch its own guide")
+            raise RuntimeError(
+                "orchestrator may only fetch its own guide; call "
+                'get_role_guide(role="orchestrator", page=1)'
+            )
         if page is None:
-            raise ValueError("request orchestrator guide pages starting at 1")
+            raise ValueError(
+                "request orchestrator guide pages starting at 1; call "
+                'get_role_guide(role="orchestrator", page=1)'
+            )
         from .client import WorkerHubClient
         from .config import WorkerSettings
         from .guide_pages import guide_page

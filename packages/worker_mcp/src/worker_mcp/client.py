@@ -335,7 +335,7 @@ class WorkerHubClient:
                     logger.warning(
                         "Transport or timeout error (%s) on %s %s; retrying in %.2fs "
                         "(attempt %d/%d)",
-                        exc,
+                        type(exc).__name__,
                         method,
                         path,
                         delay,
@@ -344,13 +344,10 @@ class WorkerHubClient:
                     )
                     await asyncio.sleep(delay)
                     continue
-                if not str(exc):
-                    hint = (
-                        "hub transport timeout"
-                        if isinstance(exc, httpx.TimeoutException)
-                        else "hub connection dropped"
-                    )
-                    exc.args = (f"{type(exc).__name__} ({hint})",)
+                exc.args = (
+                    f"{type(exc).__name__}: hub transport failed; check the session with whoami "
+                    "and ask the operator if the hub is still unreachable",
+                )
                 raise
 
     async def _post_rpc(self, method: str, params: dict[str, Any], *, path: str = "/a2a") -> Any:
@@ -470,7 +467,8 @@ class WorkerHubClient:
                                 raw = content.decode("utf-8", errors="replace")[:200]
                                 raise WorkerProtocolError(
                                     None,
-                                    f"Hub returned non-SSE response: {raw}",
+                                    "Hub returned non-SSE response; report the unexpected "
+                                    "streaming response to the operator",
                                 ) from exc
                             if isinstance(data, dict) and "error" in data:
                                 err = data["error"]
@@ -484,7 +482,9 @@ class WorkerHubClient:
                             if isinstance(data, dict) and "result" in data:
                                 return data["result"]
                             raise WorkerProtocolError(
-                                None, f"Hub returned unexpected non-streaming response: {data}"
+                                None,
+                                "Hub returned unexpected non-streaming response; report the "
+                                "protocol mismatch to the operator",
                             )
 
                         async for line in response.aiter_lines():
@@ -496,7 +496,9 @@ class WorkerHubClient:
                                 data = json.loads(raw)
                                 if not isinstance(data, dict):
                                     raise WorkerProtocolError(
-                                        None, "SSE chunk was not a JSON object"
+                                        None,
+                                        "SSE chunk was not a JSON object; report the malformed "
+                                        "stream to the operator",
                                     )
                                 if "error" in data:
                                     err = data["error"]
@@ -509,7 +511,9 @@ class WorkerHubClient:
                                     raise WorkerProtocolError(code, msg)
                                 return data.get("result")
                         raise WorkerProtocolError(
-                            None, "SSE stream closed without delivering a data event"
+                            None,
+                            "SSE stream closed without delivering a data event; retry the same "
+                            "wait and report persistent disconnects to the operator",
                         )
                     finally:
                         count_http_exchange(response)
@@ -531,20 +535,17 @@ class WorkerHubClient:
                     logger.warning(
                         "Transport or timeout error (%s) on stream; retrying in %.2fs "
                         "(attempt %d/%d)",
-                        exc,
+                        type(exc).__name__,
                         delay,
                         attempts,
                         self.settings.max_retries,
                     )
                     await asyncio.sleep(delay)
                     continue
-                if not str(exc):
-                    hint = (
-                        "hub transport timeout"
-                        if isinstance(exc, httpx.TimeoutException)
-                        else "hub connection dropped"
-                    )
-                    exc.args = (f"{type(exc).__name__} ({hint})",)
+                exc.args = (
+                    f"{type(exc).__name__}: hub transport failed; check the session with whoami "
+                    "and ask the operator if the hub is still unreachable",
+                )
                 raise
 
     def _guard_hub_override(
@@ -761,11 +762,16 @@ class WorkerHubClient:
             standing_role = StandingRole(clean_role)
         except ValueError as exc:
             allowed = ", ".join(r.value for r in StandingRole)
-            raise ValueError(f"role must be one of {allowed} (got {role!r})") from exc
+            raise ValueError(
+                f"role must be one of {allowed}; use the standing role assigned by the operator"
+            ) from exc
         if self.is_joined and (
             self.settings.agent_name != clean_name or self.standing_role != standing_role
         ):
-            raise ValueError("this bridge has already joined under another name or role")
+            raise ValueError(
+                "this bridge has already joined under another name or role; use whoami to check "
+                "the session or ask the operator for the correct bridge"
+            )
 
         await self._bind_hub(hub)
         profile = self.profile(capabilities, model, effort=effort, harness=harness)
@@ -1110,10 +1116,15 @@ class WorkerHubClient:
         """Fetch role guidance markdown from GET /guides/{role}.md (no local cache)."""
         clean_role = role.strip()
         if not ROLE_SLUG_RE.fullmatch(clean_role):
-            raise ValueError(f"Role must be a slug matching [a-z][a-z0-9-]*, got {role!r}")
+            raise ValueError(
+                "role must be a slug matching [a-z][a-z0-9-]*; use the role from the assignment"
+            )
         response = await self._request_with_retry("GET", f"/guides/{clean_role}.md")
         if response.status_code == 404:
-            raise FileNotFoundError(f"Role guide for {clean_role!r} not found (404)")
+            raise FileNotFoundError(
+                "Role guide not found (404); use the assigned role or ask Alice if its guide is "
+                "missing"
+            )
         response.raise_for_status()
         return guide_text(response.text)
 
@@ -1150,7 +1161,10 @@ class WorkerHubClient:
 
         report_json = json.dumps(report, ensure_ascii=False)
         if len(report_json.encode("utf-8")) > MAX_TYPED_RESULT_BYTES:
-            raise ValueError("closeout report exceeds 32 KiB")
+            raise ValueError(
+                "closeout report exceeds 32 KiB; shorten the summary and use forge links for "
+                "evidence"
+            )
         wire = json.dumps({"run_id": run_id, "report": report}, ensure_ascii=False)
         # ensure_ascii accounts for escaping, including multi-byte characters.
         # 1 KiB chunks leave room for JSON escaping (at most 12x for non-BMP).
@@ -1159,7 +1173,10 @@ class WorkerHubClient:
             len(json.dumps(part, ensure_ascii=True).encode("utf-8")) > MAX_MESSAGE_PART_BYTES
             for part in parts
         ):
-            raise ValueError("closeout message part exceeds 16 KiB")
+            raise ValueError(
+                "closeout message part exceeds 16 KiB; shorten the report and use forge links "
+                "for evidence"
+            )
         result = await self._post_rpc(
             "message/send",
             {
@@ -1429,7 +1446,10 @@ class WorkerHubClient:
         elif isinstance(result, str):
             clean_status = result.strip().lower()
             if clean_status not in ("completed", "failed"):
-                raise ValueError(f"status must be 'completed' or 'failed', got {result!r}")
+                raise ValueError(
+                    "status must be 'completed' or 'failed'; use the typed result object from "
+                    "your assigned role guide"
+                )
             summary_text = summary or ""
             result_dict = {
                 "outcome": clean_status,

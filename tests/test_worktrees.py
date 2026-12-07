@@ -931,7 +931,7 @@ def test_existing_local_ref_is_refused(tmp_path: Path) -> None:
         capture_output=True,
         cwd=common.parent if common.name == ".git" else Path.cwd(),
     )
-    with pytest.raises(ConflictError, match="already exists locally"):
+    with pytest.raises(ConflictError, match="ask the operator to resolve the collision"):
         store.assign_task("bob", "implementer", "Build", "build it")
 
 
@@ -955,7 +955,7 @@ def test_existing_origin_ref_is_refused(tmp_path: Path) -> None:
         capture_output=True,
         cwd=cwd,
     )
-    with pytest.raises(ConflictError, match="already exists on origin"):
+    with pytest.raises(ConflictError, match="ask the operator to resolve the collision"):
         store.assign_task("bob", "implementer", "Build", "build it")
 
 

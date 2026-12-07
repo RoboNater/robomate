@@ -212,9 +212,14 @@ class ImplementerResult(BaseModel):
     def validate_completed(self) -> Self:
         if self.outcome == ImplementerOutcome.COMPLETED:
             if not self.pr_url or not self.pr_url.strip():
-                raise ValueError("completed implementer result requires pr_url")
+                raise ValueError(
+                    "completed implementer result requires pr_url; include the opened PR/MR URL"
+                )
             if not self.head_sha or not SHA_HEX_40_RE.match(self.head_sha):
-                raise ValueError("completed implementer result requires head_sha")
+                raise ValueError(
+                    "completed implementer result requires head_sha; copy the full 40-character "
+                    "hex head SHA from the forge"
+                )
         return self
 
     @model_validator(mode="after")
@@ -249,9 +254,15 @@ class ReviewerResult(BaseModel):
     def validate_approved(self) -> Self:
         if self.verdict == ReviewerVerdict.APPROVED:
             if not self.reviewed_head_sha or not SHA_HEX_40_RE.match(self.reviewed_head_sha):
-                raise ValueError("approved reviewer result requires reviewed_head_sha")
+                raise ValueError(
+                    "approved reviewer result requires reviewed_head_sha; give the full "
+                    "40-character hex SHA you reviewed"
+                )
             if len(self.blocking_findings) > 0:
-                raise ValueError("approved reviewer result requires blocking_findings to be empty")
+                raise ValueError(
+                    "approved reviewer result requires blocking_findings to be empty; use "
+                    "verdict=changes_requested for unresolved blockers"
+                )
         return self
 
     @model_validator(mode="after")
@@ -295,9 +306,15 @@ class RebaseResult(BaseModel):
     def validate_completed(self) -> Self:
         if self.outcome == ImplementerOutcome.COMPLETED:
             if not self.head_sha or not SHA_HEX_40_RE.match(self.head_sha):
-                raise ValueError("completed rebase result requires head_sha")
+                raise ValueError(
+                    "completed rebase result requires head_sha; copy the full 40-character hex "
+                    "head SHA from the forge"
+                )
             if self.conflict_files and not (self.resolution_summary or "").strip():
-                raise ValueError("rebase result with conflict_files requires resolution_summary")
+                raise ValueError(
+                    "rebase result with conflict_files requires resolution_summary; describe "
+                    "how you resolved the conflicts"
+                )
         return self
 
 
@@ -349,9 +366,14 @@ class CloseoutItem(BaseModel):
     @model_validator(mode="after")
     def required_destination(self) -> Self:
         if self.action in ("issue", "nit") and not (self.url or "").strip():
-            raise ValueError("issue and nit require a URL")
+            raise ValueError(
+                "issue and nit require a URL in url; include the filed issue or nit comment "
+                "reference"
+            )
         if self.action == "none" and not (self.reason or "").strip():
-            raise ValueError("none requires a reason")
+            raise ValueError(
+                "action=none requires a non-blank reason; explain why no follow-up was filed"
+            )
         return self
 
 
@@ -366,7 +388,9 @@ class CloseoutStepResult(BaseModel):
     @model_validator(mode="after")
     def incomplete_note(self) -> Self:
         if not self.done and not (self.note or "").strip():
-            raise ValueError("a false step requires a note")
+            raise ValueError(
+                "done=false requires a non-blank note; explain why the step is outstanding"
+            )
         return self
 
 
@@ -453,7 +477,10 @@ class CloseoutOutstandingItem(BaseModel):
             ):
                 raise ValueError("url must be an absolute HTTPS issue or comment reference")
         if self.url is None and self.reason is None:
-            raise ValueError("an outstanding item needs a URL or a reason")
+            raise ValueError(
+                "an outstanding item needs a URL or a reason; link to the issue or comment, or "
+                "explain why no URL is available"
+            )
         return self
 
 
@@ -466,7 +493,10 @@ class CloseoutClaim(BaseModel):
     @model_validator(mode="after")
     def verified_evidence(self) -> Self:
         if self.verification == "verified" and self.evidence is None:
-            raise ValueError("a verified claim requires evidence")
+            raise ValueError(
+                "a verified claim requires evidence; cite the check or source, or set "
+                "verification=unverified"
+            )
         return self
 
 

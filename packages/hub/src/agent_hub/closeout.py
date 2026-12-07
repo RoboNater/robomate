@@ -65,9 +65,11 @@ def _validation_message(exc: ValidationError) -> str:
         "value_error",
     }
     safe_messages = {
-        "Value error, an outstanding item needs a URL or a reason",
+        "Value error, an outstanding item needs a URL or a reason; link to the issue or "
+        "comment, or explain why no URL is available",
         "Value error, url must be an absolute HTTPS issue or comment reference",
-        "Value error, a verified claim requires evidence",
+        "Value error, a verified claim requires evidence; cite the check or source, or set "
+        "verification=unverified",
     }
     errors = exc.errors(include_input=False, include_context=False, include_url=False)
     details = []
@@ -98,7 +100,10 @@ def _run(connection: Connection, run_id: str) -> Row:
         "SELECT * FROM workflow WHERE run_id = ?", (run_id,)
     ).fetchone()
     if row is None:
-        raise NotFoundError("unknown closeout run")
+        raise NotFoundError(
+            "unknown closeout run_id; use the run_id from the closeout request or get_state for "
+            "the orchestrator"
+        )
     return row
 
 
@@ -107,7 +112,10 @@ def _collection(connection: Connection, workflow_id: str) -> Row:
         "SELECT * FROM closeout_collection WHERE workflow_id = ?", (workflow_id,)
     ).fetchone()
     if row is None:
-        raise ConflictError("closeout reports have not been requested for this run")
+        raise ConflictError(
+            "closeout reports have not been requested for this run; Alice can call "
+            "request_closeout_reports for the live run"
+        )
     return row
 
 
@@ -198,7 +206,10 @@ def request(
         run = _run(connection, run_id)
         effective_timeout = _effective_closeout_timeout(run["policy_json"], timeout_s)
         if run["status"] not in ("active", "paused", "escalated"):
-            raise ConflictError("closeout collection requires a live run")
+            raise ConflictError(
+                "closeout collection requires a live run; read run_id and status in get_state "
+                "before requesting reports"
+            )
         # The caller's identity comes from the orchestrator transport, never a
         # report field. The authenticated session may predate M2 join.
         existing = connection.execute(
@@ -279,7 +290,9 @@ def submit(
     ):
         raise ValueError("closeout report contains a known credential; omit credentials")
     if len(raw.encode("utf-8")) > MAX_TYPED_RESULT_BYTES:
-        raise PayloadTooLargeError("closeout report exceeds 32 KiB")
+        raise PayloadTooLargeError(
+            "closeout report exceeds 32 KiB; shorten the summary and use forge links for evidence"
+        )
     try:
         parsed = AgentCloseoutReport.model_validate(report)
     except ValidationError as exc:
@@ -296,22 +309,37 @@ def submit(
             (run["id"], author),
         ).fetchone()
         if expected is None or expected["author_kind"] != kind:
-            raise ConflictError("caller is not an expected author in this run")
+            raise ConflictError(
+                "caller is not an expected author in this run; check run_id against the "
+                "closeout request and ask Alice if participation is missing"
+            )
         if run["status"] not in ("active", "paused", "escalated") or collection["finalized_at"]:
-            raise ConflictError("closeout collection is finalized")
+            raise ConflictError(
+                "closeout collection is finalized; submissions require an open collection. Send "
+                "any outstanding item to Alice through the forge"
+            )
         if kind == "worker":
             agent = store._require_agent(connection, author)
             if agent.status.value in ("released", "lost"):
-                raise ConflictError("closeout author is released or lost")
+                raise ConflictError(
+                    "closeout author is released or lost; only an active worker can report. Ask "
+                    "Alice to coordinate recovery with the operator"
+                )
             if agent.worker_instance_id != session or agent.context_id != expected["context_id"]:
-                raise ConflictError("closeout author session does not match this run")
+                raise ConflictError(
+                    "closeout author session does not match this run; report the mismatch to "
+                    "Alice so she can check the run identity"
+                )
         previous = connection.execute(
             "SELECT * FROM agent_closeout_report WHERE workflow_id = ? AND author = ?",
             (run["id"], author),
         ).fetchone()
         if previous is not None:
             if previous["report_json"] != canonical:
-                raise ConflictError("a different final closeout report is already stored")
+                raise ConflictError(
+                    "a different final closeout report is already stored; only an identical "
+                    "retry is accepted. Send corrections to Alice through the forge"
+                )
             return _receipt(previous, run_id)
         _expire(connection, run["id"], store._now_iso())
         missing = connection.execute(
@@ -319,7 +347,10 @@ def submit(
             (run["id"], author),
         ).fetchone()
         if missing["missing_reason"]:
-            raise ConflictError("closeout submission window has ended for this author")
+            raise ConflictError(
+                "closeout submission window has ended for this author; submit while collection "
+                "is open or send outstanding items to Alice through the forge"
+            )
         findings: set[str] = set()
         for task in connection.execute(
             "SELECT result_json FROM task WHERE workflow_id = ? AND role = 'reviewer'", (run["id"],)
@@ -330,7 +361,10 @@ def submit(
         if any(
             item.finding_id and item.finding_id not in findings for item in parsed.outstanding_items
         ):
-            raise SafeCloseoutError("closeout finding_id does not refer to a finding in this run")
+            raise SafeCloseoutError(
+                "closeout finding_id does not refer to a finding in this run; use an ID from a "
+                "typed review result or omit finding_id and link the forge comment"
+            )
         report_id, submitted_at = uuid4().hex, store._now_iso()
         connection.execute(
             "INSERT INTO agent_closeout_report VALUES (?, ?, ?, ?, ?, ?, ?)",
