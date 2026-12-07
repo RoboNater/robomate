@@ -1907,7 +1907,7 @@ def test_reported_doctor_command_runs_in_the_native_shell_with_the_hub_down(
         assert "model_reasoning_effort=high" in words
         assert "mcp_servers.robomate.enabled=false" in words
     elif harness == "opencode":
-        assert "inherited effort 'high'" in output and "default effort" in output
+        assert "omits effort 'high'" in result.stdout and "default effort" in result.stdout
         assert "--variant" not in words and "--effort" not in command
         assert words[-2] == "--prompt"
     else:
