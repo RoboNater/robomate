@@ -1618,10 +1618,23 @@ async def test_superseded_held_stream_returns_protocol_error(
     hub_store.register_worker("bob", worker_instance_id="replacement", takeover=True)
     try:
         await wait_until(pending.done, "superseded stream rejected")
-        with pytest.raises(WorkerProtocolError, match="superseded"):
+        with pytest.raises(
+            WorkerProtocolError, match="stop using this session and ask the operator"
+        ):
             await pending
     finally:
         pending.cancel()
+
+
+async def test_closeout_report_client_limit_explains_how_to_shorten_it(
+    worker_settings: WorkerSettings,
+) -> None:
+    from agent_hub_common import MAX_TYPED_RESULT_BYTES
+
+    worker = WorkerHubClient(worker_settings)
+    worker.context_id = "test-context"
+    with pytest.raises(ValueError, match="shorten the summary and use forge links for evidence"):
+        await worker.submit_closeout_report("test-run", {"summary": "x" * MAX_TYPED_RESULT_BYTES})
 
 
 async def test_replaced_instance_cannot_claim_work_when_stream_body_starts_late(

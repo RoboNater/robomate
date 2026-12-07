@@ -29,6 +29,7 @@ from agent_hub.store import (
     TaskRecord,
 )
 from agent_hub_common import (
+    MAX_TYPED_RESULT_BYTES,
     AgentProfile,
     AgentStatus,
     EventKind,
@@ -1369,6 +1370,38 @@ def test_question_binding_errors_describe_the_allowed_target(store: HubStore) ->
     assert store.get_state()["workflow"]["status"] == "active"
 
 
+def test_task_from_another_run_is_an_invalid_question_binding(store: HubStore) -> None:
+    store.register_worker("bob")
+    task_id = assign(store)
+    queued = store.start_workflow("Queued work")
+    with database(store.path) as connection:
+        connection.execute("UPDATE task SET workflow_id = ? WHERE id = ?", (queued, task_id))
+    with pytest.raises(ConflictError, match="select an open task in the active run"):
+        store.ask_user("Wait?", None, actor="alice", session="s1", waiting_on_task_id=task_id)
+    assert store.open_operator_questions() == []
+
+
+def test_manual_task_override_names_valid_states_and_call(store: HubStore) -> None:
+    store.register_worker("bob")
+    task_id = assign(store)
+    with pytest.raises(ConflictError, match="use set_task_state with one of those state values"):
+        store.set_task_state(task_id, TaskState.COMPLETED, "Done")
+
+
+def test_result_over_cap_after_model_defaults_points_to_forge_references(store: HubStore) -> None:
+    from agent_hub.store import PayloadTooLargeError
+
+    store.register_worker("bob")
+    task_id = assign(store)
+    payload = {"outcome": "failed", "summary": ""}
+    overhead = len(json.dumps(payload, separators=(",", ":")).encode())
+    payload["summary"] = "x" * (MAX_TYPED_RESULT_BYTES - overhead)
+    with pytest.raises(PayloadTooLargeError, match="use forge references and compact metadata"):
+        store.submit_result(task_id, "bob", payload)
+    task = store.get_task(task_id)
+    assert task is not None and task.result is None
+
+
 def test_worker_wait_withdrawal_requires_return_to_bound_workspace(
     store: HubStore, frozen_clock: FrozenClock
 ) -> None:
@@ -2504,6 +2537,15 @@ def test_get_statement_returns_bytes_verbatim_and_unknown_is_not_found(tmp_path:
         store.get_statement("0" * 64)
     with pytest.raises(ValueError, match="copy statement_sha256 from the assignment"):
         store.get_statement("wrong-sha")
+
+
+def test_corrupt_statement_explains_how_to_report_it(store: HubStore) -> None:
+    queued = store.start_workflow("Work to queue")
+    sha = store.get_workflow(queued)["statement_sha256"]
+    with database(store.path) as connection:
+        connection.execute("UPDATE statement SET bytes = ? WHERE sha256 = ?", (b"\xff", sha))
+    with pytest.raises(ValueError, match="report this internal error to the operator"):
+        store.get_statement(sha)
 
 
 def test_get_workflow_returns_row_and_unknown_is_not_found(tmp_path: Path) -> None:

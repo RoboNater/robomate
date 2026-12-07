@@ -2318,6 +2318,30 @@ async def test_hub_submit_takes_repo_layer_policy_and_override(
         assert json.loads(row["policy_json"])["max_review_rounds"] == 5
 
 
+async def test_blank_start_workflow_statement_explains_alternatives(
+    client: httpx.AsyncClient,
+) -> None:
+    code, message = error_of(await call(client, "start_workflow", statement=" "))
+    assert code == INVALID_PARAMS
+    assert "call start_workflow() with no statement to start a queued run" in message
+
+
+async def test_blank_submit_statement_explains_what_to_supply(
+    app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    app.state.rpc.operator_token = OPERATOR_TOKEN
+    code, message = error_of(await bare_call(app, "hub.submit", OPERATOR, statement=" "))
+    assert code == INVALID_PARAMS
+    assert "supply the work description or issue reference to robomate submit" in message
+
+
+def test_allow_no_ci_normalization_lists_accepted_values() -> None:
+    from agent_hub.submit import _allow_no_ci_str
+
+    with pytest.raises(ValueError, match="set it to auto, true, or false before submitting"):
+        _allow_no_ci_str("private policy value")
+
+
 async def test_hub_submit_refuses_unsupported_settings_strict(
     app: FastAPI,
     client: httpx.AsyncClient,

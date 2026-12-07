@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 import pytest
 from agent_hub.activity import HOLD_GRACE_S
+from agent_hub.database import database
 from agent_hub.store import DEFAULT_GOAL, HubStore
 from agent_hub_common import (
     MAX_MESSAGE_PART_BYTES,
@@ -248,6 +249,48 @@ async def test_worker_calls_require_the_current_instance_id(
 
     assert body["error"]["code"] == -32602
     assert "worker_instance_id" in body["error"]["message"]
+
+
+async def test_stale_worker_request_routes_recovery_to_the_operator(
+    client: httpx.AsyncClient,
+) -> None:
+    context_id = await join_worker(client, "bob", worker_instance_id="bob-current")
+    body = await post(client, "message/stream", message("NEXT", context_id=context_id))
+    assert body["error"]["code"] == -32602
+    assert "stop using this session and ask the operator" in body["error"]["message"]
+
+
+async def test_invalid_closeout_envelope_explains_how_to_resubmit(
+    client: httpx.AsyncClient,
+) -> None:
+    context_id = await join_worker(client, "bob")
+    body = await post(
+        client,
+        "message/send",
+        message(
+            "private invalid report",
+            context_id=context_id,
+            metadata={MetaKeys.KIND: "closeout_report", MetaKeys.SCHEMA_VERSION: 1},
+        ),
+    )
+    assert body["error"]["code"] == -32602
+    detail = body["error"]["message"]
+    assert "call submit_closeout_report with the requested run_id" in detail
+    assert "a report object without credentials" in detail
+    assert "private invalid report" not in detail
+
+
+async def test_a2a_internal_error_explains_how_to_report_it(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(store: HubStore, task_id: str) -> None:
+        raise RuntimeError("private storage error")
+
+    monkeypatch.setattr(HubStore, "get_task", fail)
+    body = await post(client, "tasks/get", {"id": "test-task"})
+    assert body["error"]["code"] == -32603
+    assert "report the failed call to the operator" in body["error"]["message"]
+    assert "private storage error" not in body["error"]["message"]
 
 
 async def test_a_message_with_no_task_must_be_the_join_worker(client: httpx.AsyncClient) -> None:
@@ -878,15 +921,18 @@ async def test_a_failed_result_is_reported_as_such(
 
 
 @pytest.mark.parametrize(
-    "bad_result",
+    ("bad_result", "guidance"),
     [
-        "not a dict",
-        None,
-        {"outcome": "invalid_outcome", "summary": "bad"},
+        ("not a dict", "must be an object; use submit_result with the schema"),
+        (None, "is required; use submit_result with the object"),
+        (
+            {"outcome": "invalid_outcome", "summary": "bad"},
+            "Check the result shape in your assigned role guide",
+        ),
     ],
 )
 async def test_a_result_requires_typed_result(
-    client: httpx.AsyncClient, hub_store: HubStore, bad_result: Any
+    client: httpx.AsyncClient, hub_store: HubStore, bad_result: Any, guidance: str
 ) -> None:
     context_id, task_id = await assigned_context(client, hub_store)
 
@@ -911,7 +957,33 @@ async def test_a_result_requires_typed_result(
     )
 
     assert body["error"]["code"] == -32602
-    assert "your assigned role guide" in body["error"]["message"]
+    assert guidance in body["error"]["message"]
+
+
+async def test_a_legacy_task_result_without_a_discriminator_points_to_the_guide(
+    client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    context_id, task_id = await assigned_context(client, hub_store)
+    with database(hub_store.path) as connection:
+        connection.execute("UPDATE task SET role = 'legacy' WHERE id = ?", (task_id,))
+    body = await post(
+        client,
+        "message/send",
+        message(
+            "done",
+            context_id=context_id,
+            task_id=task_id,
+            metadata={
+                MetaKeys.KIND: "result",
+                MetaKeys.SCHEMA_VERSION: 1,
+                MetaKeys.OPERATION_ID: "legacy-result",
+                MetaKeys.RESULT: {"summary": "Done"},
+            },
+        ),
+        status_code=400,
+    )
+    assert body["error"]["code"] == -32602
+    assert "read get_role_guide for your assigned role" in body["error"]["message"]
 
 
 @pytest.mark.parametrize("version", [None, 2, "private-version-content"])

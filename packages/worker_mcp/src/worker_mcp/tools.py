@@ -13,6 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BeforeValidator, Field
 
 from .client import WorkerHubClient
+from .guide_pages import PAGE_MINIMUM_ERROR, guide_page
 from .telemetry import HttpIO, current_http_io
 
 Timeout = Annotated[float, Field(ge=0, le=1800, allow_inf_nan=False)]
@@ -150,16 +151,12 @@ def create_worker_mcp(
         else:
             require_joined(resolved)
         if page is not None and page < 1:
-            raise ValueError(
-                "page must be at least 1; start at page=1 and follow the page count in the guide"
-            )
+            raise ValueError(PAGE_MINIMUM_ERROR)
         guide = await invoke(
             resolved, "get_role_guide", resolved.get_role_guide(role), {"role": role, "page": page}
         )
         if page is None:
             return guide
-        from .guide_pages import guide_page
-
         return guide_page(guide, page)
 
     @server.tool()

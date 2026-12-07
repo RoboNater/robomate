@@ -83,6 +83,7 @@ from .accounting import note_a2a
 from .bridge_source import bridge_revision_warning, sanitize_bridge_source
 from .closeout import SafeCloseoutError
 from .store import (
+    SUPERSEDED_WORKER_RECOVERY,
     AgentRecord,
     Claimant,
     ConflictError,
@@ -1313,8 +1314,8 @@ class A2AProtocol:
         instance_id = _require_worker_instance_id(metadata)
         if instance_id != agent.worker_instance_id:
             raise _invalid(
-                f"worker instance for agent {agent.name} has been superseded; stop using this "
-                "session and ask the operator which session to resume"
+                f"worker instance for agent {agent.name} has been superseded; "
+                f"{SUPERSEDED_WORKER_RECOVERY}"
             )
         if agent.status.value == "lost":
             raise _invalid(f"agent {agent.name} is lost; join with a new worker instance")

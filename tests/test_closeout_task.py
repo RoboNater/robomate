@@ -342,6 +342,17 @@ def test_safe_context_render_and_result_bound(hub_store: HubStore) -> None:
     assert stored is not None and stored.result is None and stored.state is TaskState.SUBMITTED
 
 
+def test_missing_closeout_context_explains_how_to_report_it(hub_store: HubStore) -> None:
+    from agent_hub.database import database
+
+    hub_store.register_worker("bob")
+    task = hub_store.assign_task("bob", "closeout", "Close", "Close")
+    with database(hub_store.path) as connection:
+        connection.execute("UPDATE task SET closeout_context_json = NULL WHERE id = ?", (task.id,))
+    with pytest.raises(ValueError, match="report this internal error to Alice with the task ID"):
+        hub_store.submit_result(task.id, "bob", _result([], []))
+
+
 def test_policy_defaults_and_strict_closeout_models(tmp_path: Any) -> None:
     from agent_hub_common import CloseoutResult, WorkflowPolicy, load_config_layers
     from pydantic import ValidationError

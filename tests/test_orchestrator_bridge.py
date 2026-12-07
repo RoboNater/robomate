@@ -19,7 +19,7 @@ from agent_hub.signals import EVENT_KEY
 from agent_hub.store import HubStore
 from agent_hub_common import AgentProfile, TaskRole, TaskState
 from agent_hub_common.accounting import CallRecord
-from agent_hub_common.discovery import DiscoveryError, NoHubError
+from agent_hub_common.discovery import DiscoveryError, HubEndpoint, NoHubError
 from conftest import BASE_URL, TOKEN, closed_port_url, record_local_hub, reserve_port_block, rpc
 from fastapi import FastAPI
 from mcp import ClientSession, StdioServerParameters
@@ -223,6 +223,23 @@ async def test_bridge_checks_the_local_hub_identity_before_connecting(
             await _call(server, "get_state")
         assert bridge._client is None
         await bridge.close()
+
+
+async def test_orchestrator_bridge_names_recovery_when_requested_hub_differs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bridge = OrchestratorBridge()
+    bridge._endpoint = HubEndpoint(BASE_URL, TOKEN)
+    other_hub = HubEndpoint("http://other.test", "other-test-token")
+    monkeypatch.setattr("worker_mcp.orchestrator.discover", lambda *args, **kwargs: other_hub)
+    with pytest.raises(ToolError, match="use the configured hub"):
+        await _call(
+            create_orchestrator_mcp(bridge),
+            "join",
+            name="alice",
+            role="orchestrator",
+            hub="other",
+        )
 
 
 @pytest.mark.parametrize("key", [None, "decision-key"])
@@ -1059,6 +1076,8 @@ async def test_prepared_bridge_pages_guide(settings: Any, tmp_path: Path) -> Non
                 await _call(server, "join", name="other", role="orchestrator")
             with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
                 await _call(server, "get_role_guide", role="orchestrator")
+            with pytest.raises(ToolError, match="start at page=1"):
+                await _call(server, "get_role_guide", role="orchestrator", page=0)
             assert len(json.dumps(joined).encode()) < 40000
             assert "get_role_guide" in joined["guide"]
             for phrase in ("get_state", "start_workflow()", "Do not end your turn"):

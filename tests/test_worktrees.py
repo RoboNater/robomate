@@ -873,6 +873,19 @@ def test_invalid_branch_label_explains_how_to_correct_the_statement() -> None:
     assert "1 to 40" in str(error.value) and "private detail" not in str(error.value)
 
 
+def test_branch_ref_lookup_failure_routes_recovery_to_the_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_hub.branches import BranchError, ensure_branch_available
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("private git error")
+
+    monkeypatch.setattr("agent_hub.branches.subprocess.run", fail)
+    with pytest.raises(BranchError, match="ask the operator to check Git in the hub checkout"):
+        ensure_branch_available(tmp_path, "robomate/hub/bob/7")
+
+
 def test_branch_label_derivation_prefers_issue_number_and_slugifies() -> None:
     from agent_hub.branches import derive_branch_label
 

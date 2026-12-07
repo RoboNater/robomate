@@ -279,6 +279,9 @@ class ConflictError(StoreError):
     """Raised when an operation contradicts the current state."""
 
 
+SUPERSEDED_WORKER_RECOVERY = "stop using this session and ask the operator which session to resume"
+
+
 class IdempotencyConflictError(ConflictError):
     """Raised when an operation is retried with a conflicting payload."""
 
@@ -1257,7 +1260,10 @@ class HubStore:
                 assert row is not None
             else:
                 if not statement.strip():
-                    raise ValueError("statement must not be empty")
+                    raise ValueError(
+                        "statement must not be empty; supply a non-empty statement of work or "
+                        "call start_workflow() with no statement to start a queued run"
+                    )
                 statement_sha256, _ = self._store_statement(connection, statement, source, now_iso)
                 goal = statement
                 if live is not None:
@@ -5027,7 +5033,10 @@ class HubStore:
             nonlocal initial, first_reply_id
             current = self.agent_by_context(context_id)
             if current is None or current.worker_instance_id != expected_instance:
-                raise ConflictError(f"worker instance for agent {agent.name} has been superseded")
+                raise ConflictError(
+                    f"worker instance for agent {agent.name} has been superseded; "
+                    f"{SUPERSEDED_WORKER_RECOVERY}"
+                )
             outcome = self._claim_assignment(agent.name)
             if not isinstance(outcome, TaskRecord) or not outcome.already_held:
                 return changed if outcome is None and initial is not None else outcome
@@ -5134,7 +5143,9 @@ class HubStore:
             if worker_instance_id is not None and task is not None and task.assignee is not None:
                 agent = self.agent_by_name(task.assignee)
                 if agent is None or agent.worker_instance_id != worker_instance_id:
-                    raise ConflictError("worker instance has been superseded")
+                    raise ConflictError(
+                        f"worker instance has been superseded; {SUPERSEDED_WORKER_RECOVERY}"
+                    )
             reply = self.pending_reply(task_id, after_message_id)
             if reply is not None:
                 return reply
