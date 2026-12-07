@@ -628,6 +628,13 @@ def test_installer_audits_harness_path(
 ) -> None:
     monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
     monkeypatch.setattr(install, "git_project", lambda _: None)
+    probed: list[Path] = []
+
+    def record_probe(argv: list[str], _cwd: Path, *, path: str) -> Catalog:
+        probed.append(Path(argv[0]))
+        return fake_bridge
+
+    monkeypatch.setattr(install, "probe", record_probe)
 
     venv_bin = CLI.parent
     monkeypatch.setenv("VIRTUAL_ENV", str(venv_bin.parent))
@@ -651,7 +658,7 @@ def test_installer_audits_harness_path(
     capsys.readouterr()
     assert _run("codex", "list", asserted=SOURCE) == 0
     audit = capsys.readouterr()
-    assert str(expected) in audit.out
+    assert probed == [expected, expected]
     if depth is not None:
         assert "cannot tell" in audit.err
         expected.unlink()
