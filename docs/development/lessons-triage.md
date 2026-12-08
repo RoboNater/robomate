@@ -129,8 +129,11 @@ Labels:
   run) uses the PR it repeated plus a qualifier, for example
   `PR 830 duplicate run/1` → `[c830d]`.
 - The PR number isn't known while the ledger is written. Cite the triage PR
-  as `[this PR][pr-triage]`, and add the `[pr-triage]:` definition in a
-  commit right after `gh pr create`.
+  with a label named after this run, `[triage PR][triage-<run id>]` (for
+  example `[triage-20261208_3c0871aa]`). Add its `[triage-<run id>]:`
+  definition in a commit right after `gh pr create`. Never reuse or edit an
+  earlier run's `triage-…` label: its references are that run's record, and
+  re-pointing its definition would silently move them all to the new PR.
 
 Check each comment's own classification against the ledger. A comment that
 calls itself new may match an existing row. A recurrence after a shipped
@@ -198,7 +201,7 @@ The ledger's `## Triage log` section follows "Updating this ledger". Add one
 line per run, newest first, in this format:
 
 ```text
-- <YYYY-MM-DD> · run `<run id>` · [PR][pr-triage] · <batch rule>, widened by
+- <YYYY-MM-DD> · run `<run id>` · [triage PR][triage-<run id>] · <batch rule>, widened by
   <n> (<id>: <reason>; …) · covered <comment ids> · <n> visible left
 ```
 
@@ -217,8 +220,22 @@ print("undefined",sorted(u-set(d)),"unused",sorted(set(d)-u),"dup",[k for k,n in
 ```
 
 Run it again after the post-`gh pr create` commit that adds the
-`[pr-triage]:` definition: until then `pr-triage` is the one expected
-`undefined` entry. Then run the AGENTS.md validation commands. Also confirm that no `untriaged`
+`[triage-<run id>]:` definition: until then that label is the one expected
+`undefined` entry.
+
+The label check can't see a definition that was re-pointed. These two checks
+can: the first must print an empty list, and the `git diff` must print
+nothing:
+
+```sh
+uv run --locked python -c 'import re,collections as c
+t=open("docs/development/lessons.md",encoding="utf-8").read()
+u=[v for k,v in re.findall(r"^\[(triage-[^\]]+)\]: (\S+)",t,re.M)]
+print("shared triage PR URLs",[x for x,n in c.Counter(u).items() if n>1])'
+git diff origin/main -- docs/development/lessons.md | grep -E '^-\[triage-'
+```
+
+Then run the AGENTS.md validation commands. Also confirm that no `untriaged`
 row lacks a named missing decision:
 `grep -n '| untriaged' docs/development/lessons.md`.
 
@@ -257,7 +274,8 @@ Review the triage, not only the diff.
    placement right? Name the stronger alternative.
 6. **The procedure.** If the run changed this page, weigh in on the design.
    Could a fresh run reproduce this one from the page and its template?
-7. Run the label check and the AGENTS.md validation.
+7. Run the label check, the two `triage-…` label checks in step 6, and the
+   AGENTS.md validation.
 
 Blocking: a missing lesson, a wrong source link, a false disposition, a
 procedure a fresh run couldn't follow, or a weak proposal for a lesson that
@@ -317,7 +335,11 @@ From run `20261208_3c0871aa` (batch of 20 widened to 22, about 40 items):
     already posted for this run" splits a posting. Settled as yes.
   - Labels for unnumbered `###` lessons, for two comments on one PR, and for a
     run with no PR of its own.
-  - How to cite the triage PR before it exists (`[pr-triage]`).
+  - How to cite the triage PR before it exists: a label named after the run
+    (`[triage-<run id>]`). The trial first used one shared `[pr-triage]`
+    label. The post-run review found that the next run would have had to
+    re-point it, silently moving all 17 of the trial's references to the new
+    PR while the label check still passed.
   - Where to record a recurrence in the Test techniques table, which has no
     Recurred column.
   - Closed `tracked` issues: two had closed (#564, #849) without any row
