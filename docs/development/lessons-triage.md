@@ -60,7 +60,7 @@ import json, re, sys
 pages = json.load(open(sys.argv[1], encoding="utf-8"))
 nodes = [n for p in pages for n in p["data"]["repository"]["issue"]["comments"]["nodes"]]
 ledger = open("docs/development/lessons.md", encoding="utf-8").read()
-cited = set(re.findall(r"issuecomment-(\d+)", ledger))
+cited = set(re.findall(r"issues/3#issuecomment-(\d+)", ledger))
 vis = sorted((n for n in nodes if not n["isMinimized"] and n["databaseId"] != 7015867200),
              key=lambda n: n["createdAt"])
 ids = {str(n["databaseId"]) for n in vis}
@@ -70,7 +70,7 @@ for i, n in enumerate(vis):
     refs = sorted(set(re.findall(r"issuecomment-(\d+)", n["body"])) & ids - {did})
     tag = "COVERED-NOT-HIDDEN" if did in cited else ""
     print(i, n["createdAt"], did, n["id"], tag, "refs:" + ",".join(refs),
-          n["body"].splitlines()[0][:70])
+          (n["body"].splitlines() or [""])[0][:70])
 EOF
 ```
 
@@ -216,7 +216,9 @@ d=re.findall(r"^\[([^\]]+)\]: ",t,re.M);u=set(re.findall(r"\]\[([^\]]+)\]",t))
 print("undefined",sorted(u-set(d)),"unused",sorted(set(d)-u),"dup",[k for k,n in c.Counter(d).items() if n>1])'
 ```
 
-Then run the AGENTS.md validation commands. Also confirm that no `untriaged`
+Run it again after the post-`gh pr create` commit that adds the
+`[pr-triage]:` definition: until then `pr-triage` is the one expected
+`undefined` entry. Then run the AGENTS.md validation commands. Also confirm that no `untriaged`
 row lacks a named missing decision:
 `grep -n '| untriaged' docs/development/lessons.md`.
 
@@ -320,8 +322,15 @@ From run `20261208_3c0871aa` (batch of 20 widened to 22, about 40 items):
     Recurred column.
   - Closed `tracked` issues: two had closed (#564, #849) without any row
     changing. Step 3's query now lists every cited issue's state.
+- **Stronger design, not yet built.** The inline snippets (queue flatten
+  and cross-references, cited-issue states, label check) belong in a tested
+  `dev/lessons-triage.py`, and the label check belongs in
+  `tests/test_doc_links.py` (see [#700][i700]) so a broken label fails CI.
+  This trial's scope was docs only. File that as a follow-up when the
+  procedure next changes, or with the scripts in the trial's proposal P1.
 - **Not settled.** Batch comments from post-run batch reviews summarise
   closeout reports that have no URL. Their evidence is only as good as the
   summary. The ledger records them as given.
 
 [i3]: https://github.com/RoboNater/robomate/issues/3
+[i700]: https://github.com/RoboNater/robomate/issues/700
