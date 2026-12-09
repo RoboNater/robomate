@@ -1,0 +1,97 @@
+name: Build Installer
+
+on:
+  push:
+    tags:
+      - 'installer-v*'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      robomate_ref:
+        description: 'Robomate git ref to pin (commit, tag, or branch)'
+        type: string
+        required: false
+        default: 'main'
+      robomate_source:
+        description: 'Robomate git source URL'
+        type: string
+        required: false
+        default: 'git+https://github.com/RoboNater/robomate.git'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Determine version and ref
+        id: version
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            # Release event — use the release tag name
+            VERSION="${{ github.event.release.tag_name }}"
+            VERSION="${VERSION#installer-v}"  # strip prefix if present
+            VERSION="${VERSION#v}"            # strip bare v prefix too
+            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
+          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+            # Tag push: installer-v1.0.0 → version: 1.0.0
+            VERSION="${GITHUB_REF_NAME#installer-v}"
+            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
+          else
+            # Manual dispatch or branch push
+            VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
+            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
+          fi
+          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          echo "Building installer v${VERSION} for ref ${REF}"
+
+      - name: Install NSIS
+        shell: powershell
+        run: |
+          choco install nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Build installer
+        shell: cmd
+        working-directory: installer
+        run: >
+          makensis
+          /DROBOMATE_VERSION="${{ steps.version.outputs.version }}"
+          /DROBOMATE_REF="${{ steps.version.outputs.ref }}"
+          /DROBOMATE_SOURCE="${{ steps.version.outputs.source }}"
+          robomate-setup.nsi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: robomate-setup-${{ steps.version.outputs.version }}
+          path: installer/robomate-setup-${{ steps.version.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Attach to release (release event)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "installer/robomate-setup-${{ steps.version.outputs.version }}.exe" \
+            --clobber
+
+      - name: Create release (tagged push only)
+        if: github.ref_type == 'tag' && github.event_name != 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer/robomate-setup-${{ steps.version.outputs.version }}.exe
+          generate_release_notes: true
