@@ -128,12 +128,17 @@ class WorkerHubClient:
         # Active pending question (question_text, message_id) per task (§4.1)
         self._pending_questions: dict[str, tuple[str, str]] = {}
         # Active pending result (result_dict, operation_id) per task (§4.1)
-        self._pending_results: dict[str, tuple[dict[str, Any], str]] = {}
-        # Active pending progress (note, operation_id) per task (§4.1)
         self._pending_progress: dict[str, tuple[str, str]] = {}
         # Session-scoped guide copies by role (#22 Step 4): the full text last
         # delivered for each role, so a repeat fetch can ask conditionally.
         self._guide_cache: dict[str, GuideText] = {}
+        # Mid-Task Circuit Breaker (runaway protection)
+        self.consecutive_tool_failures: int = 0
+        self.max_consecutive_failures: int = 3
+        self.accumulated_task_credits: float = 0.0
+        self.task_credit_cap: float = 20.0
+        self.circuit_breaker_tripped: bool = False
+        self.circuit_breaker_reason: str | None = None
 
     @property
     def is_joined(self) -> bool:
