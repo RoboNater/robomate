@@ -303,7 +303,10 @@ The description has, in this order:
 
 ## Reviewer checks
 
-Review the triage, not only the diff.
+Review the triage judgments, not only the diff: your primary job is to
+challenge the implementer's decision on each lesson (what deserves a proposal
+and what stays `reference`, and whether a stronger remedy exists). Checks 3
+and 5 carry that; the rest confirm the record is complete and correct.
 
 1. **Completeness.** Rebuild the queue and batch yourself with the commands
    in step 1, and compare with the coverage table. For at least half the
@@ -327,8 +330,14 @@ Review the triage, not only the diff.
    placement right? Name the stronger alternative.
 6. **The procedure.** If the run changed this page, weigh in on the design.
    Could a fresh run reproduce this one from the page and its template?
-7. Run the label check, the two `triage-…` label checks in step 6, and the
-   AGENTS.md validation.
+7. **Validation.** The PR is docs only, so run: the label check and the two
+   `triage-…` label checks in step 6; `uv run --locked ruff check .`;
+   `uv run --locked ruff format --check .`; `uv run --locked mypy`;
+   `uv run --locked python dev/dependency-licenses.py --check`; and
+   `uv run --locked pytest tests/test_doc_links.py`. Leave the full
+   `pytest -n auto` suite to CI and the merge gate. If the PR changes
+   anything outside `docs/`, that is a scope finding, and the full AGENTS.md
+   validation applies.
 
 Blocking: a missing lesson, a wrong source link, a false disposition, a
 procedure a fresh run couldn't follow, or a weak proposal for a lesson that
@@ -361,16 +370,24 @@ Alice carries these into CLOSE-OUT:
 ## Work-file template
 
 ```markdown
-# Lessons triage: curate a #3 batch and propose remedies
-
-Run docs/development/lessons-triage.md
+Perform lessons triage of the oldest 25 unprocessed comments on #3 per
+`docs/development/lessons-triage.md`
 (https://github.com/RoboNater/robomate/blob/main/docs/development/lessons-triage.md).
-Batch: most recent 25 visible comments needing curation (or: oldest N / all).
-Focus (optional): <for example, Windows lessons, or rows tracked by #N>.
-Procedure changes: none (or: what to change in lessons-triage.md, and why).
-Close-out: as in the procedure; #3 body sentence: none.
-No `Closes #3`. Forge comment identity account: `RoboNater`.
 ```
+
+"Unprocessed" means visible comments needing curation (step 1). Change the
+batch rule as needed: most recent N, oldest N or all. Everything else is in
+this procedure: widening, `planned` rows becoming `tracked`, the per-lesson
+bar, the reviewer checks and validation, no `Closes #3`, and close-out.
+Add a line only for something this page doesn't settle:
+
+- a focus, such as Windows lessons or rows tracked by #N;
+- a change to this page, and why;
+- an exact sentence for #3's body at close-out.
+
+`scripts/start-run.py` appends the forge comment identity line. Add
+`Forge comment identity account: <account>` yourself only for a bare
+statement that doesn't go through it.
 
 ## What the trial taught
 
