@@ -182,12 +182,19 @@ A lesson needs a remedy when at least one of these holds:
    lost work.
 2. **Recurred after the information existed.** Another run or agent repeated
    it although a rule or doc already covered it, so models don't work it out
-   unaided. The remedy is then mechanical, not more text.
+   unaided. The remedy is then mechanical, unless there is a concrete reason
+   why rewording or moving the existing text will hold (see "Choosing the
+   remedy").
 3. **Expensive.** It blocked the run, needed the operator, or cost more than
    one extra review round or CI cycle.
 4. **Cheaply prevented.** A test, check or script prevents it at no context
-   cost. This lowers the bar for a mechanical remedy, but the lesson still
-   needs a real cost.
+   cost. This lowers the bar for a mechanical remedy, but a check still costs a
+   run to build and review, CI time, upkeep and false positives. The mistake
+   must be likely to recur or cost something real when it does, and the check
+   must cost less to keep than the mistake costs to repeat.
+
+These questions apply to lessons with no remedy yet. One already fixed, in its
+own PR or since, is `applied` and needs no proposal.
 
 A lesson stays `reference`, unless criterion 1 holds, when it is:
 
@@ -208,7 +215,8 @@ prevention costs. Choose the strongest remedy worth its cost:
 1. **mechanical**: a hub check, validator, test, CI step or script;
 2. **point of use**: the guide or appendix read at that step (generic process
    only; robomate specifics go in AGENTS.md or `docs/development/`);
-3. **reference**: a doc.
+3. **reference doc**: a page read when needed. This is a remedy, not the
+   `reference` disposition, which changes nothing.
 
 A text-only remedy for a lesson that recurred after the text existed needs a
 reason why more text will work. An addition to AGENTS.md, which loads on
@@ -230,8 +238,10 @@ commenting on one or broadening it. Group related lessons. Each proposal has:
 
 List non-issue actions (operator decisions, policy) the same way. Covered
 rows become `planned` linking the PR, or `tracked` for an existing issue.
-List each lesson left `reference` in one line with the reason above that
-applies, so the reviewer can check the decision.
+List each lesson this run left `reference` (from the batch, or an
+`untriaged` row it triaged) in one line with the reason above that applies,
+so the reviewer can check the decision. Rows that were already `reference`
+are not re-listed.
 
 ## 5. Triage log
 
@@ -306,9 +316,10 @@ Review the triage, not only the diff.
    remedy shipped. Each needs a proposal or an argued disposition. A lesson
    that cost a merged defect, a lost run or a wrong claim on the forge isn't
    `reference` without a reason. Check the other way too: each proposal meets
-   a criterion in step 4 with evidence, and a text remedy that meets only
-   criterion 3 says why a mechanical one won't do. Name each proposal that
-   should be `reference`.
+   a criterion in step 4 with evidence. A text remedy for a criterion-2
+   lesson gives its concrete reason why the text will hold, and one that
+   meets only criterion 3 says why a mechanical one won't do. Name each
+   proposal that should be `reference`.
 4. **Dispositions.** Spot-check five more `applied` rows on `origin/main`.
    `tracked` rows point at open issues.
 5. **Stronger alternatives.** For each proposal: is a mechanical remedy
