@@ -79,13 +79,13 @@ hiding only. It doesn't count towards the batch.
 
 **Batch selection** comes from the work file:
 
-- **most recent N**: the N newest comments that need curating. This keeps up
+- **newest N**: the N newest comments that need curating. This keeps up
   with new lessons, and recent recurrences are the strongest signal.
 - **oldest N**: drains a backlog in order. Use it when the queue is large
   and old comments risk going stale.
 - **all**: only when the queue is about 30 or fewer.
 
-**Default: most recent 25.** In the trial, 60 comments arrived over 17 days,
+**Default: newest 25.** In the trial, 60 comments arrived over 17 days,
 about 25 a week. A batch of 20 widened to 22 comments with about 40 items,
 and that was one long implementer session. A weekly run of 25 keeps pace. A
 run of 20 lets the queue grow by about 5 a week. Alternate with an oldest-N
@@ -167,26 +167,70 @@ done
 
 ## 4. Propose remedies
 
+### Does the lesson need acting on?
+
+The default disposition is `reference`: the #3 comment is the record and
+nothing changes. A proposal argues its way out of that default; the number of
+proposals is an outcome, not a target, and none is a valid result. Guidance
+text is not free: AGENTS.md loads on every operation, a served guide on every
+run of its role, and each added sentence dilutes the rest.
+
+A lesson needs a remedy when at least one of these holds:
+
+1. **Silent.** It left a wrong state the run didn't notice: a merged defect, a
+   false claim in a result or PR, wrong forge state, an exposed credential,
+   lost work.
+2. **Recurred after the information existed.** Another run or agent repeated
+   it although a rule or doc already covered it, so models don't work it out
+   unaided. The remedy is then mechanical, unless there is a concrete reason
+   why rewording or moving the existing text will hold (see "Choosing the
+   remedy").
+3. **Expensive.** It blocked the run, needed the operator, or cost more than
+   one extra review round or CI cycle.
+4. **Cheaply prevented.** A test, check or script prevents it at no context
+   cost. This lowers the bar for a mechanical remedy, but a check still costs a
+   run to build and review, CI time, upkeep and false positives. The mistake
+   must be likely to recur or cost something real when it does, and the check
+   must cost less to keep than the mistake costs to repeat.
+
+These questions apply to lessons with no remedy yet. One already fixed, in its
+own PR or since, is `applied` and needs no proposal.
+
+A lesson stays `reference`, unless criterion 1 holds, when it is:
+
+- **loud and self-correcting**: an error, failing test or refusal showed it,
+  and the agent fixed it in a step or two without help;
+- **ordinary competence**: a capable model does it once it reads the error,
+  the code or the doc it was already pointed to;
+- **rare or circumstantial**: a one-off environment state, a flaky external
+  service, or one incident with no mechanism to repeat it;
+- **cheaper to repeat than to carry**: a recurrence costs less than the text,
+  for example one wasted test or mutation run.
+
+### Choosing the remedy
+
 Rank by consequence, by recurrence after a remedy was available, and by what
 prevention costs. Choose the strongest remedy worth its cost:
 
 1. **mechanical**: a hub check, validator, test, CI step or script;
 2. **point of use**: the guide or appendix read at that step (generic process
    only; robomate specifics go in AGENTS.md or `docs/development/`);
-3. **reference**: a doc.
+3. **reference doc**: a page read when needed. This is a remedy, not the
+   `reference` disposition, which changes nothing.
 
 A text-only remedy for a lesson that recurred after the text existed needs a
 reason why more text will work. An addition to AGENTS.md, which loads on
-every operation, must say why a guide or doc won't do.
+every operation, must say why a guide or doc won't do. Put text in the
+narrowest place read at the point of use, and prefer rewording or deleting
+existing text over adding to it.
 
 Search open issues first
 (`gh issue list -R RoboNater/robomate --state open --limit 300`), and prefer
-commenting on one or broadening it. The work file sets the cap on new issues
-(default eight). Group related lessons. Each proposal has:
+commenting on one or broadening it. Group related lessons. Each proposal has:
 
 - title;
 - rows covered;
-- evidence links;
+- the criteria (1–4 above) it meets, with evidence links;
 - the remedy, and why it's the strongest worth doing;
 - acceptance, with the commands a reviewer would run;
 - labels (`need-to-triage`, plus a track label if obvious);
@@ -194,6 +238,10 @@ commenting on one or broadening it. The work file sets the cap on new issues
 
 List non-issue actions (operator decisions, policy) the same way. Covered
 rows become `planned` linking the PR, or `tracked` for an existing issue.
+List each lesson this run left `reference` (from the batch, or an
+`untriaged` row it triaged) in one line with the reason above that applies,
+so the reviewer can check the decision. Rows that were already `reference`
+are not re-listed.
 
 ## 5. Triage log
 
@@ -247,14 +295,18 @@ The description has, in this order:
    rows it reached, or "covered, not hidden".
 3. **Other changes**, with reasons: dispositions changed, rows moved or
    merged, stale claims fixed, and the spot-checked rows.
-4. **Proposals**, ranked, with the fields in step 4, and non-issue actions.
+4. **Proposals**, ranked, with the fields in step 4, non-issue actions, and
+   the one-line `reference` decisions.
 5. **Procedure changes**: what this run changes in this page, and why.
 6. **Close-out steps**: the node ids to hide and, when #3's body needs one,
    the exact sentence.
 
 ## Reviewer checks
 
-Review the triage, not only the diff.
+Review the triage judgments, not only the diff: your primary job is to
+challenge the implementer's decision on each lesson (what deserves a proposal
+and what stays `reference`, and whether a stronger remedy exists). Checks 3
+and 5 carry that; the rest confirm the record is complete and correct.
 
 1. **Completeness.** Rebuild the queue and batch yourself with the commands
    in step 1, and compare with the coverage table. For at least half the
@@ -266,7 +318,11 @@ Review the triage, not only the diff.
 3. **Importance.** Name the costliest lessons, and those that recurred after a
    remedy shipped. Each needs a proposal or an argued disposition. A lesson
    that cost a merged defect, a lost run or a wrong claim on the forge isn't
-   `reference` without a reason.
+   `reference` without a reason. Check the other way too: each proposal meets
+   a criterion in step 4 with evidence. A text remedy for a criterion-2
+   lesson gives its concrete reason why the text will hold, and one that
+   meets only criterion 3 says why a mechanical one won't do. Name each
+   proposal that should be `reference`.
 4. **Dispositions.** Spot-check five more `applied` rows on `origin/main`.
    `tracked` rows point at open issues.
 5. **Stronger alternatives.** For each proposal: is a mechanical remedy
@@ -274,12 +330,19 @@ Review the triage, not only the diff.
    placement right? Name the stronger alternative.
 6. **The procedure.** If the run changed this page, weigh in on the design.
    Could a fresh run reproduce this one from the page and its template?
-7. Run the label check, the two `triage-…` label checks in step 6, and the
-   AGENTS.md validation.
+7. **Validation.** The PR is docs only, so run: the label check and the two
+   `triage-…` label checks in step 6; `uv run --locked ruff check .`;
+   `uv run --locked ruff format --check .`; `uv run --locked mypy`;
+   `uv run --locked python dev/dependency-licenses.py --check`; and
+   `uv run --locked pytest tests/test_doc_links.py`. Leave the full
+   `pytest -n auto` suite to CI and the merge gate. If the PR changes
+   anything outside `docs/`, that is a scope finding, and the full AGENTS.md
+   validation applies.
 
 Blocking: a missing lesson, a wrong source link, a false disposition, a
 procedure a fresh run couldn't follow, or a weak proposal for a lesson that
-recurred after a remedy was available when a clearly stronger one exists.
+recurred after a remedy was available when a clearly stronger one exists,
+or a proposal that meets no criterion in step 4.
 
 ## Close-out (after merge)
 
@@ -307,17 +370,24 @@ Alice carries these into CLOSE-OUT:
 ## Work-file template
 
 ```markdown
-# Lessons triage: curate a #3 batch and propose remedies
-
-Run docs/development/lessons-triage.md
+Perform lessons triage of the newest 25 unprocessed comments on #3 per
+`docs/development/lessons-triage.md`
 (https://github.com/RoboNater/robomate/blob/main/docs/development/lessons-triage.md).
-Batch: most recent 25 visible comments needing curation (or: oldest N / all).
-Proposal cap: 8 new issues.
-Focus (optional): <for example, Windows lessons, or rows tracked by #N>.
-Procedure changes: none (or: what to change in lessons-triage.md, and why).
-Close-out: as in the procedure; #3 body sentence: none.
-No `Closes #3`. Forge comment identity account: `RoboNater`.
 ```
+
+"Unprocessed" means visible comments needing curation (step 1). Change the
+batch rule as needed: newest N, oldest N or all. Everything else is in
+this procedure: widening, `planned` rows becoming `tracked`, the per-lesson
+bar, the reviewer checks and validation, no `Closes #3`, and close-out.
+Add a line only for something this page doesn't settle:
+
+- a focus, such as Windows lessons or rows tracked by #N;
+- a change to this page, and why;
+- an exact sentence for #3's body at close-out.
+
+`scripts/start-run.py` appends the forge comment identity line. Add
+`Forge comment identity account: <account>` yourself only for a bare
+statement that doesn't go through it.
 
 ## What the trial taught
 
@@ -344,6 +414,10 @@ From run `20261208_3c0871aa` (batch of 20 widened to 22, about 40 items):
     Recurred column.
   - Closed `tracked` issues: two had closed (#564, #849) without any row
     changing. Step 3's query now lists every cited issue's state.
+- **A cap is not a bar.** The trial ran with a cap of eight new issues and
+  filled it; the last few proposals each saved about one review round or test
+  run. A cap limits volume but says nothing about whether a lesson needs
+  acting on, so step 4 now asks that per lesson, and the template has no cap.
 - **Stronger design, not yet built.** The inline snippets (queue flatten
   and cross-references, cited-issue states, label check) belong in a tested
   `dev/lessons-triage.py`, and the label check belongs in

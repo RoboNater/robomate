@@ -51,6 +51,12 @@ what prevention costs. Recurrence counts are a rough signal, not a score.
 One line per triage run, newest first: date, run ID, PR, batch rule, comments
 covered, visible comments left on #3.
 
+- 2026-12-09 · run `20261209_c8ee6cdf` · [triage PR][triage-20261209_c8ee6cdf] · newest 25 visible, widened by 1
+  (7079436456: the lesson 7257689971 cites it as related) · covered 7079436456,
+  7086226457, 7089078596, 7114857325, 7120451815, 7150990161, 7192946629, 7194637903,
+  7210637363, 7226617451, 7239198388, 7244409030, 7249958984, 7250425180, 7250745365,
+  7257545128, 7257689971, 7257690282, 7259014744, 7259015045, 7259015380, 7259783146,
+  7259783418, 7264249962, 7267484725, 7288651578 · 12 visible left
 - 2026-12-08 · run `20261208_3c0871aa` · [PR #884][triage-20261208_3c0871aa] · 20 most recent
   visible, widened by 2 (7292063576: the same run's earlier posting, which
   7292225859 continues; 7287017185: the lesson 7299235874 is related to) ·
@@ -77,26 +83,33 @@ covered, visible comments left on #3.
 | Dependabot closes alerts about a minute after the merge; wait and recheck | [PR 539][c539] | — | reference |
 | Reading retained evidence beats reading the summary | [PR 390/5][c390] | — | reference |
 | Before running a command by hand to see it refused, compute that the input is over the limit, and run it where a wrong input does no harm (prefer calling the check, or a test with later steps stubbed) | [PR 793/1][c793] | — | reference: the sandbox stopped the one incident, and the worker guide already forbids the hub launch it risked |
+| Mark an acceptance item met only on evidence checked at that head: a way the change could break a stated rule is reproduced, ruled out or reported as a finding ("minor" decides blocking, not reporting); a retired file the issue names is read at its last version before accepting that a replacement covers it | [PR 756/2][c756], [PR 780/2][c780] | — | planned: [triage PR][triage-20261209_c8ee6cdf] P2 |
+| Reread a reworded sentence in its final form for meaning: a word-ban search can pass while the text implies the wrong actor (never qualify a negated rule by role), and a softened claim must keep the measured value its record gives | [PR 641/1][c641] | [PR 773/2][c773] *related* (a reworded evidence sentence misstated the measured value) | reference: each found in review at one round; nothing reached `main` |
+| When a change must leave the default path unchanged, compare base and head output byte for byte with each environment input it reads set and unset | [PR 778][c778] | — | reference: found in review at one round; nothing reached `main` |
+| Build the 250 ms latency-run list from `git diff --name-only` against the base, and finish those runs before posting the review | [PR 768/1][c768] | — | reference: cheaper to repeat than to carry (an edited review comment) |
 
 ## Tests that can fail
 
 | Lesson | Sources | Recurred | Disposition |
 |---|---|---|---|
-| Show a regression test fails without the fix, in a checkout like CI's, on the test's own behavioural assertion: restore every file the tests depend on, and keep new names and test-facing signatures while reverting only the behaviour | [PR 266][c266] item 3, [PR 306/2][c306] | [PR 379/1][c379], [PR 466/1][c466] (no remedy until #467); [PR 457/2][c457] *related*; [PR 789][c789r] (rename), [PR 792/3][c792] (signature), [PR 830][c830] (half-restored checkout) *related* (remedy available: the guides' "own assertion" clause caught each, at one extra mutation run) | applied: [#467][i467] / PR #484 (generic rule in `guides/reviewer.md` and `guides/implementer.md`; the concrete copy recipe in [`regression-check.md`](regression-check.md)); planned: [PR #884][triage-20261208_3c0871aa] P8 (minimal-mutation recipe) |
+| Show a regression test fails without the fix, in a checkout like CI's, on the test's own behavioural assertion: restore every file the tests depend on, and keep new names and test-facing signatures while reverting only the behaviour | [PR 266][c266] item 3, [PR 306/2][c306] | [PR 379/1][c379], [PR 466/1][c466] (no remedy until #467); [PR 457/2][c457] *related*; [PR 789][c789r] (rename), [PR 792/3][c792] (signature), [PR 830][c830] (half-restored checkout), [PR 688/1][c688] (a name the fix added and a test monkeypatches; `AttributeError` at setup) *related* (remedy available: the guides' "own assertion" clause caught each, at one extra mutation run) | applied: [#467][i467] / PR #484 (generic rule in `guides/reviewer.md` and `guides/implementer.md`; the concrete copy recipe in [`regression-check.md`](regression-check.md)); tracked: [#892][i892] (P8 of [PR #884][triage-20261208_3c0871aa]) (minimal-mutation recipe) |
 | A condition wait that is already true makes the test vacuous; run a test with its feature off | [PR 379/2][c379], [PR 432/7][c432] | — | applied: [#381][i381] (`testing-time-and-waits.md`) |
-| Give each negative case input that breaks only the rule under test; with overlapping safeguards, neutralize the fallback to isolate the layer a test claims to cover | [PR 494/2][c494], [PR 521/4][c521] | — (both found by the #467 check working in review) | applied: [#588][i588] (`guides/reviewer.md` step 4; repair checklist in `testing-time-and-waits.md`) |
+| Give each negative case input that breaks only the rule under test; with overlapping safeguards, neutralize the fallback to isolate the layer a test claims to cover | [PR 494/2][c494], [PR 521/4][c521] | — (both found by the #467 check working in review); [PR 765][c765r] (one exit code for every fake call hid a dropped check; remedy available: shipped in `guides/reviewer.md` step 4, which caught it in review after the implementer's first head missed it) | applied: [#588][i588] (`guides/reviewer.md` step 4; repair checklist in `testing-time-and-waits.md`) |
 | Prove a nested pytest inherited the warning policy by injecting a warning | [PR 466/4][c466] | — | reference ([`testing-patterns.md` §3](testing-patterns.md#3-nested-pytest), [#589][i589]) |
 | A test message that avoids the old wording proves type-based detection | [PR 274][c274] item 2 | — | reference |
-| A test that checks a document for required or forbidden text must search only the section that carries the requirement, anchored so it fails if the section moves. Prove it by mutation: required text placed only outside the section must fail; forbidden text inside the section must fail, and outside it must pass | [PR 586/1][c586] | — | planned: [PR #884][triage-20261208_3c0871aa] P4 (shared section helper, per-copy mutation recipe) |
-| A new launcher preflight needs a stub in every subprocess test; don't re-root fixtures to dodge a host-path check (a sandbox's `/tmp` can exist and be read-only), and leave the real check to one test that probes and skips with a reason | [PR 550/2][c550] | [PR 793][c793r] (remedy available: shipped in [`testing-patterns.md` §2](testing-patterns.md#2-testing-the-real-child-environment), [#589][i589], not followed; green CI missed a read-only `/tmp`) | reference ([`testing-patterns.md` §2](testing-patterns.md#2-testing-the-real-child-environment)); planned: [PR #884][triage-20261208_3c0871aa] P5 (a mechanical check) |
-| Set up test state through the path production takes, and leave unset in the test what production may leave unset: a store shortcut or a pinned identity variable supplies what the real path is responsible for | [PR 806/1][c806] | — | planned: [PR #884][triage-20261208_3c0871aa] P7 |
+| A test that checks a document for required or forbidden text must search only the section that carries the requirement, anchored so it fails if the section moves. Prove it by mutation: required text placed only outside the section must fail; forbidden text inside the section must fail, and outside it must pass | [PR 586/1][c586] | [PR 788/1][c788] (a rule stated twice: restoring the base file failed, deleting one copy didn't; remedy available: lesson only) | tracked: [#888][i888] (P4 of [PR #884][triage-20261208_3c0871aa]) (shared section helper, per-copy mutation recipe) |
+| A new launcher preflight needs a stub in every subprocess test; don't re-root fixtures to dodge a host-path check (a sandbox's `/tmp` can exist and be read-only), and leave the real check to one test that probes and skips with a reason | [PR 550/2][c550] | [PR 793][c793r] (remedy available: shipped in [`testing-patterns.md` §2](testing-patterns.md#2-testing-the-real-child-environment), [#589][i589], not followed; green CI missed a read-only `/tmp`); [PR 773/1][c773] *related* (a stub of a widened call must record and assert the new argument; found by the reviewer's mutation check) | reference ([`testing-patterns.md` §2](testing-patterns.md#2-testing-the-real-child-environment)); tracked: [#889][i889] (P5 of [PR #884][triage-20261208_3c0871aa]) (a mechanical check) |
+| Set up test state through the path production takes, and leave unset in the test what production may leave unset: a store shortcut or a pinned identity variable supplies what the real path is responsible for | [PR 806/1][c806] | — | tracked: [#891][i891] (P7 of [PR #884][triage-20261208_3c0871aa]) |
+| Reverting the whole fix isn't enough: mutate each part on its own (each check in a fix's condition, each change of a multi-change fix, each member of a set a test claims to cover), and report the matrix. Give fixtures inputs that reach each check, assert every expected member by name, mutate fakes as well as production code, and write no assertion that cannot fail | [PR 630][c630], [PR 716/2][c716], [PR 738/1][c738] | [PR 768][c768s] *related* (the assertion accepted any one member; the behaviour to remove was in the fake; remedy available in part: #588's reviewer mutation check found it) | planned: [triage PR][triage-20261209_c8ee6cdf] P5 (comment on [#892][i892]) |
+| A fake for an external tool, or a fixture for its configuration, encodes the author's assumption: run the code once against the real tool for each distinct query or configuration layer, in a disposable home | [PR 765/1][c765], [PR 766/1][c766] | earlier, as techniques: [PR 419][c419], [PR 521/3][c521] *related* | reference: each found in review at part of one round; the earlier rows were techniques only |
 
 ## Search for copies and consumers
 
 | Lesson | Sources | Recurred | Disposition |
 |---|---|---|---|
-| When a shared rule, instruction, name, field, query or validator changes, search for its copies and trace its callers and readers of persisted data; when a check covers a set (for example every place that sets an environment variable), find its producers by searching, not from a hand-kept list; report out-of-scope instances separately | [#3 body/5][c3body], [PR 306/1][c306] | [PR 410/1][c410], [PR 449/2][c449], [PR 560/2][c560] (lesson only); [PR 586][c586r] (producers of a set; no remedy until [#600][i600]; found in review, reported as [#592][i592]); [PR 283/1][c283], [PR 284/4][c284], [PR 494/1][c494], [PR 474/1][c474] *related*; [PR 839][c839] *related* (inverse operation; row below) | applied: [#588][i588] (AGENTS.md "Changing things"; a reviewer groups instances of one defect into one finding) and [#600][i600] (AGENTS.md builds a checked set by searching for its producers; `guides/reviewer.md` re-runs the search) |
-| A new branch or inverse operation of a shared tool (uninstall, remove, a role-specific branch) must apply the original's guards, wrappers and identity updates: compare it with the original side by side, and test it with two consumers of the shared resource | [PR 839][c839], [PR 806/1][c806] (new branch skipped the telemetry wrapper) | — | planned: [PR #884][triage-20261208_3c0871aa] P7 |
+| When a shared rule, instruction, name, field, query or validator changes, search for its copies and trace its callers and readers of persisted data; when a check covers a set (for example every place that sets an environment variable), find its producers by searching, not from a hand-kept list; report out-of-scope instances separately | [#3 body/5][c3body], [PR 306/1][c306] | [PR 410/1][c410], [PR 449/2][c449], [PR 560/2][c560] (lesson only); [PR 586][c586r] (producers of a set; no remedy until [#600][i600]; found in review, reported as [#592][i592]); [PR 283/1][c283], [PR 284/4][c284], [PR 494/1][c494], [PR 474/1][c474] *related*; [PR 839][c839] *related* (inverse operation; row below); [PR 763/1][c763] (a shared helper's new early return; remedy available: AGENTS.md), [PR 773][c773r] (a hit set aside as historical was a live procedure and reached `main`; the set's other members were untested; remedy available), [PR 780/1][c780] (a copy that calls itself verbatim was left unchanged; remedy available; [#782][i782] / PR #820 now tests that block); [PR 760/1][c760] *related* (a new combination of states; an unchanged shared lookup returned the wrong row) | applied: [#588][i588] (AGENTS.md "Changing things"; a reviewer groups instances of one defect into one finding) and [#600][i600] (AGENTS.md builds a checked set by searching for its producers; `guides/reviewer.md` re-runs the search); planned: [triage PR][triage-20261209_c8ee6cdf] P4 (comment on [#886][i886]: list each hit left unchanged, with its reason) |
+| A new branch or inverse operation of a shared tool (uninstall, remove, a role-specific branch) must apply the original's guards, wrappers and identity updates: compare it with the original side by side, and test it with two consumers of the shared resource | [PR 839][c839], [PR 806/1][c806] (new branch skipped the telemetry wrapper) | — | tracked: [#891][i891] (P7 of [PR #884][triage-20261208_3c0871aa]) |
+| Treat a deleted or retired file or command as a shared name: grep for every deleted name (error messages, docstrings, install text), not only the issue's alias pattern; an issue that names files checks they still exist at the base | [PR 749/1][c749] | [PR 788/2][c788] *related* (the issue side; cost nothing) | planned: [triage PR][triage-20261209_c8ee6cdf] P3 |
 | A new assignment field must be tested all the way to the worker | [PR 348/1][c348] | — | applied: [#351][i351] |
 | Check a roadmap decision against every place #2 names the issue | [PR 405][c405] item 2 | [PR 406][c406] (same day; lesson not yet posted) | retired: [#408][i408] removed roadmap edits from ordinary runs |
 
@@ -110,18 +123,18 @@ covered, visible comments left on #3.
 | Isolate both user config directories in tests; run platform-branched paths on both platforms | [PR 284/1][c284] | — | applied: conftest `isolated_machine_state` |
 | Name the platform a local test count comes from; local counts can't speak for skipped platform cases | [PR 284/1][c284] | [PR 344/6][c344] (lesson only) | tracked: [#286 pilot][e286] records platform |
 | Approve Windows-only code only after Windows CI or native evidence on that head | [PR 476/5][c476] | [PR 840/2][c840] *related* (Alice's assignment said not to wait; the reviewer followed the guide and waited) | applied: [#588][i588] (`guides/reviewer.md` approval decision; materiality criteria in [`AGENTS.md`](../../AGENTS.md) Validation); orchestrator side: PR #848 ([#737][i737]), an assignment never declares a change non-material |
-| Text printed from served guides needs console-encoding coverage (cp1252) | [#3 body/6][c3body] | [#589 comment (PR 641)][e589]; [PR 792/4][c792] *related* (`python -S`, not `-I`, keeps `PYTHONIOENCODING`) | planned: [PR #884][triage-20261208_3c0871aa] P6 adds the `-S` note; reference ([`testing-patterns.md` §4](testing-patterns.md#4-windows-text-decoding-cp1252), [#589][i589]) |
+| Text printed from served guides needs console-encoding coverage (cp1252) | [#3 body/6][c3body] | [#589 comment (PR 641)][e589]; [PR 792/4][c792] *related* (`python -S`, not `-I`, keeps `PYTHONIOENCODING`) | tracked: [#890][i890] (P6 of [PR #884][triage-20261208_3c0871aa], the `-S` note); reference ([`testing-patterns.md` §4](testing-patterns.md#4-windows-text-decoding-cp1252), [#589][i589]) |
 | `mypy --platform` reproduces a platform-only failure | [PR 86/6][c86] | [PR 89/3][c89] *same day, related* | reference (testing doc candidate) |
 | Don't monkeypatch `os.name` on Windows Python 3.12 | [PR 86/4][c86] | — | reference (testing doc candidate) |
 | Git for Windows `bin/bash.exe` is a forwarding launcher; log argv at every hop; PowerShell treats typographic quotes as quotes | [PR 344/1–2, 4][c344] | — | reference |
 | Python stand-ins don't certify a real npm `.cmd` shim | [PR 463/5][c463] | — | tracked: [#346][i346] |
 | PowerShell pipelines garble UTF-8 issue bodies | [PR 283/3][c283] | — | applied: [#255][i255], `editing-shared-bodies.md` |
 | Codex on Windows starts outside the working directory; calling WSL from Git Bash | [PR 86/7][c86], [PR 89/8][c89] | — | reference |
-| After a Windows process-tree kill, a descendant can still hold an inherited handle briefly; give a child's log or stderr a delete-on-close temporary file instead of deleting it after the kill | [PR 823/1][c823] | — | applied: PR #823; planned: [PR #884][triage-20261208_3c0871aa] P6 (recipe) |
-| A listening socket the parent keeps across hard-killed, restarted Windows children needs a selector event loop; the proactor rejects a socket an earlier child registered (WinError 87) | [PR 824/1][c824] | — | applied: PR #824 (`tests/test_resume.py`); planned: [PR #884][triage-20261208_3c0871aa] P6 (recipe) |
-| On Windows an inherited stdout handle lacks the CRT `O_APPEND` flag and `open('a')` isn't atomic across processes: a writer sharing a file opens its own `O_APPEND` handle and writes each line under a lock; test with the real writers and lines over the buffer size | [PR 833/1][c833] | — | applied: PR #833 (`internal/log_append.py`); planned: [PR #884][triage-20261208_3c0871aa] P6 (recipe) |
-| On Windows' proactor loop an `accept` error closes the listening socket while `is_serving()` stays true; check the listener's `fileno()` for liveness | [PR 840/1][c840] | — | applied: PR #840 (`agent_hub.main`); root cause tracked: [#851][i851]; planned: [PR #884][triage-20261208_3c0871aa] P6 (recipe) |
-| Attribute each pass and skip in the Windows "Run changed test files" step to its file: CI tests the merge ref, so the step also runs files `main` changed | [PR 844/1][c844] | — | planned: [PR #884][triage-20261208_3c0871aa] P6 (`ci-windows-step-logs.md`) |
+| After a Windows process-tree kill, a descendant can still hold an inherited handle briefly; give a child's log or stderr a delete-on-close temporary file instead of deleting it after the kill | [PR 823/1][c823] | — | applied: PR #823; tracked: [#890][i890] (P6 of [PR #884][triage-20261208_3c0871aa]) (recipe) |
+| A listening socket the parent keeps across hard-killed, restarted Windows children needs a selector event loop; the proactor rejects a socket an earlier child registered (WinError 87) | [PR 824/1][c824] | — | applied: PR #824 (`tests/test_resume.py`); tracked: [#890][i890] (P6 of [PR #884][triage-20261208_3c0871aa]) (recipe) |
+| On Windows an inherited stdout handle lacks the CRT `O_APPEND` flag and `open('a')` isn't atomic across processes: a writer sharing a file opens its own `O_APPEND` handle and writes each line under a lock; test with the real writers and lines over the buffer size | [PR 833/1][c833] | — | applied: PR #833 (`internal/log_append.py`); tracked: [#890][i890] (P6 of [PR #884][triage-20261208_3c0871aa]) (recipe) |
+| On Windows' proactor loop an `accept` error closes the listening socket while `is_serving()` stays true; check the listener's `fileno()` for liveness | [PR 840/1][c840] | — | applied: PR #840 (`agent_hub.main`); root cause tracked: [#851][i851]; tracked: [#890][i890] (P6 of [PR #884][triage-20261208_3c0871aa]) (recipe) |
+| Attribute each pass and skip in the Windows "Run changed test files" step to its file: CI tests the merge ref, so the step also runs files `main` changed | [PR 844/1][c844] | [PR 749/2][c749] *related* (a red full-suite step after a green changed-tests step: an untouched test failed and a rerun passed; the flake is tracked in [#751][i751]) | tracked: [#890][i890] (P6 of [PR #884][triage-20261208_3c0871aa]) (`ci-windows-step-logs.md`) |
 
 ## Shell and forge CLI
 
@@ -129,14 +142,15 @@ covered, visible comments left on #3.
 |---|---|---|---|
 | Edit a shared issue or PR body so that a failure writes nothing | [PR 78/1][c78] | — | applied: AGENTS.md, PR #82, `editing-shared-bodies.md` |
 | `set -e` doesn't stop a sequence in Claude Code's Bash tool | [PR 236/2][c236] | — | applied: [#255][i255] |
-| `gh -q .body` appends a newline | [PR 236/7][c236] | [PR 789/2][c789] (remedy available: shipped; the procedure was cited but not followed) | applied: `editing-shared-bodies.md`; planned: [PR #884][triage-20261208_3c0871aa] P1 (a script for the procedure) |
-| Don't pipe a check through `tail` or `head`; redirect to a file and check `$?` | [PR 789/1][c789] | same run, two agents in both rounds, and on PR #788 (remedy available: AGENTS.md text) | applied: AGENTS.md Validation; planned: [PR #884][triage-20261208_3c0871aa] P1 (a validation script) |
+| `gh -q .body` appends a newline | [PR 236/7][c236] | [PR 789/2][c789] (remedy available: shipped; the procedure was cited but not followed) | applied: `editing-shared-bodies.md`; tracked: [#885][i885] (P1 of [PR #884][triage-20261208_3c0871aa]) (a script for the procedure) |
+| Don't pipe a check through `tail` or `head`; redirect to a file and check `$?` | [PR 789/1][c789] | same run, two agents in both rounds, and on PR #788 (remedy available: AGENTS.md text) | applied: AGENTS.md Validation; tracked: [#885][i885] (P1 of [PR #884][triage-20261208_3c0871aa]) (a validation script) |
 | Pass Markdown bodies to `gh` from a file | [PR 294/5][c294] | [PR 560/3][c560] (lesson only) | applied: [#563][i563] (`guides/forge/github.md`, `guides/forge/gitlab.md`, `guides/forge/orchestrator-github.md`, `guides/forge/orchestrator-gitlab.md`) |
 | A shared `/tmp` collides across runs | [PR 78/2][c78] | — | applied: [#81][i81] |
 | `gh pr view --json headRefOid` lags a push | [PR 78/4][c78] | — | applied: PR #82, forge appendices |
 | `addopts = "-q"` hid pytest counts | [PR 78/5][c78] | — | applied: PR #82 |
 | `gh pr merge --delete-branch` can delete another worktree | [PR 449/1][c449] | — | applied: PR #449 (no `--delete-branch`) |
 | Ancestry doesn't prove a squash merge | [PR 449/3][c449] | — | applied: `robomate clean`, PR #449 |
+| A CI wait loop decides "done" from the check states, not `gh pr checks`' exit code (8 while pending, 1 once a check failed), and reports progress between bounded waits | [PR 670/1][c670] | — | applied in part: `guides/worker.md` progress cadence during long waits (#170, PR #294, which predates the run: remedy available); the exit-code part reference |
 | `--admin` can't merge past a failing required check; re-run the job | [PR 550/3][c550] | — | reference |
 | Script files for multi-hunk edits; `pgrep -f` matches its own loop; `cd dir && cmd &` backgrounds the `cd`; `git stash` with a path (unconfirmed) | [PR 86/5][c86], [PR 89/9][c89], [PR 236/3][c236], [PR 306/5][c306] | — | reference |
 
@@ -164,8 +178,9 @@ covered, visible comments left on #3.
 |---|---|---|---|
 | Requirements live in issue comments too; retrieve the discussion and carry its acceptance items into the review checklist | [PR 432/6][c432] | [PR 457/1][c457] | applied: [#588][i588] (forge appendices read the body and full discussion; `guides/reviewer.md` step 3 carries comment acceptance items) |
 | Agreed deferrals and operator-only work need a live tracking URL before `Closes #N` closes the source | [PR 457/1][c457], [PR 459/3][c459] | [PR 784][c784] *related* (row below) | applied: [#588][i588] (`guides/reviewer.md` step 5; FOLLOW-UP route in `guides/orchestrator.md`, operator-only work goes to an `operator-run` issue) |
-| A check that triage removed from merge acceptance still needs an open home where its sign-off is recorded | [PR 784][c784] | [PR 792/1][c792] (lesson only) | planned: [PR #884][triage-20261208_3c0871aa] P3 (operator chooses the rule) |
-| Map every numbered issue item, including items added in comments, to the diff in a PR-description table; the reviewer checks the table against the issue | [PR 816/1][c816] | — | planned: [PR #884][triage-20261208_3c0871aa] P2 |
+| A check that triage removed from merge acceptance still needs an open home where its sign-off is recorded | [PR 784][c784] | [PR 792/1][c792] (lesson only); [PR 788/3][c788] (a next-run observation left with no open home after #736 closed; remedy available: lesson only) | tracked: [#887][i887] (P3 of [PR #884][triage-20261208_3c0871aa]) (operator chooses the rule) |
+| Map every numbered issue item, including items added in comments, to the diff in a PR-description table; the reviewer checks the table against the issue | [PR 816/1][c816] | — | tracked: [#886][i886] (P2 of [PR #884][triage-20261208_3c0871aa]) |
+| Ask the operator once, with the complete final recipe and its inputs (pins, exclusion files, environment variables); ask again before committing a recipe that differs | [PR 755/1][c755] | — | reference: one incident, about 40 minutes |
 | An unmet explicit acceptance item is blocking; pass the statement of work verbatim | [PR 294/2–3][c294] | — | applied: [#296][i296], [#297][i297] |
 | A plan must not name an unreserved shared counter; reserve before use | [PR 236/1][c236], [PR 259/5][c259] | — | applied: [#409][i409], AGENTS.md |
 | A new mandatory step must say when it applies; define every term an agent must act on | [PR 484/2–3][c484] | — | reference |
@@ -182,11 +197,15 @@ covered, visible comments left on #3.
 | Recovery by accident isn't recovery; check a stuck agent's calls, not its latest output | [PR 432/3–4][c432] | — | applied in part: [#434][i434] |
 | Nonblocking findings are worth a fix cycle | [PR 560/4][c560] | — | applied: `guides/reviewer.md`, operator decision |
 | To hold a ready PR's merge for a condition outside the workflow, Alice escalates with `ask_user`; the hub refuses `check_merge_gate` while escalated, so the hold survives restarts | [PR 586/2][c586] | — | reference: one occurrence, and the hub's refusal while escalated is already the mechanical hold |
-| Never write an issue item as a decision for the orchestrator; when one arrives, route it (the implementer proposes, or `ask_user`) and list it as outstanding if still open at closeout | [PR 816/2][c816] | — | planned: [PR #884][triage-20261208_3c0871aa] P2 |
+| Never write an issue item as a decision for the orchestrator; when one arrives, route it (the implementer proposes, or `ask_user`) and list it as outstanding if still open at closeout | [PR 816/2][c816] | — | tracked: [#886][i886] (P2 of [PR #884][triage-20261208_3c0871aa]) |
 | Check that the target issue is still open, and not delivered by a merged PR, before the first IMPLEMENT | [PR 830 duplicate run/1][c830d] | — | applied: [#849][i849] / PR #858 (`start-run` refuses it) |
 | Escalate a finding whose fixes keep missing | [PR 344/5][c344] | — | reference (the orchestrator guide escalates repeated disagreement) |
 | Cite the operator question id wherever authority is claimed | [PR 390/3][c390] | — | reference |
-| `Closes #N` on an evidence-only PR closes the issue early | [PR 390/4][c390] | — | tracked: [#389][i389] |
+| `Closes #N` on an evidence-only PR closes the issue early | [PR 390/4][c390] | [PR 715/1][c715] *related* (row below) | tracked: [#389][i389] |
+| A PR body never puts a closing keyword (close, fix, resolve and variants; on GitLab also implement) before an issue the PR must not close, even in prose; check the forge's closing-issues list against the intended `Closes` set before merge | [PR 715/1][c715] | — | planned: [triage PR][triage-20261209_c8ee6cdf] P1 |
+| State what each role decides and what it doesn't, and name the actor for every decision (who proposes, who checks) | [PR 641 pattern/1–4][c641p] | — | applied: PR #641 (`docs/mvp-spec.md` §5 role principle and decision-ownership table; AGENTS.md "What this is") |
+| After an approval that needs no further task, the next hub read is `check_merge_gate`; wait only for what it reports | [PR 765/2][c765] | — | reference: one incident (30 minutes); `guides/orchestrator.md` already says to proceed to the gate. If it recurs, consider the operator's idea of a hub note on `wait_for_event` |
+| After a NONBLOCKING result that moves the head, RE-REVIEW before the FOLLOW-UP for a declined finding; after a clean REBASE, re-check the gate on the new head | [PR 688/4][c688] | — | reference: the orchestrator did it right; `guides/orchestrator.md` NONBLOCKING and REBASE cover it |
 | Check typed result payloads before submitting | [PR 476/6][c476] | [PR 821 and 823][c476r] (three shape errors outside #478's scope, each retried within seconds) | applied: [#478][i478] (ReviewerResult finding IDs); other shapes reference: the hub's schema validation rejects them with a clear error, at one retry each |
 | An agent's own memory doesn't carry to the next run | [PR 78/3][c78] | — | reference |
 | Check when a shared-body edit happens, not only what it says | [#3 body/3][c3body] | — | reference |
@@ -202,6 +221,10 @@ covered, visible comments left on #3.
 | On native Windows, choose the Codex sandbox backend separately from the filesystem permission profile (related to PR 86/7) | [PR 815/2][c815] | — | applied: PR #815 |
 | State a containment claim with the reach and version that were measured; name the tools and link the evidence | [PR 821/1][c821] | — | reference: applied in PR #821; re-measuring newer `agy` versions is tracked in [#783][i783] |
 | Carry how an agent was launched to the hub explicitly; a manual bridge's fallback wait profile looks the same as a launched agent's | [PR 847/1][c847] | — | reference: applied in PR #847; the durable profile record is tracked in [#852][i852] |
+| In the Claude Code sandbox, run `git worktree add` and `remove` unsandboxed, giving the absolute `$TMPDIR` path the sandbox prints | [PR 667/1][c667] | — | applied: [`regression-check.md`](regression-check.md) (`git worktree add` fallback outside the sandbox; never `cd "$TMPDIR/…"` across sandbox modes) |
+| In the Claude Code sandbox each Bash call has its own network: start, check and stop a smoke hub in one script | [PR 667/3][c667] | — | applied: [#668][i668] / PR #735 (`guides/worker.md`, [`smoke-hub.md`](smoke-hub.md)) |
+| In sandboxed Claude Code Bash on Linux, a background job (`&`, `nohup`) dies when the call returns: probe the route or run long validation in the foreground | [PR 738/2][c738] | [PR 768][c768r] (`nohup`; remedy available: the worker guide's probe rule; a progress note said the suite was running when it wasn't) | tracked: [#774][i774] (its body records both incidents) |
+| A guide's "cannot in the sandbox" may hold only for the default grants | [PR 780/3][c780] | — | tracked: [#395][i395] |
 
 ## Test techniques
 
@@ -227,6 +250,14 @@ environments, nested pytest and Windows text decoding, and
 | Test follow and tail at the first EOF: append while a result is settling, split a write at a blank line, interrupt the real CLI | [PR 792/2][c792] | reference (applied in PR #792) |
 | Bring a stored and an in-memory timestamp to the stored precision before comparing them (related to PR 306/4) | [PR 846][c846] | reference (applied in PR #846) |
 | A SQLite CHECK constraint is permanent; rowid order must survive table rebuilds; generated names pass the full validator; fail closed | [PR 259/4][c259], [PR 306/3][c306], [PR 348/2–3][c348] | reference |
+| Mutation-check from a scratch copy with the workspace venv and the copy's `packages/*/src` first on `PYTHONPATH`; confirm each patched module loads from the copy | [PR 667/2][c667] | applied: [`regression-check.md`](regression-check.md) |
+| For a packaging change, a sandboxed reviewer can mutation-check by `uv tool install` of the mutated copy into a fresh `UV_TOOL_DIR`, when PyPI is allowed per command | [PR 755/2][c755] | reference |
+| A wait whose synchronous poll outlasts its timeout returns without suspending, and a caller that retries at once starves the loop, in-test `asyncio.timeout` included; confirm a suspected hang with an external `timeout` | [PR 716/1][c716] | applied: [#717][i717] / PR #875 (the hub helper yields); the external-`timeout` technique reference |
+| A test that freezes the clock and stubs a sleep, wait or child run must advance the clock in the stub by the time it stands in for | [PR 728/1][c728] | reference (testing doc candidate) |
+| A view built from rows that change later needs a test with distinct created, updated and event times that asserts which state appears at which time | [PR 756/1][c756] | reference (testing doc candidate) |
+| Test a derived per-agent state as a matrix (every run state × holding, working, idle, released, lost), with liveness first in the precedence | [PR 715/2][c715] | reference |
+| `pytest -k` also filters node IDs named explicitly; a leak assertion needs a fixture name that can't occur in the fixed text | [PR 688/2–3][c688] | reference |
+| A tool that checks `PATH` for another process removes what its own runner added; test it from a caller `PATH` without the executable | [PR 766/2][c766] | applied: PR #766; the rest in [#767][i767] / PR #865 |
 | Investigations: own output directory per attempt; check the environment before a long run; run nested-sandbox probes on the host; detached recipe for long test files | [PR 390/1–2][c390], [PR 550/1][c550], [PR 284/5][c284], [PR 410/5][c410] | reference |
 | Don't edit a checkout while a detached test run uses it | [PR 274][c274] item 1 | reference |
 
@@ -257,6 +288,21 @@ environments, nested pytest and Windows text decoding, and
 [i588]: https://github.com/RoboNater/robomate/issues/588
 [i589]: https://github.com/RoboNater/robomate/issues/589
 [i590]: https://github.com/RoboNater/robomate/issues/590
+[i395]: https://github.com/RoboNater/robomate/issues/395
+[i668]: https://github.com/RoboNater/robomate/issues/668
+[i717]: https://github.com/RoboNater/robomate/issues/717
+[i751]: https://github.com/RoboNater/robomate/issues/751
+[i767]: https://github.com/RoboNater/robomate/issues/767
+[i774]: https://github.com/RoboNater/robomate/issues/774
+[i782]: https://github.com/RoboNater/robomate/issues/782
+[i885]: https://github.com/RoboNater/robomate/issues/885
+[i886]: https://github.com/RoboNater/robomate/issues/886
+[i887]: https://github.com/RoboNater/robomate/issues/887
+[i888]: https://github.com/RoboNater/robomate/issues/888
+[i889]: https://github.com/RoboNater/robomate/issues/889
+[i890]: https://github.com/RoboNater/robomate/issues/890
+[i891]: https://github.com/RoboNater/robomate/issues/891
+[i892]: https://github.com/RoboNater/robomate/issues/892
 [e286]: https://github.com/RoboNater/robomate/issues/286#issuecomment-7012046991
 [e564]: https://github.com/RoboNater/robomate/issues/564#issuecomment-7012047562
 [e589]: https://github.com/RoboNater/robomate/issues/589#issuecomment-7089078777
@@ -331,4 +377,31 @@ environments, nested pytest and Windows text decoding, and
 [c846]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7457958809
 [c830d]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7457959125
 [c847]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7457959623
+[c630]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7079436456
+[c641p]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7086226457
+[c641]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7089078596
+[c667]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7114857325
+[c670]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7120451815
+[c688]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7150990161
+[c715]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7192946629
+[c716]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7194637903
+[c728]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7210637363
+[c738]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7226617451
+[c749]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7239198388
+[c756]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7244409030
+[c755]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7249958984
+[c760]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7250425180
+[c763]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7250745365
+[c766]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7257545128
+[c765r]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7257689971
+[c765]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7257690282
+[c768r]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7259014744
+[c768s]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7259015045
+[c768]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7259015380
+[c773r]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7259783146
+[c773]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7259783418
+[c778]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7264249962
+[c780]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7267484725
+[c788]: https://github.com/RoboNater/robomate/issues/3#issuecomment-7288651578
 [triage-20261208_3c0871aa]: https://github.com/RoboNater/robomate/pull/884
+[triage-20261209_c8ee6cdf]: https://github.com/RoboNater/robomate/pull/896
