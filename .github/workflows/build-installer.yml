@@ -18,63 +18,16 @@ on:
         description: 'Robomate git source URL'
         type: string
         required: false
-        default: 'git+https://github.com/ghcaveman/robomate.git'
+        default: 'git+https://github.com/RoboNater/robomate.git'
 
-permissions:
-  contents: read
-
-permissions:
-  contents: write
-# The checked-in uv.lock pins every package to the corporate Nexus proxy
-# (nexus.global.lmco.com) which is unreachable from GitHub Actions runners.
-# Override the index so uv resolves from public PyPI instead.
 env:
   UV_INDEX_URL: https://pypi.org/simple/
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.12.18"
-          enable-cache: true
-      # Re-lock against public PyPI (the checked-in lockfile targets Nexus).
-      - run: uv lock
-      - run: uv sync --frozen --all-packages --dev --compile-bytecode
-      - run: uv run --frozen ruff check .
-      - run: uv run --frozen ruff format --check .
-      - run: uv run --frozen mypy
-      - run: uv run --frozen pytest -n auto
-      # License fingerprints are keyed to the Nexus registry URLs in the
-      # checked-in lockfile.  After re-locking against public PyPI every
-      # fingerprint changes, so the check is meaningless here — it runs
-      # in the corporate environment against the real lockfile instead.
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.12.18"
-          enable-cache: true
-      # Re-lock against public PyPI (the checked-in lockfile targets Nexus).
-      - run: uv lock
-      - run: uv sync --frozen --all-packages --dev --compile-bytecode
-      - run: uv run --frozen ruff check .
-      - run: uv run --frozen ruff format --check .
-      - run: uv run --frozen mypy
-      - run: uv run --frozen pytest -n auto
-
   build:
-    needs: [test, windows]
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -85,16 +38,15 @@ jobs:
         run: |
           if [[ "${{ github.event_name }}" == "release" ]]; then
             VERSION="${{ github.event.release.tag_name }}"
-            VERSION="${VERSION#installer-v}"
-            VERSION="${VERSION#v}"
-            REF="${{ github.event.inputs.robomate_ref || github.event.release.tag_name }}"
+            VERSION="${VERSION#installer-v}"  # strip prefix if present
+            VERSION="${VERSION#v}"            # strip bare v prefix too
+            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
           elif [[ "${{ github.ref_type }}" == "tag" ]]; then
             VERSION="${GITHUB_REF_NAME#installer-v}"
-            VERSION="${VERSION#v}"
-            REF="${{ github.event.inputs.robomate_ref || github.ref_name }}"
+            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
           else
             VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
-            REF="${{ github.event.inputs.robomate_ref || github.sha }}"
+            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
           fi
           SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"

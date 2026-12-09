@@ -41,8 +41,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 PROG = "install-tool.py"
-<<<<<<< HEAD
- DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
+DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
 MINIMUM_UV = (0, 12, 18)
 
 # uv reads these from the caller's environment; the flags this script passes
