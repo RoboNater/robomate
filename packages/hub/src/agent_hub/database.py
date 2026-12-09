@@ -284,6 +284,24 @@ CREATE TABLE IF NOT EXISTS call_log (
     finished TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS token_accounting (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    workflow_id TEXT,
+    task_id TEXT,
+    actor TEXT NOT NULL,
+    model TEXT,
+    input_tokens INTEGER DEFAULT 0,
+    output_tokens INTEGER DEFAULT 0,
+    reasoning_tokens INTEGER DEFAULT 0,
+    cache_read_tokens INTEGER DEFAULT 0,
+    cache_write_tokens INTEGER DEFAULT 0,
+    estimated_credits REAL DEFAULT 0.0,
+    consecutive_failures INTEGER DEFAULT 0,
+    duration_ms INTEGER DEFAULT 0,
+    ts TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gate_reading (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,

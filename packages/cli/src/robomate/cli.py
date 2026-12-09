@@ -2705,6 +2705,59 @@ def _submit(
     )
 
 
+def _cost(as_json: bool, run_id: str | None, selector: str | None) -> None:
+    endpoint, _ = _connect(selector)
+    params: dict[str, Any] = {}
+    if run_id:
+        params["run_id"] = run_id
+    summary = _rpc(endpoint.url, endpoint.token, "hub.token_summary", params=params)
+    if as_json:
+        print(json.dumps(summary, indent=2))
+        return
+
+    totals = summary.get("totals") or {}
+    credits_val = totals.get("total_credits", 0.0)
+    in_tok = totals.get("total_input_tokens", 0)
+    out_tok = totals.get("total_output_tokens", 0)
+    cache_read = totals.get("total_cache_read_tokens", 0)
+    cache_write = totals.get("total_cache_write_tokens", 0)
+
+    print("── CREDIT ALLOCATION & TOKEN BURN ──────────────────────────────────")
+    print(f"Run ID:            {run_id or 'latest'}")
+    print(f"Total Credits:     {credits_val:.4f}")
+    print(f"Input Tokens:      {in_tok:,}")
+    print(f"Output Tokens:     {out_tok:,}")
+    print(f"Cache Read Tokens: {cache_read:,} (Prompt caching active: ~90% savings)")
+    print(f"Cache Write Tokens:{cache_write:,}")
+    print()
+    by_actor = summary.get("by_actor") or {}
+    if by_actor:
+        print("BY ACTOR:")
+        for actor, data in by_actor.items():
+            c = data.get("credits", 0.0)
+            in_t = data.get("input_tokens", 0)
+            out_t = data.get("output_tokens", 0)
+            cr = data.get("cache_read_tokens", 0)
+            print(f"  {actor:10s} {c:8.4f} credits ({in_t:,} in, {out_t:,} out, {cr:,} cached)")
+    print("────────────────────────────────────────────────────────────────────")
+
+
+def _export_metrics(out_file: str | None, selector: str | None) -> None:
+    from agent_hub.analytics_export import export_metrics_csv, upsert_run_summary
+    hub = find_hub(Path.cwd(), selector=selector)
+    if isinstance(hub, LocalHub):
+        db_path = hub.state_dir / "hub.db"
+        status = _rpc(hub.url, hub.endpoint().token, "hub.status")
+        run_id = status.get("run_id") or (status.get("workflow") or {}).get("run_id")
+        if run_id and db_path.exists():
+            upsert_run_summary(db_path, run_id)
+    csv_text = export_metrics_csv(out_path=Path(out_file) if out_file else None)
+    if not out_file:
+        print(csv_text, end="")
+    else:
+        print(f"Exported metrics to {out_file}")
+
+
 def _relocate(selector: str | None) -> None:
     """Move a stopped hub's state and token beside its agent worktrees (spec §4 Migration).
 
@@ -3219,6 +3272,15 @@ def main() -> None:
             "(#526, #693)"
         ),
     )
+    cost_cmd = commands.add_parser("cost", help="show corporate credit and token consumption")
+    cost_cmd.add_argument("--hub", help="hub selector")
+    cost_cmd.add_argument("--run-id", help="filter by run id")
+    cost_cmd.add_argument("--json", action="store_true", help="print as JSON")
+
+    export_cmd = commands.add_parser("export-metrics", help="export run comparative metrics to CSV")
+    export_cmd.add_argument("--out", help="destination file path (default: stdout)")
+    export_cmd.add_argument("--hub", help="hub selector")
+
     args = parser.parse_args()
     try:
         if args.command == "up":
@@ -3340,6 +3402,10 @@ def main() -> None:
             exit_code = run(args)
             if exit_code:
                 raise SystemExit(exit_code)
+        elif args.command == "cost":
+            _cost(args.json, args.run_id, args.hub)
+        elif args.command == "export-metrics":
+            _export_metrics(args.out, args.hub)
         else:
             import anyio
 
