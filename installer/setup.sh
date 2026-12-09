@@ -157,8 +157,8 @@ setup 2>&1 | tee -- "$log_file"
 # Called by the NSIS installer or run standalone.
 #
 # Environment variables (set by NSIS or the caller):
-#   ROBOMATE_SOURCE   git URL or PyPI name  (default: git+https://github.com/RoboNater/robomate.git)
-#   ROBOMATE_REF      git ref to pin        (default: main)
+#   ROBOMATE_SOURCE   git URL or PyPI name  (default: git+https://github.com/ghcaveman/robomate.git)
+#   ROBOMATE_REF      git ref to pin        (default: latest)
 #   ROBOMATE_CHECKOUT optional checkout dir for scripted runs (skipped if empty)
 #   INSTALL_UV        1 to install standalone uv if missing (default: 1)
 #   INSTALL_PYTHON    1 to install uv-managed Python if missing (default: 1)
@@ -172,8 +172,8 @@ set -euo pipefail
 
 # --- Defaults ----------------------------------------------------------------
 
-ROBOMATE_SOURCE="${ROBOMATE_SOURCE:-git+https://github.com/RoboNater/robomate.git}"
-ROBOMATE_REF="${ROBOMATE_REF:-main}"
+ROBOMATE_SOURCE="${ROBOMATE_SOURCE:-git+https://github.com/ghcaveman/robomate.git}"
+ROBOMATE_REF="${ROBOMATE_REF:-latest}"
 ROBOMATE_CHECKOUT="${ROBOMATE_CHECKOUT:-}"
 INSTALL_UV="${INSTALL_UV:-1}"
 INSTALL_PYTHON="${INSTALL_PYTHON:-1}"
@@ -377,6 +377,26 @@ fi
 
 separator
 log "Step 4: Install robomate"
+
+# Resolve latest tag if ROBOMATE_REF is "latest" or empty
+if [[ "$ROBOMATE_REF" == "latest" || -z "$ROBOMATE_REF" ]]; then
+    if [[ "$ROBOMATE_SOURCE" == git+* ]]; then
+        REPO_URL="${ROBOMATE_SOURCE#git+}"
+        log "  Resolving latest tag from $REPO_URL..."
+        LATEST_TAG=$(git ls-remote --tags --sort=-v:refname "$REPO_URL" 2>/dev/null \
+            | sed -n 's#^.*refs/tags/##p' \
+            | sed 's/\^{}//' \
+            | grep -E '^v?[0-9]+' \
+            | head -n 1) || true
+        if [[ -n "$LATEST_TAG" ]]; then
+            ROBOMATE_REF="$LATEST_TAG"
+            log "  Resolved latest tag: $ROBOMATE_REF"
+        else
+            ROBOMATE_REF="main"
+            log "  No version tag found, falling back to: $ROBOMATE_REF"
+        fi
+    fi
+fi
 
 # Build the install spec
 if [[ "$ROBOMATE_SOURCE" == git+* ]]; then

@@ -18,7 +18,7 @@ on:
         description: 'Robomate git source URL'
         type: string
         required: false
-        default: 'git+https://github.com'
+        default: 'git+https://github.com/ghcaveman/robomate.git'
 
 permissions:
   contents: read
@@ -87,7 +87,7 @@ jobs:
             VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
             REF="${{ github.event.inputs.robomate_ref || github.sha }}"
           fi
-          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com' }}"
+          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/ghcaveman/robomate.git' }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
           echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
