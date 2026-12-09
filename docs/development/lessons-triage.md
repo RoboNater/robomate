@@ -79,13 +79,13 @@ hiding only. It doesn't count towards the batch.
 
 **Batch selection** comes from the work file:
 
-- **most recent N**: the N newest comments that need curating. This keeps up
+- **newest N**: the N newest comments that need curating. This keeps up
   with new lessons, and recent recurrences are the strongest signal.
 - **oldest N**: drains a backlog in order. Use it when the queue is large
   and old comments risk going stale.
 - **all**: only when the queue is about 30 or fewer.
 
-**Default: most recent 25.** In the trial, 60 comments arrived over 17 days,
+**Default: newest 25.** In the trial, 60 comments arrived over 17 days,
 about 25 a week. A batch of 20 widened to 22 comments with about 40 items,
 and that was one long implementer session. A weekly run of 25 keeps pace. A
 run of 20 lets the queue grow by about 5 a week. Alternate with an oldest-N
@@ -370,13 +370,13 @@ Alice carries these into CLOSE-OUT:
 ## Work-file template
 
 ```markdown
-Perform lessons triage of the oldest 25 unprocessed comments on #3 per
+Perform lessons triage of the newest 25 unprocessed comments on #3 per
 `docs/development/lessons-triage.md`
 (https://github.com/RoboNater/robomate/blob/main/docs/development/lessons-triage.md).
 ```
 
 "Unprocessed" means visible comments needing curation (step 1). Change the
-batch rule as needed: most recent N, oldest N or all. Everything else is in
+batch rule as needed: newest N, oldest N or all. Everything else is in
 this procedure: widening, `planned` rows becoming `tracked`, the per-lesson
 bar, the reviewer checks and validation, no `Closes #3`, and close-out.
 Add a line only for something this page doesn't settle:
