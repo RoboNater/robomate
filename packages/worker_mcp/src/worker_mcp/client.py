@@ -127,7 +127,8 @@ class WorkerHubClient:
         self._heartbeat_task: asyncio.Task[None] | None = None
         # Active pending question (question_text, message_id) per task (§4.1)
         self._pending_questions: dict[str, tuple[str, str]] = {}
-        # Active pending result (result_dict, operation_id) per task (§4.1)
+        # Active pending result (result_dict, operation_id) per task (§ 4.1)
+        self._pending_results: dict[str, tuple[dict[str, Any], str]] = {}
         self._pending_progress: dict[str, tuple[str, str]] = {}
         # Session-scoped guide copies by role (#22 Step 4): the full text last
         # delivered for each role, so a repeat fetch can ask conditionally.
