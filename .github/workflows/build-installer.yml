@@ -32,27 +32,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Determine version and ref
-        id: version
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "release" ]]; then
-            VERSION="${{ github.event.release.tag_name }}"
-            VERSION="${VERSION#installer-v}"  # strip prefix if present
-            VERSION="${VERSION#v}"            # strip bare v prefix too
-            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
-          elif [[ "${{ github.ref_type }}" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#installer-v}"
-            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
-          else
-            VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
-            REF="${{ github.event.inputs.robomate_ref || 'main' }}"
-          fi
-          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "ref=$REF" >> "$GITHUB_OUTPUT"
-          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
-          echo "Building installer v${VERSION} for ref ${REF}"
+       - name: Determine version and ref
+         id: version
+         shell: bash
+         run: |
+           if [[ "${{ github.event_name }}" == "release" ]]; then
+               VERSION="${{ github.event.release.tag_name }}"
+               VERSION="${VERSION#installer-v}"  # strip prefix if present
+               VERSION="${VERSION#v}"            # strip bare v prefix too
+               REF="${{ github.event.inputs.robomate_ref || 'main' }}"
+           elif [[ "${{ github.ref_type }}" == "tag" ]]; then
+               VERSION="${GITHUB_REF_NAME#installer-v}"
+               REF="${{ github.event.inputs.robomate_ref || 'main' }}"
+           else
+               VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
+               REF="${{ github.event.inputs.robomate_ref || 'main' }}"
+           fi
+           SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
+           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+           echo "ref=$REF" >> "$GITHUB_OUTPUT"
+           echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+           echo "Building installer v${VERSION} for ref ${REF}"
 
       - name: Install NSIS
         shell: powershell
