@@ -557,9 +557,7 @@ def test_usage_error_exits_2(fakes: FakeTools) -> None:
 def test_success_prints_version_commit_and_executable(fakes: FakeTools) -> None:
     result = fakes.run("--ref", NEW_SHA)
     assert result.returncode == 0, result.stderr
-    assert (
-        f"Installing robomate {NEW_SHA} from {DEFAULT_REPOSITORY}" in result.stdout
-    )
+    assert f"Installing robomate {NEW_SHA} from {DEFAULT_REPOSITORY}" in result.stdout
     assert "robomate 0.1.0" in result.stdout
     assert f"Commit: {NEW_SHA}" in result.stdout
     assert f"Executable: {fakes.bin_dir / fakes.executable_name}" in result.stdout
