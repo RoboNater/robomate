@@ -28,6 +28,14 @@ from timing import LIVENESS_S, wait_until_sync
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install-tool.py"
 
+# Read DEFAULT_REPOSITORY from the script so tests stay in sync when the fork URL changes.
+_spec = importlib.util.spec_from_file_location("_install_tool_constants", SCRIPT)
+assert _spec is not None and _spec.loader is not None
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+DEFAULT_REPOSITORY: str = _mod.DEFAULT_REPOSITORY  # type: ignore[attr-defined]
+del _spec, _mod
+
 NEW_SHA = "9ab35b3ee6b01e47b395689cea0a6ae0a9f4ef1f"
 OLD_SHA = "6808405efae6f164a1e90da14784f260bfe29f32"
 TAG_OBJECT = "a" * 40
@@ -550,7 +558,7 @@ def test_success_prints_version_commit_and_executable(fakes: FakeTools) -> None:
     result = fakes.run("--ref", NEW_SHA)
     assert result.returncode == 0, result.stderr
     assert (
-        f"Installing robomate {NEW_SHA} from https://github.com/RoboNater/robomate" in result.stdout
+        f"Installing robomate {NEW_SHA} from {DEFAULT_REPOSITORY}" in result.stdout
     )
     assert "robomate 0.1.0" in result.stdout
     assert f"Commit: {NEW_SHA}" in result.stdout
@@ -590,7 +598,7 @@ def test_both_installs_never_pass_force_and_carry_excludes_and_pins(fakes: FakeT
             call["files"]["--excludes"]["path"],
             "--constraints",
             call["files"]["--constraints"]["path"],
-            f"git+https://github.com/RoboNater/robomate@{NEW_SHA}",
+            f"git+{DEFAULT_REPOSITORY}@{NEW_SHA}",
         ]
 
 
@@ -736,7 +744,7 @@ def test_branch_is_resolved_with_ls_remote_heads(fakes: FakeTools) -> None:
     assert remote[0]["argv"] == [
         "ls-remote",
         "--heads",
-        "https://github.com/RoboNater/robomate",
+        DEFAULT_REPOSITORY,
         "refs/heads/main",
     ]
     assert install_source(fakes).endswith(f"@{NEW_SHA}")
@@ -753,7 +761,7 @@ def test_annotated_tag_uses_the_peeled_commit(fakes: FakeTools) -> None:
     assert remote[1]["argv"] == [
         "ls-remote",
         "--tags",
-        "https://github.com/RoboNater/robomate",
+        DEFAULT_REPOSITORY,
     ]
     assert install_source(fakes).endswith(f"@{NEW_SHA}")
     assert TAG_OBJECT not in install_source(fakes)

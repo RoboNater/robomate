@@ -7,12 +7,11 @@
 
 The same command works on POSIX and Windows:
 
-    uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
+    uv run --no-project https://raw.githubusercontent.com/ghcaveman/robomate/main/scripts/install-tool.py
 
-Options:
-
-    --ref <sha|branch|tag>   Choose explicitly, including a downgrade.
-    --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
+ Options:
+     --ref <sha|branch|tag>   Revision to install (default: main).
+     --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
 
 By default choose the highest final vX.Y.Z tag, falling back to main before
 the first release. Refuse possible downgrades unless --ref is explicit.
@@ -42,7 +41,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 PROG = "install-tool.py"
-DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
+<<<<<<< HEAD
+ DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
 MINIMUM_UV = (0, 12, 18)
 
 # uv reads these from the caller's environment; the flags this script passes
