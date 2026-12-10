@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import os
@@ -64,7 +65,7 @@ def upsert_run_summary(
     run_id: str,
     analytics_path: Path | None = None,
 ) -> dict[str, Any] | None:
-    """Read run statistics from a workspace hub.db and upsert one aggregated row into analytics.db."""
+    """Read run statistics from a workspace hub.db and upsert one row into analytics.db."""
     if not hub_db_path.exists():
         return None
 
@@ -85,6 +86,7 @@ def upsert_run_summary(
 
         # Extract issue key from goal / headline if present (e.g. RTR-4739)
         import re
+
         goal_text = wf["goal"] or ""
         issue_match = re.search(r"\b([A-Z]+-\d+)\b", goal_text)
         issue_key = issue_match.group(1) if issue_match else "N/A"
@@ -101,7 +103,7 @@ def upsert_run_summary(
 
         # Token totals from token_accounting
         token_stats = None
-        try:
+        with contextlib.suppress(sqlite3.OperationalError):
             token_stats = hub_conn.execute(
                 """
                 SELECT
@@ -116,8 +118,6 @@ def upsert_run_summary(
                 """,
                 (run_id,),
             ).fetchone()
-        except sqlite3.OperationalError:
-            pass
 
         # Review rounds
         review_rounds = hub_conn.execute(
@@ -144,19 +144,19 @@ def upsert_run_summary(
         "review_rounds": review_rounds,
         "duration_seconds": 0.0,
         "created_at": wf["created"] or datetime.now(UTC).isoformat(),
-        "completed_at": datetime.now(UTC).isoformat() if wf["status"] in ("completed", "abandoned") else None,
+        "completed_at": (
+            datetime.now(UTC).isoformat() if wf["status"] in ("completed", "abandoned") else None
+        ),
     }
 
     # 2. Concurrency-safe single summary upsert with busy_timeout
     with sqlite3.connect(target) as analytics_conn:
         analytics_conn.execute("PRAGMA journal_mode = WAL")
         analytics_conn.execute("PRAGMA busy_timeout = 10000")
-        columns = ", ".join(record.keys())
-        placeholders = ", ".join(f":{k}" for k in record.keys())
+        columns = ", ".join(record)
+        placeholders = ", ".join(f":{k}" for k in record)
         update_set = ", ".join(
-            f"{k} = excluded.{k}"
-            for k in record.keys()
-            if k not in ("run_id", "created_at")
+            f"{k} = excluded.{k}" for k in record if k not in ("run_id", "created_at")
         )
         sql = f"""
             INSERT INTO run_summary ({columns}) VALUES ({placeholders})
@@ -206,7 +206,8 @@ def export_metrics_csv(
         conn.execute("PRAGMA busy_timeout = 10000")
         rows = conn.execute("SELECT * FROM run_summary ORDER BY date DESC, rowid DESC").fetchall()
         for row in rows:
-            row_dict = {k: row[k] if k in row.keys() else "" for k in fieldnames}
+            data = dict(row)
+            row_dict = {k: data.get(k, "") for k in fieldnames}
             writer.writerow(row_dict)
 
     csv_text = output.getvalue()

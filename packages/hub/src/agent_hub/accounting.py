@@ -29,7 +29,7 @@ from typing import Any
 from agent_hub_common import MetaKeys, WorkflowStatus
 from agent_hub_common.accounting import CallRecord, hub_id
 from agent_hub_common.clock import to_iso, utcnow_iso
-from agent_hub_common.cost_accounting import compute_credits, resolve_rates
+from agent_hub_common.cost_accounting import compute_credits
 
 from .database import database
 
@@ -124,16 +124,53 @@ class CallAccounting:
             self._wakeup.clear()
             if self._stop.is_set():
                 break
-            self.flush()
+
+    def _write_batch(self, batch: list[dict[str, Any]]) -> bool:
+        """Write a batch of call records to the database and optional JSONL.
+
+        Returns ``True`` if the SQLite insertion succeeded; otherwise ``False``.
+        """
+        persisted = False
+        try:
+            with database(self.database_path) as connection:
+                connection.executemany(
+                    f"INSERT INTO call_log ({_INSERT_COLUMNS}) VALUES ({_INSERT_PLACEHOLDERS})",
+                    batch,
+                )
+                persisted = True
+        except Exception:
+            for fields in batch:
+                logger.exception(
+                    "Could not record %s call %s",
+                    fields["boundary"],
+                    fields["tool"],
+                )
+        if self.jsonl_path is not None:
+            try:
+                self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+                with self.jsonl_path.open("a", encoding="utf-8") as stream:
+                    for fields in batch:
+                        stream.write(json.dumps(fields, sort_keys=True) + "\n")
+            except OSError:
+                logger.exception(
+                    "Could not append call accounting to %s", self.jsonl_path
+                )
+        return persisted
 
     def record(self, record: CallRecord) -> bool:
-        if not self.enabled:
-            return False
+        """Add a call record to the in‑memory buffer.
+
+        The workflow ID is resolved using ``_workflow_id``; if that fails we log
+        the error and store ``None``. The actual SQLite insertion happens later
+        in ``_write_batch`` when the buffer is flushed.
+        """
         fields = asdict(record)
         try:
             fields["workflow_id"] = self._workflow_id()
         except Exception:
-            logger.exception("Could not record %s call %s", record.boundary, record.tool)
+            logger.exception(
+                "Could not record %s call %s", record.boundary, record.tool
+            )
             fields["workflow_id"] = None
         with self._buffer_lock:
             self._buffer.append(fields)
@@ -157,27 +194,24 @@ class CallAccounting:
             return self._write_batch(batch)
 
     def _workflow_id(self) -> str | None:
+        """Return the current workflow ID, or ``None`` if unavailable.
+
+        If a ``workflow_lookup`` callable is supplied it is used; otherwise we
+        query the ``workflow`` table for the first active/paused/escalated row.
+        """
         if self.workflow_lookup is not None:
             return self.workflow_lookup()
-        # Insert call log rows in a single transaction.
-        with database(self.database_path) as connection:
-            connection.executemany(
-                f"INSERT INTO call_log ({_INSERT_COLUMNS}) VALUES ({_INSERT_PLACEHOLDERS})",
-                batch,
-            )
-            persisted = True
+        try:
+            with database(self.database_path) as connection:
+                row = connection.execute(
+                    "SELECT id FROM workflow "
+                    "WHERE status IN ('active', 'paused', 'escalated') "
+                    "ORDER BY rowid LIMIT 1"
+                ).fetchone()
+                return None if row is None else row["id"]
         except Exception:
-            for fields in batch:
-                logger.exception("Could not record %s call %s", fields["boundary"], fields["tool"])
-        if self.jsonl_path is not None:
-            try:
-                self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
-                with self.jsonl_path.open("a", encoding="utf-8") as stream:
-                    for fields in batch:
-                        stream.write(json.dumps(fields, sort_keys=True) + "\n")
-            except OSError:
-                logger.exception("Could not append call accounting to %s", self.jsonl_path)
-        return persisted
+            logger.exception("Could not resolve workflow ID")
+            return None
 
     def record_tokens(self, record: TokenRecord) -> bool:
         if not self.enabled:
@@ -187,8 +221,9 @@ class CallAccounting:
             with database(self.database_path) as connection:
                 if not fields.get("run_id") or not fields.get("workflow_id"):
                     row = connection.execute(
-                        "SELECT id, run_id FROM workflow WHERE status IN ('active', 'paused', 'escalated')"
-                        " ORDER BY rowid LIMIT 1"
+                        "SELECT id, run_id FROM workflow "
+                        "WHERE status IN ('active', 'paused', 'escalated') "
+                        "ORDER BY rowid LIMIT 1"
                     ).fetchone()
                     if row is None:
                         row = connection.execute(
@@ -264,7 +299,10 @@ class CallAccounting:
                     FROM token_accounting {where_clause}
                     GROUP BY actor
                 """
-                by_actor = {row["actor"]: dict(row) for row in connection.execute(by_actor_query, params).fetchall()}
+                by_actor = {
+                    row["actor"]: dict(row)
+                    for row in connection.execute(by_actor_query, params).fetchall()
+                }
 
                 by_task_query = f"""
                     SELECT
@@ -280,7 +318,10 @@ class CallAccounting:
                     FROM token_accounting {where_clause}
                     GROUP BY task_id
                 """
-                by_task = {row["task_id"]: dict(row) for row in connection.execute(by_task_query, params).fetchall()}
+                by_task = {
+                    row["task_id"]: dict(row)
+                    for row in connection.execute(by_task_query, params).fetchall()
+                }
 
                 return {
                     "totals": totals,

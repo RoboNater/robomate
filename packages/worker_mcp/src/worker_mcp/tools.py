@@ -51,7 +51,11 @@ def create_worker_mcp(
         task_id: str | None = None,
     ) -> T:
         # Mid-Task Circuit Breaker check
-        if resolved.circuit_breaker_tripped and tool not in ("get_operator_answer", "whoami", "join"):
+        if resolved.circuit_breaker_tripped and tool not in (
+            "get_operator_answer",
+            "whoami",
+            "join",
+        ):
             raise RuntimeError(
                 f"Circuit breaker tripped for {resolved.settings.agent_name}: "
                 f"{resolved.circuit_breaker_reason}. Bridge paused for operator approval."
@@ -96,6 +100,7 @@ def create_worker_mcp(
         else:
             turn_tokens = (http.request_bytes + http.response_bytes) // 4
             from agent_hub_common.cost_accounting import compute_credits
+
             turn_credits = compute_credits(
                 input_tokens=0,
                 output_tokens=turn_tokens,
@@ -107,8 +112,9 @@ def create_worker_mcp(
                 and resolved.accumulated_task_credits > resolved.task_credit_cap * 1.5
             ):
                 resolved.circuit_breaker_tripped = True
+                consumed = resolved.accumulated_task_credits
                 resolved.circuit_breaker_reason = (
-                    f"Task {task_id or 'current'} consumed {resolved.accumulated_task_credits:.2f} credits "
+                    f"Task {task_id or 'current'} consumed {consumed:.2f} credits "
                     f"(exceeding 150% of cap {resolved.task_credit_cap:.2f})"
                 )
 
