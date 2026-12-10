@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 from conftest import reserve_port_block
+from start_run_diagnostics import failure_details
 from timing import LIVENESS_S, wait_until_sync
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1512,6 +1513,22 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
     """
 
     root: Path = smoke["root"]
+    hooks = root / "hooks"
+    shutil.copyfile(
+        Path(__file__).with_name("start_run_diagnostics.py"), hooks / "start_run_diagnostics.py"
+    )
+    # The existing sitecustomize reaches the isolated hub and the real MCP
+    # bridge subprocesses. Keep these observers scoped to this smoke test.
+    with (hooks / "sitecustomize.py").open("a", encoding="utf-8") as hook:
+        hook.write(
+            "from pathlib import Path\n"
+            "if sys.argv[1:2] == ['up']:\n"
+            "    from start_run_diagnostics import observe_hub\n"
+            "    observe_hub(Path(__file__).parent)\n"
+            "if sys.argv[1:2] == ['mcp']:\n"
+            "    from start_run_diagnostics import observe_bob_bridge\n"
+            "    observe_bob_bridge(Path(__file__).parent)\n"
+        )
     # Keep the mock Codex stand-in out of the environment: it forwards only the
     # HUB_* variables its `-c` flags name, and the short loss grace below needs
     # every live bridge to receive its heartbeat setting.
@@ -1630,6 +1647,10 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
             exits["start-run"] = started.poll()
         diagnostics = [f"Process exit codes before cleanup (None means running): {exits}"]
         hub_state = run_dir / "scripted.robomate" / "scripted" / "state"
+        try:
+            diagnostics.append(failure_details(hooks, hub_state / "hub.db"))
+        except Exception as exc:
+            diagnostics.append(f"Heartbeat diagnostics unavailable: {exc!r}")
         for path in (
             output,
             run_dir / "logs/hub.log",
