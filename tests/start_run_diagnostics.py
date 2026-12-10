@@ -24,9 +24,18 @@ def _record(path: Path, event: str, **fields: Any) -> None:
         print(f"hand-resume diagnostics: {path.name}: {exc}", file=sys.stderr)
 
 
-def _bridge_processes(root: Path) -> dict[int, bool]:
-    pids = (int(path.stem.removeprefix("bob-bridge-")) for path in root.glob("bob-bridge-*.jsonl"))
-    return {pid: process_alive(pid) for pid in pids}
+def _bridge_processes(root: Path) -> dict[int, bool | None]:
+    processes: dict[int, bool | None] = {}
+    for path in root.glob("bob-bridge-*.jsonl"):
+        try:
+            pid = int(path.stem.removeprefix("bob-bridge-"))
+        except ValueError:
+            continue
+        try:
+            processes[pid] = process_alive(pid)
+        except (OSError, OverflowError):
+            processes[pid] = None
+    return processes
 
 
 def observe_bob_bridge(root: Path) -> None:

@@ -1647,7 +1647,10 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
             exits["start-run"] = started.poll()
         diagnostics = [f"Process exit codes before cleanup (None means running): {exits}"]
         hub_state = run_dir / "scripted.robomate" / "scripted" / "state"
-        diagnostics.append(failure_details(hooks, hub_state / "hub.db"))
+        try:
+            diagnostics.append(failure_details(hooks, hub_state / "hub.db"))
+        except Exception as exc:
+            diagnostics.append(f"Heartbeat diagnostics unavailable: {exc!r}")
         for path in (
             output,
             run_dir / "logs/hub.log",
