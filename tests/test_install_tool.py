@@ -33,7 +33,7 @@ _spec = importlib.util.spec_from_file_location("_install_tool_constants", SCRIPT
 assert _spec is not None and _spec.loader is not None
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
-DEFAULT_REPOSITORY: str = _mod.DEFAULT_REPOSITORY  # type: ignore[attr-defined]
+DEFAULT_REPOSITORY: str = _mod.DEFAULT_REPOSITORY
 del _spec, _mod
 
 NEW_SHA = "9ab35b3ee6b01e47b395689cea0a6ae0a9f4ef1f"
