@@ -476,8 +476,22 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-BAD_ID_MARKERS = ("task not found", "not found", "is not assigned to", "unknown task", "unknown statement", "unknown closeout run_id")
-TASK_TOOLS = {"report_progress", "ask_orchestrator", "ask_alice", "submit_result", "reply", "set_task_state"}
+BAD_ID_MARKERS = (
+    "task not found",
+    "not found",
+    "is not assigned to",
+    "unknown task",
+    "unknown statement",
+    "unknown closeout run_id",
+)
+TASK_TOOLS = {
+    "report_progress",
+    "ask_orchestrator",
+    "ask_alice",
+    "submit_result",
+    "reply",
+    "set_task_state",
+}
 
 
 def scan(root: Path) -> None:
@@ -485,7 +499,7 @@ def scan(root: Path) -> None:
     calls = defaultdict(int)
     bad_id_calls = defaultdict(int)
     distinct_bad_ids = defaultdict(set)  # (run_dir, bad_id)
-    affected_tasks = defaultdict(set)    # (run_dir, agent, session_id)
+    affected_tasks = defaultdict(set)  # (run_dir, agent, session_id)
     redeliveries = defaultdict(int)
 
     for path in sorted(root.rglob("*-telemetry.jsonl")):
@@ -514,12 +528,16 @@ def scan(root: Path) -> None:
             if tool == "await_assignment" and rec.get("already_held") is True:
                 redeliveries[(harness, model)] += 1
 
-    print(f"{'Harness':<14} {'Model':<38} {'Tool':<18} {'Calls':>6} {'BadID':>6} {'Distinct':>8} {'Sessions':>8}")
+    print(
+        f"{'Harness':<14} {'Model':<38} {'Tool':<18} {'Calls':>6} {'BadID':>6} {'Distinct':>8} {'Sessions':>8}"
+    )
     for key in sorted(calls):
         if key[2] not in TASK_TOOLS and not bad_id_calls[key]:
             continue
         h, m, t = key
-        print(f"{h:<14} {m:<38} {t:<18} {calls[key]:>6} {bad_id_calls[key]:>6} {len(distinct_bad_ids[key]):>8} {len(affected_tasks[key]):>8}")
+        print(
+            f"{h:<14} {m:<38} {t:<18} {calls[key]:>6} {bad_id_calls[key]:>6} {len(distinct_bad_ids[key]):>8} {len(affected_tasks[key]):>8}"
+        )
 
 
 if __name__ == "__main__":
