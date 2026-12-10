@@ -27,7 +27,7 @@ from typing import Any
 from agent_hub_common import MetaKeys
 from agent_hub_common.accounting import CallRecord, hub_id
 from agent_hub_common.clock import utcnow_iso
-from agent_hub_common.cost_accounting import compute_credits, resolve_rates
+from agent_hub_common.cost_accounting import compute_credits
 
 from .database import database
 
@@ -73,8 +73,9 @@ class CallAccounting:
                 # else the most recent one; calls before any run have none.
                 # Durable insertion order (#209): `created` can step backwards.
                 row = connection.execute(
-                    "SELECT id, run_id FROM workflow WHERE status IN ('active', 'paused', 'escalated')"
-                    " ORDER BY rowid LIMIT 1"
+                    "SELECT id, run_id FROM workflow "
+                    "WHERE status IN ('active', 'paused', 'escalated') "
+                    "ORDER BY rowid LIMIT 1"
                 ).fetchone()
                 if row is None:
                     row = connection.execute(
@@ -125,7 +126,11 @@ class CallAccounting:
                         "workflow_id": fields["workflow_id"],
                         "task_id": record.task_id,
                         "actor": record.actor,
-                        "model": "gpt-5.6-terra" if record.actor in ("alice", "bob") else "claude-3-7-sonnet",
+                        "model": (
+                            "gpt-5.6-terra"
+                            if record.actor in ("alice", "bob")
+                            else "claude-3-7-sonnet"
+                        ),
                         "input_tokens": 0,
                         "output_tokens": out_tokens,
                         "reasoning_tokens": 0,
@@ -158,8 +163,9 @@ class CallAccounting:
             with database(self.database_path) as connection:
                 if not fields.get("run_id") or not fields.get("workflow_id"):
                     row = connection.execute(
-                        "SELECT id, run_id FROM workflow WHERE status IN ('active', 'paused', 'escalated')"
-                        " ORDER BY rowid LIMIT 1"
+                        "SELECT id, run_id FROM workflow "
+                        "WHERE status IN ('active', 'paused', 'escalated') "
+                        "ORDER BY rowid LIMIT 1"
                     ).fetchone()
                     if row is None:
                         row = connection.execute(
@@ -235,7 +241,10 @@ class CallAccounting:
                     FROM token_accounting {where_clause}
                     GROUP BY actor
                 """
-                by_actor = {row["actor"]: dict(row) for row in connection.execute(by_actor_query, params).fetchall()}
+                by_actor = {
+                    row["actor"]: dict(row)
+                    for row in connection.execute(by_actor_query, params).fetchall()
+                }
 
                 by_task_query = f"""
                     SELECT
@@ -251,7 +260,10 @@ class CallAccounting:
                     FROM token_accounting {where_clause}
                     GROUP BY task_id
                 """
-                by_task = {row["task_id"]: dict(row) for row in connection.execute(by_task_query, params).fetchall()}
+                by_task = {
+                    row["task_id"]: dict(row)
+                    for row in connection.execute(by_task_query, params).fetchall()
+                }
 
                 return {
                     "totals": totals,

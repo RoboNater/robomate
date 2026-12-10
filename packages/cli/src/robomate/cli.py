@@ -2744,6 +2744,7 @@ def _cost(as_json: bool, run_id: str | None, selector: str | None) -> None:
 
 def _export_metrics(out_file: str | None, selector: str | None) -> None:
     from agent_hub.analytics_export import export_metrics_csv, upsert_run_summary
+
     hub = find_hub(Path.cwd(), selector=selector)
     if isinstance(hub, LocalHub):
         db_path = hub.state_dir / "hub.db"

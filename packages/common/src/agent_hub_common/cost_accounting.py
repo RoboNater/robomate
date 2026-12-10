@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Mapping
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,8 +14,8 @@ class ModelRates:
     input_per_m: float = 2.50
     output_per_m: float = 10.00
     reasoning_per_m: float = 10.00
-    cache_read_per_m: float = 0.25   # Typically 90% discount over input
-    cache_write_per_m: float = 3.125 # Typically 1.25x input rate
+    cache_read_per_m: float = 0.25  # Typically 90% discount over input
+    cache_write_per_m: float = 3.125  # Typically 1.25x input rate
 
 
 # Standard corporate catalog pricing
@@ -60,7 +59,9 @@ DEFAULT_MODEL_RATES: list[ModelRates] = [
 ]
 
 
-def resolve_rates(model_name: str | None, custom_rates: list[ModelRates] | None = None) -> ModelRates:
+def resolve_rates(
+    model_name: str | None, custom_rates: list[ModelRates] | None = None
+) -> ModelRates:
     """Find the matching pricing rates for a given model string."""
     catalog = custom_rates or DEFAULT_MODEL_RATES
     name = (model_name or "").lower().strip()

@@ -778,6 +778,7 @@ class RpcDispatcher:
             if not isinstance(params, dict):
                 raise RpcError(INVALID_PARAMS, "params must be an object")
             from .accounting import TokenRecord
+
             record = TokenRecord(
                 actor=params.get("actor") or (caller[0] if caller else "unknown"),
                 run_id=params.get("run_id"),
