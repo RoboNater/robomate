@@ -25,6 +25,11 @@ permissions:
 
 permissions:
   contents: write
+# The checked-in uv.lock pins every package to the corporate Nexus proxy
+# (nexus.global.lmco.com) which is unreachable from GitHub Actions runners.
+# Override the index so uv resolves from public PyPI instead.
+env:
+  UV_INDEX_URL: https://pypi.org/simple/
 
 jobs:
   test:
@@ -37,13 +42,15 @@ jobs:
         with:
           version: "0.12.18"
           enable-cache: true
-      - run: uv sync --locked --all-packages --dev --compile-bytecode
-      - run: uv run --locked ruff check .
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked mypy
-      - run: uv run --locked pytest -n auto
-      - run: uv run --locked python dev/dependency-licenses.py --check
-      - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
+      # Re-lock against public PyPI (the checked-in lockfile targets Nexus).
+      - run: uv lock
+      - run: uv sync --frozen --all-packages --dev --compile-bytecode
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen mypy
+      - run: uv run --frozen pytest -n auto
+      - run: uv run --frozen python dev/dependency-licenses.py --check
+      - run: uv run --frozen python dev/dependency-licenses.py --update && git diff --exit-code docs/
 
   windows:
     runs-on: windows-latest
@@ -55,13 +62,15 @@ jobs:
         with:
           version: "0.12.18"
           enable-cache: true
-      - run: uv sync --locked --all-packages --dev --compile-bytecode
-      - run: uv run --locked ruff check .
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked mypy
-      - run: uv run --locked pytest -n auto
-      - run: uv run --locked python dev/dependency-licenses.py --check
-      - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
+      # Re-lock against public PyPI (the checked-in lockfile targets Nexus).
+      - run: uv lock
+      - run: uv sync --frozen --all-packages --dev --compile-bytecode
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen mypy
+      - run: uv run --frozen pytest -n auto
+      - run: uv run --frozen python dev/dependency-licenses.py --check
+      - run: uv run --frozen python dev/dependency-licenses.py --update && git diff --exit-code docs/
 
   build:
     needs: [test, windows]
@@ -87,7 +96,7 @@ jobs:
             VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
             REF="${{ github.event.inputs.robomate_ref || github.sha }}"
           fi
-          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/ghcaveman/robomate.git' }}"
+          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
           echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
