@@ -558,6 +558,8 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         ):
             if column not in workflow_columns:
                 connection.execute(f"ALTER TABLE workflow ADD COLUMN {column} TEXT")
+        # v36: token_accounting for cost tracking.
+        connection.execute(_canonical_tables()["token_accounting"])
 
     # v8 (#59). Outside the transaction above: the rebuild needs its own
     # connection, because `PRAGMA foreign_keys` is a no-op inside one. The
@@ -1088,16 +1090,18 @@ def _rebuild_drifted_tables(path: Path) -> None:
         connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute("BEGIN IMMEDIATE")
         try:
-            if _rebuild_all(connection):
-                # Dropping a table drops its indexes with it.
-                for statement in _index_statements():
-                    connection.execute(statement)
-                violations = connection.execute("PRAGMA foreign_key_check").fetchall()
-                if violations:
-                    raise MigrationError(
-                        f"rebuilding {', '.join(REBUILT_TABLES)} left "
-                        f"{len(violations)} foreign key violation(s)"
-                    )
+            _rebuild_all(connection)
+            # Ensure every declared index exists, whether or not a table was
+            # rebuilt: migrations that add tables (e.g. token_accounting) or
+            # schema versions that change the index set must converge here.
+            for statement in _index_statements():
+                connection.execute(statement)
+            violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if violations:
+                raise MigrationError(
+                    f"rebuilding {', '.join(REBUILT_TABLES)} left "
+                    f"{len(violations)} foreign key violation(s)"
+                )
             connection.execute("COMMIT")
         except BaseException:
             connection.execute("ROLLBACK")
