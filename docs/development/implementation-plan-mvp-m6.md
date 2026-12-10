@@ -267,12 +267,16 @@ CI job and the per-platform rows in [`docs/harnesses.md`](../harnesses.md).
     - **Step 7 (GitHub):** Alice = OpenCode (certified non-Claude orchestrator),
       Bob = Claude Code, Charlie = Codex.
     - **Step 8 (GitLab):** Alice = Claude Code or OpenCode, Bob = Codex or
-      OpenCode (a **launcher-resumable** harness — not AntiGravity, whose
-      resume requires manual conversation-ID entry per §9.4), Charlie =
-      AntiGravity or Claude Code (with Bob ≠ Charlie).
+      Claude Code (preferring a harness with automatic exact-ID capture — Claude
+      Code or Codex — for the killed-agent seat; not AntiGravity, whose resume
+      requires manual conversation-ID entry per §9.4), Charlie = AntiGravity or
+      OpenCode (with Bob ≠ Charlie).
   - **Contingency** if only OpenCode 2.4.2 and AntiGravity 1.5.25 are certified
     when acceptance runs: use OpenCode + AntiGravity with implementer ≠ reviewer
-    and OpenCode in the Step 8 killed-agent seat.
+    and OpenCode in the Step 8 killed-agent seat, recording the operator's
+    `opencode session list` lookup (to supply the exact session ID to
+    `agent-launcher.py resume`, per §9.4) as an expected operator terminal step
+    in the evidence.
 - **Two queued statements per hub (without operator chat).**
   Because `robomate submit` always queues (`force_queued=True`, `store.py:1283-1285`)
   and refuses a second submit while one run is queued and none is live
@@ -309,8 +313,10 @@ CI job and the per-platform rows in [`docs/harnesses.md`](../harnesses.md).
     `SIGTERM`) mid-task, then restart it with `robomate up` in the same owning
     checkout. Verify port/`hub_id` reuse, bridge reconnect, zero duplicate
     tasks/PRs, and clean continuation to `done`.
-  - **Step 8 (GitLab) — agent restart:** kill one active agent running a
-    **launcher-resumable** harness (Claude Code, Codex, or OpenCode) mid-task
+  - **Step 8 (GitLab) — agent restart:** kill one active agent mid-task —
+    preferring Claude Code or Codex (automatic exact-ID capture) when certified;
+    if OpenCode holds the seat, look up the session ID with `opencode session
+    list` (§9.4) and record that terminal lookup as an expected operator step —
     and resume it via `agent-launcher.py resume <agent>` (or `join(...,
     takeover=true)` in its worktree). Verify task reattachment / orchestrator
     reconciliation and zero duplicate actions.
@@ -443,7 +449,8 @@ usable.
 
 **Parallelism:**
 - **Steps 1 and 3** can run in parallel immediately (disjoint files: `scripts/hub-report.py` vs. `packages/hub/src/agent_hub/{accounting,database,sweeper}.py`).
-- **Steps 2, 4, and 6a** can all run in parallel once Step 1b (and Step 3 for 6a) merges!
+- **Steps 2 and 4** can run in parallel once Step 1b merges; **Step 6a** can
+  run in parallel with Steps 1b, 2, 4, and 5 as soon as Steps 1 and 3 merge.
 - **Steps 4 and 5** touch disjoint files: **Step 4** owns `guides.py`, `worker_mcp/{client,guide_pages}.py`, `guides/*.md`, `skills/*/SKILL.md`, and *only* `get_role_guide`'s signature/docstring in `worker_mcp/tools.py`; **Step 5** owns `agent_hub_common/orchestrator_tools.py`, `agent_hub/{store,orchestrator}.py`, and the general docstring trim on the remaining tools in `worker_mcp/tools.py`.
 - **Steps 7 and 8** can run in either order once Steps 4, 5, 6b, and the M3/M4/`#907` prerequisites land.
 
@@ -530,9 +537,11 @@ only that claim after merge.
     real `worker_mcp` bridges (reusing `tests/fake_harness.py` patterns, no
     LLMs or network) through a fixed multi-round workflow (join, paged
     orchestrator guide, implement → `changes_requested` → address → re-review →
-    closeout → `done`), then invoke Step 1's `scripts/hub-report.py --run-id
+    closeout → `done`), driving every wait from events rather than timers (and
+    disabling or isolating bridge heartbeats for the replay so wall-clock pacing
+    cannot introduce variance). Invoke Step 1's `scripts/hub-report.py --run-id
     <id> --format json` (and `--format md`) to emit deterministic per-role and
-    per-tool byte figures.
+    per-tool byte figures, reporting any heartbeat/timeout rows separately.
   - `dev/measure-tool-catalog.py`: run a hub-free `list_tools()` probe on
     `create_worker_mcp(..., include_orchestrator=True)` and output tool count,
     compact UTF-8 array bytes, `inputSchema` bytes, description bytes, and
@@ -542,11 +551,16 @@ only that claim after merge.
 - **Suggested lane:** Lane 2 (medium model).
 - **Operator interaction:** None.
 - **Tests:**
+  - Follow [`docs/development/testing-patterns.md`](testing-patterns.md)
+    (subprocess and output-reading recipes for Linux and Windows CI) and
+    [`docs/development/testing-time-and-waits.md`](testing-time-and-waits.md).
   - Add `tests/test_m6_measurement_tools.py` verifying both scripts run cleanly,
     produce valid JSON with expected keys, and that `replay-m6-bytes.py` yields
-    identical byte counts across two back-to-back runs.
+    identical non-heartbeat, non-timeout per-tool byte counts across two
+    back-to-back runs (including under `ROBOMATE_TEST_DB_LATENCY_MS=250`).
   ```sh
   uv run --locked pytest tests/test_m6_measurement_tools.py
+  ROBOMATE_TEST_DB_LATENCY_MS=250 uv run --locked pytest tests/test_m6_measurement_tools.py
   uv run --locked python dev/measure-tool-catalog.py --format json
   uv run --locked python dev/replay-m6-bytes.py --format md
   ```
@@ -857,9 +871,10 @@ only that claim after merge.
 - **Approach:**
   - Verify `#69` prerequisites (`gitlab-box.local` reachable, `runner01`
     online, sandbox settings at `#69` baseline, `glab` authenticated).
-  - Use a rotated mix of certified harnesses with auto-update off and a
-    launcher-resumable harness (Claude Code, Codex, or OpenCode — not
-    AntiGravity) in the killed-agent seat.
+  - Use a rotated mix of certified harnesses with auto-update off, preferring
+    Claude Code or Codex (automatic exact-ID capture) for the killed-agent seat
+    (not AntiGravity); if OpenCode holds that seat, record the `opencode session
+    list` lookup as an expected operator terminal step.
   - Capture `robomate up --agents alice,bob,charlie 2>up.log`, follow the
     `submit N1 → wait active → submit N2` sequence, kill the chosen agent
     mid-task and resume it without operator chat, let both MRs merge through
@@ -890,7 +905,7 @@ only that claim after merge.
 | Second `robomate submit` fails because Statement 1 is still `queued` (`store.py:1278-1282`) | Acceptance procedure and Step 6a explicitly enforce `submit N1 → poll status until Run 1 active → submit N2`, and any 3rd CR-attempt statement only after Run 2 activates. |
 | Interactive workers run without `HUB_TELEMETRY_LOG`, leaving zero MCP-side bytes in `hub-report.py` | Baseline (Step 2) and acceptance runs (Steps 7–8) use `agent-launcher.py` (which sets `HUB_TELEMETRY_LOG`); `hub-report.py` labels `call_log` vs. `telemetry` sources explicitly so missing telemetry is never confused with zero bytes. |
 | Harness auto-updates drift a certified tuple before Steps 7–8 | Pin/verify exact certified versions and modes with auto-update disabled; record `robomate install --list` and native version outputs before starting. |
-| AntiGravity cannot be auto-resumed by the launcher (§9.4) | Step 8 assigns a launcher-resumable harness (Claude Code, Codex, or OpenCode) to the killed-agent seat. |
+| AntiGravity cannot be auto-resumed by the launcher (§9.4); OpenCode requires an operator-supplied session ID | Step 8 prefers Claude Code or Codex for the killed-agent seat when certified; if OpenCode holds it, record the `opencode session list` terminal lookup in the evidence. |
 | Two queued statements on one hub fail to produce a natural `changes_requested` round without operator chat | Pick task shapes that drew natural findings in M5/M2 runs; cap at a 3-statement attempt budget per forge (queuing a 3rd only after Run 2 activates) before operator decision; record every attempt per `poc-lessons`. |
 | `agent-launcher.py` is per-workflow (§9.4), so a launcher-supervised worker exits after Run 1 `done` even though the hub keeps workers joined for Run 2 | Document the exact Run 1 → Run 2 handoff in Steps 7–8: start fresh launchers for Run 2 (matching §9.4) or use long-lived CLI sessions that remain on `await_assignment`; do not treat expected per-workflow launcher exit as a failure. |
 | `start-run.py` stops waiting after a hub restart (`#869`) | Either land `#869` before Step 7 or drive Step 7 with `robomate up` + `agent-launcher.py` directly. |
@@ -922,9 +937,10 @@ budget + MVP acceptance** and label `track-2-mvp`:
   covered by the `windows` CI job and the per-platform rows in
   `docs/harnesses.md`.
 - **Lanes:** Steps 1 and 3 start immediately on Lane 2; Step 1b follows Step 1
-  on Lane 2; Steps 2 (Lane 4), 4 (Lane 2), and 6a (Lane 2, after Step 3) run in
-  parallel after Step 1b; Step 5 follows Step 2 on Lane 2; Step 6b follows Step
-  6a on Lane 2; Steps 7 and 8 follow Steps 4, 5, 6b + certified tuples / `#663`,
-  `#454`, and `#263` → `#907` on Lane 4.
+  on Lane 2; Steps 2 (Lane 4) and 4 (Lane 2) run in parallel after Step 1b;
+  Step 6a (Lane 2) follows Steps 1 and 3 (in parallel with Steps 1b, 2, 4, and
+  5); Step 5 follows Step 2 on Lane 2; Step 6b follows Step 6a on Lane 2; Steps
+  7 and 8 follow Steps 4, 5, 6b + certified tuples / `#663`, `#454`, and
+  `#263` → `#907` on Lane 4.
 - **Reservations (`#409`):** None in this PR. Only Step 3 is expected to claim
   a DB schema version on `#409` at pickup.
