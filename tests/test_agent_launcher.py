@@ -1312,6 +1312,12 @@ def test_grants_are_flags_for_the_measured_harnesses(
     git(repo, "worktree", "add", "-q", "--detach", str(linked))
     common = Path(git(linked, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     own = git(linked, "rev-parse", "--absolute-git-dir")
+    # #883: gh's cache resolves through XDG_CACHE_HOME, and the shared uv cache
+    # through UV_CACHE_DIR, without a uv subprocess.
+    shared_cache = tmp_path / "shared-uv-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(shared_cache))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    gh_cache = str(tmp_path / "xdg-cache" / "gh")
 
     words = CLI.grants("codex", linked, area["state"] / "token")
     roots = json.loads(words[-1].split("=", 1)[1])
@@ -1322,6 +1328,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
         "sandbox_workspace_write.network_access=true",
     ]
     assert roots[:4] == [own, *(str(common / leaf) for leaf in ("objects", "refs", "logs"))]
+    assert roots[4:] == [str(shared_cache), gh_cache]
     assert str(common) not in roots
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -1330,6 +1337,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
     assert settings[0] == "--settings"
     assert sandbox["failIfUnavailable"] is True
     assert sandbox["filesystem"]["denyRead"] == [str(area["state"])]
+    assert sandbox["filesystem"]["allowWrite"] == [str(shared_cache), gh_cache]
     assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
     monkeypatch.setattr(sys, "platform", "win32")
     windows = json.loads(CLI.grants("claude-code", area["checkout"], area["state"] / "token")[1])[
@@ -1346,10 +1354,36 @@ def test_grants_are_flags_for_the_measured_harnesses(
     cache = tmp_path / "run" / "tmp" / "bob" / "uv-cache"
     words = CLI.grants("codex", linked, area["state"] / "token", cache, lane_tmp)
     roots = json.loads(words[-1].split("=", 1)[1])
-    assert roots[-2:] == [str(cache), str(lane_tmp)]
+    assert roots[-3:] == [str(cache), gh_cache, str(lane_tmp)]
     settings = CLI.grants("claude-code", area["checkout"], area["state"] / "token", cache, lane_tmp)
     sandbox = json.loads(settings[1])["sandbox"]
-    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache)]
+    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache), gh_cache]
+
+
+def test_gh_cache_grant_skips_an_unresolvable_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#883: resolve gh's cache as gh does, and grant nothing when it can't be named."""
+
+    uv_cache = tmp_path / "uv-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv_cache))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert CLI.default_gh_cache() == str(tmp_path / "home" / ".cache" / "gh")
+
+    # A relative XDG_CACHE_HOME is not a usable grant, and gh's temp fallback is
+    # world-writable, so neither is granted.
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative-cache")
+    assert CLI.default_gh_cache() is None
+    words = CLI.grants("codex", tmp_path, None)
+    assert json.loads(words[-1].split("=", 1)[1]) == [str(uv_cache)]
+    settings = CLI.grants("claude-code", tmp_path, None)
+    assert json.loads(settings[1])["sandbox"]["filesystem"]["allowWrite"] == [str(uv_cache)]
+
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.delenv("HOME")
+    assert CLI.default_gh_cache() is None
 
 
 def test_launcher_main_configures_output_streams(
@@ -3258,6 +3292,8 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
     monkeypatch.setenv("HUB_MODEL", "an-ambient-claim")
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(area["root"] / "xdg-cache"))
+    gh_cache = str(area["root"] / "xdg-cache" / "gh")
     active = {"workflow": workflow(), "agents": [agent_row(context="c1")]}
     final = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
     hub = FakeHub(after_launches(area, active, active, final))
@@ -3324,12 +3360,13 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
             roots = next(
                 word for word in launch["argv"] if word.startswith("sandbox_workspace_write.wr")
             )
-            assert json.loads(roots.split("=", 1)[1])[-1] == str(cache.resolve())
+            assert json.loads(roots.split("=", 1)[1])[-2:] == [str(cache.resolve()), gh_cache]
         else:
             assert forwarded == []
             settings = launch["argv"][launch["argv"].index("--settings") + 1]
             assert json.loads(settings)["sandbox"]["filesystem"]["allowWrite"] == [
-                str(cache.resolve())
+                str(cache.resolve()),
+                gh_cache,
             ]
     assert cache.is_dir()
     if os.name != "nt":
@@ -3829,6 +3866,8 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cache = area["root"] / "uv cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(area["root"] / "xdg-cache"))
+    gh_cache = str(area["root"] / "xdg-cache" / "gh")
     log, conversation = save_ask_session(area, harness, uv_cache_dir=str(cache))
     before = log.read_bytes()
     for name in ("ROBOMATE_HUB_URL", "ROBOMATE_HUB_ID", "ROBOMATE_TOKEN", "ROBOMATE_TOKEN_FILE"):
@@ -3851,7 +3890,7 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
         assert sandbox.get("failIfUnavailable", False) is sys.platform.startswith("linux")
         assert sandbox["filesystem"] == {
             "denyRead": [str((area["state"] / "token").resolve())],
-            "allowWrite": [str(cache)],
+            "allowWrite": [str(cache), gh_cache],
         }
     elif harness == "codex":
         assert argv == [
@@ -3861,7 +3900,7 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
             "-c",
             "sandbox_workspace_write.network_access=true",
             "-c",
-            "sandbox_workspace_write.writable_roots=" + json.dumps([str(cache)]),
+            "sandbox_workspace_write.writable_roots=" + json.dumps([str(cache), gh_cache]),
             "-c",
             "mcp_servers.robomate.enabled=false",
             "--approve-for-me",
@@ -3879,6 +3918,29 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
     assert log.read_bytes() == before
     assert env["PWD"] == str(area["worktree"].resolve())
     assert env["VIRTUAL_ENV"] is None
+
+
+def test_ask_claude_grants_keep_the_token_deny_and_add_cache_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#883: cache writes must not weaken the ask path's token read-deny."""
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    token = tmp_path / "run" / "token" / "token"
+    cache = tmp_path / "uv-cache"
+
+    _, raw = CLI.ask_claude_grants(tmp_path, token, (), cache, preflight_overridden=False)
+
+    settings = json.loads(raw)
+    sandbox = settings["sandbox"]
+    assert sandbox["filesystem"]["denyRead"] == [str(token.resolve().parent)]
+    assert sandbox["filesystem"]["allowWrite"] == [
+        str(cache),
+        str(tmp_path / "xdg-cache" / "gh"),
+    ]
+    assert sandbox["allowUnsandboxedCommands"] is False
+    (rule,) = settings["permissions"]["deny"]
+    assert rule.startswith("Read(//") and rule.endswith("/token/**)")
 
 
 @pytest.mark.parametrize("selection", ["hub", "sessions"])

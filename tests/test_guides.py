@@ -343,16 +343,21 @@ def test_linux_grants_and_spec_common_directory_clarification() -> None:
     root = CHECKED_IN_GUIDES.parent
     guide = (root / "docs/user-guide.md").read_text(encoding="utf-8")
     for fragment in (
-        "Claude Code 2.1.312",
-        "Codex 0.164.0",
+        "Claude Code 2.1.337",
+        "Codex 0.174.0",
         '"allowedDomains": ["github.com", "api.github.com"]',
         '"denyRead": ["<root>/<hub>/token"]',
+        '"allowWrite": ["<uv-cache>", "<gh-cache>"]',
         "network_access = true",
         '"<common>/worktrees/<agent>"',
         '"<common>/objects"',
         '"<common>/refs"',
         '"<common>/logs"',
+        '"<gh-cache>"',
         "uv cache dir",
+        "gh run view <id> --log-failed",
+        "default, not a boundary",
+        "`.claude/loop.md`",
         "Never grant `<common>` itself",
         "guide-only",
         "robomate certify",

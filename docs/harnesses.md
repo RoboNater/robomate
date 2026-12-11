@@ -8,8 +8,8 @@ listed below. Scripted fixture runs exercise the certifier itself.
 
 | Harness | Exact version | OS | Execution mode | Observed grant profile | Target tier | Certification | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | 2.1.312 | Linux | Joined launcher | Shell sandbox with token-directory read deny | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
-| Codex | 0.164.0 | Linux | Joined launcher | Workspace-write with scoped Git roots, guide-only token read boundary | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Claude Code | 2.1.337 | Linux | Joined launcher | Shell sandbox with token-directory read deny and uv/gh cache writes | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Codex | 0.174.0 | Linux | Joined launcher | Workspace-write with scoped Git roots, uv/gh cache writes, guide-only token read boundary | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
 | Claude Code | 2.1.337 | Linux | Print | `claude-code-linux-sandbox-v1`: shell sandbox with token-directory read deny | MVP | Blocked by certify's cycle-2 text (0/1) | [gitlab-box evidence](evidence/m3-certify-claude-code-2.1.337.md) |
 | Codex | 0.174.0 | Linux | Headless | `codex-linux-workspace-write-v1`: workspace-write, guide-only token read boundary | MVP | Blocked by certify's join-line hold (0/2) | [gitlab-box evidence](evidence/m3-certify-codex-0.174.0.md) |
 | Codex | Unverified | Native Windows | Unverified | Unverified | MVP | Unverified | [Native Windows grant issue](https://github.com/RoboNater/robomate/issues/11) |
