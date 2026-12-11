@@ -17,12 +17,12 @@ All code and line references reflect `main` at the base of this branch.
 1. **The failure mode is real, cross-model, and not solved by reminders alone.**
    Six documented runs (seven affected tasks, eight distinct transcription or
    fabrication mistakes) show agents corrupting 32-hex task UUIDs (five runs,
-   seven tasks on OpenCode / `muse-spark`) and a 40-hex commit SHA (one run,
-   one task on OpenCode / `deepseek-v4.1-flash`, #725). The `#334` held-task
-   hint and `#434` redelivery pacing (both now shipped) cap the blast radius of
-   a task-ID slip, but do not prevent slips, do not stop misattribution to the
-   transport (#467), and do not catch syntactically valid 40-hex SHA corruption
-   (#725).
+   six affected tasks, seven distinct mistakes on OpenCode / Meta models) and a
+   40-hex commit SHA (one run, one affected task, one mistake on OpenCode /
+   `deepseek-v4.1-flash`, #725). The `#334` held-task hint and `#434` redelivery
+   pacing (both now shipped) cap the blast radius of a task-ID slip, but do not
+   prevent slips, do not stop misattribution to the transport (#467), and do not
+   catch syntactically valid 40-hex SHA corruption (#725).
 2. **Do not remove `task_id` from worker mutations; shorten it instead.**
    Code inspection confirms a worker holds at most one open task at a time,
    including across takeover and reattach. Even so, as Harriet's review on #435
@@ -78,7 +78,7 @@ Counting **distinct mistakes** and **affected tasks** separately from
 | `20261023_cfe84f3e` (`ra011-i327`) | #341 / PR #339 (confirmed 2026-12-07) | bob, OpenCode 1.19.3, `opencode-go/muse-spark-1.3-contributor` | 32-hex `task_id` `d26bf474e1524121b0b08c78eb5c5cb0` → two variants inserting `b5` (33 chars dropping trailing `0`; 34 chars) | 2 | 1 | 6 (`report_progress` ×2, `submit_result` ×3, `ask_orchestrator` ×1) | 4 redeliveries; task lost via `worker_lost`, recovered on RETRY |
 | `20261023_efa94b31` | #341 | bob, OpenCode 1.19.3, `opencode-go/muse-spark-1.3-contributor` | 32-hex `task_id` on two tasks (added char; dropped chars) | 2 | 2 | ≥2 failed submits + lost progress | 25-minute progress gap |
 | `20261102_e1c6a4be` | #386 / PR #432, #334, #434 | bob, OpenCode 1.19.3, `opencode-go/muse-spark-1.3-contributor` | 32-hex `task_id` `…c5809b…` → `…c3789b…` (59 turns after delivery, ~29% context) | 1 | 1 | 8 (`report_progress`, `ask_orchestrator`, 6× `submit_result`) | **966 redeliveries** over ~70 min; ended only by context overflow |
-| `20261112_97ea1cfa` | #467 / PR #484 | bob, OpenCode, Meta model (`muse-spark`) | 32-hex `task_id` `aa465410145144ed8e67914c6fb4bba8` → `…6794c…` (dropped `1`) | 1 | 1 | ≥1 | Small: recovered via #326/#434 `already_held` redelivery; bob misattributed slip to hub delivery |
+| `20261112_97ea1cfa` | #467 / PR #484 | bob, OpenCode, Meta model (`muse-spark` inferred; source names only "Meta model") | 32-hex `task_id` `aa465410145144ed8e67914c6fb4bba8` → `…6794c…` (dropped `1`) | 1 | 1 | ≥1 | Small: recovered via #326/#434 `already_held` redelivery; bob misattributed slip to hub delivery |
 | `20261128_1f56bcce` | #725 / PR #748 | bob, OpenCode 1.19.5, `opencode-go/deepseek-v4.1-flash` | 40-hex `ImplementerResult.commits[0]` (`5d5542c…` with fabricated tail) | 1 | 1 | **0** (accepted by schema regex!) | Silent corruption in stored hub result; bob posted manual PR correction |
 | **Total documented** | **6 runs** | **2 models (Meta `muse-spark`, DeepSeek `v4.1-flash`), OpenCode** | **7 task-ID slips + 1 commit-SHA slip** | **8** | **7** | **≥20** | **1 catastrophic spin (966 redeliveries), 1 silent stored-data corruption** |
 
@@ -386,7 +386,7 @@ independently reviewable issues:
     old-bridge / new-hub compatibility.
 - **Reviewer commands (`Tests`):**
   ```sh
-  uv run --locked pytest tests/test_migrations.py tests/test_store.py tests/test_protocol.py tests/test_worker_client.py tests/test_worker_tools.py tests/test_orchestrator.py tests/test_cli.py tests/test_run_report.py
+  uv run --locked pytest tests/test_database.py tests/test_store.py tests/test_protocol.py tests/test_worker_client.py tests/test_worker_tools.py tests/test_orchestrator.py tests/test_cli.py tests/test_run_report.py
   ROBOMATE_TEST_DB_LATENCY_MS=250 uv run --locked pytest tests/test_protocol.py tests/test_worker_client.py
   ```
 
@@ -496,11 +496,16 @@ TASK_TOOLS = {
 
 def scan(root: Path) -> None:
     # Key: (harness, model, tool)
-    calls = defaultdict(int)
-    bad_id_calls = defaultdict(int)
-    distinct_bad_ids = defaultdict(set)  # (run_dir, bad_id)
-    affected_tasks = defaultdict(set)  # (run_dir, agent, session_id)
-    redeliveries = defaultdict(int)
+    calls: dict[tuple[str, str, str], int] = defaultdict(int)
+    bad_id_calls: dict[tuple[str, str, str], int] = defaultdict(int)
+    distinct_bad_ids: dict[tuple[str, str, str], set[tuple[str, str | None]]] = defaultdict(set)
+    affected_sessions: dict[tuple[str, str, str], set[tuple[str, str | None, str | None]]] = (
+        defaultdict(set)
+    )
+    # TelemetryLog does not log an `already_held` flag; count repeat
+    # `await_assignment` deliveries of an already-seen task_id per run/agent.
+    seen_assignments: set[tuple[str, str | None, str]] = set()
+    repeat_deliveries: dict[tuple[str, str], int] = defaultdict(int)
 
     for path in sorted(root.rglob("*-telemetry.jsonl")):
         harness = model = "unknown"
@@ -515,28 +520,39 @@ def scan(root: Path) -> None:
                 harness = rec.get("harness", harness)
                 model = rec.get("model", model)
                 continue
-            if rec.get("event") != "tool_call" or rec.get("phase") != "finish":
+            # TelemetryLog.finish_tool emits phase="success" or phase="error".
+            if rec.get("event") != "tool_call" or rec.get("phase") not in ("success", "error"):
                 continue
             tool = rec.get("tool", "unknown")
             key = (harness, model, tool)
             calls[key] += 1
-            err = str(rec.get("error") or "").lower()
-            if tool in TASK_TOOLS and any(m in err for m in BAD_ID_MARKERS):
-                bad_id_calls[key] += 1
-                distinct_bad_ids[key].add((str(path.parent), rec.get("task_id")))
-                affected_tasks[key].add((str(path.parent), rec.get("agent"), rec.get("session_id")))
-            if tool == "await_assignment" and rec.get("already_held") is True:
-                redeliveries[(harness, model)] += 1
+            if rec.get("phase") == "error":
+                err = str(rec.get("error") or "").lower()
+                if tool in TASK_TOOLS and any(m in err for m in BAD_ID_MARKERS):
+                    bad_id_calls[key] += 1
+                    distinct_bad_ids[key].add((str(path.parent), rec.get("task_id")))
+                    affected_sessions[key].add(
+                        (str(path.parent), rec.get("agent"), rec.get("session_id"))
+                    )
+            elif tool == "await_assignment" and isinstance(rec.get("task_id"), str):
+                seen_key = (str(path.parent), rec.get("agent"), rec["task_id"])
+                if seen_key in seen_assignments:
+                    repeat_deliveries[(harness, model)] += 1
+                else:
+                    seen_assignments.add(seen_key)
 
     print(
-        f"{'Harness':<14} {'Model':<38} {'Tool':<18} {'Calls':>6} {'BadID':>6} {'Distinct':>8} {'Sessions':>8}"
+        f"{'Harness':<14} {'Model':<38} {'Tool':<18} {'Calls':>6} {'BadID':>6} "
+        f"{'Distinct':>8} {'Sessions':>8} {'RepeatDeliv':>11}"
     )
     for key in sorted(calls):
         if key[2] not in TASK_TOOLS and not bad_id_calls[key]:
             continue
         h, m, t = key
         print(
-            f"{h:<14} {m:<38} {t:<18} {calls[key]:>6} {bad_id_calls[key]:>6} {len(distinct_bad_ids[key]):>8} {len(affected_tasks[key]):>8}"
+            f"{h:<14} {m:<38} {t:<18} {calls[key]:>6} {bad_id_calls[key]:>6} "
+            f"{len(distinct_bad_ids[key]):>8} {len(affected_sessions[key]):>8} "
+            f"{repeat_deliveries[(h, m)]:>11}"
         )
 
 
