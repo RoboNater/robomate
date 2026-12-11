@@ -607,12 +607,33 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
     assert cycles == 3
 
 
-def test_endurance_gives_claude_code_a_supported_blocking_wait() -> None:
+def test_endurance_gives_claude_code_a_single_foreground_command() -> None:
+    # Claude Code 2.1.337 has no TaskOutput tool (#880), so cycle 2 uses the
+    # generic single foreground command with its shell-tool timeout raised.
     action = endurance._long_work_action("claude-code", 210.0)
 
-    assert "run_in_background=true" in action
-    assert "TaskOutput exactly once" in action
-    assert "Do not use `wait`" in action
+    assert "one foreground shell command" in action
+    assert "shell-tool timeout higher than the sleep duration" in action
+    assert "`sleep 210`" in action
+    assert "Start-Sleep" not in action
+    assert "TaskOutput" not in action
+    assert "run_in_background" not in action
+
+
+def test_endurance_keeps_claude_code_on_sleep_under_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Claude Code runs Bash through Git Bash on Windows, where a PowerShell
+    # cmdlet fails; other harnesses keep the PowerShell sleep (#880, r1-1).
+    monkeypatch.setattr(endurance, "os", SimpleNamespace(name="nt"))
+
+    claude = endurance._long_work_action("claude-code", 210.0)
+    codex = endurance._long_work_action("codex", 210.0)
+
+    assert "`sleep 210`" in claude
+    assert "Start-Sleep" not in claude
+    assert "`Start-Sleep -Seconds 210`" in codex
+    assert "`sleep 210`" not in codex
 
 
 async def test_mock_alice_rejects_unexpected_harness(tmp_path: Path) -> None:

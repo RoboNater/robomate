@@ -355,6 +355,31 @@ def test_production_duration_and_success_classification(
     assert "0.170.0" in report
 
 
+def test_join_line_leaves_the_hold_to_the_negotiated_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda _harness: (0, 174, 0))
+    monkeypatch.setattr(certify, "audit_install", lambda *_args: True)
+    lines: list[str] = []
+
+    async def successful_attempt(root: Path, attempt: Attempt) -> None:
+        lines.append(attempt.join_line)
+        root.mkdir()
+        attempt.started = True
+
+    monkeypatch.setattr(certify, "_attempt", successful_attempt)
+    assert certify.run(arguments(harness="codex", mode="headless")) == 0
+    [line] = lines
+    # Codex 0.174.0 kept a join-line timeout_s=15 for every call, so cycle 1's
+    # long hold never happened (#880). Omitting timeout_s lets
+    # join.wait_profile.default_wait_s reach the published profile limit.
+    assert "timeout_s" not in line
+    assert "Call await_assignment and retry every timeout" in line
+    assert "release: true" in line
+
+
 async def test_certifier_pause_crosses_deadline_without_failing(
     monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:

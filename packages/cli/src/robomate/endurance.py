@@ -29,17 +29,12 @@ class EnduranceError(RuntimeError):
 
 
 def _long_work_action(harness: str | None, duration_s: float) -> str:
-    if harness == "claude-code":
-        return (
-            f"Run exactly `sleep {duration_s}` once with Bash using "
-            "run_in_background=true, then immediately call TaskOutput exactly once for that "
-            "task with block=true and a timeout higher than the sleep duration. Do not use "
-            "`wait`, Read, a polling loop, or another sleep. Call no hub MCP tool until "
-            "TaskOutput reports completion; the worker-mcp timer must keep you alive "
-            "independently."
-        )
+    # Claude Code 2.1.337 has no TaskOutput tool, so every harness gets one
+    # foreground sleep with its shell-tool timeout raised above the duration.
+    # Claude Code's Bash tool takes `sleep` on every platform; checked on
+    # Claude Code 2.1.337 (#880).
     command = f"sleep {duration_s:g}"
-    if os.name == "nt":
+    if os.name == "nt" and harness != "claude-code":
         command = f"Start-Sleep -Seconds {duration_s:g}"
     return (
         f"Run exactly `{command}` as one foreground shell command, setting the "
