@@ -479,6 +479,7 @@ class HubReader:
     def __init__(self, url: str, token_file: Path) -> None:
         self.url = url.rstrip("/")
         self.token_file = token_file
+        self.last_agents: list[dict[str, Any]] = []
 
     def call(self, method: str) -> dict[str, Any]:
         token = self.token_file.read_text(encoding="utf-8").strip()
@@ -503,6 +504,10 @@ class HubReader:
         if not isinstance(hub_id, str) or not hub_id:
             raise ValueError("hub.info names no hub_id")
         status = self.call("hub.status")
+        agents = status.get("agents")
+        self.last_agents = (
+            [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else []
+        )
         workflow = status.get("workflow")
         if workflow is None:
             return hub_id, None

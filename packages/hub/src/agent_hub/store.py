@@ -5547,6 +5547,17 @@ class HubStore:
                     (*values.values(), name),
                 )
 
+            live = self._live_row(connection)
+            checkin_workflow_id = str(live["id"]) if live is not None else None
+            self._add_recorded_event(
+                connection,
+                EventKind.AGENT_CHECKED_IN,
+                {"agent": name}
+                | _profile_fields(profile, StandingRole.ORCHESTRATOR)
+                | {"worker_instance_id": session, "superseding": superseding},
+                checkin_workflow_id,
+            )
+
             from .closeout import remember
 
             remember(self, connection)

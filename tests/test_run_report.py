@@ -395,3 +395,103 @@ async def test_interrupted_report_export_retries_on_restart_and_honors_deletion(
     async with restarted.router.lifespan_context(restarted):
         assert not report.exists()
         assert restarted.state.store.read_run_report(run_id).encode() == original
+
+
+def test_run_report_lists_every_model_used_by_workers_and_alice(tmp_path: Path) -> None:
+    """Mid-run model switches for workers and Alice appear in chronological order (#263)."""
+
+    from agent_hub_common import AgentProfile, ModelSource
+
+    store = HubStore(tmp_path / "hub.db")
+    initialize_database(store.path)
+    # Alice joins before the workflow starts on gemini-4-argon.
+    store.join_orchestrator(
+        "alice",
+        "alice-s1",
+        AgentProfile(
+            harness="antigravity",
+            provider="google",
+            model="gemini-4-argon",
+            model_source=ModelSource.ENV,
+            effort="medium",
+            effort_source=ModelSource.ENV,
+        ),
+    )
+    workflow_id = store.start_workflow("Work", policy={"closeout": False, "deliver": "pr"})
+    run_id = store.get_workflow(workflow_id)["run_id"]
+    # Bob checks in on gemini-4-argon, completes a task, then switches through two fallbacks.
+    store.register_worker(
+        "bob",
+        AgentProfile(
+            harness="antigravity",
+            provider="google",
+            model="gemini-4-argon",
+            model_source=ModelSource.ENV,
+        ),
+        standing_role="implementer",
+    )
+    task = store.assign_task("bob", "implementer", "Implement #263", "Do work")
+    store.submit_result(
+        task.id,
+        "bob",
+        ImplementerResult(
+            outcome=ImplementerOutcome.COMPLETED,
+            pr_url=PR,
+            head_sha=HEAD,
+            summary="done",
+        ),
+    )
+    store.register_worker(
+        "bob",
+        AgentProfile(
+            harness="antigravity",
+            provider="anthropic",
+            model="claude-opus-5-5",
+            model_source=ModelSource.ENV,
+        ),
+        standing_role="implementer",
+        takeover=True,
+    )
+    store.register_worker(
+        "bob",
+        AgentProfile(
+            harness="antigravity",
+            provider="google",
+            model="gemini-3.8-flash",
+            model_source=ModelSource.ENV,
+            effort="high",
+            effort_source=ModelSource.ENV,
+        ),
+        standing_role="implementer",
+        takeover=True,
+    )
+    # Alice switches mid-run too.
+    store.join_orchestrator(
+        "alice",
+        "alice-s2",
+        AgentProfile(
+            harness="antigravity",
+            provider="anthropic",
+            model="claude-opus-5-5",
+            model_source=ModelSource.ENV,
+            effort="high",
+            effort_source=ModelSource.ENV,
+        ),
+    )
+    store.request_closeout_reports(run_id, "alice", "alice-s2")
+
+    report = store.read_run_report(run_id)
+    assert "Models used" in report
+    bob_marker = f"Agent\n\n{fenced('bob')}"
+    alice_marker = f"Agent\n\n{fenced('alice')}"
+    # Bob's three models appear in chronological order, including the provider change.
+    bob_section = report.split(bob_marker, 1)[1].split("## Review rounds", 1)[0]
+    first_idx = bob_section.index("antigravity / google / gemini-4-argon")
+    second_idx = bob_section.index("antigravity / anthropic / claude-opus-5-5")
+    third_idx = bob_section.index("antigravity / google / gemini-3.8-flash (effort: high)")
+    assert first_idx < second_idx < third_idx
+    # Alice's pre-workflow and mid-run models both appear in order.
+    alice_section = report.split(alice_marker, 1)[1].split(bob_marker, 1)[0]
+    alice_first = alice_section.index("antigravity / google / gemini-4-argon (effort: medium)")
+    alice_second = alice_section.index("antigravity / anthropic / claude-opus-5-5 (effort: high)")
+    assert alice_first < alice_second

@@ -7,7 +7,8 @@ Run it from the hub's checkout (or name the hub with ``--hub``)::
 
     uv run --project <robomate checkout> python scripts/agent-launcher.py start bob \\
         --role implementer --harness claude-code [--model M] [--effort E] [--interactive]
-    uv run --project <robomate checkout> python scripts/agent-launcher.py resume bob
+    uv run --project <robomate checkout> python scripts/agent-launcher.py resume bob \\
+        [--model M] [--effort E]
     uv run --project <robomate checkout> python scripts/agent-launcher.py stop bob
     uv run --project <robomate checkout> python scripts/agent-launcher.py ask bob
     uv run --project <robomate checkout> python scripts/agent-launcher.py ask post-run \\
@@ -45,7 +46,14 @@ workflow taken from the hub with #223's evidence when the log predates it),
 and resumes the saved conversation with a fixed continuation whose join
 instruction matches that conversation: no recorded join sends the plain join
 line, while a recorded join sends a bounded ``join(..., takeover=true)`` for
-its own seat only (#512). A headless resume also appends its whole-line output
+its own seat only (#512). Optional ``--model`` and ``--effort`` switch the
+model or reasoning effort on the same harness while keeping the saved
+conversation, updating both the harness flags and the bridge's ``HUB_MODEL`` /
+``HUB_EFFORT`` / ``HUB_PROVIDER`` environment and recording the new values on
+the ``resume`` / ``manual_resume`` row so a later plain ``resume`` keeps them
+(#263). A running supervisor checks the hub and session log before every
+automatic resume and stops instead of reverting if a switch is observed.
+A headless resume also appends its whole-line output
 to the run's recorded ``logs/<agent>.log`` beside the terminal, warning and
 continuing if that file cannot be opened or written; ``--log-file`` names the
 file only when the run recorded no log directory (#791). ``stop`` is local
@@ -1613,6 +1621,7 @@ class Joined(common.Launcher):
     """A terminal join outcome, raised after the child's exit row is written (r1-1 on #512)."""
     join_offset: int | None = None
     """Where the current child's bridge telemetry starts, for an interrupted scan (#534)."""
+    _last_workflow: dict[str, Any] | None = None
 
     def setup(self, args: argparse.Namespace) -> None:
         self.agent = args.agent
@@ -1621,6 +1630,7 @@ class Joined(common.Launcher):
         self.joined = False
         self.pending_stop = None
         self.join_offset = None
+        self._last_workflow = None
         self.continue_prompt = continuation(args.agent, args.role, joined=False)
 
     def resume_name(self) -> str:
@@ -1757,6 +1767,102 @@ class Joined(common.Launcher):
                     )
                     return
 
+    def hub_agent(self, workflow: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The hub's latest agent record for ``self.agent``, for workers and Alice."""
+
+        if workflow is not None and isinstance(workflow.get("agent"), dict):
+            return workflow["agent"]
+        for entry in getattr(self.reader, "last_agents", ()):
+            if isinstance(entry, dict) and entry.get("name") == self.agent:
+                return entry
+        current = getattr(self.reader, "current_agent", None)
+        return current if isinstance(current, dict) else None
+
+    def check_model_switch(self, workflow: dict[str, Any] | None) -> None:
+        """Stop before an automatic resume if this agent switched models elsewhere (#263)."""
+
+        if not self.launched:
+            return
+        agent = self.hub_agent(workflow)
+        if agent is not None:
+            activity = agent.get("activity")
+            instance = activity.get("instance") if isinstance(activity, dict) else None
+            stale = getattr(self, "start_instance", _UNSEEN)
+            if stale in (_UNSEEN, None) or instance != stale:
+                hub_harness = agent.get("harness")
+                if (
+                    isinstance(hub_harness, str)
+                    and hub_harness
+                    and hub_harness != "unknown"
+                    and hub_harness != self.harness
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"hub now records {self.agent} on harness {hub_harness!r} "
+                        f"(this supervisor launched {self.harness!r}); stopping instead of "
+                        f"reverting. Run {self.resume_name()} if a resume is still needed.",
+                    )
+                hub_model = agent.get("model")
+                hub_model_source = agent.get("model_source")
+                if (
+                    isinstance(hub_model, str)
+                    and hub_model
+                    and hub_model != "unknown"
+                    and (
+                        (self.args.model and hub_model != self.args.model)
+                        or (not self.args.model and hub_model_source == "env")
+                    )
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"hub now records {self.agent} on model {hub_model!r} "
+                        f"(this supervisor launched {self.args.model or '(default)'!r}); "
+                        f"stopping instead of reverting. Run {self.resume_name()} if a "
+                        "resume is still needed.",
+                    )
+                hub_effort = agent.get("effort")
+                hub_effort_source = agent.get("effort_source")
+                if (
+                    isinstance(hub_effort, str)
+                    and hub_effort
+                    and hub_effort != "unknown"
+                    and (
+                        (self.args.effort and hub_effort != self.args.effort)
+                        or (not self.args.effort and hub_effort_source == "env")
+                    )
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"hub now records {self.agent} with effort {hub_effort!r} "
+                        f"(this supervisor launched {self.args.effort or '(default)'!r}); "
+                        f"stopping instead of reverting. Run {self.resume_name()} if a "
+                        "resume is still needed.",
+                    )
+        for row in reversed(live_rows(self.args.sessions)):
+            if row.get("event") in LAUNCH_EVENTS and row.get("agent") == self.agent:
+                row_harness = row.get("harness")
+                row_model = str(row.get("model") or "")
+                row_effort = str(row.get("effort") or "")
+                if (
+                    (isinstance(row_harness, str) and row_harness != self.harness)
+                    or row_model != self.args.model
+                    or row_effort != self.args.effort
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"session log {self.args.sessions} now records {self.agent} with "
+                        f"harness={row_harness!r}, model={row_model!r}, effort={row_effort!r} "
+                        f"(this supervisor launched harness={self.harness!r}, "
+                        f"model={self.args.model!r}, effort={self.args.effort!r}); "
+                        f"stopping instead of reverting. Run {self.resume_name()} if a resume "
+                        "is still needed.",
+                    )
+                break
+
     def resumable(self, exit_code: int, resumes: int) -> str:
         """Raise a terminal join outcome after the loop has logged the child's exit."""
 
@@ -1765,7 +1871,10 @@ class Joined(common.Launcher):
             self.pending_stop = None
             self.log(event)
             raise stop
-        return super().resumable(exit_code, resumes)
+        decision = super().resumable(exit_code, resumes)
+        if decision == "resume":
+            self.check_model_switch(self._last_workflow)
+        return decision
 
     def manual_resume_text(self) -> str:
         """The manual resume's text, matching this recorded conversation (#512)."""
@@ -1836,6 +1945,7 @@ class Joined(common.Launcher):
             )
         if workflow is not None and workflow.get("run_id"):
             self.run_id = str(workflow["run_id"])
+        self._last_workflow = workflow
         return workflow
 
     def refresh_workflow_id_best_effort(self) -> None:
@@ -2555,7 +2665,9 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     log = log_path(place.sessions, args.agent)
     saved = saved_settings(log, args.agent)
     harness, role = str(saved["harness"]), str(saved["role"])
-    model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+    saved_model, saved_effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+    model = saved_model if args.model is None else args.model
+    effort = saved_effort if args.effort is None else args.effort
     recorded = saved_identity(saved, harness, model, effort)
     lane_tmp = Path(args.lane_tmp_dir).resolve() if args.lane_tmp_dir else recorded.lane_tmp
     check_lane_tmp(harness, lane_tmp)
@@ -4522,6 +4634,17 @@ def parser() -> argparse.ArgumentParser:
     backoff_options(begin)
     again = commands.add_parser("resume", help="resume the saved conversation, with guards")
     again.add_argument("agent")
+    again.add_argument(
+        "--model",
+        default=None,
+        help="switch to this model on the same harness while keeping the saved conversation "
+        "(pass '' to clear a saved model)",
+    )
+    again.add_argument(
+        "--effort",
+        default=None,
+        help="switch to this reasoning effort on the same harness (pass '' to clear)",
+    )
     again.add_argument("--resume-session", help="the exact saved conversation ID")
     again.add_argument("--hub-id", help="expected hub ID when saved metadata is missing")
     again.add_argument("--workflow-id", help="expected workflow ID when saved metadata is missing")
