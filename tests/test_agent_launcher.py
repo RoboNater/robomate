@@ -24,7 +24,7 @@ import sys
 import threading
 import traceback
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -855,6 +855,13 @@ if step == "hang":
             stream.write(json.dumps(row) + "\\n")
     with open(os.environ["FAKE_PID"], "w", encoding="utf-8") as stream:
         stream.write(str(os.getpid()))
+    if terminal_result := os.environ.get("FAKE_TERMINAL_RESULT"):
+        with open("/dev/tty", encoding="utf-8") as terminal:
+            line = terminal.readline().strip()
+        with open(terminal_result, "w", encoding="utf-8") as stream:
+            json.dump({"line": line, "foreground": os.tcgetpgrp(0),
+                       "group": os.getpgrp()}, stream)
+        print(f"received {line}", flush=True)
     time.sleep(600)
 sys.exit(int(step.split(":")[1]))
 """
@@ -6302,6 +6309,11 @@ cli = importlib.util.module_from_spec(spec)
 sys.modules["launcher_cli"] = cli
 spec.loader.exec_module(cli)
 config = json.loads(sys.argv[2])
+if config["terminal"]:
+    import fcntl
+    import termios
+
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
 class Reader:
@@ -6321,7 +6333,7 @@ cli.check_mcp_entry = lambda harness, mode=None: None
 if config["legacy_windows"]:
     # Model an orphan from before the launcher put Windows harnesses in jobs.
     import subprocess
-    cli.common.start_harness = lambda argv, *, headless, **kw: (subprocess.Popen(argv, **kw), None)
+    cli.common.start_harness = lambda argv, **kw: (subprocess.Popen(argv, **kw), None)
 if interrupt_path := config["interrupt_path"]:
     import _thread
     import threading
@@ -6356,6 +6368,7 @@ def spawn_background_launcher(
     legacy_windows: bool = False,
     cmd_shim: bool = False,
     interrupt_path: Path | None = None,
+    terminal: int | None = None,
 ) -> subprocess.Popen[str]:
     """Run the real launcher in a subprocess, hanging its fake harness (#534)."""
 
@@ -6366,6 +6379,7 @@ def spawn_background_launcher(
         "command": fake_command(area, cmd_shim=cmd_shim),
         "legacy_windows": os.name == "nt" and legacy_windows,
         "interrupt_path": str(interrupt_path) if interrupt_path is not None else None,
+        "terminal": terminal is not None,
         "hub_id": HUB,
         "workflow_id": WORKFLOW,
         "run_id": RUN,
@@ -6386,6 +6400,7 @@ def spawn_background_launcher(
             "0",
             "--read-retry-delay-s",
             "0",
+            *(["--interactive"] if terminal is not None else []),
         ],
     }
     with (area["root"] / "background-launcher.log").open("wb") as output:
@@ -6398,8 +6413,10 @@ def spawn_background_launcher(
             ],
             cwd=area["root"],
             env=os.environ | {"PYTHONIOENCODING": "utf-8"},
-            stdout=output,
+            stdin=terminal,
+            stdout=output if terminal is None else terminal,
             stderr=subprocess.PIPE,
+            start_new_session=terminal is not None,
             text=True,
             encoding="utf-8",
         )
@@ -6432,6 +6449,151 @@ def wait_for_launch(area: dict[str, Path]) -> dict[str, Any]:
 
 def stop_words(area: dict[str, Path]) -> list[str]:
     return ["stop", "bob", "--hub", str(area["checkout"])]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="group evidence uses procfs")
+@pytest.mark.parametrize("scenario", ["leader-gone", "leader-vanishes", "stale-group"])
+def test_stop_checks_ownership_after_the_group_leader_exits(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    scenario: str,
+) -> None:
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    descendant = area["root"] / "descendant.py"
+    descendant.write_text(
+        fake_harness.CHILD_PID_RECORD + "\nimport time\ntime.sleep(600)\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    process = spawn_background_launcher(area, monkeypatch)
+    try:
+        start = wait_for_launch(area)
+        leader = start["pid"]
+        pids = wait_until_sync(
+            lambda: pids if len(pids := live_own_pids(fake_supervision.pids)) == 2 else None,
+            "both fake processes run before the launcher is killed",
+        )
+        assert pids is not None
+        (member,) = [pid for pid in pids if pid != leader]
+        kill_background_launcher(process, start)
+
+        def kill_leader() -> None:
+            os.kill(leader, signal.SIGKILL)
+            wait_until_sync(lambda: not RECOVERY.process_alive(leader), "the group leader exits")
+            assert RECOVERY.process_alive(member)
+
+        if scenario == "leader-vanishes":
+            collect: Callable[[int], dict[int, str]] = LAUNCHER.collect_descendants
+
+            def collect_then_kill(pid: int) -> dict[int, str]:
+                descendants = collect(pid)
+                kill_leader()
+                return descendants
+
+            monkeypatch.setattr(LAUNCHER, "collect_descendants", collect_then_kill)
+        else:
+            kill_leader()
+
+        if scenario == "stale-group":
+            # Model reuse with a real leaderless group under the recorded
+            # number whose member carries a different launch marker.
+            journal = area["sessions"] / "bob.jsonl"
+            journal.write_text(
+                json.dumps(start | {"group_marker": "0" * 32}) + "\n", encoding="utf-8"
+            )
+            assert (
+                CLI.main(stop_words(area), programs=programs(area)) == LAUNCHER.EXIT_CANNOT_RESUME
+            )
+            assert RECOVERY.process_alive(member)
+            assert [row["event"] for row in rows(area)] == ["start"]
+        else:
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+            (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
+            assert exit_row["pgid"] == start["pgid"] == leader
+            assert exit_row["stopped_by"] == "agent-launcher stop"
+            assert not RECOVERY.process_alive(member)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux controlling PTY probe")
+@pytest.mark.parametrize("stop_attached", [False, True])
+def test_interactive_launcher_keeps_the_terminal_and_cleans_its_group(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    stop_attached: bool,
+) -> None:
+    import pty
+    import termios
+
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    descendant = area["root"] / "descendant.py"
+    descendant.write_text(
+        "import signal, time\nsignal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        + fake_harness.CHILD_PID_RECORD
+        + "\ntime.sleep(600)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    input_record = area["root"] / "terminal.json"
+    monkeypatch.setenv("FAKE_TERMINAL_RESULT", str(input_record))
+    master, slave = pty.openpty()
+    process = None
+    try:
+        os.set_blocking(master, False)
+        terminal_settings = termios.tcgetattr(slave)
+        process = spawn_background_launcher(area, monkeypatch, terminal=slave)
+        start = wait_for_launch(area)
+        assert os.tcgetpgrp(master) == start["launcher_pid"]
+        os.write(master, b"operator input\n")
+        input_data = wait_until_sync(
+            lambda: (
+                input_record.read_text(encoding="utf-8") or None if input_record.exists() else None
+            ),
+            "the harness reads from its controlling terminal",
+        )
+        assert input_data is not None
+        assert json.loads(input_data) == {
+            "line": "operator input",
+            "foreground": start["pid"],
+            "group": start["pid"],
+        }
+        output = bytearray()
+
+        def relayed_output() -> bool:
+            with suppress(BlockingIOError):
+                output.extend(os.read(master, 4096))
+            return b"received operator input" in output
+
+        assert wait_until_sync(relayed_output, "the harness output reaches the operator terminal")
+        assert os.tcgetpgrp(master) == start["launcher_pid"]
+        assert launches(area)[0]["env"]["HUB_HARNESS_MODE"] == "interactive"
+        assert wait_until_sync(
+            lambda: len(live_own_pids(fake_supervision.pids)) == 2,
+            "the harness and its SIGHUP-ignoring descendant both run",
+        )
+        if stop_attached:
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        else:
+            os.kill(start["pid"], signal.SIGTERM)
+            assert process.wait(timeout=LIVENESS_S) == 256 - signal.SIGTERM
+        assert termios.tcgetattr(slave) == terminal_settings
+        assert wait_until_sync(
+            lambda: not live_own_pids(fake_supervision.pids), "no interactive child survives"
+        )
+        (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
+        assert exit_row["pgid"] == start["pgid"] == start["pid"]
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+        os.close(slave)
+        os.close(master)
 
 
 @pytest.mark.parametrize(

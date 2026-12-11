@@ -120,7 +120,7 @@ import time
 import urllib.error
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1262,8 +1262,43 @@ def stop_launcher(log: Path, agent: str, pid: int) -> int:
     )
 
 
-def terminate_recorded(pid: int, pgid: int | None) -> bool:
-    """Stop a checked orphan group, or use the legacy path for rows without one."""
+def terminate_recorded_group(agent: str, pid: int, launch: Mapping[str, Any]) -> bool:
+    """Stop the verified private group, including when its leader exits during inspection."""
+
+    marker = launch.get("group_marker")
+    try:
+        identity = common.posix_process_identity(pid)
+        if process_alive(pid) and check_recorded_process(agent, pid, launch.get("process")):
+            expected = launch.get("process_start")
+            if identity is None or (
+                "process_start" in launch
+                and (expected is None or common.boot_scoped_identity(identity) != expected)
+            ):
+                return not process_alive(pid) and common.signal_orphan_group(pid, marker)
+            if common.in_harness_group(pid, pid):
+                # Capture descendants that moved groups before their leader
+                # exits and reparents them (#879).
+                descendants = common.collect_descendants(pid)
+                if common.posix_process_identity(pid) == identity and common.in_harness_group(
+                    pid, pid
+                ):
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    else:
+                        descendants_gone = common.terminate_descendants(
+                            descendants, root_pid=pid, root_identity=identity
+                        )
+                        return descendants_gone and common.wait_descendants_gone({pid: identity})
+        return not process_alive(pid) and common.signal_orphan_group(pid, marker)
+    except OSError as exc:
+        say(f"could not signal harness process group {pid}: {exc}")
+        return False
+
+
+def terminate_recorded(pid: int) -> bool:
+    """Stop a verified PID from a legacy launch row without a job or group."""
 
     descendants: dict[int, str] = {}
     leader_identity: str | None = None
@@ -1278,60 +1313,39 @@ def terminate_recorded(pid: int, pgid: int | None) -> bool:
             )
             if result.returncode != 0:
                 return False
-        elif pgid is not None:
-            if os.getpgid(pid) != pgid or os.getsid(pid) != pgid:
-                return False
-            # Walk parent links before the group kill so descendants in their
-            # own session/process group (setsid) are captured before the leader
-            # exits and reparents them (#879).
-            leader_identity = common.posix_process_identity(pid)
-            descendants = common.collect_descendants(pid)
-            if os.getpgid(pid) != pgid or os.getsid(pid) != pgid:
-                return False
-            # Signal once while the verified leader is still present. A
-            # graceful signal could let it exit before killing its helpers.
-            os.killpg(pgid, signal.SIGKILL)
         else:
             leader_identity = common.posix_process_identity(pid)
             descendants = common.collect_descendants(pid)
             os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        return pgid is None
+        return True
     except (OSError, subprocess.TimeoutExpired) as exc:
         say(f"could not signal harness pid {pid}: {exc}")
         return False
-    descendants_gone = True
-    if os.name != "nt" and pgid is not None:
-        # Second walk after the group kill narrows the daemonize window, then
-        # SIGKILL each still-alive descendant after re-checking its identity (#879).
-        descendants_gone = common.terminate_descendants(
-            descendants, root_pid=pid, root_identity=leader_identity
-        )
     deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
     while time.monotonic() < deadline:
         if not process_alive(pid):
-            if os.name != "nt" and pgid is None:
-                descendants_gone = common.terminate_descendants(
-                    descendants, root_pid=pid, root_identity=leader_identity
-                )
-            return descendants_gone
-        time.sleep(STOP_POLL_S)
-    if os.name != "nt" and pgid is None:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            descendants_gone = common.terminate_descendants(
+            return common.terminate_descendants(
                 descendants, root_pid=pid, root_identity=leader_identity
             )
-            return descendants_gone and not process_alive(pid)
+        time.sleep(STOP_POLL_S)
+    if os.name == "nt":
+        return not process_alive(pid)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
         descendants_gone = common.terminate_descendants(
             descendants, root_pid=pid, root_identity=leader_identity
         )
-        deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
-        while time.monotonic() < deadline:
-            if not process_alive(pid):
-                return descendants_gone
-            time.sleep(STOP_POLL_S)
+        return descendants_gone and not process_alive(pid)
+    descendants_gone = common.terminate_descendants(
+        descendants, root_pid=pid, root_identity=leader_identity
+    )
+    deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
+    while time.monotonic() < deadline:
+        if not process_alive(pid):
+            return descendants_gone
+        time.sleep(STOP_POLL_S)
     return descendants_gone and not process_alive(pid)
 
 
@@ -1446,14 +1460,43 @@ def stop_orphaned(log: Path, agent: str) -> int:
         stopped = stop_recorded_job(job)
         record_orphan_stop(log, agent, rows, last, pid, already_stopped=not stopped, job=job)
         return 0
-    if not process_alive(pid):
+    pgid = launch.get("pgid") if os.name != "nt" else None
+    if pgid is not None and (type(pgid) is not int or pgid != pid):
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME,
+            "stop_unidentified",
+            f"{agent}'s recorded group {pgid!r} does not match its leader pid {pid}. "
+            "Left it alone.",
+        )
+    if pgid is not None:
+        stopped = terminate_recorded_group(agent, pid, launch)
+    elif not process_alive(pid):
         say(
             f"Nothing is running for {agent}: recorded harness pid {pid} is gone. Nothing was "
             "changed; use --confirm-stopped on resume if no exit was recorded."
         )
         return 0
-    recorded = launch.get("process")
+    else:
+        stopped = not check_recorded_process(
+            agent, pid, launch.get("process")
+        ) or terminate_recorded(pid)
+    if not stopped:
+        target = f"process group {pgid}" if pgid is not None else f"harness pid {pid}"
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME,
+            "stop_unconfirmed",
+            f"Could not verify and stop {agent}'s {target}; no exit row was written. "
+            "Inspect that process or group.",
+        )
+    tree = {"pgid": pgid} if pgid is not None else {"tree_root_pid": pid} if os.name == "nt" else {}
+    record_orphan_stop(log, agent, rows, last, pid, **tree)
+    return 0
+
+
+def check_recorded_process(agent: str, pid: int, recorded: object) -> bool:
     current = process_name(pid)
+    if not process_alive(pid):
+        return False
     if not isinstance(recorded, str) or not recorded:
         raise common.Stop(
             common.EXIT_CANNOT_RESUME,
@@ -1470,24 +1513,7 @@ def stop_orphaned(log: Path, agent: str) -> int:
             f"{recorded!r}; the PID may have been reused. Left it alone. Verify the process "
             "before stopping it; nothing was changed.",
         )
-    pgid = launch.get("pgid") if os.name != "nt" else None
-    if pgid is not None and (type(pgid) is not int or pgid != pid):
-        raise common.Stop(
-            common.EXIT_CANNOT_RESUME,
-            "stop_unidentified",
-            f"{agent}'s recorded group {pgid!r} does not match its leader pid {pid}. "
-            "Left it alone.",
-        )
-    if not terminate_recorded(pid, pgid):
-        raise common.Stop(
-            common.EXIT_CANNOT_RESUME,
-            "stop_unconfirmed",
-            f"Could not confirm that {agent}'s harness pid {pid} exited; no exit row was "
-            "written. Inspect that process.",
-        )
-    tree = {"pgid": pgid} if pgid is not None else {"tree_root_pid": pid} if os.name == "nt" else {}
-    record_orphan_stop(log, agent, rows, last, pid, **tree)
-    return 0
+    return True
 
 
 def record_orphan_stop(
@@ -2156,23 +2182,55 @@ def run_interactive(
 
     codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
     before = codex_rollouts(codex_home) if row["harness"] == "codex" else set()
-    try:
-        child, job = common.start_harness(argv, headless=False, cwd=cwd, env=dict(env))
-    except OSError as exc:
-        raise common.Stop(
-            common.EXIT_CANNOT_RESUME, "launch_unavailable", f"Could not start the harness: {exc}"
-        ) from exc
-    tree = common.harness_tree_fields(child, job, headless=False)
-    row = row | {"launcher_pid": os.getpid(), "process": common.process_identity(child.pid)}
-    try:
-        common.log_session(log, event=event, pid=child.pid, interactive=True, **row, **tree)
+    environment = dict(env)
+    if os.name != "nt":
+        from launcher_terminal import interactive_terminal
+
+        marker = uuid.uuid4().hex
+        environment[common.HARNESS_GROUP_ENV] = marker
+        terminal_context = interactive_terminal()
+    else:
+        terminal_context = nullcontext()
+    interrupted = False
+    with terminal_context as terminal:
         try:
-            code = child.wait()
-        except KeyboardInterrupt:
-            code = child.wait()
-    finally:
-        if job is not None:
-            job.close()
+            if terminal is None:
+                child, job = common.start_harness(argv, cwd=cwd, env=environment)
+            else:
+                child, job = terminal.start(argv, cwd=cwd, env=environment), None
+        except OSError as exc:
+            raise common.Stop(
+                common.EXIT_CANNOT_RESUME,
+                "launch_unavailable",
+                f"Could not start the harness: {exc}",
+            ) from exc
+        tree = common.harness_tree_fields(child, job)
+        row = row | {"launcher_pid": os.getpid(), "process": common.process_identity(child.pid)}
+        ownership = (
+            {
+                "group_marker": marker,
+                "process_start": common.boot_scoped_identity(
+                    common.posix_process_identity(child.pid)
+                ),
+            }
+            if terminal is not None
+            else {}
+        )
+        try:
+            common.log_session(
+                log, event=event, pid=child.pid, interactive=True, **row, **tree, **ownership
+            )
+            if terminal is None:
+                try:
+                    code = child.wait()
+                except KeyboardInterrupt:
+                    code = child.wait()
+            else:
+                code = terminal.wait(child)
+                interrupted = terminal.interrupted
+        finally:
+            if job is not None:
+                job.close()
     if row["conversation_id"] is None:
         found = None
         if row["harness"] == "codex":
@@ -2194,6 +2252,11 @@ def run_interactive(
                 )
             )
     common.log_session(log, event="exit", exit_code=code, interactive=True, **row, **tree)
+    if interrupted:
+        common.log_session(
+            log, event="stop", reason="interrupted", exit_code=common.EXIT_INTERRUPTED, **row
+        )
+        return common.EXIT_INTERRUPTED
     return code
 
 

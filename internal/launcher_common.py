@@ -65,6 +65,7 @@ HUB_TIMEOUT_S = 10.0
 RELAY_GRACE_S = 0.5
 # How long a terminated harness child has to exit before it is killed.
 CHILD_KILL_AFTER_S = 10.0
+HARNESS_GROUP_ENV = "ROBOMATE_HARNESS_GROUP"
 
 EXIT_DONE = 0
 EXIT_RESUMES_SPENT = 1
@@ -706,7 +707,12 @@ class Launcher:
         # A later `stop` compares this with the live process name (#534, #176).
         if self.child is not None:
             fields["process"] = process_identity(self.child.pid)
-            fields.update(harness_tree_fields(self.child, self.child_job, headless=True))
+            fields.update(harness_tree_fields(self.child, self.child_job))
+            if os.name != "nt":
+                fields["group_marker"] = launch_id
+                fields["process_start"] = boot_scoped_identity(
+                    posix_process_identity(self.child.pid)
+                )
         if self.harness == "opencode":
             fields["launch_id"] = launch_id
         return fields
@@ -721,6 +727,7 @@ class Launcher:
         if self.interrupted:
             raise Stop(EXIT_INTERRUPTED, "interrupted", "interrupted")
 
+        launch_id = uuid.uuid4().hex
         self.resumes = resumes
         cwd = Path(getattr(self.args, "cwd", None) or Path.cwd()).resolve()
         environment = launch_environment(cwd, getattr(self.args, "env", None))
@@ -733,7 +740,6 @@ class Launcher:
             if match and tuple(map(int, match.groups())) >= (2, 1, 325):
                 position = argv.index("-p") if "-p" in argv else len(argv)
                 argv = [*argv[:position], "--permission-prompts", "none", *argv[position:]]
-        launch_id = ""
         if self.harness == "opencode":
             from opencode_headless import prepare
             from permission_trace import PermissionTrace
@@ -747,7 +753,6 @@ class Launcher:
                 uv_cache=getattr(getattr(self.args, "identity", None), "uv_cache", None),
                 token_file=self.args.token_file,
             )
-            launch_id = uuid.uuid4().hex
             trace_path = self.args.sessions.with_name(f"permission-{launch_id}.jsonl")
             environment["ROBOMATE_PERMISSION_EVENTS"] = str(trace_path)
             environment["ROBOMATE_PERMISSION_LAUNCH"] = launch_id
@@ -757,11 +762,12 @@ class Launcher:
                 trace = PermissionTrace(trace_path, launch_id)
             except OSError:
                 say("permission trace creation failed; local permission observation unavailable")
+        if os.name != "nt":
+            environment[HARNESS_GROUP_ENV] = launch_id
         self.stopped_tree = {}
         self._child_descendants = {}
         self.child, self.child_job = start_harness(
             argv,
-            headless=True,
             stdin=subprocess.PIPE if launch.stdin is not None else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -973,7 +979,7 @@ class Launcher:
         job = self.child_job
         descendants = self._child_descendants
         self._child_descendants = {}
-        self.stopped_tree = harness_tree_fields(child, job, headless=True)
+        self.stopped_tree = harness_tree_fields(child, job)
         if job is not None:
             job.close()
         elif os.name != "nt":
@@ -1341,23 +1347,19 @@ class Launcher:
 
 
 def start_harness(
-    argv: list[str], *, headless: bool, **kwargs: Any
+    argv: list[str], **kwargs: Any
 ) -> tuple[subprocess.Popen[str], HarnessJob | None]:
     if os.name == "nt":
         from launcher_job import start_in_job
 
         return start_in_job(argv, **kwargs)
-    # Interactive launches share the operator's controlling terminal. Moving
-    # one to a new session would break terminal input, Ctrl-C and /dev/tty.
-    return subprocess.Popen(argv, start_new_session=headless, **kwargs), None
+    return subprocess.Popen(argv, start_new_session=True, **kwargs), None
 
 
-def harness_tree_fields(
-    child: subprocess.Popen[str], job: HarnessJob | None, *, headless: bool
-) -> dict[str, object]:
+def harness_tree_fields(child: subprocess.Popen[str], job: HarnessJob | None) -> dict[str, object]:
     if job is not None:
         return {"job": job.name}
-    return {"pgid": child.pid} if headless and os.name != "nt" else {}
+    return {"pgid": child.pid} if os.name != "nt" else {}
 
 
 def wait_for_harness(child: subprocess.Popen[str]) -> int:
@@ -1531,6 +1533,60 @@ def posix_process_identity(pid: int) -> str | None:
         snap = _read_proc_stat(pid)
         return snap.identity if snap is not None else None
     return _read_ps_identity(pid)
+
+
+def boot_scoped_identity(identity: str | None) -> str | None:
+    """Qualify the Linux start tick before persisting it across reboots."""
+
+    if identity is None or not identity.startswith("proc:"):
+        return identity
+    try:
+        boot = (_PROC_ROOT / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    return f"{boot}:{identity}" if boot else None
+
+
+def in_harness_group(pid: int, pgid: int) -> bool:
+    """A launcher-created group is also the initial group of a private session."""
+
+    try:
+        return os.getpgid(pid) == pgid and os.getsid(pid) == pgid
+    except ProcessLookupError:
+        return False
+
+
+def has_group_marker(pid: int, marker: object) -> bool:
+    """Match an exact initial environment entry without exposing the environment."""
+
+    if not isinstance(marker, str) or re.fullmatch(r"[0-9a-f]{32}", marker) is None:
+        return False
+    try:
+        environment = (_PROC_ROOT / str(pid) / "environ").read_bytes()
+    except OSError:
+        return False
+    return f"{HARNESS_GROUP_ENV}={marker}".encode("ascii") in environment.split(b"\0")
+
+
+def signal_orphan_group(pgid: int, marker: object) -> bool:
+    """Signal a leaderless group only with a live witness from the recorded launch."""
+
+    if not isinstance(marker, str) or not _PROC_ROOT.is_dir():
+        return False
+    members = {
+        pid: snap.identity
+        for pid, snap in posix_process_table().items()
+        if pid != pgid and in_harness_group(pid, pgid)
+    }
+    for pid, identity in members.items():
+        if (
+            has_group_marker(pid, marker)
+            and posix_process_identity(pid) == identity
+            and in_harness_group(pid, pgid)
+        ):
+            signal_harness_group(pgid, signal.SIGKILL)
+            return wait_descendants_gone(members)
+    return False
 
 
 def collect_descendants(
