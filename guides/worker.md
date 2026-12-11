@@ -17,7 +17,15 @@ owns orchestration; you own only the task currently assigned to you.
    If the join output is truncated, call `get_role_guide("worker")` before
    `await_assignment` to read the complete etiquette guide.
 2. Call `await_assignment()` without timeout_s to use `join.wait_profile.default_wait_s`.
-   A timeout is normal: call again. Never poll in a tight loop. Profile maxima:
+   A timeout is normal: immediately call `await_assignment()` again, even after
+   many consecutive timeouts. Never end your turn to wait for Alice or the
+   operator — not in a headless runtime and not in an interactive session, where
+   ending a turn leaves you silently idle at the prompt while the bridge keeps
+   heartbeating. Never reply with phrases such as "stopped holding", "ask me to
+   keep waiting", or "tell me when…" an assignment is ready; while waiting for
+   an assignment, every reply must call `await_assignment()` until it delivers
+   a task or returns `release: true`. Never poll in a
+   tight loop. Profile maxima:
    Claude Code print 1780 s; Codex/OpenCode/Antigravity 1800 s; Claude Code
    interactive, unknown modes and old static entries 100 s. These are profile
    maxima. The negotiated `join.wait_profile.max_hold_s` caps both omitted and
@@ -57,7 +65,12 @@ owns orchestration; you own only the task currently assigned to you.
 5. Call `submit_result(task_id, result)` once the task is complete, blocked, or
    failed. Use the typed result for the assigned role. If validation rejects
    it, correct the payload and retry while the task remains open.
-6. Return to `await_assignment`. Exit only when it returns `release: true`.
+6. Immediately return to `await_assignment()` in the foreground after
+   `submit_result` — even while forge CI is still running or has failed. Do not
+   leave `await_assignment()` to watch, diagnose, or retry CI on your own;
+   Alice's merge gate owns CI and will assign a repair task if needed. Never
+   end your turn after submitting a result; exit only when `await_assignment()`
+   returns `release: true`.
 
 The loop is:
 
@@ -134,17 +147,22 @@ in the worktree or `closeout/`. Normal repository setup and check caches
 ## Waiting
 
 <!-- Headless turn end: #115. -->
+<!-- Interactive silent stall: #396. -->
 
 Every reply must contain a tool call until await_assignment returns release: true.
 If you wait for CI or other work, wait in the foreground. Do not end your turn
 until await_assignment returns release: true.
 
 A headless runtime (`claude -p`, `codex exec`, `opencode run`, `agy -p`) exits
-when your turn ends; the hub then declares you lost and fails your task. Never
-end your turn to wait for CI, a background command, a long test run, or Alice,
-and never end it promising to continue once a background job finishes. Wait in
-the foreground instead: a foreground CI watch or bounded polling of the checks,
-using the effective hub wait profile (interactive Claude keeps calls under 120 s).
+when your turn ends; the hub then declares you lost and fails your task. An
+interactive session does not exit — it sits silently at its prompt while its
+MCP bridge keeps heartbeating, stalling the run until a human intervenes. Never
+end your turn to wait for CI, a background command, a long test run, Alice, or
+the operator, and never reply with phrases such as "stopped holding", "ask me
+to keep waiting", or "tell me when…", and never end it promising to continue
+once a background job finishes. Wait in the foreground instead: a foreground CI watch
+or bounded polling of the checks, using the effective hub wait profile
+(interactive Claude keeps calls under 120 s).
 
 <!-- Codex hub-wait polling: #558. -->
 

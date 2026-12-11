@@ -1484,3 +1484,75 @@ def test_served_guides_state_role_principle_and_reservation_decision_ownership(
         .split()
     )
     assert "Check the implementer's proposed shared-counter reservation decision" in reviewer
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: str) -> None:
+    """#396: repeat never-end-turn and forbidden phrasing at all three #316 break points."""
+    worker = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge=forge).body).decode("utf-8").split()
+    )
+    for fragment in (
+        "A timeout is normal: immediately call `await_assignment()` again",
+        "even after many consecutive timeouts",
+        "Never end your turn to wait for Alice or the operator",
+        "interactive session",
+        "silently idle at the prompt while the bridge keeps heartbeating",
+        '"stopped holding"',
+        '"ask me to keep waiting"',
+        '"tell me when…"',
+        "while waiting for an assignment, every reply must call `await_assignment()` "
+        "until it delivers a task or returns `release: true`",
+        "Immediately return to `await_assignment()` in the foreground after `submit_result`",
+        "even while forge CI is still running or has failed",
+        "Do not leave `await_assignment()` to watch, diagnose, or retry CI on your own",
+        "Alice's merge gate owns CI",
+        "Never end your turn after submitting a result",
+        "An interactive session does not exit",
+        "sits silently at its prompt while its MCP bridge keeps heartbeating",
+    ):
+        assert fragment in worker, f"worker/{forge} missing {fragment!r}"
+
+    implementer = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    for fragment in (
+        "After `submit_result` returns, immediately call `await_assignment()` in the foreground",
+        "even while forge CI is still running or has failed",
+        "Do not leave `await_assignment()` to watch or diagnose CI on your own",
+        "Alice's merge gate owns CI",
+        "never end your turn",
+    ):
+        assert fragment in implementer, f"implementer/{forge} missing {fragment!r}"
+
+    orchestrator = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    event_loop = orchestrator.split("## Durable event loop", 1)[1].split("## Typed result", 1)[0]
+    for fragment in (
+        "A timeout is normal: immediately call `wait_for_event` again, "
+        "and never end your turn on a timeout",
+        "In an interactive session, ending your turn leaves you silently idle at the prompt "
+        "while the MCP bridge keeps heartbeating",
+        '"stopped holding"',
+        '"ask me to keep waiting"',
+        '"tell me when…"',
+    ):
+        assert fragment in event_loop, f"orchestrator/{forge} event loop missing {fragment!r}"
+
+    escalation = orchestrator.split("## Escalation", 1)[1].split("## WRAP-UP", 1)[0]
+    for fragment in (
+        "After `ask_user` returns, keep calling `wait_for_event` until the `user_answered` event",
+        "a timeout is normal and means call `wait_for_event` again",
+        "Never end the turn to wait for the operator",
+        "in an interactive session that leaves you silently idle at the prompt "
+        "while the bridge keeps heartbeating",
+        '"stopped holding"',
+        '"ask me to keep waiting"',
+        '"tell me when…"',
+    ):
+        assert fragment in escalation, f"orchestrator/{forge} escalation missing {fragment!r}"

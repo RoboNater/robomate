@@ -287,7 +287,8 @@ completed or active phase.
 
 Keep the `delivery_id` of the event being handled. After its action finishes,
 pass it as `ack` on the next `wait_for_event(ack=<delivery_id>)`; do not ack
-before the action. A timeout is normal. While a closeout collection is open,
+before the action. A timeout is normal: immediately call `wait_for_event` again,
+and never end your turn on a timeout. While a closeout collection is open,
 `wait_for_event` returning `event: null` means call
 `get_closeout_reports(run_id)` before waiting again: collection deadline expiry
 can end the hold without queuing an event. Proceed once no worker remains `awaiting_report`; otherwise wait again
@@ -301,12 +302,18 @@ If a final event still needs acknowledgement, use
 work events from redelivery when their run ends and preserves their delivery state.
 
 <!-- Headless turn end: #115. -->
+<!-- Interactive silent stall: #396. -->
 
 In a headless runtime (`claude -p`, `codex exec`, `opencode run`, `agy -p`) the
-process exits when your turn ends. End your turn when the workflow is `done` or
-when Operator abandonment calls for exit. Never end it to wait for the operator, CI, a worker, or a background
-command: keep waiting in the foreground with `wait_for_event` or the merge
-gate. Hub waits use the effective profile; interactive Claude keeps calls under 120 s.
+process exits when your turn ends. In an interactive session, ending your turn
+leaves you silently idle at the prompt while the MCP bridge keeps heartbeating,
+stalling the run until a human intervenes. End your turn only when the workflow
+is `done`, when Operator abandonment calls for exit, or when a required hub tool
+is unavailable. Never end it to wait for the operator, CI, a worker, or a
+background command, and never reply with phrases such as "stopped holding",
+"ask me to keep waiting", or "tell me when…": keep waiting in the foreground
+with `wait_for_event` or the merge gate. Hub waits use the effective profile;
+interactive Claude keeps calls under 120 s.
 
 <!-- Codex hub-wait polling: #558. -->
 
@@ -769,12 +776,15 @@ Give two or three options, a one-sentence recommendation, and the exact
 worker prompt or action you will take if it is
 accepted so the operator can approve it in one word.
 
-Then keep calling `wait_for_event` until the `user_answered` event for that
-`question_id` arrives or a later event settles its wait binding. Never end the
-turn to wait for the operator, and keep waiting if the wall-time rail expires.
-That expiry is itself an escalation. Handle and
-ack other events meanwhile, but do not release workers, advance the escalated
-route, or silently expand scope.
+After `ask_user` returns, keep calling `wait_for_event` until the `user_answered`
+event for that `question_id` arrives or a later event settles its wait binding;
+a timeout is normal and means call `wait_for_event` again. Never end the turn to
+wait for the operator — in an interactive session that leaves you silently idle
+at the prompt while the bridge keeps heartbeating — and never reply with phrases
+such as "stopped holding", "ask me to keep waiting", or "tell me when…" the
+operator answers. Keep waiting if the wall-time rail expires; that expiry is
+itself an escalation. Handle and ack other events meanwhile, but do not release
+workers, advance the escalated route, or silently expand scope.
 
 If a later `task_completed` event settles a bound task-wait question and the
 remaining action is unambiguous under the existing scope and authority, call
