@@ -1579,7 +1579,7 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
         # After their exits the command keeps the hub up for the hand recovery.
         wait_until_sync(
             lambda: (
-                "keeping the hub up until the run is done" in output.read_text(encoding="utf-8")
+                "waiting until the run is done" in output.read_text(encoding="utf-8")
                 or started.poll() is not None
             ),
             "start-run keeps the hub after its launchers exit",
@@ -2370,6 +2370,7 @@ def test_no_auto_start_standby_warning_before_stopping_hub(
         ("auto", "done", 0, 2, None, 0),
         ("auto", "abandoned", 7, 124, None, 7),
         ("auto", "done", 0, 0, "interrupt", 130),
+        ("auto", "done", 0, 0, "interrupt after restart", 130),
         ("auto", "done", 0, 0, "reused the hub", 0),
         ("auto", "active", 0, 0, "another workflow", 1),
         ("auto", "escalated", 0, 0, "workflow is escalated", 1),
@@ -2441,15 +2442,17 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
             run.hub = object()
         return {}
 
-    def supervise(_: Any) -> int:
-        if skip == "interrupt":
+    def supervise(run: Any) -> int:
+        if skip in ("interrupt", "interrupt after restart"):
+            run.followed_restart = skip == "interrupt after restart"
             raise KeyboardInterrupt
         return launcher_exit
 
     def stop_hub(run: Any) -> None:
         marker = run.checkout / "shutdown"
         assert marker.read_text(encoding="utf-8") == "agents stopped"
-        marker.write_text("hub stopped", encoding="utf-8")
+        if not run.followed_restart:
+            marker.write_text("hub stopped", encoding="utf-8")
 
     monkeypatch.setattr(START, "start_hub", start_hub)
     monkeypatch.setattr(START, "supervise", supervise)
@@ -2463,9 +2466,12 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
     assert START.start(values, policy) == expected
     out, err = capfd.readouterr()
     marker = checkout / "review.json"
-    if mode == "off" or skip == "interrupt":
+    if mode == "off" or skip in ("interrupt", "interrupt after restart"):
         assert not marker.exists()
         assert "post-run" not in out
+        if skip == "interrupt after restart":
+            assert "leaving the restarted hub running" in out
+            assert "stopping the agents and the hub" not in out
         return
     if skip:
         assert not marker.exists()
@@ -3164,3 +3170,108 @@ def test_down_without_launchers_ends_start_run(smoke: dict[str, Any]) -> None:
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+def test_start_run_waits_for_a_restarted_hub_without_stopping_it(smoke: dict[str, Any]) -> None:
+    root: Path = smoke["root"]
+    checkout = root / "runs" / "scripted" / "scripted"
+    output = root / "restart-start-run.out"
+    barrier = root / "join-barrier"
+    env = smoke["env"] | {
+        "MOCK_HARNESS_EXIT_AFTER_JOIN": str(barrier),
+        "MOCK_TRACE_START_RUN_DOWN": "1",
+    }
+
+    def cli(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "robomate", *args],
+            cwd=checkout,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=LIVENESS_S,
+            check=check,
+        )
+
+    def printed() -> str:
+        return output.read_text(encoding="utf-8", errors="replace")
+
+    with output.open("w", encoding="utf-8") as stream:
+        started = subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(smoke["config"]),
+             "--issue", "7"],
+            cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT,
+        )  # fmt: skip
+    restarted = None
+    try:
+        wait_until_sync(
+            lambda: (
+                all((barrier / agent).is_file() for agent in START.AGENTS)
+                or started.poll() is not None
+            ),
+            "the original launchers are held at the join barrier",
+            timeout_s=3 * LIVENESS_S,
+        )
+        assert started.poll() is None, printed()
+        original = json.loads(cli("status", "--json").stdout)
+        cli("down")
+        wait_until_sync(
+            lambda: "launchers still running:" in printed(),
+            "start-run observes the original hub process exit",
+        )
+
+        restart_output = root / "restart-hub.out"
+        with restart_output.open("w", encoding="utf-8") as stream:
+            restarted = subprocess.Popen(
+                [sys.executable, "-m", "robomate", "up"],
+                cwd=checkout,
+                env=env,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+        wait_until_sync(
+            lambda: (
+                " running at " in restart_output.read_text(encoding="utf-8")
+                or restarted.poll() is not None
+            ),
+            "the operator's restart is serving",
+        )
+        assert restarted.poll() is None, restart_output.read_text(encoding="utf-8")
+        replacement = json.loads(cli("status", "--json").stdout)
+        assert replacement["hub_id"] == original["hub_id"]
+        assert replacement["workflow"]["run_id"] == original["workflow"]["run_id"]
+        assert replacement["workflow"]["status"] == "active"
+
+        write(barrier / "go", "go\n")
+        message = "waiting for the run on the restarted hub (Ctrl-C leaves it running)"
+        wait_until_sync(
+            lambda: message in printed() or started.poll() is not None,
+            "start-run follows the restarted hub after its launchers exit",
+        )
+        assert message in printed(), printed()
+        assert "Ctrl-C stops the hub this command started" not in printed()
+        for agent in START.AGENTS:
+            assert f"{agent}'s launcher exited with" in printed()
+        assert started.poll() is None, printed()
+
+        cli("abandon", "--reason", "End the isolated test run")
+        assert started.wait(timeout=LIVENESS_S) == 1, printed()  # abandoned, not done
+        assert "workflow abandoned" in printed()
+        assert "test trace: start-run called robomate down" not in printed()
+        assert "hub scripted stopped" not in printed()
+        assert restarted.poll() is None
+        assert json.loads(cli("status", "--json").stdout)["workflow"]["status"] == "abandoned"
+    finally:
+        try:
+            if barrier.is_dir():
+                write(barrier / "go", "go\n")
+            if checkout.is_dir():
+                cli("down", check=False)
+        finally:
+            for process in (started, restarted):
+                if process is not None:
+                    try:
+                        process.wait(timeout=LIVENESS_S)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
