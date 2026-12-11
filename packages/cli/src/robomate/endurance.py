@@ -28,12 +28,13 @@ class EnduranceError(RuntimeError):
     """A failed endurance check with a reportable diagnostic."""
 
 
-def _long_work_action(duration_s: float) -> str:
-    # Claude Code 2.1.337 has no TaskOutput tool, so every harness, Claude Code
-    # included, gets one foreground command with its shell-tool timeout raised
-    # above the sleep (#880). This was checked on Claude Code 2.1.337.
+def _long_work_action(harness: str | None, duration_s: float) -> str:
+    # Claude Code 2.1.337 has no TaskOutput tool, so every harness gets one
+    # foreground sleep with its shell-tool timeout raised above the duration.
+    # Claude Code's Bash tool takes `sleep` on every platform; checked on
+    # Claude Code 2.1.337 (#880).
     command = f"sleep {duration_s:g}"
-    if os.name == "nt":
+    if os.name == "nt" and harness != "claude-code":
         command = f"Start-Sleep -Seconds {duration_s:g}"
     return (
         f"Run exactly `{command}` as one foreground shell command, setting the "
@@ -370,7 +371,7 @@ async def drive_endurance(
                 "with the identical question until Alice replies."
             )
         elif cycle == 1:
-            action = _long_work_action(long_work_s)
+            action = _long_work_action(expected_harness, long_work_s)
         else:
             action = extra_action or "Complete this cycle immediately."
         hold_s = idle_hold_s if idle_hold_s is not None and cycle < cycles - 1 else worker_hold_s
