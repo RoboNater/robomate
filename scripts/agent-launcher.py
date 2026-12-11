@@ -775,7 +775,7 @@ def grants(
     also writable inside Claude Code's sandbox; without one both harnesses get
     the real ``uv cache dir``. ``lane_tmp`` (#796) is writable too, because it
     can now live outside the run directory. ``gh``'s cache is skipped when it
-    cannot be resolved. Windows grants are unmeasured (§883).
+    cannot be resolved. Windows grants are unmeasured (#883).
     """
 
     if harness == "claude-code":

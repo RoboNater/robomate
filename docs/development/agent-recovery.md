@@ -74,9 +74,10 @@ prompt file or run directory. An inherited `ROBOMATE_HUB_URL` or
 `ROBOMATE_TOKEN*` would override that binding, so the launcher clears them
 for every harness it starts. The sandbox grants measured in the
 [user guide](../user-guide.md#linux-sandbox-grants) are passed as flags:
-Claude Code's sandbox (`--settings` with the forge hosts and a read-deny on
-the hub's token directory) and Codex's `workspace-write` with network and the
-linked worktree's own git roots plus the uv cache. Other harnesses get no
+Claude Code's sandbox (`--settings` with the forge hosts, a read-deny on
+the hub's token directory, and write access to the uv and gh caches) and
+Codex's `workspace-write` with network, the linked worktree's own git roots,
+and the uv and gh caches. Other harnesses get no
 grants until M3 measures them (§9.2). On Linux, `start` runs the sandbox
 preflight for Claude Code and Codex and refuses to launch on failure; passing
 `--allow-unsandboxed` overrides a failure for that one agent only, still runs
