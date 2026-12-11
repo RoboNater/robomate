@@ -212,7 +212,12 @@ workflow or agent state. When a launcher is attached (its OS lock is held),
 reports the rows written. On POSIX the launcher exits 130 through its normal
 interrupt path, so the log gains the child's `exit` before the `stop`. When
 an owned headless harness exits on POSIX, the launcher cleans up descendants
-in its private process group. An orphan `stop` checks that the live harness
+in its private process group. Before signalling the group on POSIX, the stop
+path also walks parent links from the harness PID to capture descendants that
+moved into their own session or process group (such as `setsid` tool shells),
+walks again after the group kill, and sends `SIGKILL` to each remaining
+descendant only after re-checking its process identity to guard against PID
+reuse. An orphan `stop` checks that the live harness
 matches the recorded process name and still leads the recorded group and
 session before sending immediate SIGKILL to the group. If the leader has
 already exited, `stop` leaves the group alone because it cannot verify the

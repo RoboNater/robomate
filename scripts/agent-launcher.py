@@ -1265,6 +1265,8 @@ def stop_launcher(log: Path, agent: str, pid: int) -> int:
 def terminate_recorded(pid: int, pgid: int | None) -> bool:
     """Stop a checked orphan group, or use the legacy path for rows without one."""
 
+    descendants: dict[int, str] = {}
+    leader_identity: str | None = None
     try:
         if os.name == "nt":
             result = subprocess.run(
@@ -1279,32 +1281,58 @@ def terminate_recorded(pid: int, pgid: int | None) -> bool:
         elif pgid is not None:
             if os.getpgid(pid) != pgid or os.getsid(pid) != pgid:
                 return False
+            # Walk parent links before the group kill so descendants in their
+            # own session/process group (setsid) are captured before the leader
+            # exits and reparents them (#879).
+            leader_identity = common.posix_process_identity(pid)
+            descendants = common.collect_descendants(pid)
+            if os.getpgid(pid) != pgid or os.getsid(pid) != pgid:
+                return False
             # Signal once while the verified leader is still present. A
             # graceful signal could let it exit before killing its helpers.
             os.killpg(pgid, signal.SIGKILL)
         else:
+            leader_identity = common.posix_process_identity(pid)
+            descendants = common.collect_descendants(pid)
             os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         return pgid is None
     except (OSError, subprocess.TimeoutExpired) as exc:
         say(f"could not signal harness pid {pid}: {exc}")
         return False
+    descendants_gone = True
+    if os.name != "nt" and pgid is not None:
+        # Second walk after the group kill narrows the daemonize window, then
+        # SIGKILL each still-alive descendant after re-checking its identity (#879).
+        descendants_gone = common.terminate_descendants(
+            descendants, root_pid=pid, root_identity=leader_identity
+        )
     deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
     while time.monotonic() < deadline:
         if not process_alive(pid):
-            return True
+            if os.name != "nt" and pgid is None:
+                descendants_gone = common.terminate_descendants(
+                    descendants, root_pid=pid, root_identity=leader_identity
+                )
+            return descendants_gone
         time.sleep(STOP_POLL_S)
     if os.name != "nt" and pgid is None:
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
-            return not process_alive(pid)
+            descendants_gone = common.terminate_descendants(
+                descendants, root_pid=pid, root_identity=leader_identity
+            )
+            return descendants_gone and not process_alive(pid)
+        descendants_gone = common.terminate_descendants(
+            descendants, root_pid=pid, root_identity=leader_identity
+        )
         deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
         while time.monotonic() < deadline:
             if not process_alive(pid):
-                return True
+                return descendants_gone
             time.sleep(STOP_POLL_S)
-    return not process_alive(pid)
+    return descendants_gone and not process_alive(pid)
 
 
 def launch_conversation(rows: Sequence[Mapping[str, Any]], last: int) -> str | None:
@@ -4059,8 +4087,11 @@ def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
         if child.poll() is None:
             child.kill()
     else:
+        leader_identity = common.posix_process_identity(child.pid)
+        descendants = common.collect_descendants(child.pid)
         with suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
+        common.terminate_descendants(descendants, root_pid=child.pid, root_identity=leader_identity)
     child.wait()
 
 
