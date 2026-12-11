@@ -469,18 +469,42 @@ def _session_rows(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def _launch_running(rows: list[dict[str, Any]], index: int) -> bool:
-    """Whether the launch row at ``index`` has no end row and a live process.
+def _child_exited(rows: list[dict[str, Any]], index: int) -> bool:
+    """Whether the launch row's own harness has an end record.
 
-    A hard-killed launcher writes no ``exit`` either; only a live recorded PID
-    proves it still runs. A reused PID keeps the area, which is the safe way.
+    An end row closes only the process it names: the supervisor writes an
+    ``exit`` after each child and may keep running to resume, so a later row's
+    end never proves this child stopped.
     """
 
-    if any(row.get("event") in _END_EVENTS for row in rows[index + 1 :]):
-        return False
+    launch_pid = rows[index].get("pid")
+    for row in rows[index + 1 :]:
+        if row.get("event") not in _END_EVENTS:
+            continue
+        end_pid = row.get("pid")
+        if launch_pid is None or end_pid is None or end_pid == launch_pid:
+            return True
+    return False
+
+
+def _launch_running(rows: list[dict[str, Any]], index: int) -> bool:
+    """Whether either process the launch row recorded may still use the area.
+
+    The launcher is the supervisor process, not the harness child: it stays
+    alive between harness runs and writes ``exit`` for a finished child, so its
+    liveness is independent of the child's end record (#914 r1-4). A child
+    without its own end record and a live PID is still running. A reused PID
+    keeps the area, which is the safe direction.
+    """
+
     launch = rows[index]
-    pids = (launch.get("launcher_pid"), launch.get("pid"))
-    return any(isinstance(pid, int) and pid > 0 and process_alive(pid) for pid in pids)
+    launcher_pid = launch.get("launcher_pid")
+    if isinstance(launcher_pid, int) and launcher_pid > 0 and process_alive(launcher_pid):
+        return True
+    pid = launch.get("pid")
+    if not isinstance(pid, int) or pid <= 0 or not process_alive(pid):
+        return False
+    return not _child_exited(rows, index)
 
 
 def recorded_temp_areas(state_dir: Path, hub_id: str) -> tuple[list[TempArea], set[str]]:
@@ -621,6 +645,27 @@ def _is_link(path: Path) -> bool:
     return bool(is_junction is not None and is_junction(path))
 
 
+def _redirected_component(path: Path) -> Path | None:
+    """The first symlink or junction from the filesystem anchor to ``path``.
+
+    A recorded path can be redirected after the launcher wrote it: replacing an
+    ancestor with a link makes removal reach another directory. Every component
+    is checked, including the leaf and native Windows junctions (#914 r1-1).
+    """
+
+    current = Path(os.path.abspath(str(path)))
+    anchor = Path(current.anchor)
+    while True:
+        if _is_link(current):
+            return current
+        if current == anchor:
+            return None
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
 def _is_within(path: Path, root: Path) -> bool:
     return path == root or path.is_relative_to(root)
 
@@ -668,20 +713,72 @@ def _run_problem(state_dir: Path, hub_id: str, run_id: str) -> str | None:
     return None
 
 
+def _protected_problem(
+    path: Path,
+    roots: set[Path],
+    hub: LocalHub,
+    shared_caches: list[tuple[str, Path]],
+    *,
+    label: str,
+) -> str | None:
+    """Why a path or one of its ancestors is a protected location (#914 r1-3).
+
+    Shared caches are protected in both directions: the cache, a descendant,
+    and an ancestor whose recursive removal would take the cache with it.
+    """
+
+    resolved = _key(path)
+    anchor = Path(resolved.anchor)
+    if resolved == anchor:
+        return f"{label} is the filesystem root"
+    for name, target in (
+        ("the user's home directory", Path.home()),
+        ("the system temp root", Path(tempfile.gettempdir())),
+    ):
+        if _covers(resolved, _key(target)):
+            return f"{label} is or contains {name}"
+    for name, cache in shared_caches:
+        cache_key = _key(cache)
+        if _is_within(resolved, cache_key) or _covers(resolved, cache_key):
+            return f"{label} is, contains or lies inside {name} ({cache})"
+    for name, target in (
+        ("hub state", hub.state_dir),
+        ("the hub token directory", hub.token_file.parent),
+        ("the hub checkout", hub.checkout),
+        ("the current working directory", Path.cwd()),
+    ):
+        target_key = _key(target)
+        if _is_within(resolved, target_key) or _covers(resolved, target_key):
+            return f"{label} is, contains or lies inside {name} ({target})"
+    for root in roots:
+        if _covers(resolved, _key(root)):
+            return f"{label} is or contains the lane tmp root ({root})"
+    return None
+
+
 def _temp_area_problem(
     area: TempArea,
     areas: list[TempArea],
     roots: set[Path],
     hub: LocalHub,
     shared_caches: list[tuple[str, Path]],
+    blocked: dict[str, str],
 ) -> str | None:
-    """Why this recorded path must not be removed, or None when it is safe."""
+    """Why this recorded path must not be removed, or None when it is safe.
+
+    ``blocked`` holds the areas already found ineligible, deepest first, so a
+    candidate cannot recursively delete a live or otherwise kept area,
+    whatever agent or run recorded it (#914 r1-4).
+    """
 
     path = area.path
     if not path.is_absolute():
         return "recorded path is not absolute"
     if _is_link(path):
         return "recorded path is a symlink"
+    redirected = _redirected_component(path)
+    if redirected is not None:
+        return f"recorded path is redirected through {redirected}"
     if not path.exists():
         return None
     try:
@@ -690,31 +787,10 @@ def _temp_area_problem(
     except OSError as exc:
         return f"recorded path cannot be read ({exc})"
 
+    problem = _protected_problem(path, roots, hub, shared_caches, label="recorded path")
+    if problem is not None:
+        return problem
     resolved = _key(path)
-    anchor = Path(resolved.anchor)
-    if resolved == anchor:
-        return "recorded path is the filesystem root"
-    for label, target in (
-        ("the user's home directory", Path.home()),
-        ("the system temp root", Path(tempfile.gettempdir())),
-    ):
-        if _covers(resolved, _key(target)):
-            return f"recorded path is or contains {label}"
-    for label, cache in shared_caches:
-        if _is_within(resolved, _key(cache)):
-            return f"recorded path is or lies inside {label} ({cache})"
-    for label, target in (
-        ("hub state", hub.state_dir),
-        ("the hub token directory", hub.token_file.parent),
-        ("the hub checkout", hub.checkout),
-        ("the current working directory", Path.cwd()),
-    ):
-        target_key = _key(target)
-        if _is_within(resolved, target_key) or _covers(resolved, target_key):
-            return f"recorded path is, contains or lies inside {label} ({target})"
-    for root in roots:
-        if _covers(resolved, _key(root)):
-            return f"recorded path is or contains the lane tmp root ({root})"
     for other in areas:
         if other.path == path:
             continue
@@ -723,6 +799,11 @@ def _temp_area_problem(
             other.agents != area.agents or other.run_ids != area.run_ids
         ):
             return f"recorded path contains another recorded temp area ({other.path})"
+    for blocked_path, reason in blocked.items():
+        if blocked_path == str(path):
+            continue
+        if _is_within(_key(Path(blocked_path)), resolved):
+            return f"recorded path contains {blocked_path}, which cannot be removed ({reason})"
     return None
 
 
@@ -738,10 +819,12 @@ def clean_temp_areas(hub: LocalHub) -> None:
     """Remove the per-agent temp areas this hub's finished runs recorded (§6, #914).
 
     Both clean modes remove them: they hold scratch files, never unmerged work.
-    Only recorded paths are removed. A path that is a symlink, escapes into a
-    shared cache or the hub's own state, or still belongs to a running launcher
-    or unfinished run is refused or skipped with a message. Removal never
-    follows a symlink inside an area.
+    Only recorded paths are removed, and only when every path component still
+    leads where the record did. A path that is or passes through a symlink or
+    junction, escapes into a shared cache or the hub's own state, contains an
+    area that cannot be removed, or still belongs to a running launcher or
+    unfinished run is refused or skipped with a message. An empty run parent is
+    removed only when every recorded area beneath it was eligible and removed.
     """
 
     areas, busy = recorded_temp_areas(hub.state_dir, hub.hub_id)
@@ -750,18 +833,22 @@ def clean_temp_areas(hub: LocalHub) -> None:
     roots = lane_tmp_roots(areas)
     shared_caches = _shared_user_caches()
     failures: list[str] = []
+    blocked: dict[str, str] = {}
     ordered = sorted(areas, key=lambda item: (len(item.path.parts), str(item.path)), reverse=True)
     for area in ordered:
         path = area.path
         if str(path) in busy:
-            print(f"Skipped {path}: its agent launcher is still running")
+            blocked[str(path)] = "its agent launcher is still running"
+            print(f"Skipped {path}: {blocked[str(path)]}")
             continue
         problem = _area_run_problem(area, hub.state_dir, hub.hub_id)
         if problem is not None:
+            blocked[str(path)] = problem
             print(f"Skipped {path}: {problem}")
             continue
-        problem = _temp_area_problem(area, areas, roots, hub, shared_caches)
+        problem = _temp_area_problem(area, areas, roots, hub, shared_caches, blocked)
         if problem is not None:
+            blocked[str(path)] = problem
             print(f"Refused {path}: {problem}")
             continue
         if not path.exists():
@@ -769,6 +856,8 @@ def clean_temp_areas(hub: LocalHub) -> None:
         try:
             shutil.rmtree(path)
         except OSError as exc:
+            reason = f"removal failed ({exc})"
+            blocked[str(path)] = reason
             failures.append(f"{path}: {exc}")
             print(f"Failed to remove {path}: {exc}")
         else:
@@ -777,15 +866,29 @@ def clean_temp_areas(hub: LocalHub) -> None:
     parents = {
         area.path.parent
         for area in areas
-        if "lane_tmp_dir" in area.kinds
+        if "lane_tmp_dir" in area.kinds and str(area.path) not in blocked
         for run_id in area.run_ids
         if area.path.parent.name == run_id
     }
     for parent in sorted(parents, key=lambda item: (len(item.parts), str(item)), reverse=True):
         if str(parent) in recorded or not parent.exists():
             continue
+        kept = [area for area in areas if area.path.parent == parent and str(area.path) in blocked]
+        if kept:
+            print(f"Skipped {parent}: it still holds a recorded temp area that was kept")
+            continue
+        problem = _protected_problem(
+            parent, roots, hub, shared_caches, label="lane tmp run directory"
+        )
+        if problem is not None:
+            print(f"Refused {parent}: {problem}")
+            continue
+        redirected = _redirected_component(parent)
+        if redirected is not None:
+            print(f"Refused {parent}: lane tmp run directory is redirected through {redirected}")
+            continue
         try:
-            if _is_link(parent) or not parent.is_dir() or any(parent.iterdir()):
+            if not parent.is_dir() or any(parent.iterdir()):
                 continue
             parent.rmdir()
             print(f"Removed empty lane tmp run directory: {parent}")

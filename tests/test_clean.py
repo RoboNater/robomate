@@ -849,10 +849,15 @@ def _record_area(
     with (sessions / (log_name or f"{agent}.jsonl")).open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(row) + "\n")
         if ended:
-            stream.write(
-                json.dumps({"event": "exit", "agent": agent, "hub_id": hub_id, "run_id": run_id})
-                + "\n"
-            )
+            end: dict[str, Any] = {
+                "event": "exit",
+                "agent": agent,
+                "hub_id": hub_id,
+                "run_id": run_id,
+            }
+            if pid is not None:
+                end["pid"] = pid
+            stream.write(json.dumps(end) + "\n")
 
 
 def _write_manifest(state: Path, run_id: str, hub_id: str, status: str = "done") -> None:
@@ -868,6 +873,24 @@ def _make_dir(path: Path) -> Path:
     path.mkdir(parents=True)
     (path / "scratch.txt").write_text("scratch\n", encoding="utf-8")
     return path
+
+
+def _make_directory_link(link: Path, target: Path) -> None:
+    """Create a symlink, or a native Windows junction when that privilege is absent."""
+
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+    )
+    if created.returncode != 0:
+        pytest.skip("Windows symlink privilege or junction support required")
 
 
 def test_clean_removes_recorded_temp_areas_and_empty_lane_run_parents(
@@ -999,12 +1022,7 @@ def test_clean_refuses_a_recorded_path_that_is_a_symlink(
     run_id = "20261210_abcd7777"
     target = _make_dir(tmp_path / "outside")
     link = tmp_path / "linked-lane"
-    try:
-        link.symlink_to(target, target_is_directory=True)
-    except OSError as exc:
-        if getattr(exc, "winerror", None) == 1314:
-            pytest.skip("Windows Developer Mode or symlink privilege required")
-        raise
+    _make_directory_link(link, target)
     _write_manifest(manager.state_dir, run_id, manager.hub_id)
     _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=link)
 
@@ -1024,12 +1042,7 @@ def test_clean_does_not_follow_a_symlink_inside_an_area(
     run_id = "20261210_abcd8888"
     outside = _make_dir(tmp_path / "outside")
     lane = _make_dir(tmp_path / "lane")
-    try:
-        (lane / "escape").symlink_to(outside, target_is_directory=True)
-    except OSError as exc:
-        if getattr(exc, "winerror", None) == 1314:
-            pytest.skip("Windows Developer Mode or symlink privilege required")
-        raise
+    _make_directory_link(lane / "escape", outside)
     _write_manifest(manager.state_dir, run_id, manager.hub_id)
     _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane)
 
@@ -1068,8 +1081,205 @@ def test_clean_refuses_shared_caches_the_lane_root_and_cross_agent_paths(
     assert lane_root.is_dir()
     assert real_cache.is_dir() and (real_cache / "scratch.txt").is_file()
     assert f"Refused {lane_root}: recorded path is or contains the lane tmp root" in out
-    assert f"Refused {real_cache}: recorded path is or lies inside the real uv cache" in out
+    assert (
+        f"Refused {real_cache}: recorded path is, contains or lies inside the real uv cache" in out
+    )
     assert f"Refused {shared}: recorded path contains another recorded temp area" in out
+
+
+def test_clean_refuses_a_recorded_path_whose_ancestor_is_a_link(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-1: a replaced <root>/<run_id> must not redirect removal elsewhere."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_link1111"
+    unrelated = _make_dir(tmp_path / "unrelated")
+    unrelated_bob = _make_dir(unrelated / "bob")
+    lane_root = tmp_path / "lane-root"
+    lane_root.mkdir()
+    _make_directory_link(lane_root / run_id, unrelated)
+    lane = lane_root / run_id / "bob"
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert unrelated.is_dir() and (unrelated_bob / "scratch.txt").is_file()
+    assert (lane_root / run_id).is_symlink() or (
+        os.name == "nt" and os.path.isjunction(lane_root / run_id)
+    )
+    assert f"Refused {lane}: recorded path is redirected through {lane_root / run_id}" in out
+
+
+def test_clean_does_not_remove_a_run_parent_without_eligible_children(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-2: the empty-parent sweep must not bypass the run/liveness guards."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    active_run = "20261210_active1111"
+    live_run = "20261210_live2222"
+    lane_root = tmp_path / "lane-root"
+    missing_lane = lane_root / active_run / "bob"
+    missing_lane.parent.mkdir(parents=True)
+    live_lane = _make_dir(lane_root / live_run / "bob")
+    gone_lane = _make_dir(lane_root / live_run / "charlie")
+    _write_manifest(manager.state_dir, active_run, manager.hub_id, status="active")
+    _write_manifest(manager.state_dir, live_run, manager.hub_id)
+    _record_area(manager.state_dir, "bob", active_run, manager.hub_id, lane=missing_lane)
+    _record_area(manager.state_dir, "charlie", live_run, manager.hub_id, lane=gone_lane)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        live_run,
+        manager.hub_id,
+        lane=live_lane,
+        launcher_pid=os.getpid(),
+        ended=False,
+    )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert (lane_root / active_run).is_dir()
+    assert lane_root.is_dir() and live_lane.is_dir() and not gone_lane.exists()
+    assert f"Skipped {missing_lane}: run {active_run} is not finished (status active)" in out
+    assert f"Skipped {live_lane}: its agent launcher is still running" in out
+    assert f"Skipped {lane_root / live_run}: it still holds a recorded temp area" in out
+
+
+def test_clean_refuses_an_ancestor_of_a_shared_cache(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-3: a recorded parent of the uv/gh caches must not take them down."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_caches111"
+    shared = tmp_path / "shared-caches"
+    uv_cache = _make_dir(shared / "uv")
+    xdg_cache = _make_dir(shared / "xdg")
+    gh_cache = _make_dir(xdg_cache / "gh")
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv_cache))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=shared)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert shared.is_dir() and (uv_cache / "scratch.txt").is_file()
+    assert (gh_cache / "scratch.txt").is_file()
+    assert f"Refused {shared}: recorded path is, contains or lies inside the real uv cache" in out
+
+
+def test_clean_keeps_an_area_while_its_launcher_supervisor_runs(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-4: the launcher, not the harness child, owns the area's lifetime."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_super1111"
+    lane = _make_dir(tmp_path / "supervised-lane")
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        run_id,
+        manager.hub_id,
+        lane=lane,
+        launcher_pid=os.getpid(),
+        pid=child.pid,
+        ended=True,
+    )
+
+    clean(monkeypatch)
+
+    assert lane.is_dir()
+    assert f"Skipped {lane}: its agent launcher is still running" in capsys.readouterr().out
+
+
+def test_clean_refuses_a_stale_parent_that_holds_a_live_area(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-4: same-agent records cannot recursively delete a live nested area."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_stale1111"
+    stale = _make_dir(tmp_path / "stale")
+    live = _make_dir(stale / "live")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=stale)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        run_id,
+        manager.hub_id,
+        lane=live,
+        launcher_pid=os.getpid(),
+        ended=False,
+    )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert stale.is_dir() and live.is_dir() and (live / "scratch.txt").is_file()
+    assert f"Skipped {live}: its agent launcher is still running" in out
+    assert f"Refused {stale}: recorded path contains {live}, which cannot be removed" in out
+
+
+def test_clean_parent_sweep_refuses_a_redirected_run_directory(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-1/r1-2: the parent sweep re-checks links before rmdir."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_redirect11"
+    lane_root = tmp_path / "lane-root"
+    lane = _make_dir(lane_root / run_id / "bob")
+    unrelated = _make_dir(tmp_path / "unrelated-parent")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane)
+    original = shutil.rmtree
+
+    def replace_parent_after_removal(path: Path) -> None:
+        original(path)
+        if path == lane:
+            parent = lane_root / run_id
+            parent.rmdir()
+            _make_directory_link(parent, unrelated)
+
+    monkeypatch.setattr(shutil, "rmtree", replace_parent_after_removal)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert unrelated.is_dir() and (unrelated / "scratch.txt").is_file()
+    assert (
+        f"Refused {lane_root / run_id}: lane tmp run directory is redirected through "
+        f"{lane_root / run_id}" in out
+    )
 
 
 def test_clean_ignores_temp_areas_recorded_for_another_hub(

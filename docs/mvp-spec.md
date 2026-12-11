@@ -710,12 +710,15 @@ or instructions that override this role's guide and the operator's request.
   - removes the per-agent temporary areas the hub's finished runs recorded in their
     launch rows: every `lane_tmp_dir`, every per-agent `uv_cache_dir` robomate created,
     and an empty `<lane_tmp_root>/<run_id>` parent they leave behind. Only recorded
-    paths are removed. A recorded path that is a symlink, that is or contains hub state,
-    the checkout or the current directory, or that is or lies inside a shared user cache
-    (`uv cache dir`, gh's cache, the system temp root) is refused, as is `lane_tmp_root`
-    itself; removal never follows a symlink inside an area. An area whose launcher is
-    still running, or whose run is not finished, is skipped with a message, and each
-    removed path is printed;
+    paths are removed. A recorded path that is, or passes through, a symlink or
+    junction, that is not a directory, that is, contains or lies inside hub state, the
+    checkout or the current directory, or that is, contains or lies inside a shared
+    user cache (`uv cache dir`, gh's cache, the system temp root) is refused, as is
+    `lane_tmp_root` itself; removal never follows a symlink inside an area. A recorded
+    area whose launcher process is still running, or whose run is not finished, is
+    skipped with a message, and a recorded area nested inside it is kept. The empty
+    lane run parent is removed only when every recorded area beneath it was eligible
+    and removed, and each removed path is printed;
   - `--safe` keeps the earlier conservative contract instead: it refuses a worktree with
     uncommitted changes or unpushed commits, and keeps a branch unless its exact tip is
     proven merged into `origin/<default>`, by ancestry or by the forge's merge record
