@@ -1112,6 +1112,20 @@ included in the run's report once its workflow has been initialized.
 
 After delivery, stop the hub with `robomate down` in its owning checkout.
 Run `robomate clean` there (or select it with `--hub`) to remove the selected
-hub's generated worktrees. Clean requires a stopped hub and refuses to remove
-dirty worktrees or unmerged work. It keeps durable hub state and run reports.
+hub's generated agent worktrees and its local `robomate/<hub>/...` branches.
+Clean requires a stopped hub. By default it removes a worktree whatever its
+state, including uncommitted changes, a detached HEAD or commits no remote ref
+reaches, and deletes the hub's agent branches whether or not their merge is
+proven. Before it drops work no remote ref reaches, it prints the worktree path
+or branch name and head SHA; the commits stay recoverable with
+`git branch <name> <sha>` until git's garbage collection runs.
+
+Pass `--safe` for the conservative cleanup: it refuses a worktree with
+uncommitted changes or unpushed commits and keeps a branch unless its exact tip
+is proven merged. Run `git fetch --all --prune` first either way, so
+remote-tracking refs reflect published work and deleted remote branches.
+
+Clean never removes the current directory, a worktree holding hub state or
+credentials, another hub's worktree, a worktree locked for another reason, or a
+remote branch. It keeps durable hub state and run reports.
 Workspaces, cleanup and hub lifecycle commands are operator actions.

@@ -695,32 +695,38 @@ or instructions that override this role's guide and the operator's request.
   the measured Linux grants are in [`user-guide.md`](user-guide.md#linux-sandbox-grants).
 - **Setup:** the `setup` setting (§4, e.g. `setup = "uv sync"`) is returned in the join
   response; the agent runs it in its worktree.
-- **Cleanup:** `robomate clean [--hub <name | hub_id | checkout>]` acts on one selected
-  local hub (§4 discovery), with the operator credential. Stop the hub first: cleanup
-  holds its startup lock and refuses a running or starting hub. It never deletes work
-  (PoC rule):
-  - unlocks and removes that hub's agent worktrees without `--force`, refusing any with
-    uncommitted changes or unpushed commits;
-  - prunes only that hub's local `robomate/<hub>/…` branches whose tips are ancestors
-    of `origin/<default>`, or whose exact branch and tip the forge verifies were merged
-    into the default branch (including squash merges); that merge commit must also
-    be present in the fetched `origin/<default>`. Missing or ambiguous proof retains
-    the branch and is reported. Deletion compares the ref to the proven tip and refuses
-    a branch still checked out in any worktree;
+- **Cleanup:** `robomate clean [--safe] [--hub <name | hub_id | checkout>]` acts on one
+  selected local hub (§4 discovery), with the operator credential. Stop the hub first:
+  cleanup holds its startup lock and refuses a running or starting hub. By default it
+  removes work:
+  - unlocks and removes that hub's agent worktrees however dirty, detached or
+    unpublished they are. Before dropping work no remote-tracking ref reaches, it prints
+    the worktree path and head SHA, so the operator can recover the commits with
+    `git branch <name> <sha>` until git's garbage collection;
+  - deletes that hub's local `robomate/<hub>/…` branches whether or not a merge is
+    proven, printing the branch name and head SHA first on the same terms. Deletion
+    compares the ref to the examined tip and refuses a branch still checked out in any
+    worktree. Only `refs/heads/` is touched: a remote branch is never deleted;
+  - `--safe` keeps the earlier conservative contract instead: it refuses a worktree with
+    uncommitted changes or unpushed commits, and keeps a branch unless its exact tip is
+    proven merged into `origin/<default>`, by ancestry or by the forge's merge record
+    (including squash merges) whose merge commit is present in the fetched
+    `origin/<default>`. Missing or ambiguous proof retains the branch and is reported;
   - reports **orphaned** agent worktrees, whose owning hub is gone, found through
     `git worktree list --porcelain` and their bindings, and removes them on the same terms;
   - never removes hub state, `runs/` included. That is a separate, explicit operator
     action, never part of agent cleanup.
-  Unpushed commits are commits reachable from a worktree's HEAD (including detached
-  HEAD) but from no remote-tracking ref, unless HEAD is exactly a proven merged tip.
-  A commit beyond a merged PR's head is never covered by that PR's proof. Run
-  `git fetch --all --prune` before cleanup so every remote's tracking refs reflect
-  published work and deleted remote branches no longer count as publication proof.
-  If fetching fails, stop and resolve it before cleanup. Refused worktrees retain their
-  hub lock; a refusal exits nonzero while allowing other safe worktrees to be cleaned.
-  Other hubs, owner checkouts,
-  full-clone workspaces, and locks with another reason are left alone. A missing
-  state directory is never recreated just to clean an orphan.
+  Guards apply in both modes: the current working directory, a worktree containing hub
+  state or credentials, another hub's worktree, and a worktree locked with another reason
+  are left alone. Unpushed commits are commits reachable from a worktree's HEAD (including
+  detached HEAD) but from no remote-tracking ref, unless safe mode recognizes HEAD as
+  exactly a proven merged tip. A commit beyond a merged PR's head is never covered by
+  that PR's proof. Run `git fetch --all --prune` before cleanup so every remote's
+  tracking refs reflect published work and deleted remote branches no longer count as
+  publication proof. If fetching fails, stop and resolve it before cleanup. Refused
+  worktrees retain their hub lock; a refusal exits nonzero while allowing other
+  worktrees to be cleaned. Owner checkouts and full-clone workspaces are left alone. A
+  missing state directory is never recreated just to clean an orphan.
 - **Workspace identity:** for worktrees, the identity lives in the agent binding in the
   worktree's own git directory (`robomate-binding.json`, with the worktree's `workspace_id`),
   and `workspace_id` is the binding's; for clones, the identity file in `.git/` as in the
@@ -750,7 +756,7 @@ they do between any two PRs.
 | Shared refs and config: one agent's `git config`, hooks, `gc` affect all | Guides forbid changing git config; per-worktree config via `extensions.worktreeConfig` only if needed |
 | Local branch-name collisions, within a hub or between hubs | `robomate/<hub>/<agent>/…` namespace; an existing ref is refused, not reused |
 | `git worktree remove` deletes ignored files without complaint, such as hub state in a `.robomate/` | Hub state lives outside every checkout (§4); agent worktrees are locked |
-| GitHub's combined merge and branch deletion can fail after a successful merge when the local branch is checked out in another worktree | Orchestrator merges without local deletion, reads back the merged state and approved head, then deletes the remote branch only; `robomate clean` prunes safe local branches after WRAP-UP |
+| GitHub's combined merge and branch deletion can fail after a successful merge when the local branch is checked out in another worktree | Orchestrator merges without local deletion, reads back the merged state and approved head, then deletes the remote branch only; operator-only `robomate clean` cleans local agent worktrees and branches after WRAP-UP (§6) |
 | Submodules and LFS need per-worktree init | Setup command; certification on a repo that uses them before claiming support |
 | Cross-OS paths (WSL ↔ Windows) | Clone fallback |
 
@@ -1761,7 +1767,7 @@ remains available while the selected hub is stopped (§5.1).
 | Unit of work | One run = one PR/MR; sequential runs via queue; carried context = previous run summary only |
 | Hub scope | One hub per checkout (main checkout or linked worktree), own name, state, and port; registry + `robomate ls`/`robomate status` to tell them apart; no silent attach. Reason: a git worktree should be an isolated enough place for a team of agents to work, so parallel lines of work in one repository need separate worktrees, not full clones (#54) |
 | Forge operations | Agents run `gh`/`glab` directly; hub gate reads facts only; orchestrator merges bound to the approved SHA |
-| Merge branch deletion | Orchestrator merges from its detached worktree, verifies merged state, then deletes only the remote GitHub branch; GitLab keeps server-side source deletion. Operator-only `robomate clean` removes safe agent worktrees and prunes local branches proven merged by ancestry or exact forge evidence (§6) |
+| Merge branch deletion | Orchestrator merges from its detached worktree, verifies merged state, then deletes only the remote GitHub branch; GitLab keeps server-side source deletion. Operator-only `robomate clean` removes that hub's agent worktrees and deletes its local agent branches by default; `--safe` keeps worktrees with uncommitted or unpublished work and branches without merge proof (§6) |
 | Workspaces | Generated worktree per joined agent (orchestrator included) at `<worktree_root>/<hub>/<agent>/`, outside every checkout, beside the hub's state; locked while in use; the owning checkout is never a workspace; clone fallback for other host/OS. Reason: state must survive `git worktree remove` of the owning checkout, and stable paths let harnesses resume sessions (#54) |
 | Operator assistant | Denise uses a separate consultation directory, local guide and operator-authorized recovery access (§5.1); she is outside join, team workspaces and the assignment queue |
 | Harness/model/role | Any certified harness, any model and effort, any role; tiers from `robomate certify` |
