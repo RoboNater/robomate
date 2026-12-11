@@ -22,8 +22,9 @@ owns orchestration; you own only the task currently assigned to you.
    operator — not in a headless runtime and not in an interactive session, where
    ending a turn leaves you silently idle at the prompt while the bridge keeps
    heartbeating. Never reply with phrases such as "stopped holding", "ask me to
-   keep waiting", or "tell me when…" an assignment is ready; every reply must
-   call `await_assignment()` until it returns `release: true`. Never poll in a
+   keep waiting", or "tell me when…" an assignment is ready; while waiting for
+   an assignment, every reply must call `await_assignment()` until it delivers
+   a task or returns `release: true`. Never poll in a
    tight loop. Profile maxima:
    Claude Code print 1780 s; Codex/OpenCode/Antigravity 1800 s; Claude Code
    interactive, unknown modes and old static entries 100 s. These are profile
@@ -158,8 +159,8 @@ interactive session does not exit — it sits silently at its prompt while its
 MCP bridge keeps heartbeating, stalling the run until a human intervenes. Never
 end your turn to wait for CI, a background command, a long test run, Alice, or
 the operator, and never reply with phrases such as "stopped holding", "ask me
-to keep waiting", or "tell me when…" or end it promising to continue once a
-background job finishes. Wait in the foreground instead: a foreground CI watch
+to keep waiting", or "tell me when…", and never end it promising to continue
+once a background job finishes. Wait in the foreground instead: a foreground CI watch
 or bounded polling of the checks, using the effective hub wait profile
 (interactive Claude keeps calls under 120 s).
 

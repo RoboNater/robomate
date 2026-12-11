@@ -1501,7 +1501,8 @@ def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: 
         '"stopped holding"',
         '"ask me to keep waiting"',
         '"tell me when…"',
-        "every reply must call `await_assignment()` until it returns `release: true`",
+        "while waiting for an assignment, every reply must call `await_assignment()` "
+        "until it delivers a task or returns `release: true`",
         "Immediately return to `await_assignment()` in the foreground after `submit_result`",
         "even while forge CI is still running or has failed",
         "Do not leave `await_assignment()` to watch, diagnose, or retry CI on your own",
