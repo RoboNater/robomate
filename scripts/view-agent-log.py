@@ -1298,7 +1298,14 @@ class CodexJsonParser(HarnessParser):
             is_error = status in ("failed", "declined") or bool(error)
             if is_error:
                 message = error.get("message") if isinstance(error, dict) else None
-                body = message if isinstance(message, str) else format_result_value(error)
+                if isinstance(message, str) and message.strip():
+                    body = message
+                else:
+                    # A rejected hub call can carry no error.message: the
+                    # rejection text is in the tool result's content (#904).
+                    body = self._mcp_result_text(item.get("result"))
+                    if not body:
+                        body = format_result_value(error)
             else:
                 body = self._mcp_result_text(item.get("result"))
             return Entry(
