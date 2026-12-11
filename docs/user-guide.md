@@ -333,9 +333,12 @@ launchers exit is stranded when start-run stops the hub. start-run warns when a
 worker is still `idle` or `busy` at that stop; start each agent fresh with the
 next run. Keeping the hub past `done` is post-MVP
 ([#842](https://github.com/RoboNater/robomate/issues/842)). Restart a stopped hub with
-`robomate up` in the clone; its state is kept. After a launcher fails, the
-command prints the `agent-launcher.py resume <agent>` line to run while the
-hub is up; it does not exit on that failure while the run is unfinished, so
+`robomate up` in the clone; its state is kept. If the restarted hub is serving
+the run when start-run checks after its original hub exits, start-run waits
+for that run and leaves the restarted hub running. If the restart is not yet
+serving the run at that check, start-run reports the exit and ends its wait.
+After a launcher fails, the command prints the `agent-launcher.py resume <agent>`
+line to run while the hub is up; it does not exit on that failure while the run is unfinished, so
 resume the agent, or press Ctrl-C, which stops the agents and the hub this
 command started. A reused hub that stops answering ends the wait after a few
 unanswered status reads.

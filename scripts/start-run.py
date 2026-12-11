@@ -1173,6 +1173,8 @@ class Run:
     agents: dict[str, subprocess.Popen[str]] = field(default_factory=dict)
     logs: list[IO[str]] = field(default_factory=list)
     run_id: str = ""
+    hub_id: str = ""
+    followed_restart: bool = False
     state_dir: Path | None = None
     status: dict[str, Any] = field(default_factory=dict)
     sandbox_overrides: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -1581,10 +1583,7 @@ def supervise(run: Run) -> int:
     # The launchers this command started are not the only ones that matter: the
     # operator may have resumed one by hand under a new launcher (#491). Keep the
     # hub up until the run itself ends, so that recovery is never cut off.
-    say(
-        "every launcher this command started has exited; keeping the hub up until the run "
-        "is done (Ctrl-C stops the hub this command started)"
-    )
+    say("every launcher this command started has exited")
     wait_for_done(run)
     return worst
 
@@ -1605,23 +1604,56 @@ def run_finished(status: Mapping[str, Any] | None) -> bool:
     return bool(agents) and all(row.get("status") == "released" for row in agents)
 
 
+def restarted_run_status(run: Run, status: dict[str, Any]) -> dict[str, Any] | None:
+    """Identify the submitted run on the same durable hub after an owned process exits."""
+
+    if not run.hub_id or not run.run_id or status.get("hub_id") != run.hub_id:
+        return None
+    workflow = status.get("workflow")
+    if isinstance(workflow, dict) and workflow.get("run_id") == run.run_id:
+        return status
+    # The hub can advance to the next run before the next poll.
+    previous = status.get("previous_run")
+    if isinstance(previous, dict) and previous.get("run_id") == run.run_id:
+        return status | {"workflow": previous | {"id": previous.get("workflow_id")}}
+    return None
+
+
 def wait_for_done(run: Run) -> None:
-    """Keep the hub up until the run is done, its agents are released, or interrupted."""
+    """Wait for the run to end or its agents to be released."""
+
+    if run.hub is None:
+        say("waiting until the run is done on the reused hub (Ctrl-C leaves it running)")
+    elif run.hub.poll() is None:
+        say("waiting until the run is done (Ctrl-C stops the hub this command started)")
 
     unreadable = 0
     while True:
-        if run.hub is not None and run.hub.poll() is not None:
-            say(f"the hub exited with {run.hub.returncode}")
-            return
+        # Read status after observing the exit so it cannot describe the old process.
+        exit_code = run.hub.poll() if run.hub is not None else None
         status = hub_status(run.checkout)
+        if exit_code is not None:
+            if status is not None:
+                status = restarted_run_status(run, status)
+                if status is None and run.followed_restart:
+                    say(
+                        f"the restarted hub no longer reports run {run.run_id}. "
+                        "Stopping this command."
+                    )
+                    return
+            if not run.followed_restart:
+                if status is None:
+                    say(f"the hub exited with {exit_code}. No restart serving this run was found.")
+                    return
+                run.followed_restart = True
+                say("waiting for the run on the restarted hub (Ctrl-C leaves it running)")
         if status is None:
-            if run.hub is None:
-                # A hub this command started is reported by its process exit; a
-                # reused one can only be noticed by its answers (r1-2 on #491).
+            if run.hub is None or run.followed_restart:
                 unreadable += 1
                 if unreadable >= UNREADABLE_LIMIT:
+                    kind = "restarted" if run.followed_restart else "reused"
                     say(
-                        "the reused hub at "
+                        f"the {kind} hub at "
                         f"{run.checkout} did not answer {UNREADABLE_LIMIT} times in a row; "
                         "leaving it as it is and stopping this command"
                     )
@@ -1690,18 +1722,17 @@ def warn_joined_workers_before_stop(run: Run) -> None:
 def stop_hub(run: Run) -> None:
     """Stop only the hub this command started, with ``robomate down``."""
 
-    if run.hub is None:
+    if run.hub is None or run.hub.poll() is not None:
         return
-    if run.hub.poll() is None:
-        warn_joined_workers_before_stop(run)
-        done = robomate(run.checkout, "down", check=False)
-        if done.returncode != 0:
-            say(f"robomate down failed: {done.stderr.strip() or done.stdout.strip()}")
-        try:
-            run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            run.hub.terminate()
-            run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
+    warn_joined_workers_before_stop(run)
+    done = robomate(run.checkout, "down", check=False)
+    if done.returncode != 0:
+        say(f"robomate down failed: {done.stderr.strip() or done.stdout.strip()}")
+    try:
+        run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        run.hub.terminate()
+        run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
     say(f"hub {run.name} stopped (exit {run.hub.returncode}); `robomate up` in {run.checkout}")
 
 
@@ -1778,7 +1809,10 @@ def print_denise_hint(
 def report(run: Run) -> bool:
     """The run's final state, where its closeout reports are, and how to consult Denise."""
 
-    status = hub_status(run.checkout) or run.status
+    fresh = hub_status(run.checkout)
+    if fresh is not None and run.hub_id and run.hub is not None and run.hub.poll() is not None:
+        fresh = restarted_run_status(run, fresh)
+    status = fresh or run.status
     run.status = status
     workflow = status.get("workflow") if isinstance(status, dict) else None
     done = isinstance(workflow, dict) and workflow.get("status") == "done"
@@ -1837,7 +1871,9 @@ def review_after_shutdown(run: Run) -> None:
     script = str(SCRIPTS / "agent-launcher.py")
     retry = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
     workflow = run.status.get("workflow")
-    if run.hub is None:
+    if run.followed_restart:
+        say("post-run skipped because the restarted hub is operator-owned. Retry after shutdown.")
+    elif run.hub is None:
         say("post-run skipped because this command reused the hub; retry after shutdown")
     elif (
         isinstance(workflow, dict)
@@ -1905,6 +1941,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     try:
         ensure_checkout(values, run.checkout)
         status = start_hub(run)
+        run.hub_id = str(status.get("hub_id") or "")
         refuse_live_run(status)
         for agent in AGENTS:
             path = robomate(run.checkout, "workspace", agent).stdout.strip().splitlines()[-1]
@@ -1928,7 +1965,6 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
             for agent in AGENTS:
                 print(command_line(launch_words(run, agent, interactive=True)), flush=True)
             print_denise_hint(run)
-            say("waiting until the run is done (Ctrl-C stops the hub this command started)")
             wait_for_done(run)
             code = 0
         done = report(run)
