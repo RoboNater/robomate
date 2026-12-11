@@ -641,8 +641,20 @@ def test_default_never_deletes_a_remote_branch(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     branch = "robomate/repo/bob/published"
-    _git(cleanup_repo, "branch", branch)
-    _git(cleanup_repo, "update-ref", f"refs/remotes/origin/{branch}", branch)
+    _git(cleanup_repo, "switch", "--no-track", "-c", branch)
+    _git(
+        cleanup_repo,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "published",
+    )
+    _git(cleanup_repo, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+    _git(cleanup_repo, "switch", "main")
     clean(monkeypatch)
     refs = _git(cleanup_repo, "for-each-ref", "--format=%(refname)").splitlines()
     assert f"refs/heads/{branch}" not in refs
