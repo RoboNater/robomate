@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -822,6 +823,14 @@ if report:
         print(json.dumps({"type": "text", "part": {"messageID": "msg_1", "text": report}}),
               flush=True)
     else:
+        session = os.environ.get("FAKE_CLAUDE_SESSION")
+        if session is None and "--session-id" in argv:
+            session = argv[argv.index("--session-id") + 1]
+        if session:
+            init = {"type": "system", "subtype": "init", "session_id": session}
+            if model_name := os.environ.get("FAKE_CLAUDE_MODEL"):
+                init["model"] = model_name
+            print(json.dumps(init), flush=True)
         partial = {"type": "stream_event", "event": {"type": "content_block_delta",
                    "delta": {"type": "text_delta", "text": report}}}
         print(json.dumps(partial), flush=True)
@@ -4013,6 +4022,194 @@ def test_ask_refuses_a_harness_whose_hub_tools_cannot_be_switched_off(
     assert "docs/development/agent-recovery.md#asking-an-agent" in err
 
 
+def write_post_run_record(
+    area: dict[str, Path], record: dict[str, Any], run_id: str = RUN
+) -> tuple[Path, Path]:
+    run_dir = _write_run_manifest(area, run_id)
+    output = run_dir / "post-run"
+    output.mkdir()
+    path = output / "record.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return run_dir, path
+
+
+@pytest.mark.parametrize(
+    ("harness", "conversation"),
+    [
+        ("claude-code", "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00011"),
+        ("codex", "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00012"),
+        ("opencode", "ses_postrun1"),
+    ],
+)
+def test_ask_post_run_matches_ask_with_the_recorded_conversation(
+    area: dict[str, Path],
+    harness: str,
+    conversation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_dir, record_path = write_post_run_record(
+        area,
+        {
+            "agent": "charlie",
+            "harness": harness,
+            "model": "recorded-model",
+            "effort": "high",
+            "workdir": str(area["worktree"]),
+            "conversation_id": conversation,
+            "conversation_source": "harness",
+            "isolation": "strict" if harness == "claude-code" else "read-only",
+            "unsandboxed_override": False,
+            "outcome": "completed",
+        },
+    )
+    record_bytes = record_path.read_bytes()
+    area["sessions"].mkdir()
+    row = {
+        "agent": "charlie",
+        "harness": harness,
+        "role": "reviewer",
+        "event": "start",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "conversation_id": conversation,
+        "workdir": str(area["worktree"]),
+        "model": "recorded-model",
+        "effort": "high",
+    }
+    (area["sessions"] / "charlie.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.chdir(area["checkout"])
+
+    words = ["ask", "post-run", "--hub", str(area["checkout"]), "--run", RUN]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    assert (
+        invoke(
+            ["ask", "charlie", conversation, "--hub", str(area["checkout"])],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    follow_up, saved_ask = launches(area)
+    assert follow_up["argv"] == saved_ask["argv"]
+    assert follow_up["env"] == saved_ask["env"]
+    assert follow_up["cwd"] == saved_ask["cwd"] == str(area["worktree"].resolve())
+    argv = follow_up["argv"]
+    assert conversation in argv
+    if harness == "claude-code":
+        assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+        sandbox = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+        assert sandbox["filesystem"]["denyRead"] == [str((area["state"] / "token").resolve())]
+    elif harness == "codex":
+        assert "mcp_servers.robomate.enabled=false" in argv
+    else:
+        overlay = json.loads(follow_up["env"]["OPENCODE_CONFIG_CONTENT"])
+        assert overlay["mcp"] == {"robomate": {"enabled": False}}
+    assert record_bytes == record_path.read_bytes()
+    assert not (run_dir / "post-run" / "report.md").exists()
+
+
+def test_ask_post_run_refuses_with_the_next_step(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(area["checkout"])
+    words = ["ask", "post-run", "--hub", str(area["checkout"]), "--run", RUN]
+
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "No post-run record" in err
+    assert "post-run --hub" in err and f"--run {RUN}" in err
+    assert launches(area) == []
+
+    output = run_dir / "post-run"
+    output.mkdir()
+    record = output / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "agent": "charlie",
+                "harness": "codex",
+                "conversation_id": None,
+                "conversation_source": None,
+                "conversation_note": "Codex did not report its conversation ID.",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "Codex did not report its conversation ID." in err
+    assert "rerun" in err.lower() and "ask charlie <ID>" in err
+
+    record.write_text(
+        json.dumps({"agent": "charlie", "harness": "antigravity", "conversation_id": "conv-1"}),
+        encoding="utf-8",
+    )
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "no tested launch with its hub tools off" in err
+    assert "agent-recovery.md#asking-an-agent" in err
+
+    record.write_text(
+        json.dumps({"agent": "charlie", "harness": "claude-code", "conversation_id": "not-a-uuid"}),
+        encoding="utf-8",
+    )
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "not an exact claude-code ID" in err
+    assert launches(area) == []
+
+    assert (
+        invoke(
+            [
+                "ask",
+                "post-run",
+                "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00013",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+            ],
+            programs=programs(area),
+        )
+        == 2
+    )
+    assert "takes no conversation ID" in capsys.readouterr().err
+
+
+def test_ask_post_run_honours_the_recorded_unsandboxed_override(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_post_run_record(
+        area,
+        {
+            "agent": "charlie",
+            "harness": "claude-code",
+            "conversation_id": "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00014",
+            "workdir": str(area["worktree"]),
+            "unsandboxed_override": True,
+            "isolation": "unsandboxed",
+        },
+    )
+    monkeypatch.chdir(area["checkout"])
+    calls: list[tuple[str, str, bool]] = []
+
+    def preflight(harness: str, *, agent: str = "", allow_unsandboxed: bool = False) -> Any:
+        calls.append((harness, agent, allow_unsandboxed))
+        return CLI.SandboxCheck(status="overridden", failure="recorded override")
+
+    monkeypatch.setattr(CLI, "sandbox_preflight", preflight)
+    words = ["ask", "post-run", "--hub", str(area["checkout"]), "--run", RUN]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    assert calls == [("claude-code", "charlie", True)]
+    granted = launches(area)[0]["argv"]
+    settings = json.loads(granted[granted.index("--settings") + 1])
+    assert settings["sandbox"]["failIfUnavailable"] is False
+
+    calls.clear()
+    assert invoke([*words, "--allow-unsandboxed"], programs=programs(area), reader=no_hub()) == 0
+    assert calls == [("claude-code", "charlie", True)]
+
+
 @pytest.mark.parametrize("interactive", [False, True])
 def test_a_remote_host_hands_its_hub_selection_to_the_joining_harness(
     area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interactive: bool
@@ -4527,7 +4724,6 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
         "--restricted",
         "--tools",
         "Bash",
-        "--no-session-persistence",
         "--strict-mcp-config",
         "--disallowedTools",
         "mcp__*",
@@ -4570,6 +4766,11 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["agent"] == "charlie" and record["harness"] == "claude-code"
     assert record["model"] == "sonnet" and record["outcome"] == "completed"
+    assert record["conversation_id"] == POST_RUN_CONVERSATION
+    assert record["conversation_source"] == "saved"
+    assert "conversation_note" not in record
+    assert record["workdir"] == str(area["worktree"].resolve())
+    assert record["effort"] is None
     assert record["denied_tool_calls"] == 0 and record["denied_commands"] == []
     assert record["isolation"] == "strict" and record["unsandboxed_override"] is False
     assert datetime.fromisoformat(record["end"]) >= datetime.fromisoformat(record["start"])
@@ -4660,6 +4861,8 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     argv = first["argv"]
     assert argv[:4] == ["--model", "opus", "--effort", "high"]
     assert "--resume" not in argv
+    session = argv[argv.index("--session-id") + 1]
+    assert re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session)
     settings = json.loads(argv[argv.index("--settings") + 1])
     policy = settings["sandbox"]["filesystem"]
     allowed = settings["permissions"]["allow"]
@@ -4727,6 +4930,9 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert (output / "report.md").read_text(encoding="utf-8") == "First report\n"
     assert (rerun / "report.md").read_text(encoding="utf-8") == "Second report\n"
     assert (rerun / "prompt.md").read_bytes() == second["stdin"].encode("utf-8")
+    first_record = json.loads((output / "record.json").read_text(encoding="utf-8"))
+    assert first_record["conversation_id"] == session
+    assert first_record["conversation_source"] == "launcher"
 
 
 @pytest.mark.parametrize(
@@ -4840,12 +5046,14 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     assert "Re-fetch #https" not in prompt
 
 
+@pytest.mark.parametrize("reported", [False, True])
 @pytest.mark.parametrize("fresh", [False, True])
 def test_post_run_codex_with_network_and_all_mcp_disabled(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     fresh: bool,
+    reported: bool,
 ) -> None:
     run_dir = _write_run_manifest(area, RUN)
     manifest_path = run_dir / "manifest.json"
@@ -4886,6 +5094,8 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
         json.dumps([{"name": name, "enabled": True} for name in ("robomate", "external")]),
     )
     monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Codex review with café.")
+    if reported:
+        monkeypatch.setenv("FAKE_ID_LINE", ID_LINES["codex"])
     monkeypatch.chdir(run_dir)
     words = ["post-run", "--agent", "fresh", "--harness", "codex"] if fresh else ["post-run"]
     assert invoke(words, programs=programs(area), reader=no_hub()) == 0
@@ -4900,15 +5110,15 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
     assert f"permissions.{profile}.filesystem.:root=read" in argv
     assert f"permissions.{profile}.network.enabled=true" in argv
     assert all(f"mcp_servers.{name}.enabled=false" in argv for name in ("robomate", "external"))
-    assert argv[argv.index("exec") : argv.index("exec") + 7] == [
+    assert argv[argv.index("exec") : argv.index("exec") + 6] == [
         "exec",
-        "--ephemeral",
         "--json",
         "--model",
         "saved-model",
         "-c",
         "model_reasoning_effort=high",
     ]
+    assert "--ephemeral" not in argv
     assert argv[-1] == "-"
     assert (
         ("resume" in argv and POST_RUN_CONVERSATION in argv) if not fresh else "resume" not in argv
@@ -4922,6 +5132,16 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
     assert record["harness"] == "codex" and record["model"] == "saved-model"
     assert record["isolation"] == "read-only" and record["unsandboxed_override"] is False
     assert record["sandbox_check"] == "passed"
+    if reported:
+        assert record["conversation_id"] == IDS["codex"]
+        assert record["conversation_source"] == "harness"
+    elif fresh:
+        assert record["conversation_id"] is None
+        assert record["conversation_source"] is None
+        assert "Codex did not report" in record["conversation_note"]
+    else:
+        assert record["conversation_id"] == POST_RUN_CONVERSATION
+        assert record["conversation_source"] == "saved"
     warning = capsys.readouterr().err
     assert "WARNING:" in warning and "denyRead" in warning and "hub.db" in warning
 
@@ -4981,6 +5201,12 @@ def test_post_run_opencode_requires_opt_in_and_disables_all_mcp(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["harness"] == "opencode" and record["isolation"] == "unsandboxed"
     assert record["unsandboxed_override"] is True
+    if v2:
+        assert record["conversation_id"] == "ses_recorded"
+        assert record["conversation_source"] == "saved"
+    else:
+        assert record["conversation_id"] is None
+        assert "OpenCode did not report" in record["conversation_note"]
     assert "WARNING:" in (warning := capsys.readouterr().err) and "shell read/write" in warning
 
 
