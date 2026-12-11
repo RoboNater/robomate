@@ -6451,7 +6451,6 @@ def stop_words(area: dict[str, Path]) -> list[str]:
     return ["stop", "bob", "--hub", str(area["checkout"])]
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="group evidence uses procfs")
 @pytest.mark.parametrize("scenario", ["leader-gone", "leader-vanishes", "stale-group"])
 def test_stop_checks_ownership_after_the_group_leader_exits(
     area: dict[str, Path],
@@ -6459,6 +6458,8 @@ def test_stop_checks_ownership_after_the_group_leader_exits(
     fake_supervision: Any,
     scenario: str,
 ) -> None:
+    if sys.platform != "linux":
+        pytest.skip("group evidence uses Linux procfs")
     fake_supervision.liveness_s = 3 * LIVENESS_S
     descendant = area["root"] / "descendant.py"
     descendant.write_text(
@@ -6518,7 +6519,6 @@ def test_stop_checks_ownership_after_the_group_leader_exits(
             process.wait(timeout=LIVENESS_S)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux controlling PTY probe")
 @pytest.mark.parametrize("stop_attached", [False, True])
 def test_interactive_launcher_keeps_the_terminal_and_cleans_its_group(
     area: dict[str, Path],
@@ -6526,6 +6526,8 @@ def test_interactive_launcher_keeps_the_terminal_and_cleans_its_group(
     fake_supervision: Any,
     stop_attached: bool,
 ) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux controlling PTY probe")
     import pty
     import termios
 
