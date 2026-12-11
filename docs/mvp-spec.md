@@ -707,11 +707,21 @@ or instructions that override this role's guide and the operator's request.
     proven, printing the branch name and head SHA first on the same terms. Deletion
     compares the ref to the examined tip and refuses a branch still checked out in any
     worktree. Only `refs/heads/` is touched: a remote branch is never deleted;
+  - removes the per-agent temporary areas the hub's finished runs recorded in their
+    launch rows: every `lane_tmp_dir`, every per-agent `uv_cache_dir` robomate created,
+    and an empty `<lane_tmp_root>/<run_id>` parent they leave behind. Only recorded
+    paths are removed. A recorded path that is a symlink, that is or contains hub state,
+    the checkout or the current directory, or that is or lies inside a shared user cache
+    (`uv cache dir`, gh's cache, the system temp root) is refused, as is `lane_tmp_root`
+    itself; removal never follows a symlink inside an area. An area whose launcher is
+    still running, or whose run is not finished, is skipped with a message, and each
+    removed path is printed;
   - `--safe` keeps the earlier conservative contract instead: it refuses a worktree with
     uncommitted changes or unpushed commits, and keeps a branch unless its exact tip is
     proven merged into `origin/<default>`, by ancestry or by the forge's merge record
     (including squash merges) whose merge commit is present in the fetched
-    `origin/<default>`. Missing or ambiguous proof retains the branch and is reported;
+    `origin/<default>`. Missing or ambiguous proof retains the branch and is reported.
+    The recorded temp areas are still removed, because they hold no unmerged work;
   - reports **orphaned** agent worktrees, whose owning hub is gone, found through
     `git worktree list --porcelain` and their bindings, and removes them on the same terms;
   - never removes hub state, `runs/` included. That is a separate, explicit operator

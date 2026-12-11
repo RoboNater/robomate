@@ -1827,7 +1827,7 @@ def report(run: Run) -> bool:
     if run.values["lane_tmp_root"] and run_id:
         say(
             f"lane tmp directories: {Path(str(run.values['lane_tmp_root'])) / str(run_id)} "
-            "(outside the run directory; left for you to remove)"
+            "(outside the run directory; `robomate clean` removes it after the run)"
         )
     state = status.get("state_dir") if isinstance(status, dict) else None
     state_path = Path(str(state)) if state else run.state_dir
