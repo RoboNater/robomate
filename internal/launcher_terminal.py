@@ -22,10 +22,15 @@ import launcher_common as common
 # Popen creates the session before this bootstrap runs. Attaching its terminal
 # in the exec'd Python process avoids running Python in a Popen preexec_fn.
 _ATTACH_TERMINAL = """\
-import fcntl, os, sys, termios
-fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-os.set_inheritable(int(sys.argv[1]), False)
-os.execvp(sys.argv[2], sys.argv[2:])
+import errno, fcntl, os, sys, termios
+notify = int(sys.argv[1])
+try:
+    os.set_inheritable(notify, False)
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    os.execvp(sys.argv[2], sys.argv[2:])
+except OSError as exc:
+    os.write(notify, str(exc.errno or errno.EIO).encode("ascii"))
+    os._exit(1)
 """
 _RELAY_POLL_S = 0.1
 _CHUNK_SIZE = 4096
@@ -64,9 +69,14 @@ class InteractiveTerminal:
                 )
             finally:
                 os.close(notify)
-            # EOF after exec, so the launch row samples the harness rather
-            # than the short-lived Python bootstrap's process name.
-            os.read(ready, 1)
+            # EOF after exec, or an errno if setup or exec failed. The
+            # launch row must only describe a harness that actually started.
+            failure = os.read(ready, 32)
+            if failure:
+                error = int(failure)
+                self.child.wait()
+                self.child = None
+                raise OSError(error, os.strerror(error), argv[0])
             return self.child
 
     def wait(self, child: subprocess.Popen[str]) -> int:

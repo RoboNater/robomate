@@ -6369,6 +6369,7 @@ def spawn_background_launcher(
     cmd_shim: bool = False,
     interrupt_path: Path | None = None,
     terminal: int | None = None,
+    command: list[str] | None = None,
 ) -> subprocess.Popen[str]:
     """Run the real launcher in a subprocess, hanging its fake harness (#534)."""
 
@@ -6376,7 +6377,7 @@ def spawn_background_launcher(
     helper = area["root"] / "background launcher.py"
     helper.write_text(BACKGROUND_LAUNCHER, encoding="utf-8")
     config = {
-        "command": fake_command(area, cmd_shim=cmd_shim),
+        "command": command if command is not None else fake_command(area, cmd_shim=cmd_shim),
         "legacy_windows": os.name == "nt" and legacy_windows,
         "interrupt_path": str(interrupt_path) if interrupt_path is not None else None,
         "terminal": terminal is not None,
@@ -6451,8 +6452,43 @@ def stop_words(area: dict[str, Path]) -> list[str]:
     return ["stop", "bob", "--hub", str(area["checkout"])]
 
 
-@pytest.mark.parametrize("scenario", ["leader-gone", "leader-vanishes", "stale-group"])
-def test_stop_checks_ownership_after_the_group_leader_exits(
+@pytest.mark.parametrize("legacy", [False, True])
+def test_stop_reports_an_empty_orphan_group(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    legacy: bool,
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux orphan and zombie liveness")
+    process = spawn_background_launcher(area, monkeypatch)
+    try:
+        start = wait_for_launch(area)
+        pid = start["pid"]
+        assert start["pgid"] == pid
+        wait_until_sync(lambda: (area["harness_dir"] / "pid").exists(), "the fake harness starts")
+        kill_background_launcher(process, start)
+        if legacy:
+            del start["group_marker"], start["process_start"]
+            journal = area["sessions"] / "bob.jsonl"
+            journal.write_text(json.dumps(start) + "\n", encoding="utf-8")
+        os.kill(pid, signal.SIGKILL)
+        wait_until_sync(lambda: not RECOVERY.process_alive(pid), "the lone group member exits")
+
+        assert CLI.main(stop_words(area), programs=programs(area)) == 0
+        report = capsys.readouterr().err
+        assert "Nothing is running" in report and "--confirm-stopped" in report
+        assert [row["event"] for row in rows(area)] == ["start"]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+
+
+@pytest.mark.parametrize(
+    "scenario", ["leader-gone", "leader-vanishes", "stale-group", "changed-start", "null-start"]
+)
+def test_stop_checks_recorded_group_ownership(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
     fake_supervision: Any,
@@ -6492,7 +6528,7 @@ def test_stop_checks_ownership_after_the_group_leader_exits(
                 return descendants
 
             monkeypatch.setattr(LAUNCHER, "collect_descendants", collect_then_kill)
-        else:
+        elif scenario in ("leader-gone", "stale-group"):
             kill_leader()
 
         if scenario == "stale-group":
@@ -6507,6 +6543,19 @@ def test_stop_checks_ownership_after_the_group_leader_exits(
             )
             assert RECOVERY.process_alive(member)
             assert [row["event"] for row in rows(area)] == ["start"]
+        elif scenario in ("changed-start", "null-start"):
+            # Keep the actual leader and its recorded process name. Only
+            # the recorded start identity differs from the running process.
+            journal = area["sessions"] / "bob.jsonl"
+            expected = "another-start" if scenario == "changed-start" else None
+            journal.write_text(
+                json.dumps(start | {"process_start": expected}) + "\n", encoding="utf-8"
+            )
+            assert (
+                CLI.main(stop_words(area), programs=programs(area)) == LAUNCHER.EXIT_CANNOT_RESUME
+            )
+            assert RECOVERY.process_alive(leader) and RECOVERY.process_alive(member)
+            assert [row["event"] for row in rows(area)] == ["start"]
         else:
             assert CLI.main(stop_words(area), programs=programs(area)) == 0
             (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
@@ -6517,6 +6566,35 @@ def test_stop_checks_ownership_after_the_group_leader_exits(
         if process.poll() is None:
             process.kill()
             process.wait(timeout=LIVENESS_S)
+
+
+def test_interactive_pty_reports_exec_failure_without_a_launch_row(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux controlling PTY probe")
+    import pty
+    import termios
+
+    master, slave = pty.openpty()
+    process = None
+    try:
+        terminal_settings = termios.tcgetattr(slave)
+        missing = area["root"] / "missing-harness"
+        process = spawn_background_launcher(
+            area, monkeypatch, terminal=slave, command=[str(missing)]
+        )
+        _, error = process.communicate(timeout=LIVENESS_S)
+        assert process.returncode == LAUNCHER.EXIT_CANNOT_RESUME
+        assert "Could not start the harness" in error and str(missing) in error
+        assert not (area["sessions"] / "bob.jsonl").exists()
+        assert termios.tcgetattr(slave) == terminal_settings
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+        os.close(slave)
+        os.close(master)
 
 
 @pytest.mark.parametrize("stop_attached", [False, True])

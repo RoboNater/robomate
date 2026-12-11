@@ -224,7 +224,8 @@ process name and start identity (when recorded) and still leads the recorded
 group and session before sending immediate SIGKILL to the group. On Linux,
 when the leader has exited, a surviving member must still be in that group
 and session and carry the recorded launch marker in its procfs environment.
-With no such evidence, `stop` refuses group cleanup and writes no exit row.
+With surviving members and no such evidence, `stop` refuses group cleanup and
+writes no exit row.
 An older row without a group sends SIGTERM to its verified PID, with SIGKILL
 after a grace period if needed.
 
@@ -247,7 +248,7 @@ the launch's `joined` row before the `exit` row, and a following resume keeps
 the bounded takeover continuation (#571). An older launch row without that
 offset gets no `joined` row, because its telemetry cannot be told apart from
 another launch's; the resume then sends the plain join line. If there is no
-running recorded PID or job to check, `stop` reports that. A live PID may
+running recorded PID, process group or job to check, `stop` reports that. A live PID may
 have been reused if its name changed or the launch row has no process
 identity. `stop` reports this and exits 4 without signalling the PID. #176
 tracks a stronger creation identity.

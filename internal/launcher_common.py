@@ -1556,6 +1556,41 @@ def in_harness_group(pid: int, pgid: int) -> bool:
         return False
 
 
+def harness_group_has_exited(pgid: int) -> bool:
+    """Recognize a missing group or one held open only by unreaped processes."""
+
+    try:
+        result = subprocess.run(
+            ["ps", "-e", "-o", "pgid=,stat="],
+            capture_output=True,
+            text=True,
+            encoding="ascii",
+            errors="replace",
+            timeout=2,
+            check=False,
+        )
+        if result.returncode == 0:
+            states = [
+                fields[1]
+                for line in result.stdout.splitlines()
+                if len(fields := line.split()) == 2 and fields[0] == str(pgid)
+            ]
+            if states and all(state.startswith(("Z", "X")) for state in states):
+                return True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    # An empty listing alone might reflect restricted process visibility.
+    # Signal 0 checks existence without affecting any group member.
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def has_group_marker(pid: int, marker: object) -> bool:
     """Match an exact initial environment entry without exposing the environment."""
 

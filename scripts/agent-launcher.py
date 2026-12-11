@@ -1470,16 +1470,18 @@ def stop_orphaned(log: Path, agent: str) -> int:
         )
     if pgid is not None:
         stopped = terminate_recorded_group(agent, pid, launch)
-    elif not process_alive(pid):
+        gone = not stopped and not process_alive(pid) and common.harness_group_has_exited(pgid)
+    else:
+        gone = not process_alive(pid)
+        stopped = not gone and (
+            not check_recorded_process(agent, pid, launch.get("process")) or terminate_recorded(pid)
+        )
+    if gone:
         say(
             f"Nothing is running for {agent}: recorded harness pid {pid} is gone. Nothing was "
             "changed; use --confirm-stopped on resume if no exit was recorded."
         )
         return 0
-    else:
-        stopped = not check_recorded_process(
-            agent, pid, launch.get("process")
-        ) or terminate_recorded(pid)
     if not stopped:
         target = f"process group {pgid}" if pgid is not None else f"harness pid {pid}"
         raise common.Stop(
