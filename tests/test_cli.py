@@ -3923,7 +3923,7 @@ def test_up_refuses_disallowed_config_layer_keys(
     root, env = repository
     hub_cfg = root / ".robomate" / "config.toml"
     hub_cfg.parent.mkdir(parents=True, exist_ok=True)
-    hub_cfg.write_text('worktree_root = "/tmp/not-allowed-in-hub"\n', encoding="utf-8")
+    hub_cfg.write_text('worktree_root = "/srv/not-allowed-in-hub"\n', encoding="utf-8")
 
     res = _run_cli([CLI, "up"], cwd=root, env=env, text=True, capture_output=True)
     assert res.returncode == 1
@@ -4927,7 +4927,7 @@ def test_status_retains_export_failure_from_previous_queued_run(
         ("--hub-url", "%HUB%"),
         ("--hub-url", "<addr>"),
         ("--hub-url", "{x}"),
-        ("--clone", "/tmp/$WORKSPACE/bob"),
+        ("--clone", "/srv/$WORKSPACE/bob"),
         ("--token-file", "%TOKEN_FILE%"),
     ],
 )

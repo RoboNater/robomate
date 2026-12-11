@@ -17,14 +17,12 @@ import io
 import json
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2812,26 +2810,6 @@ def saved_log(
     (area["sessions"] / f"{agent}.jsonl").write_text(
         "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
     )
-
-
-@pytest.fixture
-def short_lane_tmp() -> Iterator[Path]:
-    """A short writable root for a real Unix socket bind, or a skip with the reason (#769)."""
-
-    # The boundary needs a root of at most 30 bytes. Only a few system
-    # roots are that short, and a worker sandbox can mount /tmp read-only, so
-    # probe writability rather than require it.
-    for candidate in (Path("/tmp"),):
-        if len(str(candidate)) > 30:
-            continue
-        try:
-            path = Path(tempfile.mkdtemp(prefix="lane-", dir=candidate)).resolve()
-        except OSError:
-            continue
-        yield path
-        shutil.rmtree(path, ignore_errors=True)
-        return
-    pytest.skip("no short writable temporary root; the real bind runs in CI on Linux")
 
 
 def test_claude_lane_tmp_limit_is_72_and_only_checked_for_linux_claude(
