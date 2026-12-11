@@ -678,6 +678,29 @@ def test_default_never_deletes_a_remote_branch(
     assert f"Unpublished work in branch {branch}" not in capsys.readouterr().out
 
 
+def test_default_branch_removal_falls_back_when_a_remote_ref_is_unreadable(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, common = make_manager(cleanup_repo, tmp_path)
+    path, _ = manager.ensure("bob")
+    branch = "robomate/repo/bob/unreadable"
+    _git(cleanup_repo, "branch", branch)
+    head = _git(cleanup_repo, "rev-parse", f"refs/heads/{branch}")
+    _git(path, "switch", "--detach", head)
+    broken = common / "refs" / "remotes" / "origin" / "broken"
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("1" * 40 + "\n", encoding="utf-8")
+    clean(monkeypatch)
+    assert not path.exists()
+    assert branch not in _git(cleanup_repo, "branch", "--format=%(refname:short)").splitlines()
+    output = capsys.readouterr().out
+    assert f"Unpublished work in branch {branch}: HEAD {head}" in output
+    assert f"Removed agent branch: {branch}" in output
+
+
 def test_default_keeps_the_current_working_directory(
     cleanup_repo: Path,
     tmp_path: Path,

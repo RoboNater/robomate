@@ -389,8 +389,15 @@ def clean_worktrees(repo: Repository, hub: LocalHub, *, safe: bool = False) -> N
         try:
             if branch in checked_out:
                 raise RuntimeError("branch is still checked out in a worktree")
-            if not safe and unpublished_commits(repo, head):
-                announce_unpublished(f"branch {branch}", head)
+            if not safe:
+                # As for worktrees, an unreadable remote ref must not stop the
+                # default removal or hide the branch's head from the operator.
+                try:
+                    unpublished = unpublished_commits(repo, head)
+                except RuntimeError:
+                    unpublished = True
+                if unpublished:
+                    announce_unpublished(f"branch {branch}", head)
             # A compare-and-delete refuses an unverified newer tip and, in safe
             # mode, protects against ref changes after the merge proof.
             git(repo, "update-ref", "-d", f"refs/heads/{branch}", head)
