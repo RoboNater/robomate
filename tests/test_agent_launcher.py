@@ -8684,6 +8684,29 @@ def test_supervisor_stops_instead_of_reverting_after_session_log_switch(
     launch_record = area["harness_dir"] / "launches.jsonl"
     log_file = area["sessions"] / "bob.jsonl"
     telemetry = area["sessions"] / "bob-bridge.jsonl"
+    switched = False
+
+    def answer(method: str) -> dict[str, Any]:
+        nonlocal switched
+        if not switched and method == "hub.status" and len(launches(area)) >= 1:
+            switched = True
+            with log_file.open("a", encoding="utf-8") as out:
+                out.write(
+                    json.dumps(
+                        {
+                            "event": "manual_resume",
+                            "agent": "bob",
+                            "role": "implementer",
+                            "harness": "claude-code",
+                            "model": "claude-opus-5-5",
+                            "effort": "",
+                            "workdir": str(area["worktree"]),
+                        }
+                    )
+                    + "\n"
+                )
+        return status(method)
+
     script = area["root"] / "fake-bob-log-switch.py"
     script.write_text(
         f"""
@@ -8693,16 +8716,6 @@ with Path({str(launch_record)!r}).open("a", encoding="utf-8") as out:
     out.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
 with Path({str(telemetry)!r}).open("a", encoding="utf-8") as out:
     out.write(json.dumps({{"event": "tool_call", "tool": "join", "phase": "success"}}) + "\\n")
-with Path({str(log_file)!r}).open("a", encoding="utf-8") as out:
-    out.write(json.dumps({{
-        "event": "manual_resume",
-        "agent": "bob",
-        "role": "implementer",
-        "harness": "claude-code",
-        "model": "claude-opus-5-5",
-        "effort": "",
-        "workdir": {str(area["worktree"])!r},
-    }}) + "\\n")
 sys.exit(1)
 """,
         encoding="utf-8",
@@ -8718,7 +8731,7 @@ sys.exit(1)
             "0",
         ],
         programs={"claude-code": [sys.executable, str(script)]},
-        reader=FakeHub(status),
+        reader=FakeHub(answer),
         workspace=workspace_of(area),
     )
     assert code == LAUNCHER.EXIT_CANNOT_RESUME
