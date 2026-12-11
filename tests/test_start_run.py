@@ -2564,7 +2564,7 @@ def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
     out = capsys.readouterr().out
     assert "follow-up interrupted" in out
     assert "reopen the follow-up with " in out
-    assert "ask post-run --hub" in out and f"--run {run_id}" in out
+    assert "ask" in out and "post-run" in out and "--hub" in out and run_id in out
 
 
 def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(

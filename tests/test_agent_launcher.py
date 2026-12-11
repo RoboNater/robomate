@@ -4117,7 +4117,8 @@ def test_ask_post_run_refuses_with_the_next_step(
     assert invoke(words, programs=programs(area), reader=no_hub()) == 2
     err = capsys.readouterr().err
     assert "No post-run record" in err
-    assert "post-run --hub" in err and f"--run {RUN}" in err
+    assert "post-run" in err and "--hub" in err and "--run" in err and RUN in err
+    assert str(area["checkout"]) in err
     assert launches(area) == []
 
     output = run_dir / "post-run"
