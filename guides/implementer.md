@@ -50,6 +50,10 @@ change request, or merge it.
    restored: it must pass, and the failure without the fix must come from the
    test's own assertion, not from an environment error. Name in the change
    request what was reverted and the failure it produced.
+   When a whole-tree format or lint check fails reading a file under `.claude/`
+   (a sandboxed Claude Code session can leave unreadable placeholders there),
+   scope the check to tracked files (for example `git ls-files '*.py' '*.pyi'`)
+   and say so in the result.
    When a test you add or change launches a subprocess, checks a process ID or
    whether a process is alive, asserts what a child process receives
    (environment, profile, config directory, a stubbed preflight), runs the

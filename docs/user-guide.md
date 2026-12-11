@@ -526,8 +526,8 @@ declared identity: `HUB_HARNESS`, `HUB_HARNESS_VERSION` (from the CLI's own
 pinned model is recorded with source `env`. Codex forwards no variable to an
 MCP server unless told, so its launch names them in `-c mcp_servers.robomate.env.*`.
 Each agent also gets an owner-only `UV_CACHE_DIR=<run_dir>/tmp/<agent>/uv-cache`
-(#285), granted to its sandbox, as is its lane tmp directory, plus the run's
-`PYTEST_XDIST_AUTO_NUM_WORKERS`.
+(#285), granted to its sandbox together with `gh`'s cache directory (#883), as
+is its lane tmp directory, plus the run's `PYTEST_XDIST_AUTO_NUM_WORKERS`.
 The launcher sets them in the harness's environment directly, with the
 host's own path spelling, so no shell needs an export line. Its launch rows
 record them, and `agent-launcher.py resume` applies them again. By default the
@@ -643,18 +643,21 @@ The earlier #438 `bwrap-userns-restrict` recommendation breaks Claude Code even 
 The joined-agent launcher runs model-free checks on every Linux host before start and resume, including hosts outside Ubuntu, and refuses to launch if they fail. It requires `/usr/bin/bwrap` and nested user namespaces; a launcher already inside a sandbox may fail the probe. An operator who cannot fix the host yet can override a failing check per agent with `--allow-unsandboxed` on `agent-launcher.py start` or `resume` (or `allow_unsandboxed = ["charlie"]` / `--allow-unsandboxed charlie` on `start-run.py`). There is no global environment variable or default override, and other agents keep the refusal. Under the override the launcher still runs the verifier, prints the failure and a loud warning naming the agent(s), and records `sandbox_check: "overridden"` and `sandbox_check_failure` in `sessions/<agent>.jsonl` (also surfaced by `robomate status` and repeated by `start-run.py` at startup and in its final report). An overridden agent **will not run with proper sandboxing** (commands may run outside the harness sandbox, behind only the harness permission gate, or not at all) and **may not work at all** if the harness cannot run commands without its sandbox; Claude Code still receives `failIfUnavailable: true` by default under the override, which may stop it at startup. A later `resume` does not inherit the override and re-checks the sandbox unless `--allow-unsandboxed` is passed again. Prefer fixing the host with `scripts/host-setup/ubuntu-24.04/install-bwrap-apparmor.sh`. The nested userns probe detects the restrictive profile that Claude's startup check alone misses. Operators launching agents by hand should run the verifier themselves before launch.
 
 
-These grants were measured for **Claude Code 2.1.312** and **Codex 0.164.0**
-in the #316 run. Harness sandboxes change often; M3's `robomate certify`
+These grants were measured for **Claude Code 2.1.337** and **Codex 0.174.0**
+with **uv 0.13.7** and **gh 2.106.0** on Linux on 2026-12-07 (#395, #883); the
+token `denyRead` evidence below is from the earlier #316 measurement. Harness
+sandboxes change often; M3's `robomate certify`
 (§9.3) re-measures them, including branch creation, commit and push. Save the grants for each repository and agent in the harness configuration.
 
 For a generated worktree, run `git rev-parse --git-common-dir` there to find
 `<common>`; resolve a relative result against that working directory. A
 linked worktree's `.git` is a file, not the common directory. With a hub on
 the main checkout, `<common>` is that main checkout's `.git` directory.
-The four-root example below is for generated linked worktrees. Remote full
-clones need grants for their own Git layout.
+The git-root entries in the examples below are for generated linked worktrees,
+and the cache entries follow them. Remote full clones need grants for their
+own Git layout.
 
-**Claude Code 2.1.312 (Linux).** Add these settings (substitute the actual
+**Claude Code 2.1.337 (Linux).** Add these settings (substitute the actual
 hub token directory) to the harness settings used for the session:
 
 ```json
@@ -666,7 +669,8 @@ hub token directory) to the harness settings used for the session:
       "allowedDomains": ["github.com", "api.github.com"]
     },
     "filesystem": {
-      "denyRead": ["<root>/<hub>/token"]
+      "denyRead": ["<root>/<hub>/token"],
+      "allowWrite": ["<uv-cache>", "<gh-cache>"]
     }
   }
 }
@@ -679,6 +683,31 @@ Both hosts are needed: in this run Alice's first `gh` command with only
 and `Post https://api.github.com/graphql: not in this command's allowed_domains`;
 the same command succeeded after allowing `api.github.com`.
 
+Two cache grants are needed. `<uv-cache>` is the run's per-agent cache or,
+without one, the real path printed by `uv cache dir` (normally `~/.cache/uv` on
+Linux): without it, `uv run --no-project --with six==1.16.0` exits 2 with
+`Could not acquire lock … Read-only file system`. `<gh-cache>` is the directory
+`gh` resolves (`$XDG_CACHE_HOME/gh`, else `~/.cache/gh`): without it,
+`gh run view <id> --log-failed` exits 1 with `creating cache entry: … read-only
+file system` when the log is not cached yet. With the log already cached the
+command succeeds without the grant, so a test needs an uncached run. The
+launcher adds both grants.
+
+Under auto mode this network list is a default, not a boundary: an agent can
+widen `sandbox.network.allowedDomains` for a single command without prompting
+the operator. This was seen with `api.github.com`, `pypi.org` and
+`files.pythonhosted.org`. Operators who need a hard boundary should use a mode
+where widening prompts them. Revisit this if widening is seen for hosts other
+than package indexes and the forge.
+
+A sandboxed Claude Code session can leave unreadable placeholder files under
+`.claude/`, such as `.claude/loop.md`, and a repository-wide
+`ruff format --check .` then fails reading them. Repository owners can exclude
+`.claude` in their formatter config, as this repository did in
+[PR #569](https://github.com/RoboNater/robomate/pull/569); otherwise the worker
+guides tell sandboxed agents to scope a whole-tree check to tracked files and
+say so in the result.
+
 The token `denyRead` was measured by the operator on 2.1.312: an empty tmpfs
 hides the directory inside the Bash sandbox, so opening the token fails with
 `No such file or directory`. The MCP bridge runs outside that sandbox and
@@ -686,7 +715,7 @@ still reads it; this run's Claude Code agents joined with the deny configured.
 Operator-typed `!` shell commands run outside the sandbox and cannot measure
 these restrictions. Agents never open the token themselves.
 
-**Codex 0.164.0 (Linux).** Set `workspace-write` in the session's `config.toml`.
+**Codex 0.174.0 (Linux).** Set `workspace-write` in the session's `config.toml`.
 
 ```toml
 sandbox_mode = "workspace-write"
@@ -699,14 +728,18 @@ writable_roots = [
   "<common>/refs",
   "<common>/logs",
   "<uv-cache>",
+  "<gh-cache>",
 ]
 ```
 
-Replace `<uv-cache>` with the absolute path printed by `uv cache dir`
-(normally `~/.cache/uv` on Linux). The cache is a fifth root needed for this
-repository's `uv run` checks: without it the operator measured `Could not
-acquire lock` / `Read-only file system (os error 30)` under that cache.
-The worktree itself and the harness's temporary directory are already writable.
+`<uv-cache>` is the absolute path printed by `uv cache dir` (normally
+`~/.cache/uv` on Linux); it is needed for this repository's `uv run` checks,
+where without it the operator measured `Could not acquire lock` /
+`Read-only file system (os error 30)`. `<gh-cache>` is the directory `gh`
+resolves (`$XDG_CACHE_HOME/gh`, else `~/.cache/gh`); without it,
+`gh run view <id> --log-failed` fails with `creating cache entry: … read-only
+file system` on a run whose log is not cached yet. The worktree itself and the
+harness's temporary directory are already writable.
 Never grant `<common>` itself: that opens shared `config` and `hooks/` while
 Codex still protects the worktree's own gitdir inside it. Grant the four
 specific git paths above instead. The launcher's `workspace-write` settings

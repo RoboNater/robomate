@@ -719,6 +719,34 @@ def default_uv_cache() -> str | None:
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
+def default_gh_cache() -> str | None:
+    """The cache directory ``gh`` resolves, or None when it cannot be named (#883).
+
+    ``gh`` uses ``$XDG_CACHE_HOME/gh``, else ``%LocalAppData%\\GitHub CLI`` on
+    Windows, else ``$HOME/.cache/gh``. Its last-resort ``<tempdir>/gh-cli-cache``
+    is world-writable, so this returns None instead of granting that. A relative
+    base is not a usable sandbox grant and is skipped the same way.
+    """
+
+    base: str | None = None
+    name = "gh"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if xdg:
+        base = xdg
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            base, name = local, "GitHub CLI"
+    if base is None:
+        home = os.environ.get("USERPROFILE") if sys.platform == "win32" else os.environ.get("HOME")
+        if home:
+            base, name = str(Path(home) / ".cache"), "gh"
+    if not base:
+        return None
+    path = Path(base) / name
+    return str(path) if path.is_absolute() else None
+
+
 def forge_hosts(workdir: Path) -> list[str]:
     origin = git_text(workdir, "remote", "get-url", "origin") or ""
     host = urlsplit(origin).hostname if "://" in origin else None
@@ -738,13 +766,16 @@ def grants(
 ) -> list[str]:
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
-    Claude Code: its sandbox with the forge hosts and a read-deny on the hub's
-    token directory. Codex: workspace-write with network and the linked
-    worktree's own git roots plus the uv cache, never the whole common
-    directory. Other harnesses' grants are measured in M3 (§9.2): none here.
+    Claude Code: its sandbox with the forge hosts, a read-deny on the hub's
+    token directory, and writes to the uv and ``gh`` caches. Codex:
+    workspace-write with network and the linked worktree's own git roots plus
+    the uv and ``gh`` caches, never the whole common directory. Other
+    harnesses' grants are measured in M3 (§9.2): none here.
     An agent's own isolated ``uv_cache`` (#285) replaces the shared one and is
-    also writable inside Claude Code's sandbox. ``lane_tmp`` (#796) is writable
-    too, because it can now live outside the run directory.
+    also writable inside Claude Code's sandbox; without one both harnesses get
+    the real ``uv cache dir``. ``lane_tmp`` (#796) is writable too, because it
+    can now live outside the run directory. ``gh``'s cache is skipped when it
+    cannot be resolved. Windows grants are unmeasured (§883).
     """
 
     if harness == "claude-code":
@@ -758,6 +789,12 @@ def grants(
         if token_file is not None:
             filesystem["denyRead"] = [str(token_file.parent)]
         writable = [str(path) for path in (lane_tmp, uv_cache) if path is not None]
+        shared_cache = default_uv_cache() if uv_cache is None else None
+        if shared_cache:
+            writable.append(shared_cache)
+        gh_cache = default_gh_cache()
+        if gh_cache:
+            writable.append(gh_cache)
         if writable:
             filesystem["allowWrite"] = writable
         if filesystem:
@@ -774,6 +811,9 @@ def grants(
     cache = str(uv_cache) if uv_cache is not None else default_uv_cache()
     if cache:
         roots.append(cache)
+    gh_cache = default_gh_cache()
+    if gh_cache:
+        roots.append(gh_cache)
     if lane_tmp is not None:
         roots.append(str(lane_tmp))
     return [

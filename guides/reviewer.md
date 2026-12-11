@@ -84,6 +84,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    Give each negative case input that is valid except for the rule under test.
    When safeguards overlap, neutralize the fallback to show the layer the test
    claims to cover.
+   When a whole-tree format or lint check fails reading a file under `.claude/`
+   (a sandboxed Claude Code session can leave unreadable placeholders there),
+   scope the check to tracked files (for example `git ls-files '*.py' '*.pyi'`)
+   and say so in the review comment and result.
    Do not alter, commit, or push production files. Record exact commands and outcomes.
 
 <!-- Progress visibility: #170. -->

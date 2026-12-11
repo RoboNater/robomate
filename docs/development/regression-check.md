@@ -39,8 +39,12 @@ $env:PYTHONPATH = (Get-ChildItem "$M/packages/*/src").FullName -join ';'; <works
 
 The entries come before `site-packages`, so the copy's packages win. That
 matters because the workspace venv's editable installs still point at the
-workspace; a fresh scratch copy cannot `uv sync` in the sandbox, since PyPI is
-blocked. Before the mutation run, confirm for each package the change touches
+workspace; a fresh scratch copy cannot `uv sync` in the sandbox by default,
+since PyPI is blocked. Some harnesses can widen a single command's network
+access (Claude Code auto mode did, with `pypi.org` and
+`files.pythonhosted.org` allowed), but do not rely on it: the workspace-venv
+recipe above is the default and needs no network. Before the mutation run,
+confirm for each package the change touches
 that Python loads the copy, and stop if it does not:
 
 ```sh
