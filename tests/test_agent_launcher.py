@@ -6455,6 +6455,177 @@ def test_stopping_harness_cleans_up_its_descendants(
         assert exit_row["job"] == start["job"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX setsid process-group escape (#879)")
+@pytest.mark.parametrize("how", ["attached", "orphan", "interrupt"])
+def test_stop_terminates_setsid_descendant_writing_to_file(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    how: str,
+) -> None:
+    """#879: a setsid child writing to a file stops growing and exits after stop."""
+    # Let this test's liveness assertion see a leak before the fixture sweeps it.
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    heartbeat = area["root"] / "heartbeat.log"
+    meta = area["root"] / "setsid-meta.json"
+    descendant = area["root"] / "setsid_writer.py"
+    descendant.write_text(
+        "import json, os, pathlib, signal, time\n"
+        "os.setsid()\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        + fake_harness.CHILD_PID_RECORD
+        + f"\npathlib.Path({str(meta)!r}).write_text("
+        "json.dumps({'pid': os.getpid(), 'pgid': os.getpgrp(), 'sid': os.getsid(0)}), "
+        "encoding='utf-8')\n"
+        f"heartbeat = pathlib.Path({str(heartbeat)!r})\n"
+        "while True:\n"
+        "    with heartbeat.open('a', encoding='utf-8') as stream:\n"
+        "        stream.write('tick\\n')\n"
+        "        stream.flush()\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    process = spawn_background_launcher(area, monkeypatch)
+    start = None
+    verified = False
+    try:
+        start = wait_for_launch(area)
+        assert wait_until_sync(
+            lambda: (
+                len(live_own_pids(fake_supervision.pids)) == 2
+                and meta.is_file()
+                and meta.stat().st_size > 0
+                and heartbeat.is_file()
+                and len(heartbeat.read_text(encoding="utf-8").splitlines()) >= 2
+            ),
+            "the fake harness and its setsid heartbeat child both run",
+        )
+        child_info = json.loads(meta.read_text(encoding="utf-8"))
+        child_pid = int(child_info["pid"])
+        assert child_info["pgid"] != start["pgid"]
+        assert child_info["sid"] != start["pgid"]
+
+        if how == "attached":
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        elif how == "interrupt":
+            os.kill(start["launcher_pid"], signal.SIGINT)
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        else:
+            kill_background_launcher(process, start)
+            assert len(live_own_pids(fake_supervision.pids)) == 2
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+
+        size_after_stop = heartbeat.stat().st_size
+        assert wait_until_sync(
+            lambda: (
+                not RECOVERY.process_alive(child_pid) and not live_own_pids(fake_supervision.pids)
+            ),
+            f"setsid child is gone after {how}",
+        )
+        assert heartbeat.stat().st_size == size_after_stop
+        verified = True
+    finally:
+        if process.poll() is None:
+            if start is not None:
+                kill_background_launcher(process, start)
+            else:
+                process.kill()
+                process.wait(timeout=LIVENESS_S)
+        if not verified:
+            print(
+                (area["root"] / "background-launcher.log").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            )
+            if process.stderr is not None:
+                print(process.stderr.read())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant walk (#879)")
+def test_collect_and_expand_descendants_walk_tree_and_never_escape_it() -> None:
+    """#879: walks follow only verified parent links and exclude unrelated trees."""
+    snap = LAUNCHER.ProcessSnapshot
+    before = {
+        100: snap(100, 1, "proc:10:agy"),
+        101: snap(101, 100, "proc:11:bridge"),
+        102: snap(102, 100, "proc:12:bash"),
+        103: snap(103, 102, "proc:13:python3"),
+        200: snap(200, 1, "proc:5:unrelated"),
+        201: snap(201, 200, "proc:6:unrelated-child"),
+    }
+    descendants = LAUNCHER.collect_descendants(100, table=before)
+    assert list(descendants.items()) == [
+        (101, "proc:11:bridge"),
+        (102, "proc:12:bash"),
+        (103, "proc:13:python3"),
+    ]
+    assert 100 not in descendants and 200 not in descendants and 201 not in descendants
+
+    # After group kill: 100 exited, 101 was reused by an unrelated process with a
+    # child (300), and 102 was reparented to PID 1 and spawned a new grandchild (104).
+    after = {
+        101: snap(101, 1, "proc:99:reused"),
+        300: snap(300, 101, "proc:100:reused-child"),
+        102: snap(102, 1, "proc:12:bash"),
+        103: snap(103, 102, "proc:13:python3"),
+        104: snap(104, 102, "proc:14:sleep"),
+        200: snap(200, 1, "proc:5:unrelated"),
+    }
+    LAUNCHER.expand_descendants(descendants, root_pid=100, root_identity="proc:10:agy", table=after)
+    assert descendants == {
+        101: "proc:11:bridge",
+        102: "proc:12:bash",
+        103: "proc:13:python3",
+        104: "proc:14:sleep",
+    }
+    assert 300 not in descendants
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant signalling (#879)")
+def test_signal_verified_descendants_guards_against_pid_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#879: only descendants whose live identity still matches are signalled."""
+    live = {
+        501: "proc:10:bash",
+        502: "proc:99:unrelated",
+        os.getpid(): "proc:1:self",
+    }
+    monkeypatch.setattr(LAUNCHER, "posix_process_identity", lambda pid: live.get(pid))
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(LAUNCHER.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+
+    sigkill = getattr(signal, "SIGKILL", 9)
+    result = LAUNCHER.signal_verified_descendants(
+        {
+            501: "proc:10:bash",
+            502: "proc:11:bash",
+            503: "proc:12:gone",
+            os.getpid(): "proc:1:self",
+        },
+        sigkill,
+    )
+    assert result == [501]
+    assert signalled == [(501, sigkill)]
+
+
+def test_proc_stat_and_ps_line_parsers_handle_spaces_parens_and_zombies() -> None:
+    """#879: stat/ps parsers tolerate tricky comm names and skip zombies."""
+    fields_after_state = ["100"] + ["0"] * 17 + ["98765"] + ["0"] * 5
+    raw = f"1234 (my (weird) proc) S {' '.join(fields_after_state)}\n"
+    parsed = LAUNCHER._parse_proc_stat(1234, raw)
+    assert parsed == LAUNCHER.ProcessSnapshot(1234, 100, "proc:98765:my (weird) proc")
+
+    zombie = f"1234 (defunct) Z {' '.join(fields_after_state)}\n"
+    assert LAUNCHER._parse_proc_stat(1234, zombie) is None
+
+    ps_parsed = LAUNCHER._parse_ps_line("  1234   100 Fri Dec 11 08:01:26 2026 python3\n")
+    assert ps_parsed == LAUNCHER.ProcessSnapshot(1234, 100, "ps:Fri Dec 11 08:01:26 2026:python3")
+
+
 def test_stop_stops_an_attached_launcher_and_resume_needs_no_confirmation(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,

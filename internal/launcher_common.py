@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -549,6 +550,7 @@ class Launcher:
         self.conversation: str | None = None
         self.child: subprocess.Popen[str] | None = None
         self.child_job: HarnessJob | None = None
+        self._child_descendants: dict[int, str] = {}
         self.stopped_tree: dict[str, object] = {}
         self.child_exit_at: str | None = None
         self.last_exit_code: int | None = None
@@ -756,6 +758,7 @@ class Launcher:
             except OSError:
                 say("permission trace creation failed; local permission observation unavailable")
         self.stopped_tree = {}
+        self._child_descendants = {}
         self.child, self.child_job = start_harness(
             argv,
             headless=True,
@@ -935,7 +938,19 @@ class Launcher:
             if self.child_job is not None:
                 self.child_job.terminate()
             else:
+                # Walk parent links before signalling the group so descendants
+                # in their own session/process group (setsid) are captured
+                # before the leader exits and reparents them (#879).
+                for pid, identity in collect_descendants(child.pid).items():
+                    self._child_descendants.setdefault(pid, identity)
                 signal_harness_group(child.pid, signal.SIGTERM)
+                # Second walk narrows the window for a descendant that forked
+                # or daemonized between the first walk and the signal (#879).
+                expand_descendants(
+                    self._child_descendants,
+                    root_pid=child.pid if child.poll() is None else None,
+                )
+                signal_verified_descendants(self._child_descendants, signal.SIGTERM)
                 if not wait:
                     # Escalate on the original child handle. The main thread
                     # cleans up the rest of the group after the child exits.
@@ -956,11 +971,14 @@ class Launcher:
         if child is None:
             return
         job = self.child_job
+        descendants = self._child_descendants
+        self._child_descendants = {}
         self.stopped_tree = harness_tree_fields(child, job, headless=True)
         if job is not None:
             job.close()
         elif os.name != "nt":
             finish_harness_group(child.pid)
+            terminate_descendants(descendants)
         self.child = None
         self.child_job = None
 
@@ -1366,6 +1384,282 @@ def finish_harness_group(pgid: int) -> None:
         os.getpgid(pgid)
     except ProcessLookupError:
         signal_harness_group(pgid, signal.SIGKILL)
+
+
+_PROC_ROOT = Path("/proc")
+
+
+@dataclass(frozen=True)
+class ProcessSnapshot:
+    """One POSIX process entry used for descendant-tree walks (#879)."""
+
+    pid: int
+    ppid: int
+    identity: str
+
+
+def _parse_proc_stat(pid: int, raw: str) -> ProcessSnapshot | None:
+    """Parse ``/proc/<pid>/stat``, ignoring zombies and malformed rows (#879)."""
+
+    lparen = raw.find("(")
+    rparen = raw.rfind(")")
+    if lparen == -1 or rparen == -1 or rparen <= lparen:
+        return None
+    comm = raw[lparen + 1 : rparen]
+    fields = raw[rparen + 2 :].split()
+    if len(fields) <= 19:
+        return None
+    state = fields[0]
+    if state in ("Z", "X"):
+        return None
+    try:
+        ppid = int(fields[1])
+    except ValueError:
+        return None
+    starttime = fields[19]
+    return ProcessSnapshot(pid=pid, ppid=ppid, identity=f"proc:{starttime}:{comm}")
+
+
+def _read_proc_stat(pid: int) -> ProcessSnapshot | None:
+    try:
+        raw = (_PROC_ROOT / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return _parse_proc_stat(pid, raw)
+
+
+def _proc_process_table() -> dict[int, ProcessSnapshot]:
+    table: dict[int, ProcessSnapshot] = {}
+    try:
+        with os.scandir(_PROC_ROOT) as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                snap = _read_proc_stat(int(entry.name))
+                if snap is not None:
+                    table[snap.pid] = snap
+    except OSError:
+        return {}
+    return table
+
+
+def _parse_ps_line(line: str) -> ProcessSnapshot | None:
+    parts = line.split(None, 7)
+    if len(parts) < 8:
+        return None
+    try:
+        pid = int(parts[0])
+        ppid = int(parts[1])
+    except ValueError:
+        return None
+    lstart = " ".join(parts[2:7])
+    comm = parts[7].strip()
+    if not comm:
+        return None
+    return ProcessSnapshot(pid=pid, ppid=ppid, identity=f"ps:{lstart}:{comm}")
+
+
+def _ps_process_table() -> dict[int, ProcessSnapshot]:
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        completed = subprocess.run(
+            ["ps", "-e", "-o", "pid=,ppid=,lstart=,comm="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return {}
+    if completed.returncode != 0:
+        return {}
+    table: dict[int, ProcessSnapshot] = {}
+    for line in completed.stdout.splitlines():
+        snap = _parse_ps_line(line)
+        if snap is not None:
+            table[snap.pid] = snap
+    return table
+
+
+def _read_ps_identity(pid: int) -> str | None:
+    env = {**os.environ, "LC_ALL": "C"}
+    try:
+        completed = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "pid=,ppid=,lstart=,comm="],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    if completed.returncode != 0:
+        return None
+    for line in completed.stdout.splitlines():
+        snap = _parse_ps_line(line)
+        if snap is not None and snap.pid == pid:
+            return snap.identity
+    return None
+
+
+def posix_process_table() -> dict[int, ProcessSnapshot]:
+    """Snapshot live POSIX processes (pid, ppid, identity) for tree walks (#879)."""
+
+    if os.name == "nt":
+        return {}
+    if _PROC_ROOT.is_dir():
+        return _proc_process_table()
+    return _ps_process_table()
+
+
+def posix_process_identity(pid: int) -> str | None:
+    """Stable per-process identity (start time + name) to guard PID reuse (#879)."""
+
+    if os.name == "nt" or pid <= 0:
+        return None
+    if _PROC_ROOT.is_dir():
+        snap = _read_proc_stat(pid)
+        return snap.identity if snap is not None else None
+    return _read_ps_identity(pid)
+
+
+def collect_descendants(
+    root_pid: int, *, table: Mapping[int, ProcessSnapshot] | None = None
+) -> dict[int, str]:
+    """Walk parent links from ``root_pid`` and return ``{pid: identity}`` in BFS order (#879)."""
+
+    if os.name == "nt" or root_pid <= 0:
+        return {}
+    snapshot = posix_process_table() if table is None else table
+    children: dict[int, list[int]] = {}
+    for snap in snapshot.values():
+        children.setdefault(snap.ppid, []).append(snap.pid)
+    self_pid = os.getpid()
+    seen = {root_pid}
+    queue: deque[int] = deque([root_pid])
+    result: dict[int, str] = {}
+    while queue:
+        parent = queue.popleft()
+        for child_pid in children.get(parent, ()):
+            if child_pid in seen or child_pid <= 0 or child_pid == self_pid:
+                continue
+            seen.add(child_pid)
+            snap = snapshot.get(child_pid)
+            if snap is not None:
+                result[child_pid] = snap.identity
+                queue.append(child_pid)
+    return result
+
+
+def expand_descendants(
+    descendants: dict[int, str],
+    *,
+    root_pid: int | None = None,
+    root_identity: str | None = None,
+    table: Mapping[int, ProcessSnapshot] | None = None,
+) -> dict[int, str]:
+    """Second walk from verified roots to catch children forked before the kill (#879)."""
+
+    if os.name == "nt":
+        return descendants
+    snapshot = posix_process_table() if table is None else table
+    roots: list[int] = []
+    if root_pid is not None and root_pid > 0:
+        root_snap = snapshot.get(root_pid)
+        if root_snap is not None and (root_identity is None or root_snap.identity == root_identity):
+            roots.append(root_pid)
+    for pid, expected in list(descendants.items()):
+        snap = snapshot.get(pid)
+        if snap is not None and snap.identity == expected:
+            roots.append(pid)
+    if not roots:
+        return descendants
+    children: dict[int, list[int]] = {}
+    for snap in snapshot.values():
+        children.setdefault(snap.ppid, []).append(snap.pid)
+    self_pid = os.getpid()
+    seen = set(roots) | set(descendants)
+    if root_pid is not None:
+        seen.add(root_pid)
+    queue: deque[int] = deque(roots)
+    while queue:
+        parent = queue.popleft()
+        for child_pid in children.get(parent, ()):
+            if child_pid in seen or child_pid <= 0 or child_pid == self_pid:
+                continue
+            seen.add(child_pid)
+            snap = snapshot.get(child_pid)
+            if snap is not None:
+                descendants[child_pid] = snap.identity
+                queue.append(child_pid)
+    return descendants
+
+
+def signal_verified_descendants(descendants: Mapping[int, str], sig: int) -> list[int]:
+    """Signal each collected descendant only if its live identity still matches (#879)."""
+
+    if os.name == "nt" or not descendants:
+        return []
+    self_pid = os.getpid()
+    signalled: list[int] = []
+    for pid, expected in descendants.items():
+        if pid <= 0 or pid == self_pid:
+            continue
+        current = posix_process_identity(pid)
+        if current is None or current != expected:
+            continue
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            continue
+        signalled.append(pid)
+    return signalled
+
+
+def wait_descendants_gone(
+    descendants: Mapping[int, str],
+    *,
+    timeout_s: float = CHILD_KILL_AFTER_S,
+    poll_s: float = 0.05,
+) -> bool:
+    """Wait boundedly until no collected descendant still matches its identity (#879)."""
+
+    if os.name == "nt" or not descendants:
+        return True
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = [
+            pid for pid, expected in descendants.items() if posix_process_identity(pid) == expected
+        ]
+        if not remaining:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(poll_s, max(0.0, deadline - time.monotonic())))
+
+
+def terminate_descendants(
+    descendants: dict[int, str],
+    *,
+    root_pid: int | None = None,
+    root_identity: str | None = None,
+    timeout_s: float = CHILD_KILL_AFTER_S,
+) -> bool:
+    """Expand, SIGKILL identity-verified descendants, and wait boundedly (#879)."""
+
+    if os.name == "nt":
+        return True
+    expand_descendants(descendants, root_pid=root_pid, root_identity=root_identity)
+    if not descendants:
+        return True
+    signal_verified_descendants(descendants, signal.SIGKILL)
+    return wait_descendants_gone(descendants, timeout_s=timeout_s)
 
 
 def _kill_if_running(child: subprocess.Popen[str]) -> None:
