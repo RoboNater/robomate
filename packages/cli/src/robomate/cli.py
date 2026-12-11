@@ -2763,7 +2763,7 @@ def _relocate(selector: str | None) -> None:
     print(f"Start it with robomate up in {hub.checkout}.")
 
 
-def _clean(selector: str | None) -> None:
+def _clean(selector: str | None, *, safe: bool = False) -> None:
     """Operator-only cleanup; serialize with startup and require a stopped hub."""
 
     from robomate.clean import clean_worktrees, cleanup_target
@@ -2784,7 +2784,7 @@ def _clean(selector: str | None) -> None:
                 raise RuntimeError(
                     f"{hub.label()} is running or starting; stop it with robomate down first"
                 ) from None
-        clean_worktrees(repo, hub)
+        clean_worktrees(repo, hub, safe=safe)
     print(f"Cleaned {hub.label()}; hub state and runs were kept.")
 
 
@@ -3109,12 +3109,21 @@ def main() -> None:
     workspace.add_argument("--token-file", metavar="FILE", help="remote hub bearer token file")
     clean = commands.add_parser(
         "clean",
-        help="remove a stopped hub's safe agent worktrees and merged branches (operator-only)",
+        help="remove a stopped hub's agent worktrees and local agent branches (operator-only)",
         description=(
-            "Remove a stopped hub's safe agent worktrees and merged branches. "
-            "First run git fetch --all --prune successfully: cleanup uses local "
-            "remote-tracking refs to check for unpushed work."
+            "Remove a stopped hub's agent worktrees and its local robomate/<hub>/... "
+            "branches. By default a worktree is removed whatever its state and a branch "
+            "whatever its merge state, after printing the path or branch name and head "
+            "SHA of any work no remote ref reaches; --safe refuses dirty or unpushed "
+            "worktrees and keeps branches without merge proof. First run "
+            "git fetch --all --prune successfully: cleanup uses local remote-tracking "
+            "refs to check for unpushed work."
         ),
+    )
+    clean.add_argument(
+        "--safe",
+        action="store_true",
+        help="keep dirty or unpushed worktrees and branches without merge proof",
     )
     for command in (
         down,
@@ -3289,7 +3298,7 @@ def main() -> None:
                     raise ValueError("--hub-url and --token-file require --clone")
                 _workspace(args.agent, args.hub)
         elif args.command == "clean":
-            _clean(args.hub)
+            _clean(args.hub, safe=args.safe)
         elif args.command == "ls":
             _ls(args.json)
         elif args.command == "forget":

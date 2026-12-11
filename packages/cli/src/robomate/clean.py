@@ -231,11 +231,48 @@ def cleanup_target(cwd: Path, selector: str | None) -> tuple[Repository, LocalHu
     return resolve_repository(hub.checkout), hub
 
 
-def clean_worktrees(repo: Repository, hub: LocalHub) -> None:
-    """Remove safe worktrees and proven merged branches; never force worktree removal.
+def unpublished_commits(repo: Repository, head: str) -> bool:
+    """True when no remote-tracking ref reaches a commit reachable from ``head``."""
+
+    return bool(git(repo, "rev-list", head, "--not", "--remotes").strip())
+
+
+def announce_unpublished(label: str, head: str, *, dirty_files: bool = False) -> None:
+    """Name unpublished work before removal, flushed so a redirected log has it.
+
+    ``head`` keeps its commits recoverable until git's garbage collection; it
+    cannot carry uncommitted files, so a dirty worktree says they go with it.
+    """
+
+    dirty = (
+        "; uncommitted changes are removed with the worktree and are not in that commit"
+        if dirty_files
+        else ""
+    )
+    print(
+        f"Unpublished work in {label}: HEAD {head}{dirty}. "
+        f"Commits reachable from it can be recovered with `git branch <name> {head}` "
+        f"before git gc runs",
+        flush=True,
+    )
+
+
+def clean_worktrees(repo: Repository, hub: LocalHub, *, safe: bool = False) -> None:
+    """Remove this hub's agent worktrees and its local agent branches.
+
+    The default removes a worktree however dirty, detached or unpublished it is,
+    and deletes this hub's local ``robomate/<hub>/...`` branches whether or not
+    a merge is proven. Before dropping work that no remote-tracking ref reaches,
+    it prints the worktree path or branch name and head SHA so the operator can
+    recover the commits until git's garbage collection.
+
+    ``safe`` keeps the conservative behaviour: it refuses a worktree with
+    uncommitted changes or unpublished commits and keeps a branch unless its
+    exact tip is proven merged.
 
     Unpublished commits include detached HEADs. Remote refs must already have
-    been fetched by the operator; stale/missing refs conservatively keep work.
+    been fetched by the operator; stale/missing refs conservatively keep work in
+    safe mode.
     """
 
     failures = []
@@ -253,27 +290,34 @@ def clean_worktrees(repo: Repository, hub: LocalHub) -> None:
         if prefix
         else {}
     )
-    ancestry_merged = (
-        {
-            ref.removeprefix("refs/heads/")
-            for ref in git(
-                repo,
-                "for-each-ref",
-                f"--merged=origin/{repo.default_branch}",
-                "--format=%(refname)",
-                f"refs/heads/{prefix}",
-            ).splitlines()
+    proven: dict[str, str] = {}
+    if safe:
+        ancestry_merged = (
+            {
+                ref.removeprefix("refs/heads/")
+                for ref in git(
+                    repo,
+                    "for-each-ref",
+                    f"--merged=origin/{repo.default_branch}",
+                    "--format=%(refname)",
+                    f"refs/heads/{prefix}",
+                ).splitlines()
+            }
+            if prefix
+            else set()
+        )
+        proven = {
+            branch: head
+            for branch, head in branches.items()
+            if branch in ancestry_merged or merged_on_forge(repo, branch, head)
         }
-        if prefix
-        else set()
-    )
-    proven = {
-        branch: head
-        for branch, head in branches.items()
-        if branch in ancestry_merged or merged_on_forge(repo, branch, head)
-    }
-    for branch in branches.keys() - proven.keys():
-        print(f"Retained branch {branch}: no exact merge proof (unmerged or forge unavailable)")
+        for branch in branches.keys() - proven.keys():
+            print(f"Retained branch {branch}: no exact merge proof (unmerged or forge unavailable)")
+        doomed = proven
+    else:
+        # The default claims the whole hub namespace. Only refs/heads/ is ever
+        # touched, so a remote branch is never deleted.
+        doomed = branches
     for item in agent_worktrees(repo):
         if item.binding.hub_id != hub.hub_id:
             continue
@@ -288,23 +332,46 @@ def clean_worktrees(repo: Repository, hub: LocalHub) -> None:
                 raise RuntimeError("cannot remove the current working directory")
             if any(
                 place.resolve().is_relative_to(path.resolve())
-                for place in (hub.state_dir, item.binding.state_dir, item.binding.token_file)
+                for place in (
+                    hub.state_dir,
+                    hub.token_file,
+                    item.binding.state_dir,
+                    item.binding.token_file,
+                )
             ):
                 raise RuntimeError("worktree contains hub state or credentials")
-            if git(repo, "status", "--porcelain", "--untracked-files=all", cwd=path).strip():
-                raise RuntimeError("uncommitted changes")
             head = git(repo, "rev-parse", "HEAD", cwd=path).strip()
-            if (
-                head not in proven.values()
-                and git(repo, "rev-list", "HEAD", "--not", "--remotes", cwd=path).strip()
-            ):
-                raise RuntimeError("unpushed commits (not reachable from a remote ref)")
-            if item.lock_reason is not None:
-                if item.lock_reason != f"robomate hub {item.binding.name}":
+            dirty = bool(
+                git(repo, "status", "--porcelain", "--untracked-files=all", cwd=path).strip()
+            )
+            foreign_lock = item.lock_reason is not None and (
+                item.lock_reason != f"robomate hub {item.binding.name}"
+            )
+            if safe:
+                if dirty:
+                    raise RuntimeError("uncommitted changes")
+                # A proven merged tip needs no reachability walk: the merge is
+                # its publication proof, and an unrelated unreadable remote ref
+                # must not turn it into a refusal.
+                if head not in proven.values() and unpublished_commits(repo, head):
+                    raise RuntimeError("unpushed commits (not reachable from a remote ref)")
+                if foreign_lock:
                     raise RuntimeError(f"worktree has another lock: {item.lock_reason}")
+            else:
+                if foreign_lock:
+                    raise RuntimeError(f"worktree has another lock: {item.lock_reason}")
+                # The notice is advisory: an unreadable remote-tracking ref must
+                # not stop the default removal, so treat the work as unpublished.
+                try:
+                    unpublished = unpublished_commits(repo, head)
+                except RuntimeError:
+                    unpublished = True
+                if dirty or unpublished:
+                    announce_unpublished(f"worktree {path}", head, dirty_files=dirty)
+            if item.lock_reason is not None:
                 git(repo, "worktree", "unlock", str(path))
             try:
-                git(repo, "worktree", "remove", str(path))
+                git(repo, "worktree", "remove", *(["--force"] if not safe else []), str(path))
             except RuntimeError:
                 if item.lock_reason is not None:
                     git(repo, "worktree", "lock", "--reason", item.lock_reason, str(path))
@@ -318,14 +385,23 @@ def clean_worktrees(repo: Repository, hub: LocalHub) -> None:
         for field in git(repo, "worktree", "list", "--porcelain", "-z").split("\0")
         if field.startswith("branch refs/heads/")
     )
-    for branch, head in proven.items():
+    for branch, head in doomed.items():
         try:
             if branch in checked_out:
                 raise RuntimeError("branch is still checked out in a worktree")
-            # A compare-and-delete protects against ref changes after the proof.
-            # Unlike branch -D, this never deletes an unverified newer tip.
+            if not safe:
+                # As for worktrees, an unreadable remote ref must not stop the
+                # default removal or hide the branch's head from the operator.
+                try:
+                    unpublished = unpublished_commits(repo, head)
+                except RuntimeError:
+                    unpublished = True
+                if unpublished:
+                    announce_unpublished(f"branch {branch}", head)
+            # A compare-and-delete refuses an unverified newer tip and, in safe
+            # mode, protects against ref changes after the merge proof.
             git(repo, "update-ref", "-d", f"refs/heads/{branch}", head)
-            print(f"Pruned merged branch: {branch}")
+            print(f"{'Pruned merged branch' if safe else 'Removed agent branch'}: {branch}")
         except RuntimeError as exc:
             failures.append(f"{branch}: {exc}")
             print(f"Refused branch {branch}: {exc}")
