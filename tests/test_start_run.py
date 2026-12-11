@@ -2375,6 +2375,7 @@ def test_no_auto_start_standby_warning_before_stopping_hub(
         ("auto", "done", 0, 2, None, 0),
         ("auto", "abandoned", 7, 124, None, 7),
         ("auto", "done", 0, 0, "interrupt", 130),
+        ("auto", "done", 0, 0, "interrupt after restart", 130),
         ("auto", "done", 0, 0, "reused the hub", 0),
         ("auto", "active", 0, 0, "another workflow", 1),
         ("auto", "escalated", 0, 0, "workflow is escalated", 1),
@@ -2446,15 +2447,17 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
             run.hub = object()
         return {}
 
-    def supervise(_: Any) -> int:
-        if skip == "interrupt":
+    def supervise(run: Any) -> int:
+        if skip in ("interrupt", "interrupt after restart"):
+            run.followed_restart = skip == "interrupt after restart"
             raise KeyboardInterrupt
         return launcher_exit
 
     def stop_hub(run: Any) -> None:
         marker = run.checkout / "shutdown"
         assert marker.read_text(encoding="utf-8") == "agents stopped"
-        marker.write_text("hub stopped", encoding="utf-8")
+        if not run.followed_restart:
+            marker.write_text("hub stopped", encoding="utf-8")
 
     monkeypatch.setattr(START, "start_hub", start_hub)
     monkeypatch.setattr(START, "supervise", supervise)
@@ -2468,9 +2471,12 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
     assert START.start(values, policy) == expected
     out, err = capfd.readouterr()
     marker = checkout / "review.json"
-    if mode == "off" or skip == "interrupt":
+    if mode == "off" or skip in ("interrupt", "interrupt after restart"):
         assert not marker.exists()
         assert "post-run" not in out
+        if skip == "interrupt after restart":
+            assert "leaving the restarted hub running" in out
+            assert "stopping the agents and the hub" not in out
         return
     if skip:
         assert not marker.exists()

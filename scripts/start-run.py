@@ -1971,7 +1971,10 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
         if code == 0 and not done:
             code = 1
     except (Interrupted, KeyboardInterrupt):
-        say("interrupted; stopping the agents and the hub this command started")
+        if run.followed_restart:
+            say("interrupted, leaving the restarted hub running")
+        else:
+            say("interrupted; stopping the agents and the hub this command started")
         code = launcher_defaults.EXIT_INTERRUPTED
         interrupted = True
     finally:
