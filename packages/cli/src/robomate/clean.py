@@ -237,12 +237,23 @@ def unpublished_commits(repo: Repository, head: str) -> bool:
     return bool(git(repo, "rev-list", head, "--not", "--remotes").strip())
 
 
-def announce_unpublished(label: str, head: str) -> None:
-    """Name work a removal would otherwise leave only to git's object store."""
+def announce_unpublished(label: str, head: str, *, dirty_files: bool = False) -> None:
+    """Name unpublished work before removal, flushed so a redirected log has it.
 
+    ``head`` keeps its commits recoverable until git's garbage collection; it
+    cannot carry uncommitted files, so a dirty worktree says they go with it.
+    """
+
+    dirty = (
+        "; uncommitted changes are removed with the worktree and are not in that commit"
+        if dirty_files
+        else ""
+    )
     print(
-        f"Unpublished work in {label}: HEAD {head}; "
-        f"`git branch <name> {head}` keeps it until git gc runs"
+        f"Unpublished work in {label}: HEAD {head}{dirty}. "
+        f"Commits reachable from it can be recovered with `git branch <name> {head}` "
+        f"before git gc runs",
+        flush=True,
     )
 
 
@@ -321,28 +332,42 @@ def clean_worktrees(repo: Repository, hub: LocalHub, *, safe: bool = False) -> N
                 raise RuntimeError("cannot remove the current working directory")
             if any(
                 place.resolve().is_relative_to(path.resolve())
-                for place in (hub.state_dir, item.binding.state_dir, item.binding.token_file)
+                for place in (
+                    hub.state_dir,
+                    hub.token_file,
+                    item.binding.state_dir,
+                    item.binding.token_file,
+                )
             ):
                 raise RuntimeError("worktree contains hub state or credentials")
             head = git(repo, "rev-parse", "HEAD", cwd=path).strip()
             dirty = bool(
                 git(repo, "status", "--porcelain", "--untracked-files=all", cwd=path).strip()
             )
-            unpublished = unpublished_commits(repo, head)
             foreign_lock = item.lock_reason is not None and (
                 item.lock_reason != f"robomate hub {item.binding.name}"
             )
             if safe:
                 if dirty:
                     raise RuntimeError("uncommitted changes")
-                if head not in proven.values() and unpublished:
+                # A proven merged tip needs no reachability walk: the merge is
+                # its publication proof, and an unrelated unreadable remote ref
+                # must not turn it into a refusal.
+                if head not in proven.values() and unpublished_commits(repo, head):
                     raise RuntimeError("unpushed commits (not reachable from a remote ref)")
                 if foreign_lock:
                     raise RuntimeError(f"worktree has another lock: {item.lock_reason}")
-            elif foreign_lock:
-                raise RuntimeError(f"worktree has another lock: {item.lock_reason}")
-            elif dirty or unpublished:
-                announce_unpublished(f"worktree {path}", head)
+            else:
+                if foreign_lock:
+                    raise RuntimeError(f"worktree has another lock: {item.lock_reason}")
+                # The notice is advisory: an unreadable remote-tracking ref must
+                # not stop the default removal, so treat the work as unpublished.
+                try:
+                    unpublished = unpublished_commits(repo, head)
+                except RuntimeError:
+                    unpublished = True
+                if dirty or unpublished:
+                    announce_unpublished(f"worktree {path}", head, dirty_files=dirty)
             if item.lock_reason is not None:
                 git(repo, "worktree", "unlock", str(path))
             try:

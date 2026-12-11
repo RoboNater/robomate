@@ -580,6 +580,8 @@ def test_default_removes_dirty_worktree_and_prints_recovery(
     assert not path.exists()
     output = capsys.readouterr().out
     assert f"Unpublished work in worktree {path}: HEAD {head}" in output
+    assert "uncommitted changes are removed with the worktree and are not in that commit" in output
+    assert "before git gc runs" in output
     assert f"Removed agent worktree: {path}" in output
 
 
@@ -605,7 +607,10 @@ def test_default_removes_unpushed_detached_worktree_and_prints_recovery(
     head = _git(path, "rev-parse", "HEAD")
     clean(monkeypatch)
     assert not path.exists()
-    assert f"Unpublished work in worktree {path}: HEAD {head}" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f"Unpublished work in worktree {path}: HEAD {head}" in output
+    assert "Commits reachable from it can be recovered" in output
+    assert "uncommitted changes" not in output
 
 
 def test_default_deletes_unmerged_agent_branch_and_prints_recovery(
@@ -632,14 +637,21 @@ def test_default_deletes_unmerged_agent_branch_and_prints_recovery(
     assert branch not in _git(cleanup_repo, "branch", "--format=%(refname:short)").splitlines()
     output = capsys.readouterr().out
     assert f"Unpublished work in branch {branch}: HEAD {head}" in output
+    assert "Commits reachable from it can be recovered" in output
     assert f"Removed agent branch: {branch}" in output
 
 
 def test_default_never_deletes_a_remote_branch(
     cleanup_repo: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The guard holds against a real remote, not just a remote-tracking ref."""
+
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    _git(cleanup_repo, "remote", "set-url", "origin", str(origin))
     branch = "robomate/repo/bob/published"
     _git(cleanup_repo, "switch", "--no-track", "-c", branch)
     _git(
@@ -653,12 +665,16 @@ def test_default_never_deletes_a_remote_branch(
         "-m",
         "published",
     )
-    _git(cleanup_repo, "update-ref", f"refs/remotes/origin/{branch}", "HEAD")
+    head = _git(cleanup_repo, "rev-parse", "HEAD")
+    _git(cleanup_repo, "push", "origin", f"{branch}:refs/heads/{branch}")
+    _git(cleanup_repo, "fetch", "origin")
     _git(cleanup_repo, "switch", "main")
     clean(monkeypatch)
-    refs = _git(cleanup_repo, "for-each-ref", "--format=%(refname)").splitlines()
-    assert f"refs/heads/{branch}" not in refs
-    assert f"refs/remotes/origin/{branch}" in refs
+    assert branch not in _git(cleanup_repo, "branch", "--format=%(refname:short)").splitlines()
+    assert _git(cleanup_repo, "ls-remote", "origin", f"refs/heads/{branch}").split() == [
+        head,
+        f"refs/heads/{branch}",
+    ]
     assert f"Unpublished work in branch {branch}" not in capsys.readouterr().out
 
 
@@ -677,22 +693,38 @@ def test_default_keeps_the_current_working_directory(
     assert "cannot remove the current working directory" in capsys.readouterr().err
 
 
-def test_default_keeps_worktree_containing_hub_state_or_credentials(
+@pytest.mark.parametrize("source", ["selected", "agent"])
+@pytest.mark.parametrize("kind", ["state", "token"])
+def test_clean_keeps_worktree_containing_hub_state_or_credentials(
     cleanup_repo: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    source: str,
+    kind: str,
 ) -> None:
     manager, _, _ = make_manager(cleanup_repo, tmp_path)
     path, _ = manager.ensure("bob")
-    binding = read_binding(checkout_git_dir(path))
-    assert binding is not None
-    state = path / "nested-state"
-    state.mkdir()
-    write_binding(
-        checkout_git_dir(path),
-        replace(binding, state_dir=state, token_file=path / "nested-token"),
-    )
+    # Only the named role's record points inside the worktree; the other path
+    # stays outside, so one guard alone has to protect the worktree.
+    protected = path / f"nested-{kind}"
+    if kind == "state":
+        protected.mkdir()
+    else:
+        protected.write_text("bearer\n", encoding="utf-8")
+    state = protected if kind == "state" else manager.state_dir
+    token = protected if kind == "token" else manager.token_file
+    if source == "selected":
+        # The selected hub's own record is the owner binding on the checkout;
+        # the agent binding still points outside.
+        write_binding(
+            checkout_git_dir(cleanup_repo),
+            Binding("owner", manager.hub_id, manager.hub_name, cleanup_repo, state, token),
+        )
+    else:
+        binding = read_binding(checkout_git_dir(path))
+        assert binding is not None
+        write_binding(checkout_git_dir(path), replace(binding, state_dir=state, token_file=token))
     with pytest.raises(SystemExit) as exc:
         clean(monkeypatch)
     assert exc.value.code == 1 and path.is_dir()
@@ -712,3 +744,54 @@ def test_default_keeps_another_hubs_worktree(
     clean(monkeypatch)
     assert not path.exists() and other_path.is_dir()
     assert "Removed agent worktree" in capsys.readouterr().out
+
+
+def test_recovery_notice_is_flushed_before_removal(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    path, _ = manager.ensure("bob")
+    head = _git(path, "rev-parse", "HEAD")
+    (path / "work.txt").write_text("unpublished", encoding="utf-8")
+    printed: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    original = cleanup.git
+
+    def record_removal(repo: Repository, *args: str, cwd: Path | None = None) -> str:
+        if args[:2] == ("worktree", "remove"):
+            assert printed, "removal started before the recovery notice was printed"
+        return original(repo, *args, cwd=cwd)
+
+    def record_print(*args: Any, **kwargs: Any) -> None:
+        printed.append((args, kwargs))
+
+    monkeypatch.setattr(cleanup, "git", record_removal)
+    monkeypatch.setattr(cleanup, "print", record_print, raising=False)
+    clean(monkeypatch)
+    notice, options = next(
+        (args, kwargs) for args, kwargs in printed if args and "Unpublished work" in str(args[0])
+    )
+    assert options.get("flush") is True
+    assert f"HEAD {head}" in notice[0]
+    assert "before git gc runs" in notice[0]
+
+
+def test_safe_accepts_proven_head_with_a_broken_remote_tracking_ref(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, _, common = make_manager(cleanup_repo, tmp_path)
+    path, _ = manager.ensure("bob")
+    branch = "robomate/repo/bob/merged"
+    _git(cleanup_repo, "branch", branch)
+    _git(path, "switch", "--detach", _git(cleanup_repo, "rev-parse", f"refs/heads/{branch}"))
+    # A loose ref that names no object makes `rev-list --remotes` fail; the
+    # merge proof for HEAD must short-circuit that walk in safe mode.
+    broken = common / "refs" / "remotes" / "origin" / "broken"
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("1" * 40 + "\n", encoding="utf-8")
+    clean(monkeypatch, "--safe")
+    assert not path.exists()
+    assert branch not in _git(cleanup_repo, "branch", "--format=%(refname:short)").splitlines()
