@@ -1399,13 +1399,17 @@ class ProcessSnapshot:
 
 
 def _parse_proc_stat(pid: int, raw: str) -> ProcessSnapshot | None:
-    """Parse ``/proc/<pid>/stat``, ignoring zombies and malformed rows (#879)."""
+    """Parse ``/proc/<pid>/stat``, ignoring zombies and malformed rows (#879).
+
+    Uses ``starttime`` (clock ticks since boot) without ``comm``: ``comm``
+    changes on ``execve`` and ``prctl(PR_SET_NAME)``, whereas ``starttime`` is
+    fixed for the lifetime of the process.
+    """
 
     lparen = raw.find("(")
     rparen = raw.rfind(")")
     if lparen == -1 or rparen == -1 or rparen <= lparen:
         return None
-    comm = raw[lparen + 1 : rparen]
     fields = raw[rparen + 2 :].split()
     if len(fields) <= 19:
         return None
@@ -1417,7 +1421,7 @@ def _parse_proc_stat(pid: int, raw: str) -> ProcessSnapshot | None:
     except ValueError:
         return None
     starttime = fields[19]
-    return ProcessSnapshot(pid=pid, ppid=ppid, identity=f"proc:{starttime}:{comm}")
+    return ProcessSnapshot(pid=pid, ppid=ppid, identity=f"proc:{starttime}")
 
 
 def _read_proc_stat(pid: int) -> ProcessSnapshot | None:
@@ -1519,7 +1523,7 @@ def posix_process_table() -> dict[int, ProcessSnapshot]:
 
 
 def posix_process_identity(pid: int) -> str | None:
-    """Stable per-process identity (start time + name) to guard PID reuse (#879)."""
+    """Stable per-process identity (start time on /proc, start time + name on ps) (#879)."""
 
     if os.name == "nt" or pid <= 0:
         return None

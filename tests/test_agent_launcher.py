@@ -6549,37 +6549,37 @@ def test_collect_and_expand_descendants_walk_tree_and_never_escape_it() -> None:
     """#879: walks follow only verified parent links and exclude unrelated trees."""
     snap = LAUNCHER.ProcessSnapshot
     before = {
-        100: snap(100, 1, "proc:10:agy"),
-        101: snap(101, 100, "proc:11:bridge"),
-        102: snap(102, 100, "proc:12:bash"),
-        103: snap(103, 102, "proc:13:python3"),
-        200: snap(200, 1, "proc:5:unrelated"),
-        201: snap(201, 200, "proc:6:unrelated-child"),
+        100: snap(100, 1, "proc:10"),
+        101: snap(101, 100, "proc:11"),
+        102: snap(102, 100, "proc:12"),
+        103: snap(103, 102, "proc:13"),
+        200: snap(200, 1, "proc:5"),
+        201: snap(201, 200, "proc:6"),
     }
     descendants = LAUNCHER.collect_descendants(100, table=before)
     assert list(descendants.items()) == [
-        (101, "proc:11:bridge"),
-        (102, "proc:12:bash"),
-        (103, "proc:13:python3"),
+        (101, "proc:11"),
+        (102, "proc:12"),
+        (103, "proc:13"),
     ]
     assert 100 not in descendants and 200 not in descendants and 201 not in descendants
 
     # After group kill: 100 exited, 101 was reused by an unrelated process with a
     # child (300), and 102 was reparented to PID 1 and spawned a new grandchild (104).
     after = {
-        101: snap(101, 1, "proc:99:reused"),
-        300: snap(300, 101, "proc:100:reused-child"),
-        102: snap(102, 1, "proc:12:bash"),
-        103: snap(103, 102, "proc:13:python3"),
-        104: snap(104, 102, "proc:14:sleep"),
-        200: snap(200, 1, "proc:5:unrelated"),
+        101: snap(101, 1, "proc:99"),
+        300: snap(300, 101, "proc:100"),
+        102: snap(102, 1, "proc:12"),
+        103: snap(103, 102, "proc:13"),
+        104: snap(104, 102, "proc:14"),
+        200: snap(200, 1, "proc:5"),
     }
-    LAUNCHER.expand_descendants(descendants, root_pid=100, root_identity="proc:10:agy", table=after)
+    LAUNCHER.expand_descendants(descendants, root_pid=100, root_identity="proc:10", table=after)
     assert descendants == {
-        101: "proc:11:bridge",
-        102: "proc:12:bash",
-        103: "proc:13:python3",
-        104: "proc:14:sleep",
+        101: "proc:11",
+        102: "proc:12",
+        103: "proc:13",
+        104: "proc:14",
     }
     assert 300 not in descendants
 
@@ -6590,9 +6590,9 @@ def test_signal_verified_descendants_guards_against_pid_reuse(
 ) -> None:
     """#879: only descendants whose live identity still matches are signalled."""
     live = {
-        501: "proc:10:bash",
-        502: "proc:99:unrelated",
-        os.getpid(): "proc:1:self",
+        501: "proc:10",
+        502: "proc:99",
+        os.getpid(): "proc:1",
     }
     monkeypatch.setattr(LAUNCHER, "posix_process_identity", lambda pid: live.get(pid))
     signalled: list[tuple[int, int]] = []
@@ -6601,10 +6601,10 @@ def test_signal_verified_descendants_guards_against_pid_reuse(
     sigkill = getattr(signal, "SIGKILL", 9)
     result = LAUNCHER.signal_verified_descendants(
         {
-            501: "proc:10:bash",
-            502: "proc:11:bash",
-            503: "proc:12:gone",
-            os.getpid(): "proc:1:self",
+            501: "proc:10",
+            502: "proc:11",
+            503: "proc:12",
+            os.getpid(): "proc:1",
         },
         sigkill,
     )
@@ -6613,11 +6613,21 @@ def test_signal_verified_descendants_guards_against_pid_reuse(
 
 
 def test_proc_stat_and_ps_line_parsers_handle_spaces_parens_and_zombies() -> None:
-    """#879: stat/ps parsers tolerate tricky comm names and skip zombies."""
+    """#879: stat/ps parsers tolerate tricky comm names, exec renames, and zombies."""
     fields_after_state = ["100"] + ["0"] * 17 + ["98765"] + ["0"] * 5
     raw = f"1234 (my (weird) proc) S {' '.join(fields_after_state)}\n"
     parsed = LAUNCHER._parse_proc_stat(1234, raw)
-    assert parsed == LAUNCHER.ProcessSnapshot(1234, 100, "proc:98765:my (weird) proc")
+    assert parsed == LAUNCHER.ProcessSnapshot(1234, 100, "proc:98765")
+
+    # r1-1: execve / prctl(PR_SET_NAME) changes comm without changing starttime,
+    # so the /proc identity stays stable across exec while PID reuse changes it.
+    after_exec = f"1234 (pytest) S {' '.join(fields_after_state)}\n"
+    assert LAUNCHER._parse_proc_stat(1234, after_exec) == parsed
+    reused_fields = ["100"] + ["0"] * 17 + ["98766"] + ["0"] * 5
+    reused = f"1234 (pytest) S {' '.join(reused_fields)}\n"
+    assert LAUNCHER._parse_proc_stat(1234, reused) == LAUNCHER.ProcessSnapshot(
+        1234, 100, "proc:98766"
+    )
 
     zombie = f"1234 (defunct) Z {' '.join(fields_after_state)}\n"
     assert LAUNCHER._parse_proc_stat(1234, zombie) is None
