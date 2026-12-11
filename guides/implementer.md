@@ -153,4 +153,8 @@ Call `submit_result` with:
 
 Keep the result under 32 KiB. Link to the forge rather than embedding diffs or
 logs. Do not report `completed` until the branch is pushed, the change request
-exists, and the reported head has been read back from the forge.
+exists, and the reported head has been read back from the forge. After
+`submit_result` returns, immediately call `await_assignment()` in the foreground
+and stay there until the next assignment or `release: true` — even while forge
+CI is still running or has failed. Do not leave `await_assignment()` to watch or
+diagnose CI on your own (Alice's merge gate owns CI), and never end your turn.
