@@ -2155,7 +2155,7 @@ async def test_assign_task_carries_run_id(client: httpx.AsyncClient, hub_store: 
 
 
 async def _submit_hub_info(
-    app: FastAPI, origin: str = "/tmp/local-repo", forge: str = "github"
+    app: FastAPI, origin: str = "/srv/local-repo", forge: str = "github"
 ) -> None:
     from typing import cast
 
@@ -2267,7 +2267,7 @@ async def test_hub_submit_takes_repo_layer_policy_and_override(
         "repo_root": "/repo",
         "checkout": "/repo",
         "git_common_dir": str(common),
-        "origin": "/tmp/local-repo",
+        "origin": "/srv/local-repo",
         "forge": "github",
         "url": "http://hub.test",
         "default_branch": "main",
@@ -2592,7 +2592,7 @@ async def test_submit_resolves_auto_and_explicit_skips_probe(tmp_path: Path) -> 
     local_result = await submit_statement(
         local_store,
         {
-            "origin": "/tmp/local-repo",
+            "origin": "/srv/local-repo",
             "forge": "github",
             "git_common_dir": None,
         },
@@ -2666,7 +2666,7 @@ async def test_orchestrator_explicit_workspace_mismatch_is_refused(
         "join",
         name="alice",
         workspace_explicit=True,
-        workspace_path="/tmp/missing-workspace",
+        workspace_path="/srv/missing-workspace",
     )
     code, message = error_of(body)
     assert code == INVALID_PARAMS

@@ -6,9 +6,11 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
@@ -170,7 +172,6 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
     ``{builder_name: names}`` for failure messages.
     """
 
-    import tempfile
     from unittest import mock
 
     internal = str(_ROOT / "internal")
@@ -217,11 +218,11 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
 
         place = launcher_cli.Place(
             url="http://127.0.0.1:8420",
-            token_file=Path("/tmp/token"),
-            sessions=Path("/tmp/sessions"),
+            token_file=Path("/fake-root/token"),
+            sessions=Path("/fake-root/sessions"),
             selector=None,
             explicit=True,
-            checkout=Path("/tmp/checkout"),
+            checkout=Path("/fake-root/checkout"),
             hub_id="hub-1",
         )
         produced["agent-launcher.hub_selection_env"] = set(launcher_cli.hub_selection_env(place))
@@ -236,9 +237,9 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
             model="m",
             effort="high",
             version="1.0.0",
-            uv_cache=Path("/tmp/uv"),
+            uv_cache=Path("/fake-root/uv"),
             pytest_workers=4,
-            telemetry_log=Path("/tmp/telemetry.jsonl"),
+            telemetry_log=Path("/fake-root/telemetry.jsonl"),
         )
         produced["agent-launcher.Identity.environment"] = set(identity.environment())
         produced["agent-launcher.opencode_environment"] = set(
@@ -247,7 +248,7 @@ def collect_launcher_env_keys() -> dict[str, set[str]]:
 
         # launch_environment returns a full environment; keep only added keys.
         launch_base: dict[str, str] = {}
-        launch_out = launcher_common.launch_environment("/tmp/work", launch_base)
+        launch_out = launcher_common.launch_environment("/fake-root/work", launch_base)
         produced["launcher_common.launch_environment"] = set(launch_out) - set(launch_base)
 
         return produced
@@ -784,6 +785,30 @@ def reserve_port_block(
         f"no {count} consecutive free loopback ports after {attempts} random blocks "
         f"in {bases[0]}-{bases[-1] + count - 1}"
     )
+
+
+@pytest.fixture
+def short_lane_tmp() -> Iterator[Path]:
+    """A short writable root for a real path-length check, or a skip with the reason.
+
+    A worker sandbox can mount /tmp read-only, so probe writability rather than
+    require it. This is the one place a test may name that root; every other
+    test uses pytest's ``tmp_path`` or stubs the check (#769, #889).
+    """
+
+    # The boundary needs a root of at most 30 bytes. Only a few system
+    # roots are that short, so probe writability rather than require it.
+    for candidate in (Path("/tmp"),):
+        if len(str(candidate)) > 30:
+            continue
+        try:
+            path = Path(tempfile.mkdtemp(prefix="lane-", dir=candidate)).resolve()
+        except OSError:
+            continue
+        yield path
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    pytest.skip("no short writable temporary root; the real bind runs in CI on Linux")
 
 
 def record_local_hub(checkout: Path, url: str, hub_id: str) -> Path:

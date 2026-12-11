@@ -21,7 +21,6 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -985,7 +984,7 @@ def test_a_local_origin_with_an_explicit_github_forge_only_warns(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     START.preflight_issue(
-        issue_values(repository="/tmp/origin.git", forge="github"),
+        issue_values(repository="/srv/origin.git", forge="github"),
         read_json=github_reader(github_issue()),
     )
 
@@ -1415,91 +1414,87 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
 
 def test_a_short_lane_tmp_root_moves_each_agents_tmp_and_is_recorded(
     smoke: dict[str, Any],
+    short_lane_tmp: Path,
 ) -> None:
     """#796: an over-long default lane tmp moves to <root>/<run_id>/<agent> when opted in."""
 
     root: Path = smoke["root"]
-    lane_root = Path(
-        tempfile.mkdtemp(prefix="lane-", dir=None if os.name == "nt" else "/tmp")
-    ).resolve()
+    lane_root = short_lane_tmp
     run_name = "scripted-" + "x" * 50
+    text = (
+        smoke["config"]
+        .read_text(encoding="utf-8")
+        .replace(
+            'run_dir = "scripted"',
+            f'run_dir = {json.dumps(run_name)}\nhub_name = "scripted"\n'
+            f"lane_tmp_root = {json.dumps(str(lane_root))}",
+        )
+    )
+    config = write(root / "lane-run.toml", text)
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(config),
+         "--issue", "7"],
+        cwd=root,
+        env=smoke["env"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5 * LIVENESS_S,
+    )  # fmt: skip
+
+    run_dir = root / "runs" / run_name
+    checkout = run_dir / "scripted"
+    state = run_dir / "scripted.robomate" / "scripted" / "state"
+    logs = "\n".join(
+        f"--- {path.name} ---\n{path.read_text(encoding='utf-8', errors='replace')[-3000:]}"
+        for path in sorted((run_dir / "logs").glob("*.log"))
+    )
+    assert done.returncode == 0, f"{done.stdout}\n{done.stderr}\n{logs}"
+    assert "workflow done" in done.stdout
+
+    connection = sqlite3.connect(state / "hub.db")
     try:
-        text = (
-            smoke["config"]
-            .read_text(encoding="utf-8")
-            .replace(
-                'run_dir = "scripted"',
-                f'run_dir = {json.dumps(run_name)}\nhub_name = "scripted"\n'
-                f"lane_tmp_root = {json.dumps(str(lane_root))}",
-            )
-        )
-        config = write(root / "lane-run.toml", text)
-        done = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(config),
-             "--issue", "7"],
-            cwd=root,
-            env=smoke["env"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5 * LIVENESS_S,
-        )  # fmt: skip
-
-        run_dir = root / "runs" / run_name
-        checkout = run_dir / "scripted"
-        state = run_dir / "scripted.robomate" / "scripted" / "state"
-        logs = "\n".join(
-            f"--- {path.name} ---\n{path.read_text(encoding='utf-8', errors='replace')[-3000:]}"
-            for path in sorted((run_dir / "logs").glob("*.log"))
-        )
-        assert done.returncode == 0, f"{done.stdout}\n{done.stderr}\n{logs}"
-        assert "workflow done" in done.stdout
-
-        connection = sqlite3.connect(state / "hub.db")
-        try:
-            (run_id,) = connection.execute("SELECT run_id FROM workflow").fetchone()
-        finally:
-            connection.close()
-
-        # The default path really was over Claude Code's limit, so the root is doing the work.
-        for agent in START.AGENTS:
-            assert len(os.fsencode(str(run_dir / "tmp" / agent))) > 72
-
-        launched = [
-            json.loads(line)
-            for line in (root / "harness.jsonl").read_text(encoding="utf-8").splitlines()
-        ]
-        by_agent = {Path(record["cwd"]).name: record for record in launched}
-        assert sorted(by_agent) == sorted(START.AGENTS)
-        lane_dirs = set()
-        for agent, record in by_agent.items():
-            lane_tmp = Path(record["env"]["TMPDIR"])
-            assert lane_tmp == lane_root / run_id / agent
-            assert lane_tmp.is_dir()
-            lane_dirs.add(lane_tmp)
-            if os.name != "nt":
-                assert lane_tmp.stat().st_mode & 0o777 == 0o700
-                assert len(os.fsencode(str(lane_tmp))) <= 72
-            # The uv cache stays under the run directory.
-            assert Path(record["env"]["UV_CACHE_DIR"]) == run_dir / "tmp" / agent / "uv-cache"
-        assert len(lane_dirs) == len(START.AGENTS)
-
-        # Each launcher's launch row records the directory resume reuses.
-        for agent in START.AGENTS:
-            rows = [
-                json.loads(line)
-                for line in (state / "sessions" / f"{agent}.jsonl")
-                .read_text(encoding="utf-8")
-                .splitlines()
-            ]
-            start = next(row for row in rows if row["event"] == "start")
-            assert start["lane_tmp_dir"] == str(lane_root / run_id / agent)
-
-        assert f"lane tmp directories: {lane_root / run_id}" in done.stdout
-        assert checkout.is_dir()
+        (run_id,) = connection.execute("SELECT run_id FROM workflow").fetchone()
     finally:
-        shutil.rmtree(lane_root, ignore_errors=True)
+        connection.close()
+
+    # The default path really was over Claude Code's limit, so the root is doing the work.
+    for agent in START.AGENTS:
+        assert len(os.fsencode(str(run_dir / "tmp" / agent))) > 72
+
+    launched = [
+        json.loads(line)
+        for line in (root / "harness.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    by_agent = {Path(record["cwd"]).name: record for record in launched}
+    assert sorted(by_agent) == sorted(START.AGENTS)
+    lane_dirs = set()
+    for agent, record in by_agent.items():
+        lane_tmp = Path(record["env"]["TMPDIR"])
+        assert lane_tmp == lane_root / run_id / agent
+        assert lane_tmp.is_dir()
+        lane_dirs.add(lane_tmp)
+        if os.name != "nt":
+            assert lane_tmp.stat().st_mode & 0o777 == 0o700
+            assert len(os.fsencode(str(lane_tmp))) <= 72
+        # The uv cache stays under the run directory.
+        assert Path(record["env"]["UV_CACHE_DIR"]) == run_dir / "tmp" / agent / "uv-cache"
+    assert len(lane_dirs) == len(START.AGENTS)
+
+    # Each launcher's launch row records the directory resume reuses.
+    for agent in START.AGENTS:
+        rows = [
+            json.loads(line)
+            for line in (state / "sessions" / f"{agent}.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        start = next(row for row in rows if row["event"] == "start")
+        assert start["lane_tmp_dir"] == str(lane_root / run_id / agent)
+
+    assert f"lane tmp directories: {lane_root / run_id}" in done.stdout
+    assert checkout.is_dir()
 
 
 def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(

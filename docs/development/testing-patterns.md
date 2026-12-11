@@ -141,6 +141,29 @@ current test on `main`, and the **failure it catches**.
   container / agent sandbox) may lack the host capability or fake binary for the
   new check, failing unrelated end-to-end subprocess tests (#498 / PR #550).
 
+### Don't re-root a fixture to dodge a host-path preflight
+
+- **Trigger:** a test needs a filesystem path that a launcher preflight exposes
+  as unsuitable — a length limit, or a root that must be writable — and the
+  quick fix is to move the fixture's scratch under a host root such as `/tmp`.
+- **Example:** leave the real check to one test that probes the capability and
+  skips with the reason. The shared `short_lane_tmp` fixture in
+  [`tests/conftest.py`](../../tests/conftest.py) tries `mkdtemp` under the short
+  root and calls `pytest.skip(...)` with the reason when it cannot; the real
+  socket-bind test uses it, and so does the scripted-run lane-tmp test. Every
+  other test stubs the check (the recipe above) or uses pytest's `tmp_path`.
+  Do not gate a re-root on `Path("/tmp").is_dir()`: existence is not
+  writability, and a worker sandbox mounts `/tmp` read-only. A test that names
+  such a root outside the fixture fails
+  `test_no_test_roots_scratch_at_a_hard_coded_tmp` in
+  [`tests/test_test_hygiene.py`](../../tests/test_test_hygiene.py), which scans
+  every test module's AST and reports the file and line. When a fix stubs a
+  check, list in the change request which tests still run the real one.
+- **Failure it catches:** #769's first version re-rooted a fixture with
+  `mkdtemp(dir="/tmp")` after `Path("/tmp").is_dir()`; in a Claude Code worker
+  sandbox `/tmp` is read-only, so 14 tests errored while all four required CI
+  checks were green (#889 / PR #793).
+
 ### Resolve a harness's config-directory override
 
 - **Trigger:** code or a test inspects, writes, or isolates a harness's
