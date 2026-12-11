@@ -833,6 +833,18 @@ def test_hub_report_lists_every_model_an_agent_ran_on(tmp_path: Path, capsys: An
     (sessions / "alice.jsonl").write_text(
         "\n".join(
             [
+                # Earlier run on a reused hub: must be excluded (r1-2).
+                json.dumps(
+                    {
+                        "event": "start",
+                        "agent": "alice",
+                        "harness": "claude-code",
+                        "model": "claude-haiku-earlier-run",
+                        "effort": "low",
+                        "run_id": "20260301_00000001",
+                        "ts": at(-60),
+                    }
+                ),
                 json.dumps(
                     {
                         "event": "start",
@@ -871,6 +883,9 @@ def test_hub_report_lists_every_model_an_agent_ran_on(tmp_path: Path, capsys: An
         "claude-sonnet-5-5",
         "claude-opus-5-5",
     ]
+    # Reused-hub run_id scoping never imports another run's launch rows (r1-2).
+    scoped = REPORT._session_model_entries(state, "alice", "20260401_cafebabe", created=at(0))
+    assert [m["model"] for m in scoped] == ["claude-sonnet-5-5", "claude-opus-5-5"]
 
     assert REPORT.main(["--state-dir", str(state)]) == 0
     text = capsys.readouterr().out

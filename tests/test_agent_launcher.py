@@ -1431,6 +1431,12 @@ def test_windows_sandbox_warning_once_per_start_and_manual_resume(
     capsys: pytest.CaptureFixture[str],
     platform: str,
 ) -> None:
+    if sys.platform == "win32":
+        # Warm the cached kernel32 handle before monkeypatching sys.platform="linux",
+        # so Windows HarnessJob setup works even when this test runs first on an xdist worker.
+        import _robomate_win32
+
+        _robomate_win32._kernel32()
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")

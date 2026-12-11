@@ -491,7 +491,10 @@ def _model_entry(
 
 
 def _session_model_entries(
-    state_dir: Path | None, agent: str, run_id: str | None
+    state_dir: Path | None,
+    agent: str,
+    run_id: str | None,
+    created: str | None = None,
 ) -> list[dict[str, Any]]:
     if state_dir is None:
         return []
@@ -514,10 +517,27 @@ def _session_model_entries(
             and row.get("agent") == agent
         ):
             rows.append(row)
+    created_iso = iso(parse_ts(created))
     if run_id:
         scoped = [row for row in rows if row.get("run_id") == run_id]
         if scoped:
             rows = scoped
+        elif created_iso:
+            rows = [
+                row
+                for row in rows
+                if row.get("run_id") is None
+                and (row_ts := iso(parse_ts(row.get("ts")))) is not None
+                and row_ts >= created_iso
+            ]
+        else:
+            rows = []
+    elif created_iso:
+        rows = [
+            row
+            for row in rows
+            if (row_ts := iso(parse_ts(row.get("ts")))) is not None and row_ts >= created_iso
+        ]
     entries: list[dict[str, Any]] = []
     for row in rows:
         entry = _model_entry(
@@ -603,7 +623,7 @@ def agent_model_history(
 
     checkin_entries = ([pre_workflow] if pre_workflow is not None else []) + in_workflow
     run_id = str(workflow["run_id"]) if workflow and workflow.get("run_id") else None
-    session_entries = _session_model_entries(state_dir, name, run_id)
+    session_entries = _session_model_entries(state_dir, name, run_id, created)
 
     combined: list[dict[str, Any]]
     if checkin_entries:
