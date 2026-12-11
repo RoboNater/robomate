@@ -114,9 +114,12 @@ call counts:
 | `docs/evidence/m5-20261002_e8b76429.json` | bob (12), charlie (8) | 20 | 0 |
 | **Total tracked** | | **216** | **0** |
 
-### 1.3 Evidence limits (private `*-telemetry.jsonl` archives)
+### 1.3 Evidence limits (private telemetry archives)
 
-- Private historical `*-telemetry.jsonl` run logs are not tracked in this
+- Private historical run telemetry logs (`*-telemetry.jsonl`,
+  `*.telemetry.jsonl`, and `<state>/sessions/*-bridge.jsonl` written by
+  `scripts/agent-launcher.py` since `#512`, matching
+  `scripts/hub-report.py`'s `default_telemetry`) are not tracked in this
   repository and are not accessible from this worker's isolated worktree
   (per worker boundaries, the active run's state directory is never read).
   An `ask_orchestrator` query requesting any accessible host archive path timed
@@ -127,7 +130,7 @@ call counts:
 - [Appendix A](#appendix-a-read-only-telemetry-audit-script) provides a
   self-contained read-only Python script that the operator can run against
   local run archives to compute exact per-(harness, model, tool) denominators,
-  distinct mistakes, affected tasks, failed calls, and redelivery amplification.
+  distinct mistakes, affected tasks, failed calls, and repeat deliveries.
 
 ---
 
@@ -463,19 +466,21 @@ independently reviewable issues:
 ## Appendix A: Read-Only Telemetry Audit Script
 
 To compute fleet-wide per-(harness, model, tool) bad-ID rates and denominators
-across private local run archives (`*-telemetry.jsonl`), run the following
-read-only snippet against your archive root (never against a live hub's state
-directory):
+across private local run archives (`*-telemetry.jsonl`, `*.telemetry.jsonl`,
+and `<state>/sessions/*-bridge.jsonl`, matching `scripts/hub-report.py`
+`default_telemetry`), run the following read-only snippet against your archive
+root (never against a live hub's state directory):
 
 ```python
 #!/usr/bin/env python3
-"""Read-only counter of bad-ID tool failures vs denominators in *-telemetry.jsonl."""
+"""Read-only counter of bad-ID tool failures vs denominators in bridge telemetry."""
 
 import json
 import sys
 from collections import defaultdict
 from pathlib import Path
 
+TELEMETRY_GLOBS = ("*-telemetry.jsonl", "*.telemetry.jsonl", "*-bridge.jsonl")
 BAD_ID_MARKERS = (
     "task not found",
     "not found",
@@ -507,7 +512,11 @@ def scan(root: Path) -> None:
     seen_assignments: set[tuple[str, str | None, str]] = set()
     repeat_deliveries: dict[tuple[str, str], int] = defaultdict(int)
 
-    for path in sorted(root.rglob("*-telemetry.jsonl")):
+    paths = sorted(
+        {path for pattern in TELEMETRY_GLOBS for path in root.rglob(pattern) if path.is_file()}
+    )
+    for path in paths:
+        run_key = str(path.parent.parent if path.parent.name == "sessions" else path.parent)
         harness = model = "unknown"
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             if not line.strip():
@@ -530,12 +539,10 @@ def scan(root: Path) -> None:
                 err = str(rec.get("error") or "").lower()
                 if tool in TASK_TOOLS and any(m in err for m in BAD_ID_MARKERS):
                     bad_id_calls[key] += 1
-                    distinct_bad_ids[key].add((str(path.parent), rec.get("task_id")))
-                    affected_sessions[key].add(
-                        (str(path.parent), rec.get("agent"), rec.get("session_id"))
-                    )
+                    distinct_bad_ids[key].add((run_key, rec.get("task_id")))
+                    affected_sessions[key].add((run_key, rec.get("agent"), rec.get("session_id")))
             elif tool == "await_assignment" and isinstance(rec.get("task_id"), str):
-                seen_key = (str(path.parent), rec.get("agent"), rec["task_id"])
+                seen_key = (run_key, rec.get("agent"), rec["task_id"])
                 if seen_key in seen_assignments:
                     repeat_deliveries[(harness, model)] += 1
                 else:
@@ -543,7 +550,7 @@ def scan(root: Path) -> None:
 
     print(
         f"{'Harness':<14} {'Model':<38} {'Tool':<18} {'Calls':>6} {'BadID':>6} "
-        f"{'Distinct':>8} {'Sessions':>8} {'RepeatDeliv':>11}"
+        f"{'Distinct':>8} {'Sessions':>8}"
     )
     for key in sorted(calls):
         if key[2] not in TASK_TOOLS and not bad_id_calls[key]:
@@ -551,9 +558,13 @@ def scan(root: Path) -> None:
         h, m, t = key
         print(
             f"{h:<14} {m:<38} {t:<18} {calls[key]:>6} {bad_id_calls[key]:>6} "
-            f"{len(distinct_bad_ids[key]):>8} {len(affected_sessions[key]):>8} "
-            f"{repeat_deliveries[(h, m)]:>11}"
+            f"{len(distinct_bad_ids[key]):>8} {len(affected_sessions[key]):>8}"
         )
+
+    if repeat_deliveries:
+        print(f"\n{'Harness':<14} {'Model':<38} {'RepeatDeliv':>11}")
+        for (h, m), count in sorted(repeat_deliveries.items()):
+            print(f"{h:<14} {m:<38} {count:>11}")
 
 
 if __name__ == "__main__":
