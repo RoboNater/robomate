@@ -1021,8 +1021,9 @@ policy, and requires a completed typed `CloseoutResult` unless close-out is
 disabled. It applies `on_done` and activates any queued run. Keep the workers
 available until this succeeds. Report a compact summary listing every issue the statement
 names and every PR the run opened or merged, approved and merged SHAs, review
-URL, tests/checks, pairing and each role-policy rule, each worker's
-recorded harness/provider/model/model source, and the workflow
+URL, tests/checks, pairing and each role-policy rule, each agent's
+recorded harness/provider/model/model source (listing every model an agent ran
+on when it switched mid-run, including Alice), and the workflow
 `statement_sha256` (#296) for the operator to compare with the hash
 `robomate submit` printed and `robomate status` shows. Do not wait for
 another event before concluding: once close-out is done, your own report is

@@ -148,7 +148,9 @@ COMMENTS = {
     "forge": "github or gitlab; empty lets robomate up detect it from the origin.",
     "allow_closed_issue": "Start even when the issue is closed or a merged change request "
     "closes it.",
-    "alice_harness": "claude, codex, opencode, antigravity or devin; model and effort optional.",
+    "alice_harness": "claude, codex, opencode, antigravity or devin; <agent>_model and "
+    "<agent>_effort hold only the starting model/effort (mid-run switches use "
+    "agent-launcher.py resume <agent> --model/--effort).",
     "denise_settings_from": "Denise inherits from alice, bob (default) or charlie, or none.",
     "denise_harness": "Doctor harness override: claude, codex, opencode or antigravity.",
     "denise_model": "Doctor model override. Inherits from the source when the harness matches.",

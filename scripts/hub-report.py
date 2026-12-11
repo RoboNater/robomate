@@ -466,11 +466,179 @@ def call_log_calls(
     return calls, heartbeats
 
 
+def _closed_profile_value(value: Any) -> str | None:
+    cleaned = closed(value)
+    return None if cleaned in (None, "unknown") else cleaned
+
+
+def _model_entry(
+    harness: Any,
+    provider: Any,
+    model: Any,
+    effort: Any,
+    first_seen: str | None = None,
+) -> dict[str, Any] | None:
+    entry = {
+        "harness": _closed_profile_value(harness),
+        "provider": _closed_profile_value(provider),
+        "model": _closed_profile_value(model),
+        "effort": _closed_profile_value(effort),
+        "first_seen": first_seen,
+    }
+    if not any(entry[key] is not None for key in ("harness", "provider", "model", "effort")):
+        return None
+    return entry
+
+
+def _session_model_entries(
+    state_dir: Path | None, agent: str, run_id: str | None
+) -> list[dict[str, Any]]:
+    if state_dir is None:
+        return []
+    path = state_dir / "sessions" / f"{agent}.jsonl"
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            isinstance(row, dict)
+            and row.get("event") in ("start", "resume", "manual_resume")
+            and row.get("agent") == agent
+        ):
+            rows.append(row)
+    if run_id:
+        scoped = [row for row in rows if row.get("run_id") == run_id]
+        if scoped:
+            rows = scoped
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        entry = _model_entry(
+            row.get("harness"),
+            row.get("provider"),
+            row.get("model"),
+            row.get("effort"),
+            iso(parse_ts(row.get("ts"))),
+        )
+        if entry is not None:
+            entries.append(entry)
+    return entries
+
+
+def _dedupe_models(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    deduped: list[dict[str, Any]] = []
+    for entry in entries:
+        if deduped:
+            prev = deduped[-1]
+            same_base = (
+                prev["harness"] == entry["harness"]
+                and prev["model"] == entry["model"]
+                and prev["effort"] == entry["effort"]
+            )
+            if same_base and (
+                prev["provider"] == entry["provider"]
+                or prev["provider"] is None
+                or entry["provider"] is None
+            ):
+                if prev["provider"] is None and entry["provider"] is not None:
+                    prev["provider"] = entry["provider"]
+                continue
+        deduped.append(dict(entry))
+    return deduped
+
+
+def agent_model_history(
+    snapshot: Mapping[str, Any],
+    state_dir: Path | None,
+    name: str,
+    row: Mapping[str, Any] | None,
+    workflow: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Ordered model history for one agent from check-in events and session rows (#263)."""
+
+    workflow_id = workflow.get("id") if workflow else None
+    created = str(workflow["created"]) if workflow and workflow.get("created") else None
+    pre_workflow: dict[str, Any] | None = None
+    in_workflow: list[dict[str, Any]] = []
+    events = sorted(snapshot.get("event", ()), key=lambda item: item.get("id", 0))
+    for event in events:
+        kind = event.get("kind")
+        if kind not in ("agent_checked_in", "agent_released"):
+            continue
+        payload = json_object(event.get("payload_json"))
+        if payload is None or payload.get("agent") != name:
+            continue
+        ev_wf = event.get("workflow_id")
+        ev_ts = event.get("ts") if isinstance(event.get("ts"), str) else None
+        if kind == "agent_released":
+            if (
+                workflow_id is not None
+                and ev_wf != workflow_id
+                and created
+                and ev_ts
+                and ev_ts <= created
+            ):
+                pre_workflow = None
+            continue
+        entry = _model_entry(
+            payload.get("harness"),
+            payload.get("provider"),
+            payload.get("model"),
+            payload.get("effort"),
+            iso(parse_ts(ev_ts)),
+        )
+        if entry is None:
+            continue
+        if workflow_id is None or "workflow_id" not in event or ev_wf == workflow_id:
+            in_workflow.append(entry)
+        elif created and ev_ts and ev_ts <= created:
+            pre_workflow = entry
+
+    checkin_entries = ([pre_workflow] if pre_workflow is not None else []) + in_workflow
+    run_id = str(workflow["run_id"]) if workflow and workflow.get("run_id") else None
+    session_entries = _session_model_entries(state_dir, name, run_id)
+
+    combined: list[dict[str, Any]]
+    if checkin_entries:
+        seen_models = {(e["harness"], e["model"], e["effort"]) for e in checkin_entries}
+        extras = [
+            e for e in session_entries if (e["harness"], e["model"], e["effort"]) not in seen_models
+        ]
+        combined = sorted(
+            [*checkin_entries, *extras],
+            key=lambda item: item["first_seen"] or "",
+        )
+    elif session_entries:
+        combined = session_entries
+    else:
+        combined = []
+
+    history = _dedupe_models(combined)
+    if not history and row is not None:
+        fallback = _model_entry(
+            row.get("harness"),
+            row.get("provider"),
+            row.get("model"),
+            row.get("effort"),
+        )
+        if fallback is not None:
+            history = [fallback]
+    return history
+
+
 def agent_figures(
     snapshot: Mapping[str, Any],
     telemetry: Telemetry,
     tasks: list[dict[str, Any]],
     now: datetime,
+    state_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     logged, logged_heartbeats = call_log_calls(snapshot["call_log"])
     rows = {row["name"]: row for row in snapshot["agent"]}
@@ -556,6 +724,7 @@ def agent_figures(
                 "harness": closed(row["harness"]) if row else None,
                 "provider": closed(row["provider"]) if row else None,
                 "model": closed(row["model"]) if row else None,
+                "models": agent_model_history(snapshot, state_dir, name, row, workflow),
                 "calls_source": source,
                 "wire_source": wire_source,
                 "calls": {
@@ -867,7 +1036,7 @@ def build_report(
     paths = default_telemetry(state_dir) if telemetry_paths is None else telemetry_paths
     telemetry = read_telemetry(paths)
     tasks = task_figures(snapshot, telemetry, now)
-    agents = agent_figures(snapshot, telemetry, tasks, now)
+    agents = agent_figures(snapshot, telemetry, tasks, now, state_dir=state_dir)
     workflow = workflow_figures(snapshot, tasks, now)
     stalls = stall_figures(snapshot["stall_episode"])
     stalled = {stall["agent"] for stall in stalls if stall["open"]}
@@ -1122,6 +1291,26 @@ def workflow_lines(workflow: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
+def _format_model(entry: Mapping[str, Any]) -> str:
+    parts = [entry[key] for key in ("harness", "provider", "model") if entry.get(key)]
+    text = "/".join(parts) if parts else "-"
+    if entry.get("effort"):
+        text += f" ({entry['effort']})"
+    return text
+
+
+def agent_model_lines(report: Mapping[str, Any], markdown: bool = False) -> list[str]:
+    lines: list[str] = []
+    for agent in report["agents"]:
+        models = agent.get("models") or []
+        if not models:
+            continue
+        rendered = " -> ".join(_format_model(entry) for entry in models)
+        line = f"{agent['name']}: {rendered}"
+        lines.append(f"- {md_cell(line)}" if markdown else f"  - {line}")
+    return lines
+
+
 def render_text(report: Mapping[str, Any], markdown: bool = False) -> str:
     meta = report["report"]
     table = md_table if markdown else plain_table
@@ -1144,6 +1333,9 @@ def render_text(report: Mapping[str, Any], markdown: bool = False) -> str:
         lines.append(line)
     lines += ["", heading("Agents"), ""]
     lines += table(*agent_rows(report))
+    model_lines = agent_model_lines(report, markdown=markdown)
+    if model_lines:
+        lines += ["", "Models:" if not markdown else "**Models:**", *model_lines]
     lines += [
         "",
         "calls: model-initiated hub tool calls (heartbeats excluded); active = made while "

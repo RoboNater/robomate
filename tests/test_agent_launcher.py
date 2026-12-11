@@ -8405,3 +8405,323 @@ def test_doctor_opencode_model_variant_takes_precedence_over_effort(
     settings = json.loads((doctor_briefing(run) / "context.json").read_bytes())["settings"]
     assert settings["effort"] == ""
     assert "omitting effort 'high'" in settings["effort_note"]
+
+
+@pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
+@pytest.mark.parametrize("interactive", [False, True])
+def test_resume_model_and_effort_switch_persists_and_updates_bridge_env(
+    area: dict[str, Path],
+    agent: str,
+    role: str,
+    interactive: bool,
+) -> None:
+    """`resume --model/--effort` switches model on the same conversation and persists (#263)."""
+
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00263"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=2),
+        agent=agent,
+        role=role,
+        harness="antigravity",
+        model="gemini-4-argon",
+        effort="medium",
+        harness_version="1.5.29",
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+
+    def make_reader(stop_after_one: bool = True) -> Any:
+        if role == "orchestrator":
+            orch_activity = {"holding": None, "heartbeat_age_s": None}
+            phases = (
+                [
+                    {"workflow": live, "agents": [], "orchestrator_activity": orch_activity},
+                    {
+                        "workflow": workflow("done"),
+                        "agents": [],
+                        "orchestrator_activity": orch_activity,
+                    },
+                ]
+                if stop_after_one
+                else [{"workflow": live, "agents": [], "orchestrator_activity": orch_activity}]
+            )
+            status = after_launches(area, *phases)
+        else:
+            status = after_launches(
+                area,
+                {"workflow": live, "agents": [agent_row()]},
+                {"workflow": live, "agents": [agent_row("released", context="c2")]},
+            )
+
+        def answer(method: str) -> dict[str, Any]:
+            if method == "hub.snapshot":
+                snap: dict[str, Any] = {
+                    "hub_id": HUB,
+                    "workflow": live,
+                    "tasks": [],
+                    "agents": [],
+                    "taken_at": now.isoformat(),
+                }
+                if role == "orchestrator":
+                    snap["orchestrator"] = {
+                        "attached": False,
+                        "activity": {
+                            "attached": False,
+                            "holding": False,
+                            "heartbeat_age_s": None,
+                        },
+                    }
+                return snap
+            if method == "hub.questions":
+                return {"questions": []}
+            return status(method)
+
+        return FakeOrchestratorHub(answer) if role == "orchestrator" else FakeHub(answer, agent)
+
+    common_flags = ["--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
+    if interactive:
+        common_flags.append("--interactive")
+
+    # 1. Switch model and effort on resume: updates harness flags, bridge env, and session log.
+    code = invoke(
+        ["resume", agent, "--model", "claude-opus-5-5", "--effort", "high", *common_flags],
+        programs=programs(area),
+        reader=make_reader(),
+    )
+    assert code == 0
+    (first,) = launches(area)
+    assert first["argv"][first["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert first["argv"][first["argv"].index("--effort") + 1] == "high"
+    assert conversation in first["argv"]
+    assert {key: first["env"][key] for key in IDENTITY} == {
+        "HUB_HARNESS": "antigravity",
+        "HUB_HARNESS_VERSION": "1.5.29",
+        "HUB_PROVIDER": "anthropic",
+        "HUB_MODEL": "claude-opus-5-5",
+        "HUB_EFFORT": "high",
+    }
+    log_rows = rows(area, agent)
+    start_row = next(row for row in log_rows if row["event"] == "start")
+    manual_row = next(row for row in log_rows if row["event"] == "manual_resume")
+    assert start_row["model"] == "gemini-4-argon" and start_row["effort"] == "medium"
+    assert manual_row["model"] == "claude-opus-5-5" and manual_row["effort"] == "high"
+
+    # 2. A later plain resume keeps the switched model and effort.
+    (area["harness_dir"] / "launches.jsonl").unlink()
+    code = invoke(
+        ["resume", agent, *common_flags],
+        programs=programs(area),
+        reader=make_reader(),
+    )
+    assert code == 0
+    (second,) = launches(area)
+    assert second["argv"][second["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert second["argv"][second["argv"].index("--effort") + 1] == "high"
+    assert second["env"]["HUB_MODEL"] == "claude-opus-5-5"
+    assert second["env"]["HUB_EFFORT"] == "high"
+    assert second["env"]["HUB_PROVIDER"] == "anthropic"
+
+    # 3. Passing --effort "" clears the saved effort while keeping the switched model.
+    (area["harness_dir"] / "launches.jsonl").unlink()
+    code = invoke(
+        ["resume", agent, "--effort", "", *common_flags],
+        programs=programs(area),
+        reader=make_reader(),
+    )
+    assert code == 0
+    (third,) = launches(area)
+    assert third["argv"][third["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert "--effort" not in third["argv"]
+    assert third["env"]["HUB_MODEL"] == "claude-opus-5-5"
+    assert third["env"]["HUB_EFFORT"] == ""
+
+
+def test_resume_model_switch_updates_codex_bridge_flags(area: dict[str, Path]) -> None:
+    """Codex forwards MCP env via `-c mcp_servers.robomate.env.*`: resume --model updates them."""
+
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00264"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=2),
+        harness="codex",
+        model="gpt-5.3-codex",
+        effort="medium",
+        harness_version="0.155.1",
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [agent_row()]},
+        {"workflow": live, "agents": [agent_row("released", context="c2")]},
+    )
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    code = invoke(
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--model",
+            "gpt-5.4",
+            "--effort",
+            "high",
+            "--read-retry-delay-s",
+            "0",
+        ],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )
+    assert code == 0
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    assert argv[argv.index("--model") + 1] == "gpt-5.4"
+    assert "model_reasoning_effort=high" in argv
+    assert 'mcp_servers.robomate.env.HUB_MODEL="gpt-5.4"' in argv
+    assert 'mcp_servers.robomate.env.HUB_EFFORT="high"' in argv
+    assert 'mcp_servers.robomate.env.HUB_PROVIDER="openai"' in argv
+
+
+@pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
+def test_supervisor_stops_instead_of_reverting_after_hub_model_switch(
+    area: dict[str, Path],
+    agent: str,
+    role: str,
+) -> None:
+    """An automatic resume must not revert to the old model once the hub records a switch (#263)."""
+
+    live = workflow()
+    started_row = {
+        **agent_row("idle", context="c1", instance="inst-1"),
+        "name": agent,
+        "harness": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "model_source": "env",
+        "effort": "medium",
+        "effort_source": "env",
+    }
+    switched_row = {
+        **agent_row("lost", context="c1", instance="inst-2"),
+        "name": agent,
+        "harness": "claude-code",
+        "model": "claude-opus-5-5",
+        "model_source": "env",
+        "effort": "medium",
+        "effort_source": "env",
+    }
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [started_row]},
+        {"workflow": live, "agents": [switched_row]},
+    )
+    reader: Any = FakeOrchestratorHub(status) if role == "orchestrator" else FakeHub(status, agent)
+    launch_record = area["harness_dir"] / "launches.jsonl"
+    script = area["root"] / f"fake-{agent}-switch.py"
+    telemetry = area["sessions"] / f"{agent}-bridge.jsonl"
+    script.write_text(
+        f"""
+import json, os, sys
+from pathlib import Path
+with Path({str(launch_record)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
+with Path({str(telemetry)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"event": "tool_call", "tool": "join", "phase": "success"}}) + "\\n")
+sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    code = invoke(
+        [
+            *start_words(area, agent, role, "claude-code"),
+            "--model",
+            "claude-sonnet-5-5",
+            "--effort",
+            "medium",
+            "--max-resumes",
+            "3",
+            "--resume-delay-s",
+            "0",
+        ],
+        programs={"claude-code": [sys.executable, str(script)]},
+        reader=reader,
+        workspace=workspace_of(area),
+    )
+    assert code == LAUNCHER.EXIT_CANNOT_RESUME
+    assert len(launches(area)) == 1
+    stop_row = next(row for row in reversed(rows(area, agent)) if row["event"] == "stop")
+    assert stop_row["reason"] == "model_switched"
+
+
+def test_supervisor_stops_instead_of_reverting_after_session_log_switch(
+    area: dict[str, Path],
+) -> None:
+    """If the session log records a different model before auto-resume, the supervisor stops."""
+
+    live = workflow()
+    same_row = {
+        **agent_row("idle", context="c1", instance="inst-1"),
+        "harness": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "model_source": "env",
+    }
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": []},
+        {"workflow": live, "agents": [same_row]},
+    )
+    launch_record = area["harness_dir"] / "launches.jsonl"
+    log_file = area["sessions"] / "bob.jsonl"
+    telemetry = area["sessions"] / "bob-bridge.jsonl"
+    script = area["root"] / "fake-bob-log-switch.py"
+    script.write_text(
+        f"""
+import json, os, sys
+from pathlib import Path
+with Path({str(launch_record)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
+with Path({str(telemetry)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"event": "tool_call", "tool": "join", "phase": "success"}}) + "\\n")
+with Path({str(log_file)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{
+        "event": "manual_resume",
+        "agent": "bob",
+        "role": "implementer",
+        "harness": "claude-code",
+        "model": "claude-opus-5-5",
+        "effort": "",
+        "workdir": {str(area["worktree"])!r},
+    }}) + "\\n")
+sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    code = invoke(
+        [
+            *start_words(area, "bob", "implementer", "claude-code"),
+            "--model",
+            "claude-sonnet-5-5",
+            "--max-resumes",
+            "3",
+            "--resume-delay-s",
+            "0",
+        ],
+        programs={"claude-code": [sys.executable, str(script)]},
+        reader=FakeHub(status),
+        workspace=workspace_of(area),
+    )
+    assert code == LAUNCHER.EXIT_CANNOT_RESUME
+    assert len(launches(area)) == 1
+    stop_row = next(row for row in reversed(rows(area)) if row["event"] == "stop")
+    assert stop_row["reason"] == "model_switched"

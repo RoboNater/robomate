@@ -799,3 +799,91 @@ def test_report_takes_the_state_directory_from_robomate_status(
     assert "either --state-dir or --hub" in capsys.readouterr().err
     assert REPORT.main(["--hub", "nobody"]) == 2
     assert "cannot find the hub's state directory" in capsys.readouterr().err
+
+
+def test_hub_report_lists_every_model_an_agent_ran_on(tmp_path: Path, capsys: Any) -> None:
+    """The hub run report lists each model an agent ran on across check-ins and sessions (#263)."""
+
+    state = seed_run(tmp_path)
+    with sqlite3.connect(state / "hub.db") as conn:
+        for model, provider, effort, ts in (
+            ("gemini-4-argon", "google", "medium", "2026-04-01T10:00:05Z"),
+            ("claude-opus-5-5", "anthropic", "high", "2026-04-01T10:02:00Z"),
+            ("gemini-3.8-flash", "google", "unknown", "2026-04-01T10:04:00Z"),
+        ):
+            conn.execute(
+                "INSERT INTO event (kind, payload_json, state, ts) VALUES (?, ?, ?, ?)",
+                (
+                    "agent_checked_in",
+                    json.dumps(
+                        {
+                            "agent": "bob",
+                            "harness": "antigravity",
+                            "provider": provider,
+                            "model": model,
+                            "effort": effort,
+                        }
+                    ),
+                    "acked",
+                    ts,
+                ),
+            )
+    sessions = state / "sessions"
+    sessions.mkdir(exist_ok=True)
+    (sessions / "alice.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "event": "start",
+                        "agent": "alice",
+                        "harness": "claude-code",
+                        "model": "claude-sonnet-5-5",
+                        "effort": "medium",
+                        "ts": "2026-04-01T10:00:00Z",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "manual_resume",
+                        "agent": "alice",
+                        "harness": "claude-code",
+                        "model": "claude-opus-5-5",
+                        "effort": "high",
+                        "ts": "2026-04-01T10:03:00Z",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = REPORT.build_report(state)
+    by_name = {agent["name"]: agent for agent in report["agents"]}
+    assert [m["model"] for m in by_name["bob"]["models"]] == [
+        "gemini-4-argon",
+        "claude-opus-5-5",
+        "gemini-3.8-flash",
+    ]
+    assert [m["provider"] for m in by_name["bob"]["models"]] == ["google", "anthropic", "google"]
+    assert [m["model"] for m in by_name["alice"]["models"]] == [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+    ]
+
+    assert REPORT.main(["--state-dir", str(state)]) == 0
+    text = capsys.readouterr().out
+    expected_bob = (
+        "antigravity/google/gemini-4-argon (medium) -> "
+        "antigravity/anthropic/claude-opus-5-5 (high) -> "
+        "antigravity/google/gemini-3.8-flash"
+    )
+    assert expected_bob in text
+    assert "claude-code/claude-sonnet-5-5 (medium) -> claude-code/claude-opus-5-5 (high)" in text
+
+    assert REPORT.main(["--state-dir", str(state), "--format", "md"]) == 0
+    markdown = capsys.readouterr().out
+    assert "**Models:**" in markdown
+    for model in ("gemini-4-argon", "claude-opus-5-5", "gemini-3.8-flash"):
+        assert model in markdown
