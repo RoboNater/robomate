@@ -10,6 +10,8 @@ Run it from the hub's checkout (or name the hub with ``--hub``)::
     uv run --project <robomate checkout> python scripts/agent-launcher.py resume bob
     uv run --project <robomate checkout> python scripts/agent-launcher.py stop bob
     uv run --project <robomate checkout> python scripts/agent-launcher.py ask bob
+    uv run --project <robomate checkout> python scripts/agent-launcher.py ask post-run \\
+        [--hub <hub>] [--run <run_id>]
     uv run --project <robomate checkout> python scripts/agent-launcher.py doctor \\
         [--hub <hub>] [--run <run_id>] [--harness <harness>]
     uv run --project <robomate checkout> python scripts/agent-launcher.py post-run \\
@@ -56,9 +58,10 @@ row before the ``exit`` row, so a following resume keeps the takeover
 continuation (#571). ``ask`` opens a saved
 conversation interactively with its hub tools disabled; it needs no hub.
 ``--interactive`` (#222) starts or resumes without automatic resume and still
-records the session. ``doctor`` is Denise's optional entry, separate from all
-of this: it reads the selected run locally, works with the hub stopped, and
-never joins.
+records the session. ``ask post-run`` reopens the conversation a run's
+post-run review recorded, through the same hub-free path (#913).
+``doctor`` is Denise's optional entry, separate from all of this: it reads the
+selected run locally, works with the hub stopped, and never joins.
 ``post-run`` uses the same local run selection to write a headless review after
 the workflow ends. It prints the report path, and returns 124 at its time limit.
 
@@ -2653,29 +2656,65 @@ def ask_claude_grants(
     return [flag, json.dumps(settings, separators=(",", ":"))]
 
 
-def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
-    """Open a saved conversation with its hub tools off; no hub, no run file changes."""
+def post_run_command(checkout: Path, run_id: str) -> str:
+    """The manual post-run command for this run, as a pasteable line."""
 
-    sessions, hub = ask_location(args)
-    log = log_path(sessions, args.agent)
-    saved = saved_settings(log, args.agent)
-    harness = str(saved["harness"])
-    if harness not in ASK_HARNESSES:
-        raise Usage(
-            f"{harness} has no tested flag or variable that switches its robomate MCP server "
-            "off for one launch, so asking would leave the hub tools live. Open the recorded "
-            "conversation by hand with the robomate server absent from a separate profile, or "
-            "stop the agent and use `resume` for hub work; see "
-            "docs/development/agent-recovery.md#asking-an-agent"
-        )
+    return command_line(
+        [
+            "uv",
+            "run",
+            "--locked",
+            "--project",
+            str(ROOT),
+            "python",
+            str(SCRIPTS / "agent-launcher.py"),
+            "post-run",
+            "--hub",
+            str(checkout),
+            "--run",
+            run_id,
+        ]
+    )
+
+
+def read_post_run_record(run_dir: Path, hint: str) -> tuple[Path, dict[str, Any]]:
+    """Read ``post-run/record.json`` for the review follow-up, or refuse with a next step."""
+
+    path = run_dir / "post-run" / "record.json"
+    missing = f"No post-run record at {path}. Run post-run for this run first: {hint}"
     try:
-        # One harness per log: start sets an earlier harness's log aside.
-        selected = saved_conversation(log, args.agent, harness, args.conversation_id)
-    except ValueError as exc:
-        raise Usage(str(exc)) from None
-    workdir = Path(saved["workdir"])
-    model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
-    start_dir = workdir if workdir.is_dir() else Path.cwd()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Usage(missing) from None
+    except (OSError, ValueError) as exc:
+        raise Usage(
+            f"{path} is unreadable ({exc}); rerun post-run or ask the recorded agent by hand."
+        ) from None
+    if not isinstance(raw, dict):
+        raise Usage(f"{path} does not describe a review; rerun post-run.")
+    return path, raw
+
+
+def open_asked_conversation(
+    args: argparse.Namespace,
+    extra: list[str],
+    tools: Tools,
+    *,
+    agent: str,
+    label: str,
+    harness: str,
+    conversation: str,
+    workdir: Path,
+    start_dir: Path,
+    model: str,
+    effort: str,
+    token: Path | None,
+    evidence_dirs: tuple[Path, ...],
+    uv_cache: Path | None,
+    allow_unsandboxed: bool,
+) -> int:
+    """Launch one interactive conversation with its hub tools off and its sandbox kept."""
+
     program = program_for(tools, harness)
     oc_v2 = harness == "opencode" and is_opencode_v2(program, os.environ, start_dir)
     if harness == "opencode" and oc_v2 and args.fork:
@@ -2683,23 +2722,13 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             "OpenCode 2.x interactive CLI does not support --fork (only `opencode run --fork` "
             "does); omit --fork or fork non-interactively first"
         )
-
-    claude_token = (
-        ask_token_file(args, sessions, hub, saved.get("hub_id"))
-        if harness == "claude-code"
-        else None
-    )
-    preflight = sandbox_preflight(
-        harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
-    )
-    uv_cache = saved_identity(saved, harness, model, effort).uv_cache
-    if claude_token is not None:
-        token, state = claude_token
-        warn_windows_sandbox(args.agent, harness)
+    preflight = sandbox_preflight(harness, agent=agent, allow_unsandboxed=allow_unsandboxed)
+    if token is not None:
+        warn_windows_sandbox(agent, harness)
         granted = ask_claude_grants(
             start_dir,
             token,
-            (sessions,) if state is None else (sessions, state),
+            evidence_dirs,
             uv_cache,
             preflight_overridden=preflight is not None and preflight.status == "overridden",
         )
@@ -2722,7 +2751,7 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         granted,
         permissions(harness, args.safe_mode),
         extra,
-        selected,
+        conversation,
         ask=True,
         fork=args.fork,
         opencode_v2=oc_v2,
@@ -2737,7 +2766,7 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         ),
     )
     print(
-        f"Ask {args.agent} ({harness}): conversation {selected}; working directory {workdir}; "
+        f"Ask {label} ({harness}): conversation {conversation}; working directory {workdir}; "
         f"hub tools are unavailable; permissions: "
         f"{'safe-mode' if args.safe_mode else 'run permissions'}; harness arguments: {extra!a}.",
         flush=True,
@@ -2746,6 +2775,145 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         return subprocess.call(argv, cwd=start_dir, env=env)
     except KeyboardInterrupt:
         return common.EXIT_INTERRUPTED
+
+
+def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    """Open a saved conversation with its hub tools off; no hub, no run file changes."""
+
+    if args.agent == "post-run":
+        return ask_post_run(args, extra, tools)
+    if args.run:
+        raise Usage(
+            "--run selects a run's post-run record; write `ask post-run --run RUN` for the "
+            "review follow-up, or omit --run for a saved agent conversation."
+        )
+    sessions, hub = ask_location(args)
+    log = log_path(sessions, args.agent)
+    saved = saved_settings(log, args.agent)
+    harness = str(saved["harness"])
+    if harness not in ASK_HARNESSES:
+        raise Usage(
+            f"{harness} has no tested flag or variable that switches its robomate MCP server "
+            "off for one launch, so asking would leave the hub tools live. Open the recorded "
+            "conversation by hand with the robomate server absent from a separate profile, or "
+            "stop the agent and use `resume` for hub work; see "
+            "docs/development/agent-recovery.md#asking-an-agent"
+        )
+    try:
+        # One harness per log: start sets an earlier harness's log aside.
+        selected = saved_conversation(log, args.agent, harness, args.conversation_id)
+    except ValueError as exc:
+        raise Usage(str(exc)) from None
+    workdir = Path(saved["workdir"])
+    model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+    start_dir = workdir if workdir.is_dir() else Path.cwd()
+    claude_token = (
+        ask_token_file(args, sessions, hub, saved.get("hub_id"))
+        if harness == "claude-code"
+        else None
+    )
+    evidence = (
+        (sessions,)
+        if claude_token is None or claude_token[1] is None
+        else (sessions, claude_token[1])
+    )
+    return open_asked_conversation(
+        args,
+        extra,
+        tools,
+        agent=args.agent,
+        label=args.agent,
+        harness=harness,
+        conversation=selected,
+        workdir=workdir,
+        start_dir=start_dir,
+        model=model,
+        effort=effort,
+        token=claude_token[0] if claude_token is not None else None,
+        evidence_dirs=evidence,
+        uv_cache=saved_identity(saved, harness, model, effort).uv_cache,
+        allow_unsandboxed=args.allow_unsandboxed,
+    )
+
+
+def ask_post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    """Open the conversation the run's post-run review ran in, with its hub tools off."""
+
+    if args.conversation_id:
+        raise Usage(
+            "ask post-run takes no conversation ID: it reads the run's post-run/record.json. "
+            "Use `ask <agent> <ID>` for a conversation you already know."
+        )
+    if args.hub_url or args.token_file or args.sessions_dir:
+        raise Usage(
+            "ask post-run reads the selected run's record; select the hub with --hub and the "
+            "run with --run instead of --hub-url, --token-file or --sessions-dir."
+        )
+    hub, run_id, _, _ = resolve_local_hub_and_run(args, cleared_environment())
+    run_dir = (hub.state_dir / "runs" / run_id).resolve()
+    read_run_manifest(run_dir, run_id, hub.hub_id)
+    hint = post_run_command(hub.checkout, run_id)
+    record_path, record = read_post_run_record(run_dir, hint)
+    harness = record.get("harness")
+    agent = record.get("agent")
+    known_agent = isinstance(agent, str) and agent in POST_RUN_AGENTS
+    label = f"post-run reviewer ({agent})" if known_agent else "the post-run reviewer"
+    if not isinstance(harness, str) or not harness:
+        raise Usage(f"{record_path} records no harness; rerun {hint} and retry.")
+    if harness not in ASK_HARNESSES:
+        raise Usage(
+            f"The post-run review used {harness}, which has no tested launch with its hub tools "
+            f"off. Rerun `post-run --agent fresh --harness claude` (or codex), or open the "
+            "conversation by hand in a separate profile; see "
+            "docs/development/agent-recovery.md#asking-an-agent"
+        )
+    conversation = record.get("conversation_id")
+    if not isinstance(conversation, str) or not conversation:
+        note = record.get("conversation_note")
+        detail = f" ({note})" if isinstance(note, str) and note.strip() else ""
+        next_step = (
+            f"ask {agent} <ID>"
+            if known_agent
+            else "ask <agent> <ID> after rerunning post-run with a saved agent"
+        )
+        raise Usage(
+            f"The post-run record has no conversation ID{detail}. Rerun {hint} and retry, or "
+            f"find the review's exact ID and use `{next_step}`."
+        )
+    if not exact_id(harness, conversation):
+        raise Usage(
+            f"The post-run record's conversation ID {conversation!r} is not an exact {harness} "
+            f"ID. Rerun {hint}, or supply the exact ID with `ask <agent> <ID>`."
+        )
+    recorded_workdir = record.get("workdir")
+    workdir = (
+        Path(recorded_workdir).expanduser()
+        if isinstance(recorded_workdir, str) and recorded_workdir.strip()
+        else hub.checkout
+    )
+    start_dir = workdir if workdir.is_dir() else hub.checkout.resolve()
+    model = record.get("model") if isinstance(record.get("model"), str) else ""
+    effort = record.get("effort") if isinstance(record.get("effort"), str) else ""
+    recorded_override = record.get("unsandboxed_override") is True or (
+        record.get("isolation") == "unsandboxed"
+    )
+    return open_asked_conversation(
+        args,
+        extra,
+        tools,
+        agent=str(agent) if known_agent else "post-run",
+        label=label,
+        harness=harness,
+        conversation=conversation,
+        workdir=workdir,
+        start_dir=start_dir,
+        model=model,
+        effort=effort,
+        token=hub.token_file if harness == "claude-code" else None,
+        evidence_dirs=(hub.state_dir, hub.state_dir / "sessions"),
+        uv_cache=None,
+        allow_unsandboxed=args.allow_unsandboxed or recorded_override,
+    )
 
 
 def codex_mcp_off_flags(
@@ -3518,6 +3686,7 @@ def post_run_claude_argv(
     effort: str,
     conversation: str | None,
     *,
+    session_id: str,
     unsandboxed: bool,
     artifact_commands: Sequence[str],
 ) -> list[str]:
@@ -3559,15 +3728,21 @@ def post_run_claude_argv(
         )
     )
     flags = model_flags("claude-code", model, effort, interactive=False)
-    resume = ["--resume", conversation, "--fork-session"] if conversation else []
+    # A saved review keeps its resumed conversation. A fresh review takes the
+    # launcher's exact new session ID, so the follow-up can reopen it, and
+    # without --no-session-persistence it stays resumable (#913).
+    opened = (
+        ["--resume", conversation, "--fork-session"]
+        if conversation
+        else ["--session-id", session_id]
+    )
     return [
         *program,
         *flags,
-        *resume,
+        *opened,
         "--restricted",
         "--tools",
         "Bash",
-        "--no-session-persistence",
         "--strict-mcp-config",
         "--disallowedTools",
         "mcp__*",
@@ -3662,7 +3837,9 @@ def post_run_codex_argv(
     )
     resume = ["resume", conversation] if conversation else []
     flags = model_flags("codex", model, effort, interactive=False)
-    return [*base, "exec", "--ephemeral", "--json", *flags, *resume, "-"]
+    # Without --ephemeral the exec rollout is saved under CODEX_HOME, so the
+    # recorded thread ID can be reopened for the follow-up (#913).
+    return [*base, "exec", "--json", *flags, *resume, "-"]
 
 
 def post_run_opencode_argv(
@@ -3720,6 +3897,7 @@ class PostRunMessage:
     model: str | None = None
     denied_tool_calls: int = 0
     denied_commands: tuple[str, ...] = ()
+    conversation: str | None = None
 
 
 def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
@@ -3728,13 +3906,18 @@ def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
     streaming: list[str] = []
     final = ""
     model = None
+    conversation = None
     denied_tool_calls = 0
     denied_commands: list[str] = []
     for event in post_run_events(output):
         if event.get("type") == "system" and event.get("subtype") == "init":
             if isinstance(event.get("model"), str):
                 model = event["model"]
+            if isinstance(session := event.get("session_id"), str) and session:
+                conversation = session
         elif event.get("type") == "result":
+            if isinstance(session := event.get("session_id"), str) and session:
+                conversation = session
             denials = event.get("permission_denials")
             if isinstance(denials, list):
                 denied_tool_calls = len(denials)
@@ -3773,16 +3956,19 @@ def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
     if streaming:
         partial.append("".join(streaming))
     return PostRunMessage(
-        final, "\n\n".join(partial), model, denied_tool_calls, tuple(denied_commands)
+        final, "\n\n".join(partial), model, denied_tool_calls, tuple(denied_commands), conversation
     )
 
 
 def post_run_codex_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, str] = {}
     completed = False
+    conversation = None
     for event in post_run_events(output):
         kind = event.get("type")
-        if kind in ("item.updated", "item.completed"):
+        if kind == "thread.started" and isinstance(thread := event.get("thread_id"), str):
+            conversation = thread
+        elif kind in ("item.updated", "item.completed"):
             item = event.get("item")
             if isinstance(item, dict) and item.get("type") == "agent_message":
                 item_id, text = item.get("id"), item.get("text")
@@ -3791,13 +3977,20 @@ def post_run_codex_message(output: BinaryIO) -> PostRunMessage:
         elif kind == "turn.completed":
             completed = True
     texts = list(messages.values())
-    return PostRunMessage(texts[-1].strip() if completed and texts else "", "\n\n".join(texts))
+    return PostRunMessage(
+        texts[-1].strip() if completed and texts else "",
+        "\n\n".join(texts),
+        conversation=conversation,
+    )
 
 
 def post_run_opencode_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, list[str]] = {}
     failed = False
+    conversation = None
     for event in post_run_events(output):
+        if isinstance(session := event.get("sessionID"), str) and session:
+            conversation = session
         if event.get("type") == "error":
             failed = True
         elif event.get("type") == "text" and isinstance(part := event.get("part"), dict):
@@ -3805,7 +3998,11 @@ def post_run_opencode_message(output: BinaryIO) -> PostRunMessage:
             if isinstance(message_id, str) and isinstance(text, str):
                 messages.setdefault(message_id, []).append(text)
     texts = ["\n\n".join(parts) for parts in messages.values()]
-    return PostRunMessage(texts[-1].strip() if texts and not failed else "", "\n\n".join(texts))
+    return PostRunMessage(
+        texts[-1].strip() if texts and not failed else "",
+        "\n\n".join(texts),
+        conversation=conversation,
+    )
 
 
 def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
@@ -3831,6 +4028,27 @@ def write_post_run_file(path: Path, contents: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as stream:
         stream.write(contents.encode("utf-8"))
+
+
+def post_run_conversation_record(
+    harness: str, *, chosen: str | None, reported: str | None, saved: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """The follow-up conversation, its source, and why an unknown one is unknown (#913)."""
+
+    if chosen:
+        return chosen, "launcher", None
+    if reported:
+        return reported, "harness", None
+    if saved:
+        return saved, "saved", None
+    labels = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
+    label = labels.get(harness, harness)
+    return (
+        None,
+        None,
+        f"{label} did not report its conversation ID; find the review's session in the "
+        "harness's own session list and pass it to `agent-launcher.py ask`.",
+    )
 
 
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
@@ -3866,6 +4084,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     checkout = hub.checkout.resolve()
     workdir = checkout
     conversation = None
+    session_id = ""
     if args.agent == "fresh":
         profiles = {
             agent["name"]: {
@@ -3892,6 +4111,9 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 remedy += " Or pass --allow-unsandboxed if this harness requires it."
             raise Usage(f"{exc} {remedy}") from None
         model, effort = settings["model"], args.effort or settings["effort"]
+        # Claude Code takes the launcher's exact new session ID, so a fresh
+        # review's conversation is known even before the harness reports it.
+        session_id = str(uuid.uuid4()) if harness == "claude-code" else ""
     else:
         saved, conversation = post_run_session(manifest, log_path(sessions, args.agent), args.agent)
         harness = saved["harness"]
@@ -3946,6 +4168,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             model,
             effort,
             conversation,
+            session_id=session_id,
             unsandboxed=isolation == "unsandboxed",
             artifact_commands=artifact_commands,
         )
@@ -3998,10 +4221,20 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             say("If the saved conversation is unavailable, retry with --agent fresh.")
     report_path = directory / "report.md"
     write_post_run_file(report_path, report.rstrip() + "\n")
+    conversation_id, conversation_source, conversation_note = post_run_conversation_record(
+        harness,
+        chosen=session_id,
+        reported=message.conversation,
+        saved=conversation,
+    )
     record = {
         "agent": args.agent,
         "harness": harness,
         "model": message.model or model or None,
+        "effort": effort or None,
+        "workdir": str(workdir),
+        "conversation_id": conversation_id,
+        "conversation_source": conversation_source,
         "start": started,
         "end": datetime.now(UTC).isoformat(),
         "outcome": outcome,
@@ -4011,6 +4244,8 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         "unsandboxed_override": isolation == "unsandboxed",
         **(preflight.row() if preflight is not None else {}),
     }
+    if conversation_note is not None:
+        record["conversation_note"] = conversation_note
     write_post_run_file(directory / "record.json", json.dumps(record, indent=2) + "\n")
     if message.denied_tool_calls:
         # start-run.py inherits the review child's stdout after shutdown.
@@ -4020,6 +4255,27 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             flush=True,
         )
     say(f"post-run {outcome}. Report: {report_path}")
+    if conversation_id is not None:
+        say(
+            "follow up with the reviewer: "
+            + command_line(
+                [
+                    "uv",
+                    "run",
+                    "--locked",
+                    "--project",
+                    str(ROOT),
+                    "python",
+                    str(SCRIPTS / "agent-launcher.py"),
+                    "ask",
+                    "post-run",
+                    "--hub",
+                    str(hub.checkout),
+                    "--run",
+                    run_id,
+                ]
+            )
+        )
     return code
 
 
@@ -4161,8 +4417,10 @@ def parser() -> argparse.ArgumentParser:
     )
     halt.add_argument("agent")
     hub_options(halt)
-    question = commands.add_parser("ask", help="ask a saved conversation questions; no hub")
-    question.add_argument("agent")
+    question = commands.add_parser(
+        "ask", help="ask a saved conversation, or a run's post-run reviewer, questions; no hub"
+    )
+    question.add_argument("agent", help="a saved agent, or 'post-run' for the review follow-up")
     question.add_argument("conversation_id", nargs="?")
     question.add_argument("--fork", action="store_true", help="ask in a new conversation")
     question.add_argument("--safe-mode", action="store_true")
@@ -4170,6 +4428,9 @@ def parser() -> argparse.ArgumentParser:
         "--allow-unsandboxed",
         action="store_true",
         help="Linux only: continue if sandbox preflight fails for this ask (prints a warning)",
+    )
+    question.add_argument(
+        "--run", help="the run whose post-run review to reopen (with agent 'post-run')"
     )
     hub_options(question)
     check = commands.add_parser("doctor", help="consult Denise about a run; no join, no hub")

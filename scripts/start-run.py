@@ -31,7 +31,8 @@ stays in the foreground until the run is done (or its agents are released),
 even after every launcher it started has exited, then stops the hub if it
 started it; a launcher the operator resumed by hand therefore keeps its hub.
 Agents' output goes to ``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
-``auto`` to request an offline review after shutdown.
+``auto`` for an offline review after shutdown, or ``interactive`` to run that
+review and then open its conversation for a follow-up in the same terminal.
 """
 
 from __future__ import annotations
@@ -162,7 +163,10 @@ COMMENTS = {
     "syncs a uv project, none disables setup.",
     "max_resumes": "Launcher resume bounds; max_resumes = -1 is unlimited.",
     "join_window_s": "Maximum seconds for the team to join before startup fails.",
-    "post_run_mode": "off (default) or auto (offline review after shutdown).",
+    "post_run_mode": (
+        "off (default), auto (offline review after shutdown) or interactive (review, then its "
+        "follow-up in this terminal)."
+    ),
     "post_run_agent": "Saved conversation: charlie, alice or bob. Use fresh for a new review.",
     "post_run_harness": "Fresh reviewer harness (claude, codex or opencode with opt-in).",
     "post_run_model": "Optional model override for the fresh reviewer.",
@@ -620,10 +624,8 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
             raise ValueError(f"{key} must be a finite, non-negative number of seconds")
     if values["join_window_s"] <= 0:
         raise ValueError("join_window_s must be positive")
-    if values["post_run_mode"] == "interactive":
-        raise ValueError("post_run_mode interactive is not yet implemented; use off or auto")
-    if values["post_run_mode"] not in ("off", "auto"):
-        raise ValueError("post_run_mode must be off or auto")
+    if values["post_run_mode"] not in ("off", "auto", "interactive"):
+        raise ValueError("post_run_mode must be off, auto or interactive")
     if values["post_run_agent"] not in (*AGENTS, "fresh"):
         raise ValueError("post_run_agent must be charlie, alice, bob or fresh")
     if values["post_run_agent"] != "fresh" and any(
@@ -638,7 +640,7 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
             raise ValueError(f"invalid {name}_harness {values[f'{name}_harness']!r}")
         if harness_of(values, name) == "devin" and values[f"{name}_effort"]:
             raise ValueError(f"devin has no reasoning-effort flag; leave {name}_effort empty")
-    if values["post_run_mode"] == "auto":
+    if values["post_run_mode"] in ("auto", "interactive"):
         reviewer = values["post_run_agent"]
         if reviewer == "fresh":
             selected = launcher_defaults.post_run_fresh_harness(
@@ -1849,6 +1851,7 @@ def report(run: Run) -> bool:
 def review_after_shutdown(run: Run) -> None:
     """Run the offline launcher in the foreground and surface its report and refusal text."""
 
+    interactive = run.values["post_run_mode"] == "interactive"
     if not run.run_id:
         say("post-run skipped because the submitted run ID is unavailable")
         return
@@ -1904,9 +1907,36 @@ def review_after_shutdown(run: Run) -> None:
             say("post-run interrupted")
         else:
             if result.returncode == 0:
+                if interactive:
+                    follow_up_after_shutdown(run)
                 return
             say(f"post-run exited with {result.returncode}")
     say("retry post-run with " + command_line(retry))
+
+
+def follow_up_after_shutdown(run: Run) -> None:
+    """Open the review's conversation in this terminal; Ctrl-C keeps the saved report."""
+
+    args = ["ask", "post-run", "--hub", str(run.checkout), "--run", str(run.run_id)]
+    script = str(SCRIPTS / "agent-launcher.py")
+    later = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
+    say("opening the post-run review follow-up in this terminal; Ctrl-C leaves the report saved")
+    try:
+        result = subprocess.run(
+            [sys.executable, script, *args],
+            cwd=run.checkout,
+            env=operator_environment(run.checkout),
+            check=False,
+        )
+    except OSError as exc:
+        say(f"could not start the follow-up: {exc}")
+    except KeyboardInterrupt:
+        say("follow-up interrupted; the post-run report is saved")
+    else:
+        if result.returncode == 0:
+            return
+        say(f"follow-up exited with {result.returncode}")
+    say("reopen the follow-up with " + command_line(later))
 
 
 def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
@@ -1988,7 +2018,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
                 stream.close()
             if os.name != "nt":
                 signal.signal(signal.SIGTERM, previous)
-    if not interrupted and values["post_run_mode"] == "auto":
+    if not interrupted and values["post_run_mode"] in ("auto", "interactive"):
         review_after_shutdown(run)
     return code
 

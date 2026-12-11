@@ -166,8 +166,7 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
 @pytest.mark.parametrize(
     ("config_text", "message"),
     [
-        ('post_run_mode = "on"', "post_run_mode must be off or auto"),
-        ('post_run_mode = "interactive"', "interactive is not yet implemented"),
+        ('post_run_mode = "on"', "post_run_mode must be off, auto or interactive"),
         ('post_run_agent = "unknown"', "post_run_agent"),
         ('post_run_harness = "claude"', "require fresh"),
         ('post_run_agent = "fresh"\npost_run_harness = "unknown"', "invalid post_run_harness"),
@@ -194,7 +193,7 @@ def test_post_run_invalid_config(tmp_path: Path, config_text: str, message: str)
         ("devin", False, False, True),
     ],
 )
-def test_post_run_validates_effective_review_harness_only_in_auto_mode(
+def test_post_run_validates_effective_review_harness_only_in_review_modes(
     monkeypatch: pytest.MonkeyPatch,
     agent: str,
     harness: str,
@@ -206,18 +205,19 @@ def test_post_run_validates_effective_review_harness_only_in_auto_mode(
     setting = "--post-run-harness" if agent == "fresh" else f"--{agent}-harness"
     words = ["--post-run-agent", agent, setting, harness]
     assert settings(*words)[0]["post_run_mode"] == "off"
-    auto = [*words, "--post-run-mode", "auto"]
     remedy = "post_run_harness" if agent == "fresh" else 'post_run_agent = "fresh"'
-    if needs_override or unsupported:
-        with pytest.raises(ValueError, match=remedy):
-            settings(*auto)
-    else:
-        assert settings(*auto)[0]["post_run_mode"] == "auto"
-    if unsupported:
-        with pytest.raises(ValueError, match=remedy):
-            settings(*auto, "--post-run-allow-unsandboxed")
-    elif needs_override:
-        assert settings(*auto, "--post-run-allow-unsandboxed")[0]["post_run_mode"] == "auto"
+    for mode in ("auto", "interactive"):
+        review = [*words, "--post-run-mode", mode]
+        if needs_override or unsupported:
+            with pytest.raises(ValueError, match=remedy):
+                settings(*review)
+        else:
+            assert settings(*review)[0]["post_run_mode"] == mode
+        if unsupported:
+            with pytest.raises(ValueError, match=remedy):
+                settings(*review, "--post-run-allow-unsandboxed")
+        elif needs_override:
+            assert settings(*review, "--post-run-allow-unsandboxed")[0]["post_run_mode"] == mode
 
 
 def test_post_run_fresh_without_override_uses_charlies_codex_on_windows(
@@ -2374,6 +2374,13 @@ def test_no_auto_start_standby_warning_before_stopping_hub(
         ("auto", "done", 0, 0, "reused the hub", 0),
         ("auto", "active", 0, 0, "another workflow", 1),
         ("auto", "escalated", 0, 0, "workflow is escalated", 1),
+        ("interactive", "done", 0, 0, None, 0),
+        ("interactive", "done", 0, 1, None, 0),
+        ("interactive", "abandoned", 7, 124, None, 7),
+        ("interactive", "done", 0, 0, "interrupt", 130),
+        ("interactive", "done", 0, 0, "reused the hub", 0),
+        ("interactive", "active", 0, 0, "another workflow", 1),
+        ("interactive", "escalated", 0, 0, "workflow is escalated", 1),
     ],
 )
 def test_post_run_follows_shutdown_and_preserves_run_exit(
@@ -2397,9 +2404,14 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "marker = Path('shutdown')\n"
+        "review = sys.argv[1] != 'ask'\n"
         "record = {'argv': sys.argv[1:], 'cwd': str(Path.cwd()), 'pwd': os.environ['PWD'], "
         "'selection': os.environ.get('ROBOMATE_HUB_URL'), 'shutdown': marker.read_text()}\n"
-        "Path('review.json').write_text(json.dumps(record), encoding='utf-8')\n"
+        "name = 'review.json' if review else 'followup.json'\n"
+        "Path(name).write_text(json.dumps(record), encoding='utf-8')\n"
+        "if not review:\n"
+        "    print('Follow-up opened')\n"
+        "    sys.exit(int(os.environ.get('TEST_FOLLOWUP_EXIT', '0')))\n"
         "code = int(os.environ['TEST_REVIEW_EXIT'])\n"
         "if code == 2:\n"
         "    print('launcher holds its lock', file=sys.stderr)\n"
@@ -2498,6 +2510,20 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
             assert "WARNING: post-run review had 2 permission denials." in out
         if review_exit:
             assert f"post-run exited with {review_exit}" in out
+    followup = checkout / "followup.json"
+    if mode == "interactive" and not skip and review_exit == 0:
+        opened = json.loads(followup.read_text(encoding="utf-8"))
+        assert opened == {
+            "argv": ["ask", "post-run", "--hub", str(checkout), "--run", run_id],
+            "cwd": str(checkout),
+            "pwd": str(checkout),
+            "selection": None,
+            "shutdown": "hub stopped",
+        }
+        assert "opening the post-run review follow-up" in out
+        assert "Follow-up opened" in out
+    else:
+        assert not followup.exists()
     if skip or review_exit:
         assert "retry post-run with " in out
         assert str(review) in out
@@ -2505,6 +2531,46 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         assert "--timeout-s=42.5" in out
     else:
         assert "retry post-run" not in out
+
+
+def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#913: Ctrl-C at the interactive prompt keeps the report and names the reopen command."""
+
+    run_dir = tmp_path / "scripted run"
+    checkout = run_dir / "scripted"
+    checkout.mkdir(parents=True)
+    run_id = "20261202_12345678"
+    values, policy = settings(
+        "--post-run-mode", "interactive", "--post-run-agent", "fresh",
+        "--post-run-harness", "codex", "--repository", "unused",
+        "--run-dir", str(run_dir), "--hub-name", "scripted", "--account", "test",
+        "--issue", "913",
+    )  # fmt: skip
+    run = START.Run(values, policy, run_dir, checkout, "scripted")
+    run.run_id = run_id
+    run.hub = object()
+    run.status = {"workflow": {"run_id": run_id, "status": "done"}}
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        if argv[2] == "post-run":
+            return subprocess.CompletedProcess(argv, 0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+    START.review_after_shutdown(run)
+
+    assert len(calls) == 2
+    assert calls[0][2] == "post-run"
+    assert calls[1][:3] == [sys.executable, str(START.SCRIPTS / "agent-launcher.py"), "ask"]
+    assert calls[1][3:] == ["post-run", "--hub", str(checkout), "--run", run_id]
+    out = capsys.readouterr().out
+    assert "follow-up interrupted" in out
+    assert "reopen the follow-up with " in out
+    assert "ask" in out and "post-run" in out and "--hub" in out and run_id in out
 
 
 def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(

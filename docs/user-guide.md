@@ -286,7 +286,8 @@ charlie_harness = "codex"
 pytest_workers = 4
 # The default: uv sync in a worktree with uv.lock at its root; "none" disables it.
 workspace_setup = "auto"
-# Optional offline review after shutdown. Use "auto" to enable it.
+# Optional offline review after shutdown. Use "auto" to enable it, or
+# "interactive" to run it and then open the reviewer follow-up in this terminal.
 post_run_mode = "off"
 # Charlie is the default; use "fresh" if Charlie uses Codex.
 post_run_agent = "charlie"
@@ -344,14 +345,16 @@ command started. A reused hub that stops answering ends the wait after a few
 unanswered status reads.
 
 For an [automatic post-run review](development/agent-recovery.md#post-run-review),
-set `post_run_mode = "auto"`. The default is `"off"`, and `"interactive"`
-is deferred to Step 3. These top-level TOML settings also appear in
+set `post_run_mode = "auto"`; for the review and its follow-up in the same
+terminal, set `"interactive"`. The default is `"off"`. These top-level TOML
+settings also appear in
 `--generate-default-config` and `--generate-config`. The CLI overrides them with
 hyphenated names such as `--post-run-agent fresh`. The settings belong to
 `start-run.py`; individual launch and resume commands do not trigger a review.
 
 | Setting | Value |
 | --- | --- |
+| `post_run_mode` | `off` (default), `auto` (review after shutdown), or `interactive` (review, then `ask post-run` in the same terminal). |
 | `post_run_agent` | `charlie` (default), `alice`, `bob`, or `fresh`. Saved reviews support Claude Code and Codex by default. |
 | `post_run_harness`, `post_run_model`, `post_run_effort` | Optional fresh-reviewer overrides. Harness choices are `claude` (or `claude-code`), `codex`, and `opencode` with opt-in. |
 | `post_run_allow_unsandboxed` | Defaults to `false`. Set to `true` to allow OpenCode or native Windows Claude Code without an OS shell sandbox. |
@@ -360,8 +363,11 @@ hyphenated names such as `--post-run-agent fresh`. The settings belong to
 | `post_run_timeout_s` | Review limit in seconds. The default `0` uses the launcher's one-hour limit. |
 
 Auto mode runs the review after the launchers exit and the hub started by
-`start-run.py` stops. Ctrl-C during the run skips the review. A failed or
-refused review leaves the run's exit code intact and prints the retry command.
+`start-run.py` stops. Interactive mode runs the same review and then opens
+`ask post-run` in the same terminal; Ctrl-C at that prompt leaves the saved
+report and prints the command to reopen it. Ctrl-C during the run skips the
+review. A failed or refused review leaves the run's exit code intact and
+prints the retry command; interactive mode does not open the follow-up.
 
 ### Asking an agent after the run
 
@@ -373,6 +379,23 @@ after the hub is stopped:
 uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
   ask bob --hub /path/to/run/scripted --fork
 ```
+
+To follow up with the agent that wrote a post-run review, use its recorded
+conversation instead of guessing an ID:
+
+```sh
+uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
+  ask post-run --hub /path/to/hub-checkout --run RUN_ID
+```
+
+`ask post-run` reads `<state>/runs/<run_id>/post-run/record.json`, opens the
+review's conversation with its hub tools off, and keeps the review's sandbox
+and token-directory deny. A review recorded with `--allow-unsandboxed` is
+followed up with the same opt-in. This follow-up has the review's forge access,
+so you can ask it to file the issues it proposed. If the record is missing or
+has no conversation ID, the command refuses and names the next step (rerun
+`post-run`, or `ask <agent> <ID>`); see
+[Following up with a review](development/agent-recovery.md#following-up-with-a-review).
 
 Hub tools are switched off for the conversation, so ask Bob to read the
 closeout reports from `<state>/runs/<run_id>/closeout/` (the report prints the
