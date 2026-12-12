@@ -84,7 +84,9 @@ current test on `main`, and the **failure it catches**.
   signature that `os.kill(..., SIGTERM)` (such as a test cleanup sweep) killed
   the process (#464 / PR #472, #475).
 
-## 2. Testing the real child environment
+<a id="2-testing-the-real-child-environment"></a>
+
+## 2. Testing the real path and child environment
 
 ### Assert the environment and profile the fake child receives, not only `argv`
 
@@ -186,6 +188,51 @@ current test on `main`, and the **failure it catches**.
   mcp_servers.robomate.env...` create an implicit parent dict without a
   transport, which Codex rejects at startup if treated as a server entry (#485 /
   PR #535).
+
+### Set up state through the path production takes
+
+- **Trigger:** a test needs hub state a real path writes — a join, a
+  registration, a session start — and a store helper, fixture, or direct row
+  write would create only part of it.
+- **Example:** join through the `/rpc` `join` route the bridge uses, make a real
+  call, then assert what a reader shows, as
+  `test_status_activity_is_one_line_for_an_orchestrator_joined_through_the_real_join_path`
+  in [`tests/test_cli.py`](../../tests/test_cli.py) does:
+
+  ```python
+  joined = await client.post("/rpc", json=conftest.rpc("join", {"name": "alice"}))
+  assert joined.status_code == 200 and "result" in joined.json()
+  state = await client.post("/rpc", json=conftest.rpc("get_state", {}))
+  assert state.status_code == 200 and "result" in state.json()
+  ```
+- **Failure it catches:** the real join also writes an agent row with
+  `standing_role='orchestrator'`. A store shortcut that notes only the session
+  left that row out, so the test saw one `alice` activity line while
+  `robomate status --activity` listed her twice (#786 / PR #806).
+
+### Leave a derived identity variable unset in at least one case
+
+- **Trigger:** a test asserts an identity field the code should derive — an
+  agent name, hub ID, or workspace — and the test environment or fixture may
+  already supply that value.
+- **Example:** build the client from an environment without `AGENT_NAME`, then
+  let the MCP `join` tool supply the name, as
+  `test_combined_bridge_names_orchestrator_records_after_her_join` in
+  [`tests/test_worker_tools.py`](../../tests/test_worker_tools.py) does:
+
+  ```python
+  alice = WorkerHubClient(
+      WorkerSettings.unjoined(
+          cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}
+      ),
+      http,
+  )
+  joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
+  ```
+- **Failure it catches:** with `AGENT_NAME=alice` set by the test, an assertion
+  that later telemetry records name `alice` passed even though the join never
+  updated the name. A launch without `AGENT_NAME` wrote unnamed records, which
+  `scripts/hub-report.py` counts as `skipped_lines` (#786 r1-1 / PR #806).
 
 ## 3. Nested pytest
 
