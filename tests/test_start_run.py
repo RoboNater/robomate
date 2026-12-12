@@ -694,6 +694,108 @@ def test_a_foreign_lane_tmp_root_is_reported_before_anything_starts(
     assert not run_dir.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_settings_refuse_a_symlinked_lane_tmp_root_before_resolving_it(tmp_path: Path) -> None:
+    """#905: a link present at settings time is refused for the TOML and CLI routes."""
+
+    real = (tmp_path / "real-lanes").resolve()
+    real.mkdir()
+    lane_root = tmp_path / "lanes"
+    lane_root.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        lane_values(tmp_path, lane_root)
+
+    config = write(
+        tmp_path / "run.toml",
+        f"run_dir = {json.dumps(str(tmp_path / 'run'))}\n"
+        f"lane_tmp_root = {json.dumps(str(lane_root))}\n"
+        'alice_harness = "codex"\nbob_harness = "codex"\ncharlie_harness = "codex"\n',
+    )
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        settings("--config", str(config))
+
+    # The command line replaces the file's root, so the real directory still starts.
+    values, _ = settings("--config", str(config), "--lane-tmp-root", str(real))
+    assert values["lane_tmp_root"] == str(real)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_symlinked_lane_tmp_root_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: a link planted at the configured root cannot redirect the ownership check."""
+
+    real = (tmp_path / "real-lanes").resolve()
+    real.mkdir()
+    lane_root = tmp_path / "lanes"
+    values, policy = lane_values(tmp_path, lane_root)
+    # The link appears after the settings resolved the not-yet-existing path.
+    lane_root.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        START.prepare_lane_tmp(run)
+    assert not (real / run.run_id).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_real_lane_tmp_root_still_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#905: only a symlinked root is refused; a real directory is still usable."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+
+    START.prepare_lane_tmp(run)
+
+    for agent in START.AGENTS:
+        assert (lane_root / run.run_id / agent).is_dir()
+
+
+def test_check_lane_tmp_root_reuses_the_no_follow_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: every metadata read for the root is no-follow; stat() is never used."""
+
+    root = tmp_path / "lanes"
+    root.mkdir()
+    real_stat = os.stat
+    followed: list[bool] = []
+
+    def watched(path: Any, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> Any:
+        followed.append(follow_symlinks)
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "stat", watched)
+    try:
+        START.check_lane_tmp_root(root)
+    finally:
+        monkeypatch.setattr(os, "stat", real_stat)
+
+    assert followed == [False]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_lane_tmp_root_under_a_symlinked_parent_is_not_checked(tmp_path: Path) -> None:
+    """#905 triage: intermediate components are not checked, only the root itself."""
+
+    real = tmp_path / "real"
+    (real / "lanes").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+
+    START.check_lane_tmp_root(tmp_path / "link" / "lanes")
+
+    # Settings passes it too and resolves the parent on the way to the run.
+    values, _ = lane_values(tmp_path, tmp_path / "link" / "lanes")
+    assert Path(values["lane_tmp_root"]) == (real / "lanes").resolve()
+
+
 # -- what a start derives -----------------------------------------------------------
 
 

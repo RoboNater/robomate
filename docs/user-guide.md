@@ -536,9 +536,11 @@ exported as `TMPDIR`, `TEMP` and `TMP`. Set the opt-in `lane_tmp_root` run key
 to move only that directory to `<root>/<run_id>/<agent>`, so a long run or lane
 name doesn't have to fit the socket limit; `UV_CACHE_DIR` stays in `run_dir`.
 `start-run.py` creates each per-agent directory with an exclusive create and
-mode `0700` on POSIX, refuses a root or directory another user owns or a
-pre-existing run directory, records each path in the launcher's launch rows,
-and prints `<root>/<run_id>` at the end. `robomate clean` removes the recorded
+mode `0700` on POSIX, refuses a root that is itself a symlink (name the real
+directory instead), a root or directory another user owns, or a pre-existing
+run directory, records each path in the launcher's launch rows, and prints
+`<root>/<run_id>` at the end. Choose a root this user owns, preferably under
+your home directory rather than a shared `/tmp`. `robomate clean` removes the recorded
 per-agent directories and the empty run directory once the run has finished;
 you can also remove them yourself. On Linux, Claude Code's bridge sockets
 (`claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock`) allow the lane
@@ -553,7 +555,7 @@ Key run options
 | Key | Purpose |
 |---|---|
 | `repository`, `run_parent_dir`, `run_dir` | The clone is `<run_dir>/<hub_name>`; new optional `hub_name` and `hub_port` (0: first free from 8420). |
-| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses another user's root or a pre-existing run directory, records each path and prints the run's path at the end. `robomate clean` removes the recorded directories and the empty run directory after the run finishes; you can also remove them yourself. |
+| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses a symlinked root, another user's root or a pre-existing run directory, records each path and prints the run's path at the end. `robomate clean` removes the recorded directories and the empty run directory after the run finishes; you can also remove them yourself. |
 | `issue` / `work_file` | Mutually exclusive. The statement goes to `robomate submit`, with the counter text below. |
 | `account` | Required. The statement ends with `Forge comment identity account: <account>.`, which Alice uses for comment identities. |
 | `reservations` | Adds the reservations issue and counter procedure to the statement; without the key it says no issue was supplied. |

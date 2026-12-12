@@ -390,7 +390,13 @@ def load_config(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         elif type(value) is not type(expected):
             raise ValueError(f"{key} must be a {type(expected).__name__}")
         if key in PATH_KEYS and value:
-            value = canonical_path(value, config.parent)
+            if key == "lane_tmp_root":
+                # Resolution waits for settings(), which first refuses a link
+                # that is still there when the merged value is chosen (#905);
+                # the command line may replace this value.
+                value = str(config.parent / Path(value).expanduser())
+            else:
+                value = canonical_path(value, config.parent)
         if key == "repository" and value and (config.parent / value).is_dir():
             value = canonical_path(value, config.parent)
         # An absolute run_dir is portable even when the config is moved.
@@ -428,6 +434,9 @@ def settings(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
         values["issue"] = 0
     for key in PATH_KEYS:
         if values[key]:
+            if key == "lane_tmp_root":
+                # Refuse a link before resolve() follows it; the root itself only (#905).
+                lstat_lane_tmp_root(Path(values[key]).expanduser())
             values[key] = canonical_path(values[key], Path.cwd())
     if values["run_dir"]:
         values["run_dir"] = canonical_path(values["run_dir"], Path(values["run_parent_dir"]))
@@ -499,14 +508,33 @@ def create_lane_tmp_dir(path: Path) -> None:
         path.chmod(0o700)
 
 
+def lstat_lane_tmp_root(path: Path) -> os.stat_result | None:
+    """No-follow metadata for a lane tmp root, refusing a final-component symlink (#905).
+
+    Returns ``None`` when nothing exists at ``path``. Callers that check the
+    directory type or owner reuse this metadata, so every predicate sees the same
+    object. Intermediate components are not checked (#905 triage): a real
+    directory reached through a symlinked parent passes.
+    """
+
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(
+            f"lane_tmp_root {path} is a symbolic link; name the real directory instead"
+        )
+    return info
+
+
 def check_lane_tmp_root(root: Path | None) -> None:
-    """Refuse an existing lane tmp root that is not this user's directory (#796)."""
+    """Refuse an existing lane tmp root that is a symlink or not this user's (#796, #905)."""
 
     if root is None:
         return
-    try:
-        info = root.stat()
-    except FileNotFoundError:
+    info = lstat_lane_tmp_root(root)
+    if info is None:
         return
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError(f"lane_tmp_root {root} is not a directory")
