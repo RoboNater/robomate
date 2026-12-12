@@ -755,6 +755,58 @@ def default_gh_cache() -> str | None:
     return str(path) if path.is_absolute() else None
 
 
+def grant_directory(path: str | Path | None) -> str | None:
+    """``path`` as a sandbox write grant, only when it is an existing directory (#953).
+
+    ``grants()`` passes flags and creates no files. Codex's ``bwrap`` fails at
+    startup when a ``writable_roots`` entry does not exist, so a missing path,
+    a non-directory and an unreadable path are all omitted instead of granted.
+    """
+
+    if path is None:
+        return None
+    try:
+        return str(path) if Path(path).is_dir() else None
+    except OSError:
+        return None
+
+
+def prepare_cache_grant(path: str | Path | None) -> str | None:
+    """Create a cache directory so ``grants()`` can grant it, or omit it (#953).
+
+    A fresh host has neither ``gh``'s nor ``uv``'s cache directory. Creating
+    them before launch keeps Codex's ``bwrap`` from receiving a nonexistent
+    writable root, and lets the first ``gh`` or ``uv`` cache write work inside
+    Claude Code's sandbox, whose cache parent is read-only. A path that is not
+    a directory, or that cannot be created, is omitted so the launch proceeds
+    without that cache grant.
+    """
+
+    if path is None:
+        return None
+    candidate = Path(path)
+    try:
+        if not candidate.is_dir():
+            candidate.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return grant_directory(candidate)
+
+
+def prepare_sandbox_caches(harness: str, uv_cache: Path | None) -> None:
+    """Create the cache directories a real launch grants, before ``grants()`` (#953).
+
+    ``grants()`` stays a pure flag builder; the launch paths call this first.
+    An explicit per-agent ``uv_cache`` is prepared too, because the ask path
+    reads it from a saved row rather than from ``Identity.prepare``.
+    """
+
+    if harness not in ("claude-code", "codex"):
+        return
+    prepare_cache_grant(uv_cache if uv_cache is not None else default_uv_cache())
+    prepare_cache_grant(default_gh_cache())
+
+
 def forge_hosts(workdir: Path) -> list[str]:
     origin = git_text(workdir, "remote", "get-url", "origin") or ""
     host = urlsplit(origin).hostname if "://" in origin else None
@@ -783,7 +835,10 @@ def grants(
     also writable inside Claude Code's sandbox; without one both harnesses get
     the real ``uv cache dir``. ``lane_tmp`` (#796) is writable too, because it
     can now live outside the run directory. ``gh``'s cache is skipped when it
-    cannot be resolved. Windows grants are unmeasured (#883).
+    cannot be resolved. Only existing directories are granted (#953): a launch
+    path creates the cache directories with ``prepare_sandbox_caches`` first,
+    because Codex's ``bwrap`` refuses a missing ``writable_roots`` entry.
+    Windows grants are unmeasured (#883).
     """
 
     if harness == "claude-code":
@@ -796,13 +851,13 @@ def grants(
         filesystem: dict[str, list[str]] = {}
         if token_file is not None:
             filesystem["denyRead"] = [str(token_file.parent)]
-        writable = [str(path) for path in (lane_tmp, uv_cache) if path is not None]
-        shared_cache = default_uv_cache() if uv_cache is None else None
-        if shared_cache:
-            writable.append(shared_cache)
-        gh_cache = default_gh_cache()
-        if gh_cache:
-            writable.append(gh_cache)
+        candidates = (
+            lane_tmp,
+            uv_cache,
+            None if uv_cache is not None else default_uv_cache(),
+            default_gh_cache(),
+        )
+        writable = [grant for grant in map(grant_directory, candidates) if grant is not None]
         if writable:
             filesystem["allowWrite"] = writable
         if filesystem:
@@ -816,14 +871,16 @@ def grants(
     if git_dir and common_dir and Path(git_dir) != Path(common_dir):
         common_path = Path(common_dir)
         roots += [git_dir, *(str(common_path / leaf) for leaf in ("objects", "refs", "logs"))]
-    cache = str(uv_cache) if uv_cache is not None else default_uv_cache()
-    if cache:
-        roots.append(cache)
-    gh_cache = default_gh_cache()
-    if gh_cache:
-        roots.append(gh_cache)
-    if lane_tmp is not None:
-        roots.append(str(lane_tmp))
+    cache = uv_cache if uv_cache is not None else default_uv_cache()
+    roots += [
+        grant
+        for grant in (
+            grant_directory(cache),
+            grant_directory(default_gh_cache()),
+            grant_directory(lane_tmp),
+        )
+        if grant is not None
+    ]
     return [
         "-c",
         "sandbox_mode=workspace-write",
@@ -2559,6 +2616,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, args.harness)
+    prepare_sandbox_caches(args.harness, identity.uv_cache)
     granted = grants(args.harness, workdir, place.token_file, identity.uv_cache, identity.lane_tmp)
     granted += identity.bridge_flags()
     granted += hub_flags(args.harness, place)
@@ -2698,6 +2756,7 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, harness)
+    prepare_sandbox_caches(harness, identity.uv_cache)
     granted = grants(harness, workdir, place.token_file, identity.uv_cache, identity.lane_tmp)
     granted += identity.bridge_flags()
     granted += hub_flags(harness, place)
@@ -2884,6 +2943,7 @@ def ask_claude_grants(
         directory.resolve().is_relative_to(token_dir) for directory in evidence_dirs
     )
     deny_path = token_file if deny_file_only else token_dir
+    prepare_sandbox_caches("claude-code", uv_cache)
     flag, raw = grants("claude-code", workdir, token_file, uv_cache)
     settings = json.loads(raw)
     sandbox = settings["sandbox"]
@@ -2978,6 +3038,7 @@ def open_asked_conversation(
             preflight_overridden=preflight is not None and preflight.status == "overridden",
         )
     else:
+        prepare_sandbox_caches(harness, uv_cache)
         granted = grants(harness, start_dir, None, uv_cache)
         if harness == "codex":
             say(
@@ -4406,6 +4467,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         argv = post_run_opencode_argv(program, env, workdir, model, effort, conversation)
         read_message = post_run_opencode_message
     else:
+        prepare_sandbox_caches("claude-code", None)
         argv = post_run_claude_argv(
             program,
             workdir,

@@ -912,6 +912,10 @@ def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     monkeypatch.setenv("FAKE_LOG", str(harness_dir / "launches.jsonl"))
     monkeypatch.setenv("FAKE_PID", str(harness_dir / "pid"))
     monkeypatch.setenv("FAKE_MARK", "kept")
+    # A real launch prepares the gh and uv cache directories it grants (#953):
+    # keep them inside the test area, never in the runner's home.
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "shared uv cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     return {
         "root": tmp_path,
         "checkout": checkout,
@@ -1320,11 +1324,14 @@ def test_grants_are_flags_for_the_measured_harnesses(
     common = Path(git(linked, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     own = git(linked, "rev-parse", "--absolute-git-dir")
     # #883: gh's cache resolves through XDG_CACHE_HOME, and the shared uv cache
-    # through UV_CACHE_DIR, without a uv subprocess.
+    # through UV_CACHE_DIR, without a uv subprocess. #953: only existing
+    # directories are granted.
     shared_cache = tmp_path / "shared-uv-cache"
+    shared_cache.mkdir(parents=True)
     monkeypatch.setenv("UV_CACHE_DIR", str(shared_cache))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
-    gh_cache = str(tmp_path / "xdg-cache" / "gh")
+    gh_cache = tmp_path / "xdg-cache" / "gh"
+    gh_cache.mkdir(parents=True)
 
     words = CLI.grants("codex", linked, area["state"] / "token")
     roots = json.loads(words[-1].split("=", 1)[1])
@@ -1335,7 +1342,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
         "sandbox_workspace_write.network_access=true",
     ]
     assert roots[:4] == [own, *(str(common / leaf) for leaf in ("objects", "refs", "logs"))]
-    assert roots[4:] == [str(shared_cache), gh_cache]
+    assert roots[4:] == [str(shared_cache), str(gh_cache)]
     assert str(common) not in roots
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -1344,7 +1351,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
     assert settings[0] == "--settings"
     assert sandbox["failIfUnavailable"] is True
     assert sandbox["filesystem"]["denyRead"] == [str(area["state"])]
-    assert sandbox["filesystem"]["allowWrite"] == [str(shared_cache), gh_cache]
+    assert sandbox["filesystem"]["allowWrite"] == [str(shared_cache), str(gh_cache)]
     assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
     monkeypatch.setattr(sys, "platform", "win32")
     windows = json.loads(CLI.grants("claude-code", area["checkout"], area["state"] / "token")[1])[
@@ -1358,13 +1365,100 @@ def test_grants_are_flags_for_the_measured_harnesses(
 
     # #796: both the moved lane tmp directory and the run's uv cache are writable.
     lane_tmp = tmp_path / "lanes" / "run" / "bob"
+    lane_tmp.mkdir(parents=True)
     cache = tmp_path / "run" / "tmp" / "bob" / "uv-cache"
+    cache.mkdir(parents=True)
     words = CLI.grants("codex", linked, area["state"] / "token", cache, lane_tmp)
     roots = json.loads(words[-1].split("=", 1)[1])
-    assert roots[-3:] == [str(cache), gh_cache, str(lane_tmp)]
+    assert roots[-3:] == [str(cache), str(gh_cache), str(lane_tmp)]
     settings = CLI.grants("claude-code", area["checkout"], area["state"] / "token", cache, lane_tmp)
     sandbox = json.loads(settings[1])["sandbox"]
-    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache), gh_cache]
+    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache), str(gh_cache)]
+
+
+def test_grants_omit_paths_that_are_not_existing_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#953: a missing or non-directory grant path never reaches the sandbox."""
+
+    shared_cache = tmp_path / "missing" / "uv-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(shared_cache))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    gh_cache = tmp_path / "xdg-cache" / "gh"
+    explicit_cache = tmp_path / "explicit" / "uv-cache"
+    lane_tmp = tmp_path / "lanes" / "bob"
+
+    # Codex's bwrap fails at startup on a missing writable root, so none is passed.
+    words = CLI.grants("codex", tmp_path, None, explicit_cache, lane_tmp)
+    assert json.loads(words[-1].split("=", 1)[1]) == []
+    settings = CLI.grants("claude-code", tmp_path, None)
+    assert "filesystem" not in json.loads(settings[1])["sandbox"]
+
+    # A path that exists as a regular file is not a grantable directory either.
+    gh_cache.parent.mkdir(parents=True)
+    gh_cache.write_text("", encoding="utf-8")
+    shared_cache.mkdir(parents=True)
+    explicit_cache.mkdir(parents=True)
+    lane_tmp.mkdir(parents=True)
+    words = CLI.grants("codex", tmp_path, None, explicit_cache, lane_tmp)
+    assert json.loads(words[-1].split("=", 1)[1]) == [str(explicit_cache), str(lane_tmp)]
+    settings = CLI.grants("claude-code", tmp_path, None, explicit_cache, lane_tmp)
+    assert json.loads(settings[1])["sandbox"]["filesystem"]["allowWrite"] == [
+        str(lane_tmp),
+        str(explicit_cache),
+    ]
+
+
+def test_prepare_cache_grant_creates_missing_and_skips_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#953: pre-launch creation makes the first cache write work and never raises."""
+
+    cache = tmp_path / "xdg-cache" / "gh"
+    assert CLI.prepare_cache_grant(cache) == str(cache)
+    assert cache.is_dir()
+
+    regular_file = tmp_path / "not-a-directory"
+    regular_file.write_text("", encoding="utf-8")
+    assert CLI.prepare_cache_grant(regular_file) is None
+    assert regular_file.is_file()
+
+    blocked = tmp_path / "blocked" / "gh"
+    (tmp_path / "blocked").write_text("", encoding="utf-8")
+    assert CLI.prepare_cache_grant(blocked) is None
+    assert not (tmp_path / "blocked" / "gh").exists()
+
+    def deny(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "mkdir", deny)
+        assert CLI.prepare_cache_grant(tmp_path / "uncreatable") is None
+
+
+def test_prepare_sandbox_caches_creates_the_granted_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#953: the launch preparation step creates the caches grants() will offer."""
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "shared-uv-cache"))
+
+    CLI.prepare_sandbox_caches("claude-code", None)
+
+    assert (tmp_path / "xdg-cache" / "gh").is_dir()
+    assert (tmp_path / "shared-uv-cache").is_dir()
+
+    # The ask path reads an explicit per-agent cache from a saved row.
+    explicit = tmp_path / "agent" / "uv-cache"
+    CLI.prepare_sandbox_caches("codex", explicit)
+    assert explicit.is_dir()
+
+    # Harnesses with no measured cache grants get no directories made for them.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "other" / "xdg-cache"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "other" / "uv-cache"))
+    CLI.prepare_sandbox_caches("opencode", None)
+    assert not (tmp_path / "other").exists()
 
 
 def test_gh_cache_grant_skips_an_unresolvable_cache(
@@ -1373,6 +1467,7 @@ def test_gh_cache_grant_skips_an_unresolvable_cache(
     """#883: resolve gh's cache as gh does, and grant nothing when it can't be named."""
 
     uv_cache = tmp_path / "uv-cache"
+    uv_cache.mkdir()
     monkeypatch.setenv("UV_CACHE_DIR", str(uv_cache))
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
@@ -3382,6 +3477,7 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
                 gh_cache,
             ]
     assert cache.is_dir()
+    assert (area["root"] / "xdg-cache" / "gh").is_dir()
     if os.name != "nt":
         assert cache.stat().st_mode & 0o777 == 0o700
     launch_rows = [row for row in rows(area) if row["event"] in ("start", "resume")]
@@ -3926,6 +4022,10 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
             "mcp": {"robomate": {"enabled": False}}
         }
         assert "without a launcher sandbox or hub token read deny" in warning
+    if harness in ("claude-code", "codex"):
+        # #953: ask creates a fresh host's cache directories before the sandbox starts.
+        assert cache.is_dir()
+        assert Path(gh_cache).is_dir()
     for name in ("ROBOMATE_HUB_URL", "ROBOMATE_HUB_ID", "ROBOMATE_TOKEN", "ROBOMATE_TOKEN_FILE"):
         assert env[name] is None
     assert log.read_bytes() == before
@@ -3946,6 +4046,8 @@ def test_ask_claude_grants_keep_the_token_deny_and_add_cache_writes(
 
     settings = json.loads(raw)
     sandbox = settings["sandbox"]
+    assert cache.is_dir()
+    assert (tmp_path / "xdg-cache" / "gh").is_dir()
     assert sandbox["filesystem"]["denyRead"] == [str(token.resolve().parent)]
     assert sandbox["filesystem"]["allowWrite"] == [
         str(cache),

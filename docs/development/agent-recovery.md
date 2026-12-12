@@ -77,7 +77,9 @@ for every harness it starts. The sandbox grants measured in the
 Claude Code's sandbox (`--settings` with the forge hosts, a read-deny on
 the hub's token directory, and write access to the uv and gh caches) and
 Codex's `workspace-write` with network, the linked worktree's own git roots,
-and the uv and gh caches. Other harnesses get no
+and the uv and gh caches. The launcher creates a missing cache directory first
+and omits one it cannot create or that is not a directory, so Codex never
+receives a missing writable root (#953). Other harnesses get no
 grants until M3 measures them (§9.2). On Linux, `start` runs the sandbox
 preflight for Claude Code and Codex and refuses to launch on failure; passing
 `--allow-unsandboxed` overrides a failure for that one agent only, still runs

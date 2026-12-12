@@ -692,7 +692,11 @@ Linux): without it, `uv run --no-project --with six==1.16.0` exits 2 with
 `gh run view <id> --log-failed` exits 1 with `creating cache entry: … read-only
 file system` when the log is not cached yet. With the log already cached the
 command succeeds without the grant, so a test needs an uncached run. The
-launcher adds both grants.
+launcher adds both grants. If a cache directory is missing on a fresh host, the
+launcher creates it before starting the sandbox; a path it cannot create, or
+that is not a directory, is omitted instead of granted, so Codex's `bwrap`
+never receives a missing writable root and the first `gh` or `uv` cache write
+still works inside Claude Code's sandbox (#953).
 
 Under auto mode this network list is a default, not a boundary: an agent can
 widen `sandbox.network.allowedDomains` for a single command without prompting
@@ -739,7 +743,9 @@ where without it the operator measured `Could not acquire lock` /
 `Read-only file system (os error 30)`. `<gh-cache>` is the directory `gh`
 resolves (`$XDG_CACHE_HOME/gh`, else `~/.cache/gh`); without it,
 `gh run view <id> --log-failed` fails with `creating cache entry: … read-only
-file system` on a run whose log is not cached yet. The worktree itself and the
+file system` on a run whose log is not cached yet. The launcher creates a
+missing cache directory before launch and omits one it cannot create, or that
+is not a directory (#953). The worktree itself and the
 harness's temporary directory are already writable.
 Never grant `<common>` itself: that opens shared `config` and `hooks/` while
 Codex still protects the worktree's own gitdir inside it. Grant the four
