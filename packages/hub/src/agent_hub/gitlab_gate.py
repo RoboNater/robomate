@@ -583,7 +583,7 @@ class GitLabGate:
         if text.startswith("{"):
             raise _failure(args, result)
         try:
-            return _decode_json_arrays(text)
+            return decode_json_arrays(text)
         except (json.JSONDecodeError, ValueError) as exc:
             raise GitLabGateError(f"{_describe(args)} printed invalid JSON") from exc
 
@@ -601,8 +601,12 @@ class UnboundGitLabGate:
         raise GitLabGateError(f"the GitLab merge gate is unavailable: {self.reason}")
 
 
-def _decode_json_arrays(text: str) -> list[Any]:
-    """Decode concatenated JSON arrays output by glab api --paginate ([...][...])."""
+def decode_json_arrays(text: str) -> list[Any]:
+    """Decode concatenated JSON arrays output by glab api --paginate ([...][...]).
+
+    Shared with the start-run issue preflight, which reads paginated closing
+    merge requests the same way (#903).
+    """
     decoder = json.JSONDecoder()
     pos = 0
     length = len(text)

@@ -749,29 +749,14 @@ _LANE_ISSUE = re.compile(r"(?:^|[-_.])i(\d+)(?:$|[-_.])", re.IGNORECASE)
 
 
 def _decode_json_output(text: str) -> Any:
-    """Decode one JSON value, or the concatenated arrays `glab api --paginate` prints.
-
-    GitLab's pagination prints one JSON array per page back to back
-    (``[...][...]``), which plain ``json.loads`` refuses; flatten them in order.
-    """
+    """Decode one JSON value, or the concatenated arrays `glab api --paginate` prints."""
 
     try:
         return json.loads(text)
     except ValueError:
-        pass
-    decoder = json.JSONDecoder()
-    items: list[Any] = []
-    pos = 0
-    while pos < len(text):
-        while pos < len(text) and text[pos] in " \t\r\n":
-            pos += 1
-        if pos >= len(text):
-            break
-        value, pos = decoder.raw_decode(text, idx=pos)
-        if not isinstance(value, list):
-            raise ValueError("concatenated JSON output is not all arrays")
-        items.extend(value)
-    return items
+        from agent_hub.gitlab_gate import decode_json_arrays
+
+        return decode_json_arrays(text)
 
 
 def forge_json(command: Sequence[str]) -> Any:
@@ -919,6 +904,10 @@ def _read_github_issue(
         nodes = _closing_nodes(issue)
         checked += len(nodes)
         merged.extend(_merged_nodes(nodes))
+        if identity[2]:
+            # A closed issue is decided from its own state, as the GitLab read
+            # does by skipping closed_by; a later page cannot change the answer.
+            break
         has_next, end_cursor = _closing_page_info(issue)
         if merged or not has_next:
             break

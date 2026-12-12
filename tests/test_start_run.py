@@ -1007,6 +1007,36 @@ def test_a_merged_closing_pr_on_the_first_page_stops_the_read() -> None:
     assert len(commands) == 1
 
 
+def test_a_closed_issue_stops_before_a_second_page_that_would_fail() -> None:
+    """#903 r1-1: a closed issue decides from page 1; later pages are not read."""
+
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        if len(commands) > 1:
+            raise START.IssueReadError("gh api graphql timed out")
+        return github_issue(
+            state="CLOSED",
+            title="Already delivered",
+            pull_requests=tuple(
+                (
+                    700 + index,
+                    "OPEN",
+                    f"https://github.com/RoboNater/robomate/pull/{700 + index}",
+                )
+                for index in range(20)
+            ),
+            has_next=True,
+            end_cursor="cursor-2",
+        )
+
+    with pytest.raises(ValueError, match="issue #849 is closed"):
+        START.preflight_issue(issue_values(), read_json=read)
+
+    assert len(commands) == 1
+
+
 def test_closing_references_past_the_page_limit_warn_instead_of_starting_silently(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1031,6 +1061,37 @@ def test_closing_references_past_the_page_limit_warn_instead_of_starting_silentl
     assert calls == 2
     assert "closing references for issue #849 incomplete: checked the first 2" in out
     assert "a merged change request may be missed" in out
+
+
+@pytest.mark.parametrize(
+    ("page_info", "detail"),
+    [
+        (None, "closing references without pageInfo"),
+        ({"hasNextPage": "yes", "endCursor": "cursor-2"}, "pageInfo without hasNextPage"),
+        ({"hasNextPage": True, "endCursor": None}, "hasNextPage without an endCursor"),
+    ],
+)
+def test_a_malformed_closing_page_info_warns_and_continues(
+    page_info: dict[str, Any] | None,
+    detail: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#903 r1-2: pageInfo that cannot drive pagination is unreadable, not empty."""
+
+    payload = github_issue()
+    refs = payload["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
+    if page_info is None:
+        del refs["pageInfo"]
+    else:
+        refs["pageInfo"] = page_info
+
+    with pytest.raises(START.IssueReadError, match=detail):
+        START.read_issue_state(issue_values(), read_json=github_reader(payload))
+
+    START.preflight_issue(issue_values(), read_json=github_reader(payload))
+    out = capsys.readouterr().out
+    assert "warning: could not check issue #849 before starting" in out
+    assert detail in out and "continuing" in out
 
 
 def test_forge_json_decodes_one_document_or_paginated_pages(
