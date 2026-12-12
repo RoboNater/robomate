@@ -436,7 +436,7 @@ def settings(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
         if values[key]:
             if key == "lane_tmp_root":
                 # Refuse a link before resolve() follows it; the root itself only (#905).
-                refuse_symlinked_lane_tmp_root(Path(values[key]).expanduser())
+                lstat_lane_tmp_root(Path(values[key]).expanduser())
             values[key] = canonical_path(values[key], Path.cwd())
     if values["run_dir"]:
         values["run_dir"] = canonical_path(values["run_dir"], Path(values["run_parent_dir"]))
@@ -508,23 +508,24 @@ def create_lane_tmp_dir(path: Path) -> None:
         path.chmod(0o700)
 
 
-def refuse_symlinked_lane_tmp_root(path: Path) -> None:
-    """Refuse a lane tmp root that is itself a symlink, before it is resolved (#905).
+def lstat_lane_tmp_root(path: Path) -> os.stat_result | None:
+    """No-follow metadata for a lane tmp root, refusing a final-component symlink (#905).
 
-    The final component is checked with ``lstat`` so a link planted at the
-    configured root cannot redirect the owner check. Intermediate components are
-    not checked (#905 triage): a real directory reached through a symlinked
-    parent passes.
+    Returns ``None`` when nothing exists at ``path``. Callers that check the
+    directory type or owner reuse this metadata, so every predicate sees the same
+    object. Intermediate components are not checked (#905 triage): a real
+    directory reached through a symlinked parent passes.
     """
 
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return
+        return None
     if stat.S_ISLNK(info.st_mode):
         raise ValueError(
             f"lane_tmp_root {path} is a symbolic link; name the real directory instead"
         )
+    return info
 
 
 def check_lane_tmp_root(root: Path | None) -> None:
@@ -532,10 +533,8 @@ def check_lane_tmp_root(root: Path | None) -> None:
 
     if root is None:
         return
-    refuse_symlinked_lane_tmp_root(root)
-    try:
-        info = root.stat()
-    except FileNotFoundError:
+    info = lstat_lane_tmp_root(root)
+    if info is None:
         return
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError(f"lane_tmp_root {root} is not a directory")

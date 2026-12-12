@@ -758,6 +758,29 @@ def test_a_real_lane_tmp_root_still_passes(tmp_path: Path, monkeypatch: pytest.M
         assert (lane_root / run.run_id / agent).is_dir()
 
 
+def test_check_lane_tmp_root_reuses_the_no_follow_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: every metadata read for the root is no-follow; stat() is never used."""
+
+    root = tmp_path / "lanes"
+    root.mkdir()
+    real_stat = os.stat
+    followed: list[bool] = []
+
+    def watched(path: Any, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> Any:
+        followed.append(follow_symlinks)
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "stat", watched)
+    try:
+        START.check_lane_tmp_root(root)
+    finally:
+        monkeypatch.setattr(os, "stat", real_stat)
+
+    assert followed == [False]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
 def test_a_lane_tmp_root_under_a_symlinked_parent_is_not_checked(tmp_path: Path) -> None:
     """#905 triage: intermediate components are not checked, only the root itself."""
