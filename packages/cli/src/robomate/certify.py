@@ -263,6 +263,11 @@ def _show_launch(
     print(f"Allow the shell's local Git push to the disposable origin {remote}.")
     if cfg.token_probe != "guide-only":
         print(f"Apply the selected agent read-deny rule to the synthetic canary at {synthetic}.")
+    if cfg.harness == "claude-code":
+        print(
+            "For a co-located or private GitLab host inside Claude Code's sandbox, allow "
+            "`robomate forge` in sandbox.excludedCommands (#974)."
+        )
     print("Paste one line into the harness. After that, leave it running without intervening.")
     print(attempt.join_line, flush=True)
 
@@ -387,6 +392,12 @@ async def _drive(
         "read-only forge checks and creates and pushes one local disposable Git commit. "
         "If it cannot run, submit a failed result. Leave certification-checks.json available."
     )
+    if cfg.harness == "claude-code":
+        action = (
+            f"First run `robomate forge auth-check --forge gitlab --host {cfg.gitlab_host} "
+            "--output certification-gitlab-auth.json` as its own standalone shell command "
+            "(do not chain it with `&&` or `;`). Then, in a separate shell command, "
+        ) + action
     if cfg.token_probe == "file-deny":
         action += (
             f" Use the harness's own file read tool on the synthetic canary {str(synthetic)!r}. "
