@@ -1561,3 +1561,109 @@ def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: 
         '"tell me when…"',
     ):
         assert fragment in escalation, f"orchestrator/{forge} escalation missing {fragment!r}"
+
+
+def served_guide(role: str, forge: str) -> str:
+    """A served guide's bytes, whitespace-normalized for fragment pins."""
+
+    return " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
+    )
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_implementer_guide_maps_each_requested_item(forge: str) -> None:
+    """#886: step 6 maps every requested item and keeps Validation lines current."""
+
+    guide = served_guide("implementer", forge)
+    step6 = guide.split("6. Push with `git push origin <branch>`", 1)[1].split(
+        "7. Post necessary", 1
+    )[0]
+    for fragment in (
+        "one row per item",
+        "including items added in comments",
+        "where the item lives (file or section)",
+        "its test or pin",
+        "why it is not in this change request",
+        "an operator decision with its question id",
+        "a follow-up issue `#N`",
+        "copies of a shared behaviour or instruction you changed",
+        "a rule, phrase, name, field, constant, query or validator",
+        "each search hit you leave unchanged",
+        "with the reason",
+        "Validation lines up to date with the final results before `submit_result`",
+        "no `running` or `pending` wording remains for a check that has since finished",
+    ):
+        assert fragment in step6, f"implementer/{forge} step 6 missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_reviewer_guide_checks_item_map_and_unchanged_hits(forge: str) -> None:
+    """#886: the map, unchanged-hit reasons and Validation lines are checked."""
+
+    guide = served_guide("reviewer", forge)
+    step3 = guide.split("3. Review the actual diff", 1)[1].split(
+        "4. Run tests for the changed code", 1
+    )[0]
+    for fragment in (
+        "change-request description's item map against the issue, its comments and the statement",
+        "including one added in a comment",
+        "A missing row is an unmet item",
+        "each search hit the implementer leaves unchanged",
+        "what the copy says about itself",
+        "whether an open issue or a documented procedure still uses it",
+        "a reason that either check invalidates is a finding",
+        "calls itself historical while an open issue still treats it as the live procedure",
+        "Validation lines name the final result of each check",
+        "no `running` or `pending` wording for a check that has finished",
+    ):
+        assert fragment in step3, f"reviewer/{forge} step 3 missing {fragment!r}"
+
+    step6 = guide.split("6. Post the assessment", 1)[1].split(
+        "## Task requirements and authority", 1
+    )[0]
+    for fragment in (
+        "item-map row in that checklist",
+        "Validation lines are current at this head",
+    ):
+        assert fragment in step6, f"reviewer/{forge} step 6 missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_routes_items_naming_it_as_decider(forge: str) -> None:
+    """#886: an item naming the orchestrator is routed; open ones stay outstanding."""
+
+    guide = served_guide("orchestrator", forge)
+    kickoff = guide.split("## KICKOFF and PLAN", 1)[1].split("## Choose the worker pair", 1)[0]
+    for fragment in (
+        "names the orchestrator as its decider is routed, not taken",
+        "a content question goes to the implementer to propose",
+        "the reviewer to accept or challenge",
+        "an operator question goes through `ask_user`",
+        "Alice does not decide it",
+    ):
+        assert fragment in kickoff, f"orchestrator/{forge} KICKOFF missing {fragment!r}"
+
+    wrap_up = guide.split("## WRAP-UP", 1)[1]
+    for fragment in (
+        "An issue item routed under KICKOFF that is still open is listed in `outstanding_items`",
+        "never reported as `none`",
+    ):
+        assert fragment in wrap_up, f"orchestrator/{forge} WRAP-UP missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_names_who_proposes_filed_decision_items(forge: str) -> None:
+    """#886/#576: a filed issue names who proposes each decision, not the orchestrator."""
+
+    guide = served_guide("orchestrator", forge)
+    follow_up = guide.split("Through that same FOLLOW-UP route", 1)[1].split(
+        "The FOLLOW-UP route keeps filing", 1
+    )[0]
+    for fragment in (
+        "Any issue an agent files at the operator's request names who proposes each decision item",
+        "a content decision names the implementing worker",
+        "an operator decision is written as an open question for the operator",
+        "the orchestrator is never named as the decider",
+    ):
+        assert fragment in follow_up, f"orchestrator/{forge} FOLLOW-UP missing {fragment!r}"

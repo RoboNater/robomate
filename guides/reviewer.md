@@ -44,6 +44,17 @@ merge the change request, or rely on the implementer's summary as evidence.
    discussion and compare them with the change-request description's
    `Closes #N` and `Part of #N: <what remains>` list (#827). Raise a finding
    for any folded issue that is missing, or marked closed but not actually met.
+   Check the change-request description's item map against the issue, its
+   comments and the statement: every numbered or bulleted requested item,
+   including one added in a comment, has a row giving where it lives, its test
+   or pin, or why it is not in this change. A missing row is an unmet item. For
+   each search hit the implementer leaves unchanged, read what the copy says
+   about itself and whether an open issue or a documented procedure still uses
+   it; a reason that either check invalidates is a finding, including a copy
+   that calls itself historical while an open issue still treats it as the
+   live procedure. In the same pass, check that the description's Validation
+   lines name the final result of each check, with no `running` or `pending`
+   wording for a check that has finished.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
    repository validation, and touched entry points. Submit the verdict from
    these own checks: do not wait for the project's required CI checks by
@@ -121,7 +132,9 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
    was pending, passed, or had already failed at submission. List the
    statement's and the issue's
    acceptance items, each marked met, unmet (blocking), or deferred naming who
-   agreed — Alice's `log_decision` or an operator answer (#297). Mark an item
+   agreed — Alice's `log_decision` or an operator answer (#297). Mark each
+   requested item's item-map row in that checklist, and confirm the
+   description's Validation lines are current at this head. Mark an item
    met only on evidence you checked at this head: a way you see the change could
    break a stated requirement is reproduced, ruled out, or reported as a finding
    (its severity decides blocking, not reporting), and a retired file the issue
