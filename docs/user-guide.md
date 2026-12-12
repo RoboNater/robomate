@@ -1134,16 +1134,16 @@ The temporary areas come from the hub's session records: each compact
 finished run (`done` or `abandoned`), plus an empty `<lane_tmp_root>/<run_id>`
 directory those runs leave behind. Only recorded paths are considered. A
 recorded path that is, or passes through, a symlink or junction, or is not a
-directory, or that is, contains or lies inside the hub's state, checkout or the
-current directory, or that is, contains or lies inside a shared user cache
-(`uv cache dir`, gh's cache, the system temp root), is refused and left alone,
-as is `lane_tmp_root` itself. Removal never follows a symlink inside an area,
-and an ancestor replaced by a link after the launch row was written makes the
-path ineligible. An area whose launcher process is still running, or whose run
-has no manifest or is not `done`/`abandoned`, is skipped with a message, and a
-recorded area nested inside it is kept with it. The empty lane run directory is
-removed only when every recorded area beneath it was eligible and removed.
-Clean prints every path it removes.
+directory, or that is, contains or lies inside the hub's state, checkout, the
+current directory or a registered git worktree, or that is, contains or lies
+inside a shared user cache (`uv cache dir`, gh's cache, the system temp root),
+is refused and left alone, as is `lane_tmp_root` itself. Removal never follows
+a symlink inside an area, and an ancestor replaced by a link after the launch
+row was written makes the path ineligible. An area whose launcher process is
+still running, or whose run has no manifest or is not `done`/`abandoned`, is
+skipped with a message, and every recorded area nested inside it is kept with
+it. The empty lane run directory is removed only when no recorded area beneath
+it was kept. Clean prints every path it removes.
 
 Clean never removes the current directory, a worktree holding hub state or
 credentials, another hub's worktree, a worktree locked for another reason, or a

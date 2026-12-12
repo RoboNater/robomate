@@ -182,6 +182,21 @@ def agent_worktrees(repo: Repository) -> list[AgentWorktree]:
     return result
 
 
+def registered_worktrees(repo: Repository) -> list[Path]:
+    """Every worktree git knows, including the main checkout and missing ones.
+
+    Temp-area cleanup refuses these paths so the worktree guards in
+    ``clean_worktrees`` stay in charge (#914 r2-1).
+    """
+
+    paths = []
+    for record in git(repo, "worktree", "list", "--porcelain", "-z").split("\0\0"):
+        fields = record.split("\0")
+        if fields[0].startswith("worktree "):
+            paths.append(Path(fields[0].removeprefix("worktree ")))
+    return paths
+
+
 def cleanup_target(cwd: Path, selector: str | None) -> tuple[Repository, LocalHub]:
     """Resolve locally, including a selected hub whose state was removed by hand."""
 
@@ -472,13 +487,16 @@ def _session_rows(path: Path) -> list[dict[str, Any]]:
 def _child_exited(rows: list[dict[str, Any]], index: int) -> bool:
     """Whether the launch row's own harness has an end record.
 
-    An end row closes only the process it names: the supervisor writes an
-    ``exit`` after each child and may keep running to resume, so a later row's
-    end never proves this child stopped.
+    End rows close the launch immediately before them: scanning stops at the
+    next launch row, so a newer run's pid-less exit cannot mask an older live
+    harness (#914 r1-4). Inside that launch's window, a row closes the child
+    when it names the child's PID or has none (older rows).
     """
 
     launch_pid = rows[index].get("pid")
     for row in rows[index + 1 :]:
+        if row.get("event") in _LAUNCH_EVENTS:
+            break
         if row.get("event") not in _END_EVENTS:
             continue
         end_pid = row.get("pid")
@@ -638,6 +656,16 @@ def _key(path: Path) -> Path:
     return Path(os.path.normcase(str(_resolved(path))))
 
 
+def _lexical(path: Path) -> Path:
+    """A path's spelling, comparable without following links.
+
+    Used where a link's target must not change identity decisions: recorded
+    paths are compared with each other as the launcher wrote them.
+    """
+
+    return Path(os.path.normcase(os.path.abspath(str(path))))
+
+
 def _is_link(path: Path) -> bool:
     if path.is_symlink():
         return True
@@ -718,13 +746,15 @@ def _protected_problem(
     roots: set[Path],
     hub: LocalHub,
     shared_caches: list[tuple[str, Path]],
+    worktrees: list[Path],
     *,
     label: str,
 ) -> str | None:
-    """Why a path or one of its ancestors is a protected location (#914 r1-3).
+    """Why a path or one of its ancestors is a protected location (#914 r1-3, r2-1).
 
-    Shared caches are protected in both directions: the cache, a descendant,
-    and an ancestor whose recursive removal would take the cache with it.
+    Shared caches and registered worktrees are protected in both directions:
+    the path itself, a descendant, and an ancestor whose recursive removal
+    would take them with it.
     """
 
     resolved = _key(path)
@@ -750,6 +780,10 @@ def _protected_problem(
         target_key = _key(target)
         if _is_within(resolved, target_key) or _covers(resolved, target_key):
             return f"{label} is, contains or lies inside {name} ({target})"
+    for worktree in worktrees:
+        worktree_key = _key(worktree)
+        if _is_within(resolved, worktree_key) or _covers(resolved, worktree_key):
+            return f"{label} is, contains or lies inside the registered worktree {worktree}"
     for root in roots:
         if _covers(resolved, _key(root)):
             return f"{label} is or contains the lane tmp root ({root})"
@@ -762,20 +796,15 @@ def _temp_area_problem(
     roots: set[Path],
     hub: LocalHub,
     shared_caches: list[tuple[str, Path]],
-    blocked: dict[str, str],
+    worktrees: list[Path],
 ) -> str | None:
-    """Why this recorded path must not be removed, or None when it is safe.
-
-    ``blocked`` holds the areas already found ineligible, deepest first, so a
-    candidate cannot recursively delete a live or otherwise kept area,
-    whatever agent or run recorded it (#914 r1-4).
-    """
+    """Why this recorded path must not be removed, or None when it is safe."""
 
     path = area.path
     if not path.is_absolute():
         return "recorded path is not absolute"
     if _is_link(path):
-        return "recorded path is a symlink"
+        return "recorded path is a symlink or junction"
     redirected = _redirected_component(path)
     if redirected is not None:
         return f"recorded path is redirected through {redirected}"
@@ -787,7 +816,7 @@ def _temp_area_problem(
     except OSError as exc:
         return f"recorded path cannot be read ({exc})"
 
-    problem = _protected_problem(path, roots, hub, shared_caches, label="recorded path")
+    problem = _protected_problem(path, roots, hub, shared_caches, worktrees, label="recorded path")
     if problem is not None:
         return problem
     resolved = _key(path)
@@ -799,11 +828,6 @@ def _temp_area_problem(
             other.agents != area.agents or other.run_ids != area.run_ids
         ):
             return f"recorded path contains another recorded temp area ({other.path})"
-    for blocked_path, reason in blocked.items():
-        if blocked_path == str(path):
-            continue
-        if _is_within(_key(Path(blocked_path)), resolved):
-            return f"recorded path contains {blocked_path}, which cannot be removed ({reason})"
     return None
 
 
@@ -815,16 +839,19 @@ def _area_run_problem(area: TempArea, state_dir: Path, hub_id: str) -> str | Non
     return None
 
 
-def clean_temp_areas(hub: LocalHub) -> None:
+def clean_temp_areas(repo: Repository, hub: LocalHub) -> None:
     """Remove the per-agent temp areas this hub's finished runs recorded (§6, #914).
 
     Both clean modes remove them: they hold scratch files, never unmerged work.
     Only recorded paths are removed, and only when every path component still
     leads where the record did. A path that is or passes through a symlink or
-    junction, escapes into a shared cache or the hub's own state, contains an
-    area that cannot be removed, or still belongs to a running launcher or
-    unfinished run is refused or skipped with a message. An empty run parent is
-    removed only when every recorded area beneath it was eligible and removed.
+    junction, escapes into a shared cache, the hub's own state or a registered
+    worktree, contains an area that cannot be removed, or still belongs to a
+    running launcher or unfinished run is refused or skipped with a message.
+
+    Eligibility is decided for every area before anything is deleted, so an
+    area inside a live or unfinished one is protected too (#914 r1-4). An empty
+    run parent is removed only when no recorded area beneath it was kept.
     """
 
     areas, busy = recorded_temp_areas(hub.state_dir, hub.hub_id)
@@ -832,53 +859,101 @@ def clean_temp_areas(hub: LocalHub) -> None:
         return
     roots = lane_tmp_roots(areas)
     shared_caches = _shared_user_caches()
+    worktrees = registered_worktrees(repo)
     failures: list[str] = []
-    blocked: dict[str, str] = {}
-    ordered = sorted(areas, key=lambda item: (len(item.path.parts), str(item.path)), reverse=True)
-    for area in ordered:
-        path = area.path
-        if str(path) in busy:
-            blocked[str(path)] = "its agent launcher is still running"
-            print(f"Skipped {path}: {blocked[str(path)]}")
+    busy_keys = {_lexical(Path(path)): path for path in busy}
+    # Every path that cannot be removed, and the reason; blocked areas are
+    # derived from these before any deletion, in both directions of containment.
+    ineligible: list[tuple[Path, str]] = []
+    usage_blocked: list[tuple[Path, str]] = []
+    messages: dict[str, tuple[str, str]] = {}
+    for area in areas:
+        key = str(area.path)
+        if _lexical(area.path) in busy_keys:
+            reason = "its agent launcher is still running"
+            messages[key] = ("Skipped", reason)
+            ineligible.append((area.path, reason))
+            usage_blocked.append((area.path, reason))
             continue
         problem = _area_run_problem(area, hub.state_dir, hub.hub_id)
         if problem is not None:
-            blocked[str(path)] = problem
-            print(f"Skipped {path}: {problem}")
+            messages[key] = ("Skipped", problem)
+            ineligible.append((area.path, problem))
+            usage_blocked.append((area.path, problem))
             continue
-        problem = _temp_area_problem(area, areas, roots, hub, shared_caches, blocked)
+        problem = _temp_area_problem(area, areas, roots, hub, shared_caches, worktrees)
         if problem is not None:
-            blocked[str(path)] = problem
-            print(f"Refused {path}: {problem}")
+            messages[key] = ("Refused", problem)
+            ineligible.append((area.path, problem))
+    for path_text in busy_keys.values():
+        path = Path(path_text)
+        if not any(_lexical(path) == _lexical(blocked) for blocked, _ in ineligible):
+            ineligible.append((path, "its agent launcher is still running"))
+            usage_blocked.append((path, "its agent launcher is still running"))
+    for area in areas:
+        key = str(area.path)
+        if key in messages:
+            continue
+        lexical = _lexical(area.path)
+        for blocked, reason in usage_blocked:
+            blocked_key = _lexical(blocked)
+            if lexical != blocked_key and _is_within(lexical, blocked_key):
+                messages[key] = (
+                    "Refused",
+                    f"recorded path is inside {blocked}, which cannot be removed ({reason})",
+                )
+                break
+        if key in messages:
+            continue
+        for blocked, reason in ineligible:
+            blocked_key = _lexical(blocked)
+            if lexical != blocked_key and _covers(lexical, blocked_key):
+                messages[key] = (
+                    "Refused",
+                    f"recorded path contains {blocked}, which cannot be removed ({reason})",
+                )
+                break
+    ordered = sorted(areas, key=lambda item: (len(item.path.parts), str(item.path)), reverse=True)
+    for area in ordered:
+        path = area.path
+        key = str(path)
+        if key in messages:
+            verb, reason = messages[key]
+            print(f"{verb} {path}: {reason}")
             continue
         if not path.exists():
             continue
         try:
             shutil.rmtree(path)
         except OSError as exc:
-            reason = f"removal failed ({exc})"
-            blocked[str(path)] = reason
             failures.append(f"{path}: {exc}")
             print(f"Failed to remove {path}: {exc}")
         else:
             print(f"Removed agent {area.label()}: {path}")
-    recorded = {str(area.path) for area in areas}
+    recorded = {_lexical(area.path) for area in areas}
     parents = {
         area.path.parent
         for area in areas
-        if "lane_tmp_dir" in area.kinds and str(area.path) not in blocked
+        if "lane_tmp_dir" in area.kinds
         for run_id in area.run_ids
         if area.path.parent.name == run_id
     }
     for parent in sorted(parents, key=lambda item: (len(item.parts), str(item)), reverse=True):
-        if str(parent) in recorded or not parent.exists():
+        parent_key = _lexical(parent)
+        if parent_key in recorded or not parent.exists():
             continue
-        kept = [area for area in areas if area.path.parent == parent and str(area.path) in blocked]
+        kept = [
+            blocked
+            for blocked, _ in ineligible
+            if blocked != parent and _is_within(_lexical(blocked), parent_key)
+        ]
         if kept:
-            print(f"Skipped {parent}: it still holds a recorded temp area that was kept")
+            print(
+                f"Skipped {parent}: it still holds a recorded temp area that was kept ({kept[0]})"
+            )
             continue
         problem = _protected_problem(
-            parent, roots, hub, shared_caches, label="lane tmp run directory"
+            parent, roots, hub, shared_caches, worktrees, label="lane tmp run directory"
         )
         if problem is not None:
             print(f"Refused {parent}: {problem}")

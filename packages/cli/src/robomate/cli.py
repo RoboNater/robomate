@@ -2785,8 +2785,9 @@ def _clean(selector: str | None, *, safe: bool = False) -> None:
                     f"{hub.label()} is running or starting; stop it with robomate down first"
                 ) from None
         # Temp areas hold no unmerged work, so both modes remove them before
-        # worktree cleanup, which --safe may refuse.
-        clean_temp_areas(hub)
+        # worktree cleanup, which --safe may refuse. Temp cleanup refuses any
+        # registered worktree so those guards stay in charge.
+        clean_temp_areas(repo, hub)
         clean_worktrees(repo, hub, safe=safe)
     print(f"Cleaned {hub.label()}; hub state and runs were kept.")
 
