@@ -695,6 +695,32 @@ def test_a_foreign_lane_tmp_root_is_reported_before_anything_starts(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_settings_refuse_a_symlinked_lane_tmp_root_before_resolving_it(tmp_path: Path) -> None:
+    """#905: a link present at settings time is refused for the TOML and CLI routes."""
+
+    real = (tmp_path / "real-lanes").resolve()
+    real.mkdir()
+    lane_root = tmp_path / "lanes"
+    lane_root.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        lane_values(tmp_path, lane_root)
+
+    config = write(
+        tmp_path / "run.toml",
+        f"run_dir = {json.dumps(str(tmp_path / 'run'))}\n"
+        f"lane_tmp_root = {json.dumps(str(lane_root))}\n"
+        'alice_harness = "codex"\nbob_harness = "codex"\ncharlie_harness = "codex"\n',
+    )
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        settings("--config", str(config))
+
+    # The command line replaces the file's root, so the real directory still starts.
+    values, _ = settings("--config", str(config), "--lane-tmp-root", str(real))
+    assert values["lane_tmp_root"] == str(real)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
 def test_a_symlinked_lane_tmp_root_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -741,6 +767,10 @@ def test_a_lane_tmp_root_under_a_symlinked_parent_is_not_checked(tmp_path: Path)
     (tmp_path / "link").symlink_to(real, target_is_directory=True)
 
     START.check_lane_tmp_root(tmp_path / "link" / "lanes")
+
+    # Settings passes it too and resolves the parent on the way to the run.
+    values, _ = lane_values(tmp_path, tmp_path / "link" / "lanes")
+    assert Path(values["lane_tmp_root"]) == (real / "lanes").resolve()
 
 
 # -- what a start derives -----------------------------------------------------------
