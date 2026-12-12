@@ -121,7 +121,12 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
    was pending, passed, or had already failed at submission. List the
    statement's and the issue's
    acceptance items, each marked met, unmet (blocking), or deferred naming who
-   agreed — Alice's `log_decision` or an operator answer (#297). On re-review,
+   agreed — Alice's `log_decision` or an operator answer (#297). Mark an item
+   met only on evidence you checked at this head: a way you see the change could
+   break a stated requirement is reproduced, ruled out, or reported as a finding
+   (its severity decides blocking, not reporting), and a retired file the issue
+   names is read at its last version (`git log --diff-filter=D -- <path>`)
+   before you accept that its replacement covers it. On re-review,
    update the checklist rather than rewriting it. Record the comment URL per the
    forge appendix (on GitLab, build it from the note `id`) and report it as
    `review_url`.
