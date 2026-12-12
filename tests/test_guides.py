@@ -1791,3 +1791,100 @@ def test_orchestrator_appendices_name_the_change_request_state_read(
     assert "time of the read" in text
     for field in fields:
         assert field in text, f"{appendix} missing {field!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_tracks_triage_removed_checks(forge: str) -> None:
+    """#887: a check triage removed from merge acceptance needs an open home."""
+
+    guide = served_guide("orchestrator", forge)
+    follow_up = guide.split("Through that same FOLLOW-UP route", 1)[1].split(
+        "The FOLLOW-UP route keeps filing", 1
+    )[0]
+    for fragment in (
+        "A check the issue's triage note removed from merge acceptance is not a "
+        "team-agreed deferral",
+        "needs no new tracking issue",
+        "an entry in the repository's live-validation issue",
+        "ordinary runs will exercise",
+        "open operator-run issue (or a pointer comment on one)",
+        "Until the repository publishes a proposed live-validation entry, its home "
+        "is the open live-validation issue URL together with the proposal's name",
+        "use the entry URL once it exists",
+        "Before merge, make sure the change-request description lists the check with that home",
+        "If the triage note names no home, route the check as an ordinary deferral",
+        "the open tracking issue that route secures is its home",
+    ):
+        assert fragment in follow_up, f"orchestrator/{forge} FOLLOW-UP missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_implementer_guide_lists_triage_removed_checks(forge: str) -> None:
+    """#887: the description gives each triage-removed check its home heading."""
+
+    guide = served_guide("implementer", forge)
+    step6 = guide.split("6. Push with `git push origin <branch>`", 1)[1].split(
+        "7. Post necessary", 1
+    )[0]
+    for fragment in (
+        "When the issue's triage note removed a check from merge acceptance",
+        "under its own heading",
+        "`Proposed live-validation entry: <check>`",
+        "`Tracked on #N: <check>`",
+        "an open operator-run issue or pointer comment",
+        "for an ordinary deferral's open tracking issue when the triage note named no home",
+        "name the repository's open live-validation issue URL until the entry is published",
+        "the entry's own URL replaces it once it exists",
+        "Do not edit the repository's live-validation issue yourself",
+    ):
+        assert fragment in step6, f"implementer/{forge} step 6 missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_reviewer_guide_checks_triage_removed_checks(forge: str) -> None:
+    """#887: the reviewer checks each triage-removed check is listed with its home."""
+
+    guide = served_guide("reviewer", forge)
+    step5 = guide.split("5. Alice supplies an `r<number>-` prefix", 1)[1].split(
+        "6. Post the assessment", 1
+    )[0]
+    for fragment in (
+        "For each check the issue's triage note removed from merge acceptance",
+        "check that the change-request description lists it with its home",
+        "a published entry in the repository's live-validation issue",
+        "the open live-validation issue URL with the named proposal until that entry is published",
+        "an open operator-run issue or its pointer comment",
+        "an ordinary deferral's open tracking issue when the triage note named no home",
+        "A missing one is a finding",
+    ):
+        assert fragment in step5, f"reviewer/{forge} step 5 missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_reports_triage_removed_checks_outstanding(
+    forge: str,
+) -> None:
+    """#887: the close-out report gives a triage-removed check its home URL."""
+
+    guide = served_guide("orchestrator", forge)
+    wrap_up = guide.split("## WRAP-UP", 1)[1]
+    for fragment in (
+        "A check the issue's triage note removed from merge acceptance is listed "
+        "with its home's URL",
+        "its live-validation entry, or the open live-validation issue URL with the "
+        "named proposal until that entry is published",
+        "the open operator-run issue or pointer comment",
+        "an ordinary deferral's open tracking issue",
+        "Never report it as `none`",
+    ):
+        assert fragment in wrap_up, f"orchestrator/{forge} WRAP-UP missing {fragment!r}"
+
+
+@pytest.mark.parametrize("role", ["orchestrator", "implementer", "reviewer"])
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_guides_use_generic_live_validation_wording(role: str, forge: str) -> None:
+    """#887: served guides name the repository's live-validation issue, never #800."""
+
+    guide = served_guide(role, forge)
+    assert "the repository's live-validation issue" in guide
+    assert "#800" not in guide

@@ -125,7 +125,13 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
    `Closes #N` closes the source issue, so Alice secures an open tracking issue
    URL for it through the FOLLOW-UP route before merge. Operator-only work goes
    to an `operator-run` issue; suggestions nobody agreed to pursue can stay in
-   the thread.
+   the thread. For each check the issue's triage note removed from merge
+   acceptance, check that the change-request description lists it with its
+   home: a published entry in the repository's live-validation issue, or the
+   open live-validation issue URL with the named proposal until that entry is
+   published; an open operator-run issue or its pointer comment; or an
+   ordinary deferral's open tracking issue when the triage note named no home.
+   A missing one is a finding.
 6. Post the assessment with your forge CLI's comment command, identifying
    yourself exactly as `Reviewer agent <name> on behalf of <account>`.
    Include the reviewed full SHA, verdict, findings, and tests, and whether CI

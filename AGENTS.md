@@ -36,6 +36,9 @@ the MVP spec doesn't change it.
 - **Lessons learned: #3** is the inbox; [`docs/development/lessons.md`](docs/development/lessons.md)
   is the curated ledger of what became of each lesson (earlier: [`docs/poc-lessons.md`](docs/poc-lessons.md)).
   **Minor nits: #4.**
+- **Live-run validation: #800.** Checks ordinary runs will exercise are listed
+  here; the batch review owns its updates, and change-request descriptions
+  propose entries rather than editing it.
 - **GitLab:** supported as of M5 ([plan](docs/development/implementation-plan-mvp-m5-gitlab.md)).
   Read #69 (test instance and sandbox) before any GitLab work or regression run.
 
