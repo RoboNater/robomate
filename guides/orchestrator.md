@@ -152,6 +152,13 @@ is unavailable, report that condition.
    `ask_user` and keep them out of worker assignments. The worker guide
    defines the isolated smoke exception for this repository's own entry points.
 
+<!-- Decider items: #886. -->
+
+An issue or comment item that names the orchestrator as its decider is routed,
+not taken: a content question goes to the implementer to propose and the
+reviewer to accept or challenge, and an operator question goes through
+`ask_user`. Alice does not decide it.
+
 <!-- Reservation decision: spec §5 IMPLEMENT / #40. Relay template baseline: #43. -->
 
 The initial implementation assignment keeps the relay baseline's shape while
@@ -615,7 +622,10 @@ FOLLOW-UP route, secure an open tracking issue URL for each agreed deferral or
 operator-only item before merge, because `Closes #N` closes the source issue;
 route operator-only work to an `operator-run` issue. If the implementer
 reports the same head with no changes, the existing approval remains bound
-to that head.
+to that head. Any issue an agent files at the operator's request names who
+proposes each decision item: a content decision names the implementing worker,
+and an operator decision is written as an open question for the operator; the
+orchestrator is never named as the decider.
 
 <!-- Refused filing fallback: #366. -->
 
@@ -976,7 +986,9 @@ The later authoritative `CloseoutResult` supplies those dispositions. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,
-evidence required for verified). Omit credentials and transcripts; 32 KiB cap.
+evidence required for verified). An issue item routed under KICKOFF that is
+still open is listed in `outstanding_items` with its issue URL or reason,
+never reported as `none`. Omit credentials and transcripts; 32 KiB cap.
 Identical retries return the same receipt; different reports are rejected.
 Your report may arrive after the worker deadline, until run finalization.
 Missing reports are recorded explicitly, not reconstructed for another author.

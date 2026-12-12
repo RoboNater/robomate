@@ -101,6 +101,17 @@ submit; the reviewer confirms it.
    before reporting. At the final head, the PR description covers whatever
    the statement says the PR must describe (#297).
 
+   When the issue, its comments, or the statement list numbered or bulleted
+   requested items, give the change-request description one row per item,
+   including items added in comments. Each row gives where the item lives
+   (file or section), its test or pin, or why it is not in this change request
+   (an operator decision with its question id, or a follow-up issue `#N`).
+   When repository instructions have you search for copies of an instruction
+   you changed, list in the same description each search hit you leave
+   unchanged, with the reason. Bring the description's Validation lines up to
+   date with the final results before `submit_result`: no `running` or
+   `pending` wording remains for a check that has since finished.
+
    <!-- Folded issues: #827. -->
 
    The assigned issue's body or comments may name other issues the step takes
