@@ -38,7 +38,10 @@ head:
 ```sh
 M=$(mktemp -d)
 git archive <sha> | tar -x -C "$M"
-git archive <base> <path> | tar -x -C "$M"   # restore each pre-fix changed file
+# Only if restoring base files (see Minimal mutation); otherwise patch the
+# fix's behaviour out in "$M". Restore every file the tests depend on —
+# helpers, fixtures and fakes too — not only the pre-fix changed files:
+git archive <base> <path> | tar -x -C "$M"
 ```
 
 Run the test from `$M` with the workspace venv, putting the copy's sources
