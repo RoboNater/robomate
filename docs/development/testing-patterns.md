@@ -369,8 +369,7 @@ current test on `main`, and the **failure it catches**.
   (`NamedTemporaryFile(delete=False)`, `tmp_path`) that the test unlinks after
   the kill fails with `PermissionError` (a sharing violation), and a
   `TemporaryDirectory` cleanup can fail the same way — a test that passes on
-  Linux. A `TemporaryFile` has no name to delete, so cleanup cannot race the
-  tree.
+  Linux. The test has no file to unlink, so cleanup cannot race the tree.
 
 ### Keep a listener across restarted children with `asyncio.SelectorEventLoop`
 
@@ -452,8 +451,10 @@ current test on `main`, and the **failure it catches**.
   `tests/test_win32_compat.py` holds the handle without a share mode, waits on
   a `threading.Event` set by the reader's own `PermissionError`, and requires
   at least two reads. `test_hub_json_read_survives_windows_sharing_violation`
-  in [`tests/test_discovery.py`](../../tests/test_discovery.py) covers the
-  retrying `hub.json` reader and its bounded delay list.
+  in [`tests/test_discovery.py`](../../tests/test_discovery.py) is cited for
+  the retrying `hub.json` reader only: it releases its handle from a timer and
+  shares all access, so copy the `watch_pids_file` test's event-driven
+  no-share release, not that one.
 - **Failure it catches:** Windows cannot replace a destination that another
   process holds open without `FILE_SHARE_DELETE`, and Python's `open()` never
   passes that flag. A reader that opens the file during the replace, or while

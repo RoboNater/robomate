@@ -111,12 +111,18 @@ contain test files `main` changed since that base, not only the PR's own. In
 PR #844 round 1 the step reported `269 passed, 2 skipped`, and both skips were
 in `tests/test_start_run.py`, a file that came from `main` through the merge
 ref rather than from the PR. The snippet above prints skips per file and then
-the skipped files that `gh pr diff <PR> --name-only` does not list: a skip in
-a file the PR did not change is not a material skip for this PR, while a skip
-in a changed file is one the criteria above must account for. The subset also
-changes order: `-n auto` over only those files can expose a pre-existing
-ordering bug in an untouched file (PR #935), so attribute a failure to its
-file the same way.
+the skipped files that `gh pr diff <PR> --name-only` does not list. An
+unlisted `tests/test_*.py` file whose own test skipped is not material for
+this PR; an unlisted `conftest.py` or other helper is still uncertain, because
+pytest reports a skip at the line that raised it and an unchanged helper can
+hide a changed test's skip — use the native evidence described below. A skip
+in a changed file is one the criteria above must account for.
+
+The subset also changes order. `-n auto` over only the changed files can
+expose a pre-existing ordering bug in an untouched **test** (PR #935): that
+run's failure was in `tests/test_agent_launcher.py`, a file the PR changed.
+Identify the failing test and the worker order before blaming the PR; the
+file alone does not say.
 
 **Compare a changed test's skip with the base run.** When a file the PR
 changed has a skip, check whether that test ran at the base before accepting
@@ -139,10 +145,13 @@ outcomes, for example `uv run --locked pytest <files> -vv`, which prints
 file, so the step ran nothing; changed helpers such as `tests/conftest.py` and
 `tests/fake_harness.py` run only in the full suite. A summary naming `failed`
 or `error` is a failure, not a pass. A green step is not yet a green job: the
-step can pass while the full `windows` job fails (PR #833 round 1), because it
-runs only the changed files and a failing or hanging test elsewhere still
-fails the job. The merge gate requires the whole `windows` job green on the
-approved head.
+step can pass while the full `windows` job fails (PR #833 round 1). In that
+round the failing full-suite test was one of the PR's own tests, and it had
+passed in the changed-test step, so a changed test can itself pass in the step
+and fail later in the full suite (a race); a hanging test elsewhere also fails
+only the job. A red job after a green step is therefore not evidence that the
+failure is unrelated to the PR. The merge gate requires the whole `windows`
+job green on the approved head.
 
 ## 5. PowerShell equivalent
 
