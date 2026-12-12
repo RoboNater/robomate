@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -55,19 +56,23 @@ def test_read_build_permissions_v2_reads_utf8_json_from_a_real_child(
     )
 
 
-def test_read_build_permissions_v2_falls_back_on_undecodable_json(
-    tmp_path: Path,
+def test_read_build_permissions_v2_falls_back_when_the_probe_is_undecodable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Strict decoding joins the existing probe-failure fallback (#871)."""
+    """Strict decoding joins the existing probe-failure fallback (#871).
 
-    child = tmp_path / "opencode"
-    child.write_text(
-        "import sys\n"
-        'sys.stdout.buffer.write(b\'[{"id":"build","permissions":[],"note":"\\xff"}]\')\n',
-        encoding="utf-8",
-    )
+    POSIX raises UnicodeDecodeError from the probe; Windows reports the same
+    failure in the pipe reader as a successful run with no stdout.
+    """
 
-    assert (
-        HEADLESS.read_build_permissions_v2([sys.executable, str(child)], dict(os.environ), tmp_path)
-        is None
-    )
+    def decodable(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(subprocess, "run", decodable)
+    assert HEADLESS.read_build_permissions_v2([sys.executable], dict(os.environ), tmp_path) is None
+
+    def windows_decode_failure(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        return subprocess.CompletedProcess(args, 0, None, "")
+
+    monkeypatch.setattr(subprocess, "run", windows_decode_failure)
+    assert HEADLESS.read_build_permissions_v2([sys.executable], dict(os.environ), tmp_path) is None

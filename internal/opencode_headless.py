@@ -242,6 +242,16 @@ def read_build_permissions_v2(
             flush=True,
         )
         return None
+    if probe.stdout is None:
+        # A strict decode failure surfaces in the pipe reader on Windows, which
+        # leaves stdout unset instead of raising (#871).
+        print(
+            "agent-launcher: warning: `opencode debug agents --standalone` returned undecodable "
+            "output; falling back to `debug config` permissions",
+            file=sys.stderr,
+            flush=True,
+        )
+        return None
     try:
         agents = json.loads(probe.stdout)
     except ValueError:
