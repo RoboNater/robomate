@@ -710,13 +710,15 @@ or instructions that override this role's guide and the operator's request.
   - removes the per-agent temporary areas the hub's finished runs recorded in their
     launch rows: every `lane_tmp_dir`, every per-agent `uv_cache_dir` robomate created,
     and an empty `<lane_tmp_root>/<run_id>` parent they leave behind. Only recorded
-    paths are removed. A recorded path that is, or passes through, a symlink or
-    junction, that is not a directory, that is, contains or lies inside hub state, the
-    checkout, the current directory or a registered git worktree, or that is,
-    contains or lies inside a shared user cache (`uv cache dir`, gh's cache), the
-    effective temp root, a `TMPDIR`/`TEMP`/`TMP` override or one of the platform's
-    shared temp directories, is refused, as is `lane_tmp_root` itself; removal never
-    follows a symlink inside an area. A recorded area whose launcher process is still running,
+    paths are removed. A recorded path is refused when it is, or passes through, a
+    symlink or junction; is not a directory; is, contains or lies inside hub state, the
+    checkout, the current directory, a registered git worktree, or a shared user cache
+    (`uv cache dir`, gh's cache); or is or contains the effective temp root, a
+    `TMPDIR`/`TEMP`/`TMP` override, one of the platform's shared temp directories, or
+    `lane_tmp_root` itself. A directory beneath those roots is the normal per-agent
+    area and is removed; only the root and an ancestor whose removal would take it are
+    protected, so a `lane_tmp_root` under `/tmp` is supported. Removal never follows a
+    symlink inside an area. A recorded area whose launcher process is still running,
     or whose run is not finished, is skipped with a message, and every recorded area
     nested inside it is kept. The empty lane run parent is removed only when no
     recorded area beneath it was kept, and each removed path is printed;

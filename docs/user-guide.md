@@ -1133,19 +1133,22 @@ The temporary areas come from the hub's session records: each compact
 `lane_tmp_dir` and per-agent `uv_cache_dir` that a launch row recorded for a
 finished run (`done` or `abandoned`), plus an empty `<lane_tmp_root>/<run_id>`
 directory those runs leave behind. Only recorded paths are considered. A
-recorded path that is, or passes through, a symlink or junction, or is not a
-directory, or that is, contains or lies inside the hub's state, checkout, the
-current directory or a registered git worktree, or that is, contains or lies
-inside a shared user cache (`uv cache dir`, gh's cache), the effective temp
-root, a `TMPDIR`/`TEMP`/`TMP` override, or one of the platform's shared temp
-directories (`/tmp`, `/var/tmp` on POSIX; `%SystemRoot%\Temp` and the user temp
-directory on Windows), is refused and left alone, as is `lane_tmp_root` itself. Removal never follows
-a symlink inside an area, and an ancestor replaced by a link after the launch
-row was written makes the path ineligible. An area whose launcher process is
-still running, or whose run has no manifest or is not `done`/`abandoned`, is
-skipped with a message, and every recorded area nested inside it is kept with
-it. The empty lane run directory is removed only when no recorded area beneath
-it was kept. Clean prints every path it removes.
+recorded path is refused when it is, or passes through, a symlink or junction;
+is not a directory; is, contains or lies inside the hub's state, checkout, the
+current directory, a registered git worktree, or a shared user cache
+(`uv cache dir`, gh's cache); or **is or contains** the effective temp root, a
+`TMPDIR`/`TEMP`/`TMP` override, one of the platform's shared temp directories
+(`/tmp`, `/var/tmp` on POSIX; `%SystemRoot%\Temp` and the user temp directory on
+Windows), or `lane_tmp_root` itself. A directory *beneath* a temp root or
+`lane_tmp_root` is the normal per-agent area and is removed; only the root
+itself and an ancestor whose removal would take it are protected, so a
+`lane_tmp_root` under `/tmp` works. Removal never follows a symlink inside an
+area, and an ancestor replaced by a link after the launch row was written makes
+the path ineligible. An area whose launcher process is still running, or whose
+run has no manifest or is not `done`/`abandoned`, is skipped with a message, and
+every recorded area nested inside it is kept with it. The empty lane run
+directory is removed only when no recorded area beneath it was kept. Clean
+prints every path it removes.
 
 Clean never removes the current directory, a worktree holding hub state or
 credentials, another hub's worktree, a worktree locked for another reason, or a
