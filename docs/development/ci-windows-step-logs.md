@@ -44,7 +44,20 @@ gh api repos/RoboNater/robomate/actions/jobs/$JOB -q '.status + " " + (.conclusi
 gh api --allow-escape-sequences repos/RoboNater/robomate/actions/jobs/$JOB/logs > "$D/windows.log"
 sed 's/\x1b\[[0-9;]*m//g' "$D/windows.log" \
   | awk '/##\[group\]Run changed_tests_file=/{hdr=1;next} hdr && /##\[endgroup\]/{hdr=0;on=1;next} on && /##\[group\]/{exit} on' \
-  | grep -E ' =+ .*(passed|failed|skipped|error)|SKIPPED \[|FAILED |ERROR |No changed test files'
+  > "$D/step.txt"
+grep -E ' =+ .*(passed|failed|skipped|error)|SKIPPED \[|FAILED |ERROR |No changed test files' "$D/step.txt"
+# Skips per file (a folded [N] adds N), then the skipped files the PR did not
+# change; see "Attribute each skip to its file" in section 4.
+grep -E 'SKIPPED \[' "$D/step.txt" \
+  | sed -E 's/.*SKIPPED \[([0-9]+)\] ([^:]+\.py):[0-9]+: .*$/\2 \1/' \
+  | tr '\\' '/' \
+  | awk '{count[$1] += $2} END {for (file in count) printf "%4d %s\n", count[file], file}' \
+  | sort -k2 > "$D/skips-per-file.txt"
+cat "$D/skips-per-file.txt"
+gh pr diff <pr-number> --repo RoboNater/robomate --name-only | sort -u > "$D/pr-changed.txt"
+awk '{print $2}' "$D/skips-per-file.txt" | sort -u > "$D/skipped-files.txt"
+echo "skipped files not changed by this PR:"
+comm -23 "$D/skipped-files.txt" "$D/pr-changed.txt"
 ```
 
 ## 3. Anchor on the step's script, not its name
@@ -54,9 +67,10 @@ name, so the changed-test section starts at
 `##[group]Run changed_tests_file="$RUNNER_TEMP/changed-tests"`, not
 "Run changed test files". The group echoes the whole script — including
 `echo "No changed test files to run."` — which is why a naive grep for that
-phrase matches script text instead of output. The `awk` above prints only what
-follows the `##[endgroup]` that closes that group, stopping at the next
-`##[group]` (the full-suite step).
+phrase matches script text instead of output. The `awk` above writes only what
+follows the `##[endgroup]` that closes that group to `$D/step.txt`, stopping at
+the next `##[group]` (the full-suite step); the `grep` prints its summary and
+skip lines.
 
 ## 4. What counts as a pass
 
@@ -90,6 +104,35 @@ The step passed for real when:
   skip's location identifies one specific non-material test — not a shared
   helper, fixture, or folded group, none of which can say which test skipped.
 
+**Attribute each skip to its file before calling it non-material.** CI checks
+out the merge ref, which includes `main`'s newer commits, while the step diffs
+`PR_BASE_SHA...HEAD` against the PR's recorded base; the list can therefore
+contain test files `main` changed since that base, not only the PR's own. In
+PR #844 round 1 the step reported `269 passed, 2 skipped`, and both skips were
+in `tests/test_start_run.py`, a file that came from `main` through the merge
+ref rather than from the PR. The snippet above prints skips per file and then
+the skipped files that `gh pr diff <PR> --name-only` does not list. An
+unlisted `tests/test_*.py` file whose own test skipped is not material for
+this PR; an unlisted `conftest.py` or other helper is still uncertain, because
+pytest reports a skip at the line that raised it and an unchanged helper can
+hide a changed test's skip — use the native evidence described below. A skip
+in a changed file is one the criteria above must account for.
+
+The subset also changes order. `-n auto` over only the changed files can
+expose a pre-existing ordering bug in an untouched **test** (PR #935): that
+run's failure was in `tests/test_agent_launcher.py`, a file the PR changed.
+Identify the failing test and the worker order before blaming the PR; the
+file alone does not say.
+
+**Compare a changed test's skip with the base run.** When a file the PR
+changed has a skip, check whether that test ran at the base before accepting
+the skip. Read the base commit's `windows` job with the same extraction, or
+the test's skip condition when no base log covers it. A test that ran at base
+and skips at head is a coverage loss to report, not an expected skip: in
+PR #928 a test moved onto the shared `short_lane_tmp` fixture began skipping
+on Windows, the skip was visible and was accepted, and the loss reached `main`
+(#943).
+
 When the step's output leaves a material test's outcome uncertain — folded
 groups, skips sited in shared helpers or fixtures (including a singleton
 whose location names no test), or reason-free logs from before `-rs` — the
@@ -101,7 +144,14 @@ outcomes, for example `uv run --locked pytest <files> -vv`, which prints
 `No changed test files to run.` means the PR changed no `tests/test_*.py`
 file, so the step ran nothing; changed helpers such as `tests/conftest.py` and
 `tests/fake_harness.py` run only in the full suite. A summary naming `failed`
-or `error` is a failure, not a pass.
+or `error` is a failure, not a pass. A green step is not yet a green job: the
+step can pass while the full `windows` job fails (PR #833 round 1). In that
+round the failing full-suite test was one of the PR's own tests, and it had
+passed in the changed-test step, so a changed test can itself pass in the step
+and fail later in the full suite (a race); a hanging test elsewhere also fails
+only the job. A red job after a green step is therefore not evidence that the
+failure is unrelated to the PR. The merge gate requires the whole `windows`
+job green on the approved head.
 
 ## 5. PowerShell equivalent
 
@@ -111,6 +161,7 @@ The same steps for a Windows agent's shell; the state machine mirrors the
 ```powershell
 $D = New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) (New-Guid))
 $sha = '<head-sha>'   # the PR head SHA CI ran on
+$pr = '<pr-number>'
 $run = gh run list --repo RoboNater/robomate --commit $sha --workflow ci.yml --json databaseId -q '.[0].databaseId'
 $job = gh api "repos/RoboNater/robomate/actions/runs/$run/jobs" -q '.jobs[] | select(.name=="windows") | .id'
 gh api "repos/RoboNater/robomate/actions/jobs/$job" -q '.status + " " + (.conclusion // "-")'   # must be "completed ..."
@@ -118,7 +169,7 @@ gh api "repos/RoboNater/robomate/actions/jobs/$job" -q '.status + " " + (.conclu
 $esc = [char]27
 gh api --allow-escape-sequences "repos/RoboNater/robomate/actions/jobs/$job/logs" > "$D/windows.log"
 $clean = (Get-Content "$D/windows.log" -Raw) -replace "$esc\[[0-9;]*m", ''
-$inScript = $false; $collect = $false
+$inScript = $false; $collect = $false; $step = @()
 foreach ($line in ($clean -split "`r?`n")) {
   if (-not $inScript -and $line -match '##\[group\]Run changed_tests_file=') { $inScript = $true; continue }
   if ($inScript -and -not $collect) {
@@ -127,7 +178,20 @@ foreach ($line in ($clean -split "`r?`n")) {
   }
   if ($collect) {
     if ($line -match '##\[group\]') { break }
-    if ($line -match ' =+ .*(passed|failed|skipped|error)|SKIPPED \[|FAILED |ERROR |No changed test files') { $line }
+    if ($line -match ' =+ .*(passed|failed|skipped|error)|SKIPPED \[|FAILED |ERROR |No changed test files') { $step += $line }
   }
 }
+$step
+# Skips per file (a folded [N] adds N), then the skipped files the PR did not
+# change; see "Attribute each skip to its file" in section 4.
+$skips = @{}
+foreach ($line in $step) {
+  if ($line -match 'SKIPPED \[(\d+)\] ([^:]+\.py):\d+: ') {
+    $file = $Matches[2] -replace '\\', '/'
+    $skips[$file] = [int]$skips[$file] + [int]$Matches[1]
+  }
+}
+$skips.GetEnumerator() | Sort-Object Name | ForEach-Object { '{0,4} {1}' -f $_.Value, $_.Key }
+$prChanged = @(gh pr diff $pr --repo RoboNater/robomate --name-only) -replace '\\', '/'
+$skips.Keys | Where-Object { $_ -notin $prChanged }
 ```
