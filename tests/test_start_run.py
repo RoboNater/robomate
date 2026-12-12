@@ -838,6 +838,8 @@ def github_issue(
     state: str = "OPEN",
     title: str = "Do the work",
     pull_requests: tuple[tuple[int, str, str], ...] = (),
+    has_next: bool = False,
+    end_cursor: str | None = None,
 ) -> dict[str, Any]:
     return {
         "data": {
@@ -847,10 +849,14 @@ def github_issue(
                     "state": state,
                     "title": title,
                     "closedByPullRequestsReferences": {
+                        "pageInfo": {
+                            "hasNextPage": has_next,
+                            "endCursor": end_cursor or ("cursor-1" if has_next else None),
+                        },
                         "nodes": [
                             {"number": pr, "state": pr_state, "url": url}
                             for pr, pr_state, url in pull_requests
-                        ]
+                        ],
                     },
                 }
             }
@@ -937,8 +943,112 @@ def test_the_github_read_names_the_issue_and_its_closing_pull_requests() -> None
     assert command[:3] == ["gh", "api", "graphql"]
     query = command[command.index("-f") + 1]
     assert "closedByPullRequestsReferences" in query
+    assert "pageInfo{hasNextPage endCursor}" in query
+    assert "after:$cursor" in query
     for field in ("owner=RoboNater", "name=robomate", "number=849"):
         assert field in command
+
+
+def test_the_github_read_follows_a_next_page_to_a_merged_closing_pr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#903: a merged PR beyond the first page is still seen and refused."""
+
+    pages = [
+        github_issue(
+            pull_requests=tuple(
+                (
+                    700 + index,
+                    "OPEN",
+                    f"https://github.com/RoboNater/robomate/pull/{700 + index}",
+                )
+                for index in range(20)
+            ),
+            has_next=True,
+            end_cursor="cursor-2",
+        ),
+        github_issue(
+            pull_requests=((77, "MERGED", "https://github.com/RoboNater/robomate/pull/77"),)
+        ),
+    ]
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        return pages[len(commands) - 1]
+
+    with pytest.raises(ValueError, match="merged change request #77"):
+        START.preflight_issue(issue_values(), read_json=read)
+
+    assert len(commands) == 2
+    assert "cursor=cursor-2" not in commands[0]
+    assert "cursor=cursor-2" in commands[1]
+    assert "issue #849: Do the work (open)" in capsys.readouterr().out
+
+
+def test_a_merged_closing_pr_on_the_first_page_stops_the_read() -> None:
+    """#903: once a merged closing PR is found, later pages are not requested."""
+
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        return github_issue(
+            pull_requests=((78, "MERGED", "https://github.com/RoboNater/robomate/pull/78"),),
+            has_next=True,
+            end_cursor="cursor-2",
+        )
+
+    state = START.read_issue_state(issue_values(), read_json=read)
+
+    assert state.merged_pull_requests == (
+        START.MergedPullRequest(78, "https://github.com/RoboNater/robomate/pull/78"),
+    )
+    assert len(commands) == 1
+
+
+def test_closing_references_past_the_page_limit_warn_instead_of_starting_silently(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#903: an unread tail of closing references is reported, not ignored silently."""
+
+    monkeypatch.setattr(START, "_GITHUB_CLOSING_PAGE_LIMIT", 2)
+    page = github_issue(
+        pull_requests=((601, "OPEN", "https://github.com/RoboNater/robomate/pull/601"),),
+        has_next=True,
+        end_cursor="more",
+    )
+    calls = 0
+
+    def read(command: Sequence[str]) -> Any:
+        nonlocal calls
+        calls += 1
+        return page
+
+    START.preflight_issue(issue_values(), read_json=read)
+
+    out = capsys.readouterr().out
+    assert calls == 2
+    assert "closing references for issue #849 incomplete: checked the first 2" in out
+    assert "a merged change request may be missed" in out
+
+
+def test_forge_json_decodes_one_document_or_paginated_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#903: `glab api --paginate` prints one array per page, back to back."""
+
+    outputs = iter(['{"issue": 1}', '[{"iid": 1}][{"iid": 2}]', ""])
+
+    def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, next(outputs), "")
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+
+    assert START.forge_json(["glab", "api", "one"]) == {"issue": 1}
+    assert START.forge_json(["glab", "api", "two"]) == [{"iid": 1}, {"iid": 2}]
+    with pytest.raises(START.IssueReadError, match="returned no JSON"):
+        START.forge_json(["glab", "api", "three"])
 
 
 def test_a_read_failure_warns_and_continues(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1012,7 +1122,7 @@ def test_the_gitlab_read_uses_glab_and_follows_a_merged_closing_mr(
     def read(command: Sequence[str]) -> Any:
         commands.append(list(command))
         endpoint = command[2]
-        if endpoint.endswith("/closed_by"):
+        if "closed_by" in endpoint:
             return [
                 {
                     "iid": 44,
@@ -1035,8 +1145,47 @@ def test_the_gitlab_read_uses_glab_and_follows_a_merged_closing_mr(
     assert "issue #12: GitLab work (open)" in capsys.readouterr().out
     assert commands[0][:2] == ["glab", "api"]
     assert commands[0][2] == "projects/group%2Fproject/issues/12"
-    assert commands[1][2] == "projects/group%2Fproject/issues/12/closed_by"
+    assert commands[1][2] == "projects/group%2Fproject/issues/12/closed_by?per_page=100"
+    assert "--paginate" in commands[1]
     assert "--hostname=gitlab.example" in commands[0]
+
+
+def test_the_gitlab_read_decodes_every_paginated_closing_merge_request_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#903: glab api --paginate prints one array per page; a merged MR on page 2 counts."""
+
+    def page(*rows: str) -> str:
+        return "[" + ",".join(rows) + "]"
+
+    issued = '{"iid":12,"state":"opened","title":"GitLab work"}'
+    closing = page(
+        '{"iid":44,"state":"opened","web_url":'
+        '"https://gitlab.example/group/project/-/merge_requests/44"}'
+    ) + page(
+        '{"iid":45,"state":"merged","web_url":'
+        '"https://gitlab.example/group/project/-/merge_requests/45"}'
+    )
+    seen: list[list[str]] = []
+
+    def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        body = closing if "closed_by" in command[2] else issued
+        return subprocess.CompletedProcess(command, 0, body, "")
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+
+    with pytest.raises(ValueError, match="merged change request #45"):
+        START.preflight_issue(
+            issue_values(
+                issue=12,
+                repository="https://gitlab.example/group/project.git",
+                forge="gitlab",
+            )
+        )
+
+    assert "--paginate" in seen[1]
+    assert "issue #12: GitLab work (open)" in capsys.readouterr().out
 
 
 def test_start_refuses_a_closed_issue_before_creating_the_run_dir(

@@ -730,17 +730,48 @@ class IssueState:
     merged_pull_requests: tuple[MergedPullRequest, ...] = ()
 
 
-#: One read-only forge call, at most; a slower forge degrades to a warning.
+#: Each read-only forge call gets this long; a slower forge degrades to a warning.
 ISSUE_READ_TIMEOUT_S = 30.0
-#: `nodes` carries each closing PR's own state, so one GraphQL query answers both rules.
+#: `nodes` carries each closing PR's own state and `pageInfo` drives following
+#: later pages, so one GraphQL query answers both rules (#903).
 _GITHUB_ISSUE_QUERY = (
-    "query($owner:String!,$name:String!,$number:Int!){"
+    "query($owner:String!,$name:String!,$number:Int!,$cursor:String){"
     "repository(owner:$owner,name:$name){issue(number:$number){"
     "number state title "
-    "closedByPullRequestsReferences(first:20){nodes{number state url}}}}}"
+    "closedByPullRequestsReferences(first:20,after:$cursor){"
+    "pageInfo{hasNextPage endCursor}nodes{number state url}}}}}"
 )
+#: Closing references are read a page at a time; a merged PR is usually in the
+#: first. Stop after this many pages and warn rather than follow without bound.
+_GITHUB_CLOSING_PAGE_LIMIT = 20
 #: A lane name such as `j3025-i502` names the issue it was prepared for (#849).
 _LANE_ISSUE = re.compile(r"(?:^|[-_.])i(\d+)(?:$|[-_.])", re.IGNORECASE)
+
+
+def _decode_json_output(text: str) -> Any:
+    """Decode one JSON value, or the concatenated arrays `glab api --paginate` prints.
+
+    GitLab's pagination prints one JSON array per page back to back
+    (``[...][...]``), which plain ``json.loads`` refuses; flatten them in order.
+    """
+
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    items: list[Any] = []
+    pos = 0
+    while pos < len(text):
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(text):
+            break
+        value, pos = decoder.raw_decode(text, idx=pos)
+        if not isinstance(value, list):
+            raise ValueError("concatenated JSON output is not all arrays")
+        items.extend(value)
+    return items
 
 
 def forge_json(command: Sequence[str]) -> Any:
@@ -763,8 +794,10 @@ def forge_json(command: Sequence[str]) -> Any:
     if done.returncode != 0:
         detail = (done.stderr.strip() or done.stdout.strip() or f"exit {done.returncode}")[-500:]
         raise IssueReadError(f"{' '.join(command[:3])} failed: {detail}")
+    if not done.stdout.strip():
+        raise IssueReadError(f"{' '.join(command[:3])} returned no JSON")
     try:
-        return json.loads(done.stdout)
+        return _decode_json_output(done.stdout)
     except ValueError:
         raise IssueReadError(f"{' '.join(command[:3])} returned no JSON") from None
 
@@ -797,17 +830,50 @@ def _github_issue(payload: Any) -> dict[str, Any]:
     return issue
 
 
-def _merged_nodes(issue: Mapping[str, Any]) -> list[MergedPullRequest]:
-    """The merged closing change requests in a GitHub GraphQL issue payload."""
+def _issue_identity(issue: Mapping[str, Any]) -> tuple[int, str, bool]:
+    """The issue's number, title and closed flag from a GraphQL issue payload."""
+
+    state = str(issue.get("state") or "").upper()
+    if state not in ("OPEN", "CLOSED"):
+        raise IssueReadError(f"gh api graphql returned an unexpected issue state {state!r}")
+    number = issue.get("number")
+    title = issue.get("title")
+    if not isinstance(number, int) or not isinstance(title, str):
+        raise IssueReadError("gh api graphql returned an issue without number or title")
+    return number, title, state == "CLOSED"
+
+
+def _closing_nodes(issue: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The closing-reference nodes in a GitHub GraphQL issue payload."""
 
     refs = issue.get("closedByPullRequestsReferences")
     nodes = refs.get("nodes") if isinstance(refs, dict) else None
     if not isinstance(nodes, list):
         return []
+    return [node for node in nodes if isinstance(node, dict)]
+
+
+def _closing_page_info(issue: Mapping[str, Any]) -> tuple[bool, str]:
+    """Whether another page of closing references exists, and its cursor (#903)."""
+
+    refs = issue.get("closedByPullRequestsReferences")
+    page_info = refs.get("pageInfo") if isinstance(refs, dict) else None
+    if not isinstance(page_info, dict):
+        raise IssueReadError("gh api graphql returned closing references without pageInfo")
+    has_next = page_info.get("hasNextPage")
+    if not isinstance(has_next, bool):
+        raise IssueReadError("gh api graphql returned pageInfo without hasNextPage")
+    end_cursor = page_info.get("endCursor")
+    if has_next and (not isinstance(end_cursor, str) or not end_cursor):
+        raise IssueReadError("gh api graphql returned hasNextPage without an endCursor")
+    return has_next, end_cursor if isinstance(end_cursor, str) else ""
+
+
+def _merged_nodes(nodes: Sequence[Mapping[str, Any]]) -> list[MergedPullRequest]:
+    """The merged closing change requests among GitHub GraphQL closing nodes."""
+
     merged: list[MergedPullRequest] = []
     for node in nodes:
-        if not isinstance(node, dict):
-            continue
         state = str(node.get("state") or "").upper()
         if state != "MERGED":
             continue
@@ -822,8 +888,15 @@ def _merged_nodes(issue: Mapping[str, Any]) -> list[MergedPullRequest]:
 def _read_github_issue(
     owner: str, name: str, number: int, read_json: Callable[[Sequence[str]], Any]
 ) -> IssueState:
-    payload = read_json(
-        [
+    """Read the issue and every page of closing PRs, stopping at the first merged one."""
+
+    identity: tuple[int, str, bool] | None = None
+    merged: list[MergedPullRequest] = []
+    checked = 0
+    cursor: str | None = None
+    pages = 0
+    while True:
+        command = [
             "gh",
             "api",
             "graphql",
@@ -836,20 +909,34 @@ def _read_github_issue(
             "-F",
             f"number={number}",
         ]
-    )
-    issue = _github_issue(payload)
-    state = str(issue.get("state") or "").upper()
-    if state not in ("OPEN", "CLOSED"):
-        raise IssueReadError(f"gh api graphql returned an unexpected issue state {state!r}")
-    issue_number = issue.get("number")
-    title = issue.get("title")
-    if not isinstance(issue_number, int) or not isinstance(title, str):
-        raise IssueReadError("gh api graphql returned an issue without number or title")
+        if cursor is not None:
+            command.extend(["-f", f"cursor={cursor}"])
+        payload = read_json(command)
+        issue = _github_issue(payload)
+        pages += 1
+        if identity is None:
+            identity = _issue_identity(issue)
+        nodes = _closing_nodes(issue)
+        checked += len(nodes)
+        merged.extend(_merged_nodes(nodes))
+        has_next, end_cursor = _closing_page_info(issue)
+        if merged or not has_next:
+            break
+        if pages >= _GITHUB_CLOSING_PAGE_LIMIT:
+            say(
+                f"warning: closing references for issue #{number} incomplete: "
+                f"checked the first {checked}; a merged change request may be missed"
+            )
+            break
+        cursor = end_cursor
+    if identity is None:  # the loop's first read raises IssueReadError instead
+        raise IssueReadError("gh api graphql returned no issue")
+    issue_number, title, closed = identity
     return IssueState(
         number=issue_number,
         title=title,
-        closed=state == "CLOSED",
-        merged_pull_requests=tuple(_merged_nodes(issue)),
+        closed=closed,
+        merged_pull_requests=tuple(merged),
     )
 
 
@@ -874,7 +961,9 @@ def _read_gitlab_issue(
         raise IssueReadError("glab api returned an issue without iid or title")
     merged: list[MergedPullRequest] = []
     if state == "opened":
-        closes = read_json(["glab", *project.api(f"issues/{number}/closed_by")])
+        closes = read_json(
+            ["glab", *project.api(f"issues/{number}/closed_by?per_page=100", paginate=True)]
+        )
         if not isinstance(closes, list):
             raise IssueReadError("glab api returned no closing merge requests")
         for merge_request in closes:
