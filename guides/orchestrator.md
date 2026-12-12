@@ -982,7 +982,11 @@ automatically file issues or add them to required findings.
 
 Workers' one final report is labelled `collected_before_closeout`: it predates
 the implementer's close-out task and cannot contain that task's outcomes.
-The later authoritative `CloseoutResult` supplies those dispositions. After
+The later authoritative `CloseoutResult` supplies those dispositions. Before
+you write your report's `outstanding_items`, or make any claim in it about a
+change request (that it is open, merged, or has checks pending), re-read its
+current state from the forge with your forge appendix's change-request state
+read; report what that read shows, with the time of the read. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,

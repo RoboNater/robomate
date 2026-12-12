@@ -1667,3 +1667,127 @@ def test_served_orchestrator_guide_names_who_proposes_filed_decision_items(forge
         "the orchestrator is never named as the decider",
     ):
         assert fragment in follow_up, f"orchestrator/{forge} FOLLOW-UP missing {fragment!r}"
+
+
+def _normalized_guide_file(path: Path) -> str:
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_worker_guide_rereads_the_change_request_before_closeout(forge: str) -> None:
+    """#915: a closeout report's PR state comes from a fresh forge read."""
+
+    guide = served_guide("worker", forge)
+    section = guide.split(
+        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        1,
+    )[1].split("3. When assigned", 1)[0]
+    for fragment in (
+        "Before you write `outstanding_items`",
+        "or make any claim about the change request",
+        "that it is open, merged, or has checks pending",
+        "re-read its current state from the forge",
+        "your forge appendix's change-request state read",
+        "report what that read shows, with the time of the read",
+    ):
+        assert fragment in section, f"worker/{forge} closeout paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command", "fields"),
+    [
+        (
+            "github.md",
+            "gh pr view <number> --json state,mergedAt,statusCheckRollup",
+            ("state", "mergedAt", "statusCheckRollup"),
+        ),
+        (
+            "gitlab.md",
+            "glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>",
+            (".state", ".merged_at", "pipeline"),
+        ),
+    ],
+)
+def test_forge_appendices_name_the_change_request_state_read(
+    appendix: str, command: str, fields: tuple[str, ...]
+) -> None:
+    """#915: each worker appendix names the closeout state read in its PR section."""
+
+    text = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    section = text.split("## Change requests", 1)[1].split("## ", 1)[0]
+    assert "Read a change request's current state" in section
+    assert command in section, f"{appendix} PR section missing {command!r}"
+    assert "before a report states whether the change request is open or merged" in section
+    assert "time of the read" in section
+    for field in fields:
+        assert field in section, f"{appendix} PR section missing {field!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_rereads_before_reporting_change_request_state(
+    forge: str,
+) -> None:
+    """#915: Alice's own report also reports only a fresh change-request read."""
+
+    guide = served_guide("orchestrator", forge)
+    section = guide.split(
+        "Workers' one final report is labelled `collected_before_closeout`",
+        1,
+    )[1].split("Ordinary runs require no roadmap decision", 1)[0]
+    for fragment in (
+        "Before you write your report's `outstanding_items`",
+        "or make any claim in it about a change request",
+        "that it is open, merged, or has checks pending",
+        "re-read its current state from the forge",
+        "your forge appendix's change-request state read",
+        "report what that read shows, with the time of the read",
+    ):
+        assert fragment in section, f"orchestrator/{forge} report paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_closeout_guide_rereads_before_reporting_change_request_state(
+    forge: str,
+) -> None:
+    """#915: the CloseoutResult reports only a fresh change-request read."""
+
+    guide = served_guide("closeout", forge)
+    section = guide.split("Do not silently mark unfinished work done", 1)[1].split(
+        "Submit a `CloseoutResult`", 1
+    )[0]
+    for fragment in (
+        "Before any field of the `CloseoutResult`",
+        "`summary`, an item, a step's `note`, or `blocker`",
+        "states whether the change request is open, merged, or has checks pending",
+        "re-read its current state from the forge",
+        "your forge appendix's change-request state read",
+        "report what that read shows, with the time of the read",
+    ):
+        assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command", "fields"),
+    [
+        (
+            "orchestrator-github.md",
+            "gh pr view <pr_url> --json state,mergedAt,statusCheckRollup",
+            ("mergedAt", "statusCheckRollup"),
+        ),
+        (
+            "orchestrator-gitlab.md",
+            "glab api --hostname <host> projects/<group%2Fproject>/merge_requests/<iid>",
+            (".merged_at", "head pipeline"),
+        ),
+    ],
+)
+def test_orchestrator_appendices_name_the_change_request_state_read(
+    appendix: str, command: str, fields: tuple[str, ...]
+) -> None:
+    """#915: each orchestrator appendix names the state read her report uses."""
+
+    text = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    assert command in text, f"{appendix} missing {command!r}"
+    assert "time of the read" in text
+    for field in fields:
+        assert field in text, f"{appendix} missing {field!r}"
