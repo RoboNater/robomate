@@ -405,10 +405,11 @@ async def test_certifier_pause_crosses_deadline_without_failing(
     assert frozen_clock.elapsed >= 10
 
 
+@pytest.mark.parametrize("harness", ["codex", "claude-code"])
 async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+    harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:
-    cfg = configuration(hold_s=3, lost_after_s=8)
+    cfg = configuration(harness=harness, hold_s=3, lost_after_s=8)
     attempt = Attempt(uuid4().hex, cfg, "Join")
     root = tmp_path / attempt.identity
     announced = asyncio.Event()
@@ -546,6 +547,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
             assert await call("await_assignment", timeout_s=0) == {"timeout": True}
             await advance_pause()
             task_ids: list[str] = []
+            cycle_2_instructions = ""
             for cycle in range(1, 4):
                 task = await call("await_assignment", timeout_s=LIVENESS_S)
                 task_id = task["task_id"]
@@ -563,6 +565,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                     )
                 elif cycle == 2:
                     store = launch["store"]
+                    cycle_2_instructions = store.get_task(task_id).instructions
                     assert store.sweep(cfg.lost_after_s) == []
                     for _ in range(long_work_s):
                         await tick()
@@ -592,6 +595,18 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 elif cycle == 2:
                     await advance_pause()
             assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
+    if harness == "claude-code":
+        # Claude Code 2.1.337 blocks standalone `sleep` (#952).
+        python = "python" if os.name == "nt" else "python3"
+        assert f'`{python} -c "import time; time.sleep({long_work_s})"`' in cycle_2_instructions
+        assert f"`sleep {long_work_s}`" not in cycle_2_instructions
+    else:
+        # Other harnesses keep the foreground `sleep`, or the PowerShell
+        # cmdlet on Windows (#880).
+        command = (
+            f"Start-Sleep -Seconds {long_work_s}" if os.name == "nt" else f"sleep {long_work_s}"
+        )
+        assert f"`{command}`" in cycle_2_instructions
     assert attempt.evidence["Joined bridge instance"] == joined["worker_instance_id"]
     assert [attempt.evidence[f"Cycle {number} task ID"] for number in range(1, 4)] == task_ids
     assert attempt.evidence["Worker question timeout"] == "Observed before reply"
