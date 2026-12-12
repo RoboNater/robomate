@@ -49,7 +49,11 @@ change request, or merge it.
    mutation check ends with a control run in the same copy with the fix
    restored: it must pass, and the failure without the fix must come from the
    test's own assertion, not from an environment error. Name in the change
-   request what was reverted and the failure it produced.
+   request what was reverted and the failure it produced. When a fix's condition
+   combines several checks, a fix makes several changes, or a test claims to
+   cover each member of a set, mutate each part on its own (fakes included) and
+   report the matrix; a surviving mutation is an untested part. Never write an
+   assertion that cannot fail.
    When a whole-tree format or lint check fails reading a file under `.claude/`
    (a sandboxed Claude Code session can leave unreadable placeholders there),
    scope the check to tracked files (for example `git ls-files '*.py' '*.pyi'`)
