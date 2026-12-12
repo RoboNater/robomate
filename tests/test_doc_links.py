@@ -134,6 +134,8 @@ def test_relative_link_fragments_resolve(doc: Path) -> None:
 
 @pytest.mark.parametrize("doc", DOCS, ids=lambda path: path.relative_to(ROOT).as_posix())
 def test_cited_tests_exist(doc: Path) -> None:
+    """#853: check every DOCS entry; a cited name must exist, and match a file it names."""
+
     defined = _defined_tests()
     problems: list[str] = []
     for paragraph in _paragraphs(_without_fences(doc.read_text(encoding="utf-8"))):
