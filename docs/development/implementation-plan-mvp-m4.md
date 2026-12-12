@@ -74,15 +74,15 @@ Deliverable inventory:
 
 | §13 deliverable item | State | Evidence on main | Remaining work |
 |---|---|---|---|
-| Per-agent strict report models | done | Collection: `test_strict_models_and_evidence`, `test_verified_claims_and_finding_references` | Keep separate from task dispositions |
-| Durable bounded collection before release | done | Collection: `test_isolated_collection_scenario`, `test_request_survives_restart_and_a2a_splits_parts` | Scheduled policy refinements #386/#424 stay separate |
+| Per-agent strict report models | done | Collection: `test_strict_models_and_evidence`, `test_verified_claims_and_finding_references` in `tests/test_closeout.py` | Keep separate from task dispositions |
+| Durable bounded collection before release | done | Collection: `test_isolated_collection_scenario`, `test_request_survives_restart_and_a2a_splits_parts` in `tests/test_closeout.py` | Scheduled policy refinements #386/#424 stay separate |
 | `closeout` task role | partial | Core accepts arbitrary task role strings; Collection scenario assigns a string `closeout`; standing-role helper allows it | No `TaskRole.CLOSEOUT`, role guide, stored obligation snapshot or role-specific typed completion; Step 1 |
 | `CloseoutResult` and validator | missing | Core: `TaskResult` union has implementer/reviewer/rebase only; mappings with `outcome` parse as `ImplementerResult` | Step 1; retrospective model tests are not this validator |
 | `done` check | missing | Core: `set_workflow_status` finalizes collection and activates the queue without checking forge state or close-out | Step 2; existing done tests demonstrate lifecycle, not the spec gate |
 | Run report | missing | Views exports only `closeout/report-<ordinal>.md` and `index.json`; Core writes manifest | Step 3, then appendix in Step 5 |
 | `robomate report [run]` | missing | CLI parser has no `report` command | Step 3 |
 | `robomate abandon` | missing | Common workflow statuses and CLI parser lack `abandoned`/`abandon` | Step 4 |
-| Repo `nits_issue` | partial | Layers parses/validates it; `test_precedence_for_each_key_class_on_linux_and_windows_paths` | No closeout consumer or configured-nit validation; Step 1 |
+| Repo `nits_issue` | partial | Layers parses/validates it; `test_precedence_for_each_key_class_on_linux_and_windows_paths` in `tests/test_config_layers.py` | No closeout consumer or configured-nit validation; Step 1 |
 | Repo `followup_label` | partial | Layers tests precedence and default | No closeout assignment consumer; Step 1 |
 | Repo `closeout_steps` | partial | Layers tests validated ordered steps | No frozen task snapshot or step-result coverage; Step 1 |
 | `ask_user` inbox, `robomate inbox/answer` | done | #129–#132 / PRs #138, #139, #141, #143; `tests/test_rpc.py::test_hub_answer_needs_the_operator_and_answers_once`, `test_escalation_is_left_only_once_the_operator_has_answered`; CLI inbox/answer tests; scripted #133 / PR #153 and real #134 | #185/#186 are additional visibility, not missing escalation authority |
@@ -817,9 +817,9 @@ question/reply, report submission before receipt, terminal export interruption, 
 queued activation after done. Count assignments, review/merge calls, filing, release and
 receipts; duplicates must not be hidden by the test journal.
 
-Main already covers component cases: worker detach and takeover in `test_worker_client`,
-orchestrator session fencing/redelivery in `test_orchestrator_bridge`, crash points in
-`test_mock_alice`, atomic retries in `test_idempotency`, restart manifest in `test_store`,
+Main already covers component cases: worker detach and takeover in `tests/test_worker_client.py`,
+orchestrator session fencing/redelivery in `tests/test_orchestrator_bridge.py`, crash points in
+`tests/test_mock_alice.py`, atomic retries in `tests/test_idempotency.py`, restart manifest in `tests/test_store.py`,
 and CLI hub identity/port reuse. What is missing is their composition with the new
 closeout/finalization seams and real harness evidence. Add those cases only. Run the
 existing simulated standby cases for both wall-only jumps and matching-clock gaps,
