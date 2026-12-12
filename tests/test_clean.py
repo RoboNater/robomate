@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -818,3 +819,698 @@ def test_safe_accepts_proven_head_with_a_broken_remote_tracking_ref(
     clean(monkeypatch, "--safe")
     assert not path.exists()
     assert branch not in _git(cleanup_repo, "branch", "--format=%(refname:short)").splitlines()
+
+
+def _record_area(
+    state: Path,
+    agent: str,
+    run_id: str,
+    hub_id: str,
+    *,
+    lane: Path | None = None,
+    cache: Path | None = None,
+    launcher_pid: int | None = None,
+    pid: int | None = None,
+    ended: bool = True,
+    log_name: str | None = None,
+) -> None:
+    """Write the launch row the launcher uses to record an agent's temp areas."""
+
+    sessions = state / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    row: dict[str, Any] = {"event": "start", "agent": agent, "hub_id": hub_id, "run_id": run_id}
+    if lane is not None:
+        row["lane_tmp_dir"] = str(lane)
+    if cache is not None:
+        row["uv_cache_dir"] = str(cache)
+    if launcher_pid is not None:
+        row["launcher_pid"] = launcher_pid
+    if pid is not None:
+        row["pid"] = pid
+    with (sessions / (log_name or f"{agent}.jsonl")).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row) + "\n")
+        if ended:
+            end: dict[str, Any] = {
+                "event": "exit",
+                "agent": agent,
+                "hub_id": hub_id,
+                "run_id": run_id,
+            }
+            if pid is not None:
+                end["pid"] = pid
+            stream.write(json.dumps(end) + "\n")
+
+
+def _write_manifest(state: Path, run_id: str, hub_id: str, status: str = "done") -> None:
+    run_dir = state / "runs" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "manifest.json").write_text(
+        json.dumps({"run_id": run_id, "status": status, "hub": {"hub_id": hub_id}}),
+        encoding="utf-8",
+    )
+
+
+def _make_dir(path: Path) -> Path:
+    path.mkdir(parents=True)
+    (path / "scratch.txt").write_text("scratch\n", encoding="utf-8")
+    return path
+
+
+def _make_directory_link(link: Path, target: Path) -> None:
+    """Create a symlink, or a native Windows junction when that privilege is absent."""
+
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+    )
+    if created.returncode != 0:
+        pytest.skip("Windows symlink privilege or junction support required")
+
+
+def _is_directory_link(path: Path) -> bool:
+    return path.is_symlink() or (os.name == "nt" and os.path.isjunction(path))
+
+
+def test_clean_removes_recorded_temp_areas_and_empty_lane_run_parents(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    state = manager.state_dir
+    default_run = "20261210_aaaa1111"
+    lane_run = "20261210_bbbb2222"
+    run_dir = tmp_path / "operator-run"
+    default_lane = _make_dir(run_dir / "tmp" / "bob")
+    default_cache = _make_dir(default_lane / "uv-cache")
+    lane_root = tmp_path / "lane-root"
+    lane_dir = _make_dir(lane_root / lane_run / "bob")
+    lane_cache = _make_dir(run_dir / "tmp" / "charlie" / "uv-cache")
+    real_cache = _make_dir(tmp_path / "real-uv-cache")
+    monkeypatch.setenv("UV_CACHE_DIR", str(real_cache))
+    _write_manifest(state, default_run, manager.hub_id)
+    _write_manifest(state, lane_run, manager.hub_id)
+    _record_area(state, "bob", default_run, manager.hub_id, lane=default_lane, cache=default_cache)
+    # An archived log for another harness still records an area this hub made.
+    _record_area(
+        state,
+        "charlie",
+        lane_run,
+        manager.hub_id,
+        lane=lane_dir,
+        cache=lane_cache,
+        log_name="charlie.1.jsonl",
+    )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert not default_lane.exists() and not default_cache.exists()
+    assert not lane_dir.exists() and not lane_cache.exists()
+    assert not (lane_root / lane_run).exists()
+    assert lane_root.is_dir()
+    assert real_cache.is_dir() and (real_cache / "scratch.txt").is_file()
+    assert f"Removed agent lane tmp directory: {default_lane}" in out
+    assert f"Removed agent uv cache: {default_cache}" in out
+    assert f"Removed agent lane tmp directory: {lane_dir}" in out
+    assert f"Removed agent uv cache: {lane_cache}" in out
+    assert f"Removed empty lane tmp run directory: {lane_root / lane_run}" in out
+
+
+def test_safe_still_removes_recorded_temp_areas(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_cccc3333"
+    lane = _make_dir(tmp_path / "safe-lane")
+    cache = _make_dir(tmp_path / "safe-cache")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane, cache=cache)
+
+    clean(monkeypatch, "--safe")
+
+    assert not lane.exists() and not cache.exists()
+    assert f"Removed agent lane tmp directory: {lane}" in capsys.readouterr().out
+
+
+def test_clean_skips_an_area_whose_launcher_is_still_running(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_dddd4444"
+    lane = _make_dir(tmp_path / "live-lane")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        run_id,
+        manager.hub_id,
+        lane=lane,
+        launcher_pid=os.getpid(),
+        pid=os.getpid(),
+        ended=False,
+    )
+
+    clean(monkeypatch)
+
+    assert lane.is_dir()
+    assert f"Skipped {lane}: its agent launcher is still running" in capsys.readouterr().out
+
+
+def test_clean_skips_an_unfinished_or_unprovable_run(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    running_run = "20261210_eeee5555"
+    missing_run = "20261210_ffff6666"
+    running_lane = _make_dir(tmp_path / "active-lane")
+    missing_lane = _make_dir(tmp_path / "missing-lane")
+    _write_manifest(manager.state_dir, running_run, manager.hub_id, status="active")
+    _record_area(manager.state_dir, "bob", running_run, manager.hub_id, lane=running_lane)
+    _record_area(manager.state_dir, "bob", missing_run, manager.hub_id, lane=missing_lane)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert running_lane.is_dir() and missing_lane.is_dir()
+    assert f"Skipped {running_lane}: run {running_run} is not finished (status active)" in out
+    assert (
+        f"Skipped {missing_lane}: run {missing_run} has no manifest, so it cannot be shown "
+        "finished" in out
+    )
+
+
+def test_clean_refuses_a_recorded_path_that_is_a_symlink(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_abcd7777"
+    target = _make_dir(tmp_path / "outside")
+    link = tmp_path / "linked-lane"
+    _make_directory_link(link, target)
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=link)
+
+    clean(monkeypatch)
+
+    assert _is_directory_link(link)
+    assert target.is_dir() and (target / "scratch.txt").is_file()
+    assert f"Refused {link}: recorded path is a symlink or junction" in capsys.readouterr().out
+
+
+def test_clean_does_not_follow_a_symlink_inside_an_area(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_abcd8888"
+    outside = _make_dir(tmp_path / "outside")
+    lane = _make_dir(tmp_path / "lane")
+    _make_directory_link(lane / "escape", outside)
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane)
+
+    clean(monkeypatch)
+
+    assert not lane.exists()
+    assert outside.is_dir() and (outside / "scratch.txt").is_file()
+
+
+def test_clean_refuses_shared_caches_the_lane_root_and_cross_agent_paths(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    state = manager.state_dir
+    run_id = "20261210_abcd9999"
+    lane_root = tmp_path / "lane-root"
+    lane_dir = _make_dir(lane_root / run_id / "bob")
+    real_cache = _make_dir(tmp_path / "real-uv-cache")
+    monkeypatch.setenv("UV_CACHE_DIR", str(real_cache))
+    shared = _make_dir(tmp_path / "shared")
+    charlie_lane = _make_dir(shared / "charlie")
+    _write_manifest(state, run_id, manager.hub_id)
+    _record_area(state, "bob", run_id, manager.hub_id, lane=lane_dir)
+    _record_area(state, "bob", run_id, manager.hub_id, lane=lane_root, cache=real_cache)
+    _record_area(state, "bob", run_id, manager.hub_id, lane=shared)
+    _record_area(state, "charlie", run_id, manager.hub_id, lane=charlie_lane)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert not lane_dir.exists() and not (lane_root / run_id).exists()
+    assert not charlie_lane.exists() and shared.is_dir()
+    assert lane_root.is_dir()
+    assert real_cache.is_dir() and (real_cache / "scratch.txt").is_file()
+    assert f"Refused {lane_root}: recorded path is or contains the lane tmp root" in out
+    assert (
+        f"Refused {real_cache}: recorded path is, contains or lies inside the real uv cache" in out
+    )
+    assert f"Refused {shared}: recorded path contains another recorded temp area" in out
+
+
+def test_clean_refuses_a_recorded_path_whose_ancestor_is_a_link(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-1: a replaced <root>/<run_id> must not redirect removal elsewhere."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_link1111"
+    unrelated = _make_dir(tmp_path / "unrelated")
+    unrelated_bob = _make_dir(unrelated / "bob")
+    lane_root = tmp_path / "lane-root"
+    lane_root.mkdir()
+    _make_directory_link(lane_root / run_id, unrelated)
+    lane = lane_root / run_id / "bob"
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert unrelated.is_dir() and (unrelated_bob / "scratch.txt").is_file()
+    assert _is_directory_link(lane_root / run_id)
+    assert f"Refused {lane}: recorded path is redirected through {lane_root / run_id}" in out
+
+
+def test_clean_does_not_remove_a_run_parent_without_eligible_children(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-2: the empty-parent sweep must not bypass the run/liveness guards."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    active_run = "20261210_active1111"
+    live_run = "20261210_live2222"
+    lane_root = tmp_path / "lane-root"
+    missing_lane = lane_root / active_run / "bob"
+    missing_lane.parent.mkdir(parents=True)
+    live_lane = _make_dir(lane_root / live_run / "bob")
+    gone_lane = _make_dir(lane_root / live_run / "charlie")
+    _write_manifest(manager.state_dir, active_run, manager.hub_id, status="active")
+    _write_manifest(manager.state_dir, live_run, manager.hub_id)
+    _record_area(manager.state_dir, "bob", active_run, manager.hub_id, lane=missing_lane)
+    _record_area(manager.state_dir, "charlie", live_run, manager.hub_id, lane=gone_lane)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        live_run,
+        manager.hub_id,
+        lane=live_lane,
+        launcher_pid=os.getpid(),
+        ended=False,
+    )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert (lane_root / active_run).is_dir()
+    assert lane_root.is_dir() and live_lane.is_dir() and not gone_lane.exists()
+    assert f"Skipped {missing_lane}: run {active_run} is not finished (status active)" in out
+    assert f"Skipped {live_lane}: its agent launcher is still running" in out
+    assert f"Skipped {lane_root / live_run}: it still holds a recorded temp area" in out
+
+
+def test_clean_refuses_an_ancestor_of_a_shared_cache(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-3: a recorded parent of the uv/gh caches must not take them down."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_caches111"
+    shared = tmp_path / "shared-caches"
+    uv_cache = _make_dir(shared / "uv")
+    xdg_cache = _make_dir(shared / "xdg")
+    gh_cache = _make_dir(xdg_cache / "gh")
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv_cache))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=shared)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert shared.is_dir() and (uv_cache / "scratch.txt").is_file()
+    assert (gh_cache / "scratch.txt").is_file()
+    assert f"Refused {shared}: recorded path is, contains or lies inside the real uv cache" in out
+
+
+def test_clean_keeps_an_area_while_its_launcher_supervisor_runs(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-4: the launcher, not the harness child, owns the area's lifetime."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_super1111"
+    lane = _make_dir(tmp_path / "supervised-lane")
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        run_id,
+        manager.hub_id,
+        lane=lane,
+        launcher_pid=os.getpid(),
+        pid=child.pid,
+        ended=True,
+    )
+
+    clean(monkeypatch)
+
+    assert lane.is_dir()
+    assert f"Skipped {lane}: its agent launcher is still running" in capsys.readouterr().out
+
+
+def test_clean_refuses_a_stale_parent_that_holds_a_live_area(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-4: same-agent records cannot recursively delete a live nested area."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_stale1111"
+    stale = _make_dir(tmp_path / "stale")
+    live = _make_dir(stale / "live")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=stale)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        run_id,
+        manager.hub_id,
+        lane=live,
+        launcher_pid=os.getpid(),
+        ended=False,
+    )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert stale.is_dir() and live.is_dir() and (live / "scratch.txt").is_file()
+    assert f"Skipped {live}: its agent launcher is still running" in out
+    assert f"Refused {stale}: recorded path contains {live}, which cannot be removed" in out
+
+
+def test_clean_parent_sweep_refuses_a_redirected_run_directory(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-1/r1-2: the parent sweep re-checks links before rmdir."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_redirect11"
+    lane_root = tmp_path / "lane-root"
+    lane = _make_dir(lane_root / run_id / "bob")
+    unrelated = _make_dir(tmp_path / "unrelated-parent")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=lane)
+    original = shutil.rmtree
+
+    def replace_parent_after_removal(path: Path) -> None:
+        original(path)
+        if path == lane:
+            parent = lane_root / run_id
+            parent.rmdir()
+            _make_directory_link(parent, unrelated)
+
+    monkeypatch.setattr(shutil, "rmtree", replace_parent_after_removal)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert unrelated.is_dir() and (unrelated / "scratch.txt").is_file()
+    assert (
+        f"Refused {lane_root / run_id}: lane tmp run directory is redirected through "
+        f"{lane_root / run_id}" in out
+    )
+
+
+def test_clean_refuses_host_and_effective_temp_roots_under_a_temp_override(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r3-1: TMPDIR/TEMP/TMP must not hide the host's own temp root."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_tempoverride"
+    configured = _make_dir(tmp_path / "configured-temp")
+    host = _make_dir(tmp_path / "host-temp")
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(configured))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(configured))
+    monkeypatch.setattr(cleanup, "platform_temp_roots", lambda: [host])
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=configured)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=host)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert configured.is_dir() and (configured / "scratch.txt").is_file()
+    assert host.is_dir() and (host / "scratch.txt").is_file()
+    assert (
+        f"Refused {configured}: recorded path is or contains a system temp root "
+        f"({configured})" in out
+    )
+    assert f"Refused {host}: recorded path is or contains a system temp root ({host})" in out
+
+
+def test_clean_ignores_temp_areas_recorded_for_another_hub(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_abcd0000"
+    lane = _make_dir(tmp_path / "other-hub-lane")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, "another-hub", lane=lane)
+
+    clean(monkeypatch)
+
+    assert lane.is_dir()
+    assert "other-hub-lane" not in capsys.readouterr().out
+
+
+def test_clean_keeps_a_run_parent_when_a_deeper_area_is_kept(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-2: every blocked descendant, including a missing one, keeps the parent."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_deeper1111"
+    lane_root = tmp_path / "lane-root"
+    parent = lane_root / run_id
+    direct_lane = _make_dir(parent / "bob")
+    missing_cache = parent / "charlie" / "uv-cache"
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=direct_lane)
+    _record_area(
+        manager.state_dir,
+        "charlie",
+        run_id,
+        manager.hub_id,
+        cache=missing_cache,
+        launcher_pid=os.getpid(),
+        ended=False,
+    )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert not direct_lane.exists()
+    assert parent.is_dir() and lane_root.is_dir()
+    assert f"Skipped {missing_cache}: its agent launcher is still running" in out
+    assert (
+        f"Skipped {parent}: it still holds a recorded temp area that was kept "
+        f"({missing_cache})" in out
+    )
+
+
+def test_clean_does_not_let_a_newer_pidless_exit_mask_an_older_live_harness(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-4: an end row closes only the launch in whose window it appears."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    older_run = "20261210_older11111"
+    newer_run = "20261210_newer11111"
+    older_lane = _make_dir(tmp_path / "older-lane")
+    newer_lane = _make_dir(tmp_path / "newer-lane")
+    launcher = subprocess.Popen([sys.executable, "-c", "pass"])
+    launcher.wait()
+    newer_launcher = subprocess.Popen([sys.executable, "-c", "pass"])
+    newer_launcher.wait()
+    _write_manifest(manager.state_dir, older_run, manager.hub_id)
+    _write_manifest(manager.state_dir, newer_run, manager.hub_id)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        older_run,
+        manager.hub_id,
+        lane=older_lane,
+        launcher_pid=launcher.pid,
+        pid=os.getpid(),
+        ended=False,
+    )
+    _record_area(
+        manager.state_dir,
+        "bob",
+        newer_run,
+        manager.hub_id,
+        lane=newer_lane,
+        launcher_pid=newer_launcher.pid,
+        pid=launcher.pid,
+        ended=False,
+    )
+    with (manager.state_dir / "sessions" / "bob.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(
+            json.dumps(
+                {"event": "exit", "agent": "bob", "hub_id": manager.hub_id, "run_id": newer_run}
+            )
+            + "\n"
+        )
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert older_lane.is_dir() and (older_lane / "scratch.txt").is_file()
+    assert not newer_lane.exists()
+    assert f"Skipped {older_lane}: its agent launcher is still running" in out
+
+
+def test_clean_keeps_a_recorded_cache_inside_a_live_lane(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r1-4: an area inside a live one is protected before any deletion."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_inside1111"
+    lane = _make_dir(tmp_path / "live-lane")
+    cache = _make_dir(lane / "uv-cache")
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(
+        manager.state_dir,
+        "bob",
+        run_id,
+        manager.hub_id,
+        lane=lane,
+        launcher_pid=os.getpid(),
+        ended=False,
+    )
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, cache=cache)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert lane.is_dir() and cache.is_dir() and (cache / "scratch.txt").is_file()
+    assert f"Skipped {lane}: its agent launcher is still running" in out
+    assert (
+        f"Refused {cache}: recorded path is inside {lane}, which cannot be removed "
+        f"(its agent launcher is still running)" in out
+    )
+
+
+def test_clean_refuses_a_lane_that_is_a_registered_worktree(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r2-1: the selected hub's worktree stays under the worktree guards."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    worktree, _ = manager.ensure("bob")
+    keep = worktree / "work.txt"
+    keep.write_text("keep\n", encoding="utf-8")
+    run_id = "20261210_worktree111"
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=worktree)
+
+    with pytest.raises(SystemExit) as exc:
+        clean(monkeypatch, "--safe")
+
+    assert exc.value.code == 1
+    assert worktree.is_dir() and keep.is_file()
+    assert (
+        f"Refused {worktree}: recorded path is, contains or lies inside the registered "
+        f"worktree {worktree}" in capsys.readouterr().out
+    )
+
+
+def test_clean_refuses_another_hubs_worktree_recorded_as_a_lane(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r2-1: a lane record cannot bypass the cross-hub worktree guard."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    other, _, _ = make_manager(cleanup_repo, tmp_path, hub="other")
+    other_worktree, _ = other.ensure("bob")
+    keep = other_worktree / "keep.txt"
+    keep.write_text("keep\n", encoding="utf-8")
+    run_id = "20261210_worktree222"
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=other_worktree)
+
+    clean(monkeypatch)
+
+    assert other_worktree.is_dir() and keep.is_file()
+    assert (
+        f"Refused {other_worktree}: recorded path is, contains or lies inside the "
+        f"registered worktree {other_worktree}" in capsys.readouterr().out
+    )

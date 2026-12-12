@@ -538,8 +538,9 @@ name doesn't have to fit the socket limit; `UV_CACHE_DIR` stays in `run_dir`.
 `start-run.py` creates each per-agent directory with an exclusive create and
 mode `0700` on POSIX, refuses a root or directory another user owns or a
 pre-existing run directory, records each path in the launcher's launch rows,
-and prints `<root>/<run_id>` at the end for the operator to remove when it is
-no longer needed. On Linux, Claude Code's bridge sockets
+and prints `<root>/<run_id>` at the end. `robomate clean` removes the recorded
+per-agent directories and the empty run directory once the run has finished;
+you can also remove them yourself. On Linux, Claude Code's bridge sockets
 (`claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock`) allow the lane
 tmp directory at most 72 bytes: `start-run.py` reports an over-long one and
 refuses it before any agent starts, and `agent-launcher.py start` and `resume`
@@ -552,7 +553,7 @@ Key run options
 | Key | Purpose |
 |---|---|
 | `repository`, `run_parent_dir`, `run_dir` | The clone is `<run_dir>/<hub_name>`; new optional `hub_name` and `hub_port` (0: first free from 8420). |
-| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses another user's root or a pre-existing run directory, records each path and prints the run's path at the end. The files are left for you to remove. |
+| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses another user's root or a pre-existing run directory, records each path and prints the run's path at the end. `robomate clean` removes the recorded directories and the empty run directory after the run finishes; you can also remove them yourself. |
 | `issue` / `work_file` | Mutually exclusive. The statement goes to `robomate submit`, with the counter text below. |
 | `account` | Required. The statement ends with `Forge comment identity account: <account>.`, which Alice uses for comment identities. |
 | `reservations` | Adds the reservations issue and counter procedure to the statement; without the key it says no issue was supplied. |
@@ -1112,18 +1113,42 @@ included in the run's report once its workflow has been initialized.
 
 After delivery, stop the hub with `robomate down` in its owning checkout.
 Run `robomate clean` there (or select it with `--hub`) to remove the selected
-hub's generated agent worktrees and its local `robomate/<hub>/...` branches.
-Clean requires a stopped hub. By default it removes a worktree whatever its
-state, including uncommitted changes, a detached HEAD or commits no remote ref
-reaches, and deletes the hub's agent branches whether or not their merge is
-proven. Before it drops work no remote ref reaches, it prints the worktree path
-or branch name and head SHA; the commits stay recoverable with
-`git branch <name> <sha>` until git's garbage collection runs.
+hub's generated agent worktrees, its local `robomate/<hub>/...` branches, and
+the per-agent temporary areas its finished runs recorded. Clean requires a
+stopped hub. By default it removes a worktree whatever its state, including
+uncommitted changes, a detached HEAD or commits no remote ref reaches, and
+deletes the hub's agent branches whether or not their merge is proven. Before
+it drops work no remote ref reaches, it prints the worktree path or branch name
+and head SHA; the commits stay recoverable with `git branch <name> <sha>` until
+git's garbage collection runs.
 
 Pass `--safe` for the conservative cleanup: it refuses a worktree with
 uncommitted changes or unpushed commits and keeps a branch unless its exact tip
-is proven merged. Run `git fetch --all --prune` first either way, so
-remote-tracking refs reflect published work and deleted remote branches.
+is proven merged. Temp areas are still removed under `--safe`, because they
+hold scratch files, never work that needs review. Run `git fetch --all --prune`
+first either way, so remote-tracking refs reflect published work and deleted
+remote branches.
+
+The temporary areas come from the hub's session records: each compact
+`lane_tmp_dir` and per-agent `uv_cache_dir` that a launch row recorded for a
+finished run (`done` or `abandoned`), plus an empty `<lane_tmp_root>/<run_id>`
+directory those runs leave behind. Only recorded paths are considered. A
+recorded path is refused when it is, or passes through, a symlink or junction;
+is not a directory; is, contains or lies inside the hub's state, checkout, the
+current directory, a registered git worktree, or a shared user cache
+(`uv cache dir`, gh's cache); or **is or contains** the effective temp root, a
+`TMPDIR`/`TEMP`/`TMP` override, one of the platform's shared temp directories
+(`/tmp`, `/var/tmp` on POSIX; `%SystemRoot%\Temp` and the user temp directory on
+Windows), or `lane_tmp_root` itself. A directory *beneath* a temp root or
+`lane_tmp_root` is the normal per-agent area and is removed; only the root
+itself and an ancestor whose removal would take it are protected, so a
+`lane_tmp_root` under `/tmp` works. Removal never follows a symlink inside an
+area, and an ancestor replaced by a link after the launch row was written makes
+the path ineligible. An area whose launcher process is still running, or whose
+run has no manifest or is not `done`/`abandoned`, is skipped with a message, and
+every recorded area nested inside it is kept with it. The empty lane run
+directory is removed only when no recorded area beneath it was kept. Clean
+prints every path it removes.
 
 Clean never removes the current directory, a worktree holding hub state or
 credentials, another hub's worktree, a worktree locked for another reason, or a

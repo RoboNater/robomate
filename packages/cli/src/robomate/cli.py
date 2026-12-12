@@ -2766,7 +2766,7 @@ def _relocate(selector: str | None) -> None:
 def _clean(selector: str | None, *, safe: bool = False) -> None:
     """Operator-only cleanup; serialize with startup and require a stopped hub."""
 
-    from robomate.clean import clean_worktrees, cleanup_target
+    from robomate.clean import clean_temp_areas, clean_worktrees, cleanup_target
 
     escape_unencodable_output()
     read_token_file(operator_token_path(), "operator token")
@@ -2784,6 +2784,10 @@ def _clean(selector: str | None, *, safe: bool = False) -> None:
                 raise RuntimeError(
                     f"{hub.label()} is running or starting; stop it with robomate down first"
                 ) from None
+        # Temp areas hold no unmerged work, so both modes remove them before
+        # worktree cleanup, which --safe may refuse. Temp cleanup refuses any
+        # registered worktree so those guards stay in charge.
+        clean_temp_areas(repo, hub)
         clean_worktrees(repo, hub, safe=safe)
     print(f"Cleaned {hub.label()}; hub state and runs were kept.")
 
@@ -3109,21 +3113,29 @@ def main() -> None:
     workspace.add_argument("--token-file", metavar="FILE", help="remote hub bearer token file")
     clean = commands.add_parser(
         "clean",
-        help="remove a stopped hub's agent worktrees and local agent branches (operator-only)",
+        help=(
+            "remove a stopped hub's agent worktrees, local agent branches and recorded "
+            "per-agent temp areas (operator-only)"
+        ),
         description=(
-            "Remove a stopped hub's agent worktrees and its local robomate/<hub>/... "
-            "branches. By default a worktree is removed whatever its state and a branch "
-            "whatever its merge state, after printing the path or branch name and head "
-            "SHA of any work no remote ref reaches; --safe refuses dirty or unpushed "
-            "worktrees and keeps branches without merge proof. First run "
-            "git fetch --all --prune successfully: cleanup uses local remote-tracking "
-            "refs to check for unpushed work."
+            "Remove a stopped hub's agent worktrees, its local robomate/<hub>/... "
+            "branches, and the per-agent temp areas its finished runs recorded. By "
+            "default a worktree is removed whatever its state and a branch whatever "
+            "its merge state, after printing the path or branch name and head SHA of "
+            "any work no remote ref reaches; --safe refuses dirty or unpushed "
+            "worktrees and keeps branches without merge proof. Recorded lane tmp "
+            "directories and per-agent uv caches are removed in both modes: they hold "
+            "no unmerged work. First run git fetch --all --prune successfully: cleanup "
+            "uses local remote-tracking refs to check for unpushed work."
         ),
     )
     clean.add_argument(
         "--safe",
         action="store_true",
-        help="keep dirty or unpushed worktrees and branches without merge proof",
+        help=(
+            "keep dirty or unpushed worktrees and branches without merge proof "
+            "(recorded temp areas are still removed)"
+        ),
     )
     for command in (
         down,

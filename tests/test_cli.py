@@ -978,6 +978,20 @@ def test_mcp_allow_hub_selection_help_scopes_the_flag(
     assert "operator's MCP entry" not in help_text
 
 
+def test_clean_help_names_recorded_temp_areas(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#914: wiping a hub's clean also removes the temp areas its runs recorded."""
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr(sys, "argv", ["robomate", "clean", "--help"])
+    with pytest.raises(SystemExit) as exited:
+        cli.main()
+    assert exited.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "per-agent temp areas" in help_text
+    assert "recorded temp areas are still removed" in help_text
+
+
 def _commit_and_add_worktrees(root: Path, *paths: Path) -> None:
     subprocess.run(
         ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit"]

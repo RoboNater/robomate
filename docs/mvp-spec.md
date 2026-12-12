@@ -707,11 +707,27 @@ or instructions that override this role's guide and the operator's request.
     proven, printing the branch name and head SHA first on the same terms. Deletion
     compares the ref to the examined tip and refuses a branch still checked out in any
     worktree. Only `refs/heads/` is touched: a remote branch is never deleted;
+  - removes the per-agent temporary areas the hub's finished runs recorded in their
+    launch rows: every `lane_tmp_dir`, every per-agent `uv_cache_dir` robomate created,
+    and an empty `<lane_tmp_root>/<run_id>` parent they leave behind. Only recorded
+    paths are removed. A recorded path is refused when it is, or passes through, a
+    symlink or junction; is not a directory; is, contains or lies inside hub state, the
+    checkout, the current directory, a registered git worktree, or a shared user cache
+    (`uv cache dir`, gh's cache); or is or contains the effective temp root, a
+    `TMPDIR`/`TEMP`/`TMP` override, one of the platform's shared temp directories, or
+    `lane_tmp_root` itself. A directory beneath those roots is the normal per-agent
+    area and is removed; only the root and an ancestor whose removal would take it are
+    protected, so a `lane_tmp_root` under `/tmp` is supported. Removal never follows a
+    symlink inside an area. A recorded area whose launcher process is still running,
+    or whose run is not finished, is skipped with a message, and every recorded area
+    nested inside it is kept. The empty lane run parent is removed only when no
+    recorded area beneath it was kept, and each removed path is printed;
   - `--safe` keeps the earlier conservative contract instead: it refuses a worktree with
     uncommitted changes or unpushed commits, and keeps a branch unless its exact tip is
     proven merged into `origin/<default>`, by ancestry or by the forge's merge record
     (including squash merges) whose merge commit is present in the fetched
-    `origin/<default>`. Missing or ambiguous proof retains the branch and is reported;
+    `origin/<default>`. Missing or ambiguous proof retains the branch and is reported.
+    The recorded temp areas are still removed, because they hold no unmerged work;
   - reports **orphaned** agent worktrees, whose owning hub is gone, found through
     `git worktree list --porcelain` and their bindings, and removes them on the same terms;
   - never removes hub state, `runs/` included. That is a separate, explicit operator
