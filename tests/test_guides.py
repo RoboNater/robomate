@@ -1802,7 +1802,8 @@ def test_served_orchestrator_guide_tracks_triage_removed_checks(forge: str) -> N
         "The FOLLOW-UP route keeps filing", 1
     )[0]
     for fragment in (
-        "A check the issue's triage note removed from merge acceptance is not a team-agreed deferral",
+        "A check the issue's triage note removed from merge acceptance is not a "
+        "team-agreed deferral",
         "needs no new tracking issue",
         "an entry in the repository's live-validation issue",
         "ordinary runs will exercise",
