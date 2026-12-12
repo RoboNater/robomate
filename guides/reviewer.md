@@ -89,7 +89,11 @@ merge the change request, or rely on the implementer's summary as evidence.
    same copy with the fix restored: it must pass, and the failure without the
    fix must come from the test's own assertion, not from an environment error. A
    regression test that passes with and without the fix is a blocking finding
-   against the issue's regression-test acceptance item.
+   against the issue's regression-test acceptance item. When a fix's condition
+   combines several checks, a fix makes several changes, or a test claims to
+   cover each member of a set, mutate each part on its own (fakes included) and
+   report the matrix; a surviving mutation is an untested part. Never write an
+   assertion that cannot fail.
    Check added or changed tests against the project's testing documentation,
    including any recipe for a test that launches a subprocess, checks a process
    ID or liveness, asserts what a child process receives, runs the project's

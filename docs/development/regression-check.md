@@ -15,6 +15,21 @@ it must pass, and the failure without the fix must come from the test's own
 assertion, not from an environment error. Name in the change request what was
 reverted and the failure it produced.
 
+## Minimal mutation
+
+Prefer patching the fix's behaviour out on the branch head over restoring base
+files: a restored base file also reverts unrelated changes the test depends
+on, so a failure can come from setup rather than the test's assertion. When you
+do restore base files, restore every file the tests depend on — helpers,
+fixtures and fakes too — and keep the PR head's new names and test-facing
+signatures, so the test still calls what it expects. Treat `KeyError`,
+`ImportError`, `AttributeError`, a `TypeError` on a signature, or a timeout
+from a missing parameter as inconclusive: the mutation broke the checkout, so
+run a narrower mutation instead.
+
+Inputs must reach each check: give fixtures values that exercise the check
+under mutation, so no default bypasses it.
+
 ## Scratch copy
 
 Commit the increment first, then make an absolute scratch copy of the branch
@@ -23,7 +38,10 @@ head:
 ```sh
 M=$(mktemp -d)
 git archive <sha> | tar -x -C "$M"
-git archive <base> <path> | tar -x -C "$M"   # restore each pre-fix changed file
+# Only if restoring base files (see Minimal mutation); otherwise patch the
+# fix's behaviour out in "$M". Restore every file the tests depend on —
+# helpers, fixtures and fakes too — not only the pre-fix changed files:
+git archive <base> <path> | tar -x -C "$M"
 ```
 
 Run the test from `$M` with the workspace venv, putting the copy's sources
