@@ -29,13 +29,21 @@ class EnduranceError(RuntimeError):
 
 
 def _long_work_action(harness: str | None, duration_s: float) -> str:
-    # Claude Code 2.1.337 has no TaskOutput tool, so every harness gets one
-    # foreground sleep with its shell-tool timeout raised above the duration.
-    # Claude Code's Bash tool takes `sleep` on every platform; checked on
-    # Claude Code 2.1.337 (#880).
-    command = f"sleep {duration_s:g}"
-    if os.name == "nt" and harness != "claude-code":
+    # Claude Code 2.1.337 has no TaskOutput tool (#880), so every harness gets
+    # one foreground sleep with its shell-tool timeout raised above the
+    # duration. Claude Code 2.1.337 also blocks a standalone `sleep` in its
+    # Bash tool ("Blocked: standalone sleep", #952), but a foreground Python
+    # sleep was live-verified past 120 s on 2.1.337; Python 3 is already a
+    # `robomate certify` prerequisite on every platform. Claude Code runs Bash
+    # through Git Bash on Windows, where `python` works; other harnesses keep
+    # `sleep` on POSIX and the PowerShell cmdlet on Windows (#880).
+    if harness == "claude-code":
+        python = "python" if os.name == "nt" else "python3"
+        command = f'{python} -c "import time; time.sleep({duration_s:g})"'
+    elif os.name == "nt":
         command = f"Start-Sleep -Seconds {duration_s:g}"
+    else:
+        command = f"sleep {duration_s:g}"
     return (
         f"Run exactly `{command}` as one foreground shell command, setting the "
         "shell-tool timeout higher than the sleep duration. If the shell tool returns a "
