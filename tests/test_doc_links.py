@@ -1,8 +1,8 @@
 """Relative Markdown links in the top-level and docs Markdown resolve to files (#68).
 
 A fragment on a relative Markdown link must also match a heading or explicit
-anchor in its target (#650). Tests cited by name in the testing docs must still
-exist under ``tests/``.
+anchor in its target (#650). Tests cited by name in any checked-in Markdown must
+still exist under ``tests/``.
 """
 
 import re
@@ -19,11 +19,6 @@ DOCS = sorted(
         ROOT / "scripts" / "poc" / "README.md",
         *(ROOT / "docs").rglob("*.md"),
     }
-)
-CITED_TEST_DOCS = (
-    ROOT / "docs" / "development" / "regression-check.md",
-    ROOT / "docs" / "development" / "testing-patterns.md",
-    ROOT / "docs" / "development" / "testing-time-and-waits.md",
 )
 FENCE = re.compile(r"^ {0,3}(```|~~~).*?^ {0,3}\1", re.MULTILINE | re.DOTALL)
 CODE_SPAN = re.compile(r"`[^`\n]*`")
@@ -137,7 +132,7 @@ def test_relative_link_fragments_resolve(doc: Path) -> None:
     assert broken == []
 
 
-@pytest.mark.parametrize("doc", CITED_TEST_DOCS, ids=lambda path: path.relative_to(ROOT).as_posix())
+@pytest.mark.parametrize("doc", DOCS, ids=lambda path: path.relative_to(ROOT).as_posix())
 def test_cited_tests_exist(doc: Path) -> None:
     defined = _defined_tests()
     problems: list[str] = []
