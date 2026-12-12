@@ -1,8 +1,8 @@
 """Relative Markdown links in the top-level and docs Markdown resolve to files (#68).
 
 A fragment on a relative Markdown link must also match a heading or explicit
-anchor in its target (#650). Tests cited by name in any checked-in Markdown must
-still exist under ``tests/``.
+anchor in its target (#650). Tests cited by name in the Markdown covered by the
+relative-link checks must still exist under ``tests/``.
 """
 
 import re
