@@ -1587,6 +1587,8 @@ def test_served_implementer_guide_maps_each_requested_item(forge: str) -> None:
         "why it is not in this change request",
         "an operator decision with its question id",
         "a follow-up issue `#N`",
+        "copies of a shared behaviour or instruction you changed",
+        "a rule, phrase, name, field, constant, query or validator",
         "each search hit you leave unchanged",
         "with the reason",
         "Validation lines up to date with the final results before `submit_result`",
@@ -1610,7 +1612,8 @@ def test_served_reviewer_guide_checks_item_map_and_unchanged_hits(forge: str) ->
         "each search hit the implementer leaves unchanged",
         "what the copy says about itself",
         "whether an open issue or a documented procedure still uses it",
-        "a reason the copy contradicts is a finding",
+        "a reason that either check invalidates is a finding",
+        "calls itself historical while an open issue still treats it as the live procedure",
         "Validation lines name the final result of each check",
         "no `running` or `pending` wording for a check that has finished",
     ):

@@ -106,11 +106,13 @@ submit; the reviewer confirms it.
    including items added in comments. Each row gives where the item lives
    (file or section), its test or pin, or why it is not in this change request
    (an operator decision with its question id, or a follow-up issue `#N`).
-   When repository instructions have you search for copies of an instruction
-   you changed, list in the same description each search hit you leave
-   unchanged, with the reason. Bring the description's Validation lines up to
-   date with the final results before `submit_result`: no `running` or
-   `pending` wording remains for a check that has since finished.
+   When repository instructions have you search for copies of a shared
+   behaviour or instruction you changed — a rule, phrase, name, field,
+   constant, query or validator — list in the same description each search
+   hit you leave unchanged, with the reason. Bring the description's
+   Validation lines up to date with the final results before `submit_result`:
+   no `running` or `pending` wording remains for a check that has since
+   finished.
 
    <!-- Folded issues: #827. -->
 
