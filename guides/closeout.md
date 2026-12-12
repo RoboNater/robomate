@@ -19,10 +19,11 @@ For every indexed step submit its index and `done`. Include a URL when useful;
 if `done` is false, explain it in `note`. Empty lists are valid when there are
 no obligations. Do not silently mark unfinished work done.
 
-Before the `summary`, or any item, states whether the change request is open,
-merged, or has checks pending, re-read its current state from the forge with
-your forge appendix's change-request state read; report what that read shows,
-with the time of the read.
+Before any field of the `CloseoutResult` — `summary`, an item, a step's `note`,
+or `blocker` — states whether the change request is open, merged, or has checks
+pending, re-read its current state from the forge with your forge appendix's
+change-request state read; report what that read shows, with the time of the
+read.
 
 Submit a `CloseoutResult` with `outcome` (`completed`, `blocked`, or `failed`),
 `items`, `steps`, and `summary`. For blocked or failed work explain the reason

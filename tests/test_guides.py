@@ -1752,9 +1752,13 @@ def test_served_closeout_guide_rereads_before_reporting_change_request_state(
     """#915: the CloseoutResult reports only a fresh change-request read."""
 
     guide = served_guide("closeout", forge)
-    section = guide.split("Before the `summary`", 1)[1].split("Submit a `CloseoutResult`", 1)[0]
+    section = guide.split("Do not silently mark unfinished work done", 1)[1].split(
+        "Submit a `CloseoutResult`", 1
+    )[0]
     for fragment in (
-        "or any item, states whether the change request is open, merged, or has checks pending",
+        "Before any field of the `CloseoutResult`",
+        "`summary`, an item, a step's `note`, or `blocker`",
+        "states whether the change request is open, merged, or has checks pending",
         "re-read its current state from the forge",
         "your forge appendix's change-request state read",
         "report what that read shows, with the time of the read",
