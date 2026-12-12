@@ -1345,6 +1345,8 @@ def start_hub(run: Run) -> dict[str, Any]:
     if run.values["hub_port"]:
         words += ["--port", str(run.values["hub_port"])]
     stream = run.log_file("hub")
+    # The child writes this file's descriptor directly; name UTF-8 explicitly
+    # anyway so no locale default can apply if the stream is ever a pipe (#871).
     run.hub = subprocess.Popen(
         words,
         cwd=run.checkout,
@@ -1353,6 +1355,8 @@ def start_hub(run: Run) -> dict[str, Any]:
         stdout=stream,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     say(f"starting hub {run.name} (log {run.logs_dir / 'hub.log'})")
     deadline = time.monotonic() + HUB_START_TIMEOUT_S
@@ -1454,6 +1458,8 @@ def start_agents(run: Run) -> None:
         environment = operator_environment(run.checkout) | {
             log_append.RUN_LOG_ENV: str((run.logs_dir / f"{agent}.log").resolve())
         }
+        # The log file is opened as UTF-8; name the same decoding on the Popen
+        # so no locale default can apply if the stream is ever a pipe (#871).
         run.agents[agent] = subprocess.Popen(
             words,
             cwd=run.checkout,
@@ -1462,6 +1468,8 @@ def start_agents(run: Run) -> None:
             stdout=run.log_file(agent),
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         say(
             f"started {agent} ({AGENTS[agent]}, {harness_of(run.values, agent)}) "
