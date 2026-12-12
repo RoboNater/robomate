@@ -222,9 +222,7 @@ current test on `main`, and the **failure it catches**.
 
   ```python
   alice = WorkerHubClient(
-      WorkerSettings.unjoined(
-          cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}
-      ),
+      WorkerSettings.unjoined(cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}),
       http,
   )
   joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
