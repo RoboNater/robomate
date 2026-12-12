@@ -55,6 +55,8 @@ def detect_major_version(
             env=environment,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=10,
         )
@@ -106,6 +108,8 @@ def allowed_roots(
             ["git", "-C", str(worktree), "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=10,
         )
@@ -217,10 +221,12 @@ def read_build_permissions_v2(
             env=environment,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="strict",
             check=False,
             timeout=30,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         print(
             "agent-launcher: warning: `opencode debug agents --standalone` failed or timed out; "
             "falling back to `debug config` permissions",

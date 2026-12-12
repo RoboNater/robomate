@@ -1377,6 +1377,43 @@ def test_start_refuses_a_closed_issue_before_creating_the_run_dir(
     assert not (tmp_path / "run").exists()
 
 
+# -- subprocess text decoding ----------------------------------------------------------
+
+
+def test_start_agents_names_utf8_decoding_for_a_non_ascii_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#871: a real UTF-8 child log is unaffected by the parent's cp1252 locale."""
+
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import sys\nsys.stdout.buffer.write('quote\\u201d\\n'.encode('utf-8'))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        START,
+        "launch_words",
+        lambda run, agent, *, interactive: [sys.executable, str(child)],
+    )
+    monkeypatch.setattr(START, "operator_environment", lambda checkout: dict(os.environ))
+    # Model a Windows cp1252 parent even when this test runs on a UTF-8 host.
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
+    run = START.Run(dict(START.DEFAULTS), {}, tmp_path / "run", tmp_path, "test")
+
+    START.start_agents(run)
+    try:
+        for process in run.agents.values():
+            assert process.wait(timeout=LIVENESS_S) == 0
+    finally:
+        for stream in run.logs:
+            stream.close()
+
+    for agent in START.AGENTS:
+        assert (run.logs_dir / f"{agent}.log").read_bytes() == "quote\u201d\n".encode("utf-8")
+        assert run.agents[agent].encoding == "utf-8"
+        assert run.agents[agent].errors == "replace"
+
+
 # -- end to end ----------------------------------------------------------------------
 
 
