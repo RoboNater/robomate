@@ -694,6 +694,58 @@ def test_a_foreign_lane_tmp_root_is_reported_before_anything_starts(
     assert not run_dir.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_symlinked_lane_tmp_root_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: a link planted at the configured root cannot redirect the ownership check."""
+
+    real = (tmp_path / "real-lanes").resolve()
+    real.mkdir()
+    lane_root = tmp_path / "lanes"
+    values, policy = lane_values(tmp_path, lane_root)
+    # The link appears after the settings resolved the not-yet-existing path.
+    lane_root.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        START.prepare_lane_tmp(run)
+    assert not (real / run.run_id).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_real_lane_tmp_root_still_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: only a symlinked root is refused; a real directory is still usable."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+
+    START.prepare_lane_tmp(run)
+
+    for agent in START.AGENTS:
+        assert (lane_root / run.run_id / agent).is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_lane_tmp_root_under_a_symlinked_parent_is_not_checked(tmp_path: Path) -> None:
+    """#905 triage: intermediate components are not checked, only the root itself."""
+
+    real = tmp_path / "real"
+    (real / "lanes").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+
+    START.check_lane_tmp_root(tmp_path / "link" / "lanes")
+
+
+
 # -- what a start derives -----------------------------------------------------------
 
 

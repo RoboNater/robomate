@@ -500,14 +500,23 @@ def create_lane_tmp_dir(path: Path) -> None:
 
 
 def check_lane_tmp_root(root: Path | None) -> None:
-    """Refuse an existing lane tmp root that is not this user's directory (#796)."""
+    """Refuse an existing lane tmp root that is a symlink or not this user's (#796, #905).
+
+    The final component is checked with ``lstat`` so a link planted in a shared
+    temp directory cannot redirect the owner check. Intermediate components are
+    not checked (#905 triage): only the root itself is refused.
+    """
 
     if root is None:
         return
     try:
-        info = root.stat()
+        info = root.lstat()
     except FileNotFoundError:
         return
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(
+            f"lane_tmp_root {root} is a symbolic link; name the real directory instead"
+        )
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError(f"lane_tmp_root {root} is not a directory")
     if os.name != "nt" and info.st_uid != current_uid():
