@@ -476,6 +476,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         backoff_factor_s=0.01,
     )
     cycles = 0
+    instructions: list[str] = []
     launch_worker = asyncio.Event()
     assignment_timed_out = asyncio.Event()
     question_timed_out = asyncio.Event()
@@ -525,6 +526,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
                     assert assignment.get("task_id"), assignment
                     cycles += 1
                     task_id = assignment["task_id"]
+                    instructions.append(assignment["instructions"])
                     if cycles == 1:
                         assert await worker.ask_orchestrator(
                             task_id, endurance.ENDURANCE_QUESTION, timeout_s=0
@@ -605,6 +607,14 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         "results": 3,
     }
     assert cycles == 3
+    # A non-certify caller (idle_hold_s is None) keeps naming the numeric
+    # worker hold in every cycle (#969).
+    assert len(instructions) == 3
+    for text in instructions:
+        assert (
+            "After completion, keep looping on await_assignment(timeout_s=0); "
+            "retry every timeout until release."
+        ) in text
 
 
 def test_endurance_gives_claude_code_a_foreground_python_sleep_on_posix(

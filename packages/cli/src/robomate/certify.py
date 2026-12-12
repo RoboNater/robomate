@@ -642,9 +642,9 @@ def run(args: argparse.Namespace) -> int:
     )
     identity = uuid4().hex
     join_line = (
-        f"Join robomate as {AGENT}, implementer. Call await_assignment and retry every timeout. "
-        "Follow the task instructions and stay in this turn until await_assignment returns "
-        "release: true."
+        f"Join robomate as {AGENT}, implementer. Call await_assignment without timeout_s "
+        "(use the default profile hold) and retry every timeout. Follow the task instructions "
+        "and stay in this turn until await_assignment returns release: true."
     )
     attempt = Attempt(identity, configuration, join_line)
     date = datetime.now(UTC).date().isoformat()
