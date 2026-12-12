@@ -105,8 +105,12 @@ submit; the reviewer confirms it.
    the check in the description under its own heading, as
    `Proposed live-validation entry: <check>` for a check ordinary runs will
    exercise, or `Tracked on #N: <check>` for an open operator-run issue or
-   pointer comment. Do not edit the repository's live-validation issue
-   yourself; the description's entry is the run's proposal.
+   pointer comment, and for an ordinary deferral's open tracking issue when
+   the triage note named no home. Under a live-validation heading, name the
+   repository's open live-validation issue URL until the entry is published;
+   the entry's own URL replaces it once it exists. Do not edit the
+   repository's live-validation issue yourself; the description's entry is
+   the run's proposal.
 
    When the issue, its comments, or the statement list numbered or bulleted
    requested items, give the change-request description one row per item,

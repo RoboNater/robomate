@@ -1808,8 +1808,12 @@ def test_served_orchestrator_guide_tracks_triage_removed_checks(forge: str) -> N
         "an entry in the repository's live-validation issue",
         "ordinary runs will exercise",
         "open operator-run issue (or a pointer comment on one)",
+        "Until the repository publishes a proposed live-validation entry, its home "
+        "is the open live-validation issue URL together with the proposal's name",
+        "use the entry URL once it exists",
         "Before merge, make sure the change-request description lists the check with that home",
         "If the triage note names no home, route the check as an ordinary deferral",
+        "the open tracking issue that route secures is its home",
     ):
         assert fragment in follow_up, f"orchestrator/{forge} FOLLOW-UP missing {fragment!r}"
 
@@ -1828,6 +1832,9 @@ def test_served_implementer_guide_lists_triage_removed_checks(forge: str) -> Non
         "`Proposed live-validation entry: <check>`",
         "`Tracked on #N: <check>`",
         "an open operator-run issue or pointer comment",
+        "for an ordinary deferral's open tracking issue when the triage note named no home",
+        "name the repository's open live-validation issue URL until the entry is published",
+        "the entry's own URL replaces it once it exists",
         "Do not edit the repository's live-validation issue yourself",
     ):
         assert fragment in step6, f"implementer/{forge} step 6 missing {fragment!r}"
@@ -1844,8 +1851,10 @@ def test_served_reviewer_guide_checks_triage_removed_checks(forge: str) -> None:
     for fragment in (
         "For each check the issue's triage note removed from merge acceptance",
         "check that the change-request description lists it with its home",
-        "an entry in the repository's live-validation issue",
+        "a published entry in the repository's live-validation issue",
+        "the open live-validation issue URL with the named proposal until that entry is published",
         "an open operator-run issue or its pointer comment",
+        "an ordinary deferral's open tracking issue when the triage note named no home",
         "A missing one is a finding",
     ):
         assert fragment in step5, f"reviewer/{forge} step 5 missing {fragment!r}"
@@ -1862,8 +1871,11 @@ def test_served_orchestrator_guide_reports_triage_removed_checks_outstanding(
     for fragment in (
         "A check the issue's triage note removed from merge acceptance is listed "
         "with its home's URL",
-        "its live-validation entry, or the open operator-run issue or pointer comment",
-        "never reported as `none`",
+        "its live-validation entry, or the open live-validation issue URL with the "
+        "named proposal until that entry is published",
+        "the open operator-run issue or pointer comment",
+        "an ordinary deferral's open tracking issue",
+        "Never report it as `none`",
     ):
         assert fragment in wrap_up, f"orchestrator/{forge} WRAP-UP missing {fragment!r}"
 
