@@ -372,11 +372,10 @@ def test_join_line_leaves_the_hold_to_the_negotiated_default(
     monkeypatch.setattr(certify, "_attempt", successful_attempt)
     assert certify.run(arguments(harness="codex", mode="headless")) == 0
     [line] = lines
-    # Codex 0.174.0 kept a join-line timeout_s=15 for every call, so cycle 1's
-    # long hold never happened (#880). Omitting timeout_s lets
-    # join.wait_profile.default_wait_s reach the published profile limit.
-    assert "timeout_s" not in line
-    assert "Call await_assignment and retry every timeout" in line
+    # Codex 0.174.0 invented a 60 s hold from a bare "call await_assignment"
+    # (#969), so the join line says explicitly to omit timeout_s.
+    assert "Call await_assignment without timeout_s (use the default profile hold)" in line
+    assert "retry every timeout" in line
     assert "release: true" in line
 
 
@@ -546,12 +545,15 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
             assert joined["cwd_inside_workspace"]
             assert await call("await_assignment", timeout_s=0) == {"timeout": True}
             await advance_pause()
+            store = launch["store"]
             task_ids: list[str] = []
             cycle_2_instructions = ""
+            cycle_instructions: list[str] = []
             for cycle in range(1, 4):
                 task = await call("await_assignment", timeout_s=LIVENESS_S)
                 task_id = task["task_id"]
                 task_ids.append(task_id)
+                cycle_instructions.append(store.get_task(task_id).instructions)
                 if cycle == 1:
                     question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
                     assert await call("ask_orchestrator", timeout_s=0, **question) == {
@@ -564,8 +566,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                         ]
                     )
                 elif cycle == 2:
-                    store = launch["store"]
-                    cycle_2_instructions = store.get_task(task_id).instructions
+                    cycle_2_instructions = cycle_instructions[-1]
                     assert store.sweep(cfg.lost_after_s) == []
                     for _ in range(long_work_s):
                         await tick()
@@ -607,6 +608,20 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
             f"Start-Sleep -Seconds {long_work_s}" if os.name == "nt" else f"sleep {long_work_s}"
         )
         assert f"`{command}`" in cycle_2_instructions
+    # Certify's idle cycles omit timeout_s so the advertised default hold
+    # applies; only the final short cycle names the numeric worker hold (#969).
+    idle_hold = (
+        "After completion, keep looping on await_assignment without timeout_s "
+        f"(so the {cfg.hold_s:g} s default profile hold applies; do not pass a shorter "
+        "timeout_s); retry every timeout until release."
+    )
+    for cycle_text in cycle_instructions[:2]:
+        assert idle_hold in cycle_text
+    assert (
+        "After completion, keep looping on await_assignment(timeout_s=0); "
+        "retry every timeout until release."
+    ) in cycle_instructions[2]
+    assert "without timeout_s" not in cycle_instructions[2]
     assert attempt.evidence["Joined bridge instance"] == joined["worker_instance_id"]
     assert [attempt.evidence[f"Cycle {number} task ID"] for number in range(1, 4)] == task_ids
     assert attempt.evidence["Worker question timeout"] == "Observed before reply"

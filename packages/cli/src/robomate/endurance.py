@@ -382,15 +382,30 @@ async def drive_endurance(
             action = _long_work_action(expected_harness, long_work_s)
         else:
             action = extra_action or "Complete this cycle immediately."
-        hold_s = idle_hold_s if idle_hold_s is not None and cycle < cycles - 1 else worker_hold_s
+        if idle_hold_s is not None and cycle < cycles - 1:
+            hold_s = idle_hold_s
+            # The join line tells the worker to omit timeout_s, so the idle hold
+            # must name the default profile hold and not a shorter numeric value
+            # the model could anchor on instead (#969).
+            hold_instruction = (
+                f"After completion, keep looping on await_assignment without timeout_s "
+                f"(so the {hold_s:g} s default profile hold applies; do not pass a shorter "
+                "timeout_s); retry every timeout until release."
+            )
+        else:
+            hold_s = worker_hold_s
+            hold_instruction = (
+                f"After completion, keep looping on await_assignment(timeout_s={hold_s:g}); "
+                "retry every timeout until release."
+            )
         instructions = (
             f"Endurance probe cycle {cycle + 1} of {cycles}. "
             f"{action} Then call submit_result once with an ImplementerResult whose outcome is "
             f"completed, summary {result_summary if cycle == cycles - 1 else 'names this cycle'}, "
             "pr_url is "
             "https://github.com/RoboNater/robo-agents/pull/30, and head_sha is "
-            "0123456789abcdef0123456789abcdef01234567. After completion, keep looping on "
-            f"await_assignment(timeout_s={hold_s:g}); retry every timeout until release."
+            "0123456789abcdef0123456789abcdef01234567. "
+            f"{hold_instruction}"
         )
         task = store.assign_task(
             expected_agent,
