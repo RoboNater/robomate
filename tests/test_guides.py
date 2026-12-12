@@ -1630,6 +1630,27 @@ def test_served_reviewer_guide_checks_item_map_and_unchanged_hits(forge: str) ->
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_reviewer_guide_compares_branches_and_inverse_operations(
+    forge: str,
+) -> None:
+    """#891: a shared tool's new branch or inverse operation mirrors the original."""
+
+    guide = served_guide("reviewer", forge)
+    step3 = guide.split("3. Review the actual diff", 1)[1].split(
+        "4. Run tests for the changed code", 1
+    )[0]
+    for fragment in (
+        "adds a branch to a shared tool, or an inverse operation (uninstall, remove, revert)",
+        "compare the new path with the original side by side",
+        "guards, wrappers, identity updates and error mapping",
+        "Report a difference the new path should have carried as a finding",
+        "ask for a test with two consumers of the shared resource",
+        "one exercised while the other stays configured",
+    ):
+        assert fragment in step3, f"reviewer/{forge} step 3 missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_orchestrator_guide_routes_items_naming_it_as_decider(forge: str) -> None:
     """#886: an item naming the orchestrator is routed; open ones stay outstanding."""
 
