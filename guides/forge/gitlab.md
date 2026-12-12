@@ -1,8 +1,9 @@
 # GitLab Forge Appendix
 
-GitLab-specific CLI commands using the `glab` tool (minimum version 1.36.0)
-and the REST API through `glab api`. The role guide above says what to do;
-this appendix says how to do it on GitLab.
+GitLab-specific CLI commands using the `glab` tool (minimum version 1.36.0;
+1.135.0, current stable on 2026-12-07, tested) and the REST API through
+`glab api`. The role guide above says what to do; this appendix says how to do
+it on GitLab.
 
 `<host>` is the GitLab host from the hub's origin project, `<project>` is that
 project's path (for example, `RoboNater/robomate-glab-sandbox`), and
@@ -10,6 +11,11 @@ project's path (for example, `RoboNater/robomate-glab-sandbox`), and
 (`RoboNater%2Frobomate-glab-sandbox`). Pass `--hostname <host>` on every
 `glab api` call, and `-R <host>/<project>` wherever a `glab` subcommand
 selects the repository.
+
+`glab api` reports a missing object differently by version: 1.36.0 exits 0,
+while 1.131.0 and later exit 1, and all print the same `{"message":"404 …"}`
+body. Where a read's exit status decides whether something exists, check the
+response body too before treating the read as a success or as absent.
 
 Write every Markdown body (MR description, review note, issue body) to a
 uniquely named file in the agent's own temporary directory — never a shared
@@ -24,10 +30,12 @@ both POSIX shells and PowerShell.
   ```sh
   glab issue view <issue-number-or-url> -R <host>/<project> --comments --per-page 100
   ```
-  `--comments` returns one page of notes (20 by default). Read further pages
-  with `--page 2`, `--page 3`, ... until a page comes back short, so a note
-  beyond the first page is not missed. Confirm the body and every note came
-  back before relying on the read.
+  On the minimum 1.36.0, `--comments` returns one page of notes (20 by
+  default). From 1.131.0 it returns every note, and `--page N` returns page N
+  to the end. The `--per-page 100` loop still reads every note on both: read
+  further pages with `--page 2`, `--page 3`, ... until a page comes back
+  short, so a note beyond the first page is not missed. Confirm the body and
+  every note came back before relying on the read.
 - **Read a change request** (reviewer):
   ```sh
   glab mr view <iid> -R <host>/<project> --comments
@@ -42,15 +50,18 @@ both POSIX shells and PowerShell.
   read before a report states whether the change request is open or merged, or
   what its checks show, and give the time of the read.
 - **Create merge request** (implementer; `glab mr create --help` on the
-  minimum 1.36.0 has no description-from-file flag, so create through the
-  REST API with the same `@file` form the review-note recipe uses; `-f` is
-  the raw-string form, so a numeric or `@`-leading title is not retyped):
+  minimum 1.36.0 has no description-from-file flag, which was added in
+  1.131.0, so create through the REST API with the same `@file` form the
+  review-note recipe uses; `-f` is the raw-string form, so a numeric or
+  `@`-leading title is not retyped):
   ```sh
   glab api --hostname <host> --method POST projects/<group%2Fproject>/merge_requests -f source_branch=<branch> -f target_branch=<base_branch> -f title=<title> -F description=@<file>
   ```
   Read `.iid` and `.web_url` from the response.
 - **Verify MR head SHA** (implementer, reviewer, rebase):
-  `glab mr view` does not output raw JSON, so read the head SHA via `glab api`:
+  `glab mr view -F json` exists from 1.131.0 and prints `merge_commit_sha` and
+  `squash_commit_sha`, but the 1.36.0 minimum rejects the flag, so read the
+  head SHA through the REST API, which works on both versions:
   ```sh
   glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>
   ```
@@ -62,7 +73,9 @@ both POSIX shells and PowerShell.
 ## Discussions and reviews
 
 - **Post review note** (reviewer) through the Notes REST API, which is part of
-  GitLab's stable REST API and does not change with `glab`'s subcommand layout:
+  GitLab's stable REST API and does not change with `glab`'s subcommand layout.
+  The guides post notes this way on purpose: from 1.131.0 `glab mr note` is a
+  command group with experimental subcommands.
   ```sh
   glab api --hostname <host> --method POST projects/<group%2Fproject>/merge_requests/<iid>/notes -F body=@<file>
   ```
