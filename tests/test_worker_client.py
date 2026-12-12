@@ -1872,6 +1872,53 @@ async def test_bridge_compatibility_installed_revision(
     assert store._robomate_revision() == (commit or "unknown")
 
 
+async def test_bridge_compatibility_source_checkout_revision(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+) -> None:
+    """#867: a bridge running from a source checkout joins with its HEAD revision.
+
+    Only the checkout's git calls are stubbed: `source_identity()` still finds
+    the checkout from the package layout, and `source_revision()` still reads
+    HEAD there, so the reported revision reaches the join.
+    """
+
+    from worker_mcp import install_probe
+
+    checkout = tmp_path / "checkout"
+    package = checkout / "packages" / "worker_mcp" / "src" / "worker_mcp"
+    package.mkdir(parents=True)
+    probe = package / "install_probe.py"
+    probe.touch()
+    (checkout / "uv.lock").touch()
+    (checkout / "pyproject.toml").touch()
+    (checkout / ".git").mkdir()
+    real_run = subprocess.run
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if argv == ["git", "rev-parse", "HEAD"]:
+            assert kwargs["cwd"] == checkout
+            return subprocess.CompletedProcess(argv, 0, stdout="b" * 40 + "\n")
+        if argv[:3] == ["git", "-C", str(checkout)]:
+            return subprocess.CompletedProcess(argv, 0, stdout="")
+        return cast(subprocess.CompletedProcess[str], real_run(argv, **kwargs))
+
+    monkeypatch.setattr("agent_hub_common.compatibility.subprocess.run", run)
+    monkeypatch.setattr(install_probe, "__file__", str(probe))
+    monkeypatch.setattr("agent_hub.protocol._robomate_revision", lambda: "a" * 40)
+    worker = WorkerHubClient(worker_settings, http_client=client)
+    joined = await worker.join("bob", "implementer")
+    result = joined["bridge_compatibility"]
+    assert result["status"] == "compatible"
+    assert "bridge revision mismatch" in (result["warning"] or "")
+    event = hub_store.next_event()
+    assert event is not None and event.payload["bridge_compatibility"] == result
+    assert hub_store.get_state()["agents"][0]["bridge_compatibility"] == result
+
+
 def test_bridge_compatibility_checkout_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
