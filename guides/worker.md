@@ -34,7 +34,11 @@ owns orchestration; you own only the task currently assigned to you.
    A `{closeout_requested: true, run_id, deadline, instructions}` response is
    an explicit retrospective request, not a task or release. Follow its fresh
    instructions and call `submit_closeout_report(run_id, report)` before the
-   deadline, then await again. Include `summary`, `outstanding_items` (each
+   deadline, then await again. Before you write `outstanding_items`, or make
+   any claim about the change request (that it is open, merged, or has checks
+   pending), re-read its current state from the forge with your forge
+   appendix's change-request state read; report what that read shows, with the
+   time of the read. Include `summary`, `outstanding_items` (each
    needs summary and HTTPS issue/comment URL or reason, optional finding_id),
    `lessons`, and `claims` (text, verification verified/unverified, evidence
    required for verified). A finding_id must be recorded in a typed review result;

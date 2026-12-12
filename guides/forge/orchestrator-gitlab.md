@@ -79,3 +79,6 @@ WRAP-UP with no merged SHA and say the PR remains unmerged by policy.
 For resume and head verification, use the MR API above; read `.sha`, `.state`,
 `.target_branch`, `.merge_commit_sha` and `.squash_commit_sha`. Compare `.sha`
 with the approved head before routing a recovered merged MR to close-out.
+Before a report states whether the change request is open or merged, or what
+its checks show, read the MR again through that API and give the time of the
+read; `.merged_at` and the head pipeline carry the merge and check state.

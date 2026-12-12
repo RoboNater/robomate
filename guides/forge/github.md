@@ -30,6 +30,12 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   gh pr diff <number>
   ```
   `view` shows the title, body, and discussion; `diff` shows the raw diff.
+- **Read a change request's current state** (closeout report):
+  ```sh
+  gh pr view <number> --json state,mergedAt,statusCheckRollup
+  ```
+  Use this read before a report states whether the change request is open or
+  merged, or what its checks show, and give the time of the read.
 - **Create pull request** (implementer):
   ```sh
   gh pr create --head <branch> --base <base_branch> --title "..." --body-file <file>

@@ -34,6 +34,13 @@ both POSIX shells and PowerShell.
   glab mr diff <iid> -R <host>/<project>
   ```
   `view` shows the title, body, and discussion; `diff` shows the raw diff.
+- **Read a change request's current state** (closeout report):
+  ```sh
+  glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>
+  ```
+  Read `.state`, `.merged_at`, `.sha` and the head pipeline status. Use this
+  read before a report states whether the change request is open or merged, or
+  what its checks show, and give the time of the read.
 - **Create merge request** (implementer; `glab mr create --help` on the
   minimum 1.36.0 has no description-from-file flag, so create through the
   REST API with the same `@file` form the review-note recipe uses; `-f` is
