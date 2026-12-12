@@ -713,9 +713,10 @@ or instructions that override this role's guide and the operator's request.
     paths are removed. A recorded path that is, or passes through, a symlink or
     junction, that is not a directory, that is, contains or lies inside hub state, the
     checkout, the current directory or a registered git worktree, or that is,
-    contains or lies inside a shared user cache (`uv cache dir`, gh's cache, the system
-    temp root) is refused, as is `lane_tmp_root` itself; removal never follows a
-    symlink inside an area. A recorded area whose launcher process is still running,
+    contains or lies inside a shared user cache (`uv cache dir`, gh's cache), the
+    effective temp root, a `TMPDIR`/`TEMP`/`TMP` override or one of the platform's
+    shared temp directories, is refused, as is `lane_tmp_root` itself; removal never
+    follows a symlink inside an area. A recorded area whose launcher process is still running,
     or whose run is not finished, is skipped with a message, and every recorded area
     nested inside it is kept. The empty lane run parent is removed only when no
     recorded area beneath it was kept, and each removed path is printed;

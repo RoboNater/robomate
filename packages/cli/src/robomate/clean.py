@@ -741,6 +741,46 @@ def _run_problem(state_dir: Path, hub_id: str, run_id: str) -> str | None:
     return None
 
 
+def platform_temp_roots() -> list[Path]:
+    """The host's usual shared temp directories, independent of the environment.
+
+    ``TMPDIR``/``TEMP``/``TMP`` can point into a workspace; the host's own
+    shared directories are still never removable (#914 r3-1).
+    """
+
+    if os.name == "nt":
+        roots = []
+        system_root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or "C:\\Windows"
+        roots.append(Path(system_root) / "Temp")
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            roots.append(Path(local) / "Temp")
+        profile = os.environ.get("USERPROFILE")
+        if profile:
+            roots.append(Path(profile) / "AppData" / "Local" / "Temp")
+        return roots
+    return [Path("/tmp"), Path("/var/tmp"), Path("/usr/tmp")]
+
+
+def shared_temp_roots() -> list[Path]:
+    """The effective temp root, every override, and the platform defaults."""
+
+    roots = [Path(tempfile.gettempdir())]
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        value = os.environ.get(name)
+        if value:
+            roots.append(Path(value).expanduser())
+    roots.extend(platform_temp_roots())
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for root in roots:
+        key = _key(root)
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
+
+
 def _protected_problem(
     path: Path,
     roots: set[Path],
@@ -761,12 +801,11 @@ def _protected_problem(
     anchor = Path(resolved.anchor)
     if resolved == anchor:
         return f"{label} is the filesystem root"
-    for name, target in (
-        ("the user's home directory", Path.home()),
-        ("the system temp root", Path(tempfile.gettempdir())),
-    ):
-        if _covers(resolved, _key(target)):
-            return f"{label} is or contains {name}"
+    if _covers(resolved, _key(Path.home())):
+        return f"{label} is or contains the user's home directory"
+    for temp_root in shared_temp_roots():
+        if _covers(resolved, _key(temp_root)):
+            return f"{label} is or contains a system temp root ({temp_root})"
     for name, cache in shared_caches:
         cache_key = _key(cache)
         if _is_within(resolved, cache_key) or _covers(resolved, cache_key):

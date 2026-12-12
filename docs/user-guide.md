@@ -1136,8 +1136,10 @@ directory those runs leave behind. Only recorded paths are considered. A
 recorded path that is, or passes through, a symlink or junction, or is not a
 directory, or that is, contains or lies inside the hub's state, checkout, the
 current directory or a registered git worktree, or that is, contains or lies
-inside a shared user cache (`uv cache dir`, gh's cache, the system temp root),
-is refused and left alone, as is `lane_tmp_root` itself. Removal never follows
+inside a shared user cache (`uv cache dir`, gh's cache), the effective temp
+root, a `TMPDIR`/`TEMP`/`TMP` override, or one of the platform's shared temp
+directories (`/tmp`, `/var/tmp` on POSIX; `%SystemRoot%\Temp` and the user temp
+directory on Windows), is refused and left alone, as is `lane_tmp_root` itself. Removal never follows
 a symlink inside an area, and an ancestor replaced by a link after the launch
 row was written makes the path ineligible. An area whose launcher process is
 still running, or whose run has no manifest or is not `done`/`abandoned`, is

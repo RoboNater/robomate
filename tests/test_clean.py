@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1282,6 +1283,38 @@ def test_clean_parent_sweep_refuses_a_redirected_run_directory(
         f"Refused {lane_root / run_id}: lane tmp run directory is redirected through "
         f"{lane_root / run_id}" in out
     )
+
+
+def test_clean_refuses_host_and_effective_temp_roots_under_a_temp_override(
+    cleanup_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#914 r3-1: TMPDIR/TEMP/TMP must not hide the host's own temp root."""
+
+    manager, _, _ = make_manager(cleanup_repo, tmp_path)
+    run_id = "20261210_tempoverride"
+    configured = _make_dir(tmp_path / "configured-temp")
+    host = _make_dir(tmp_path / "host-temp")
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(configured))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(configured))
+    monkeypatch.setattr(cleanup, "platform_temp_roots", lambda: [host])
+    _write_manifest(manager.state_dir, run_id, manager.hub_id)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=configured)
+    _record_area(manager.state_dir, "bob", run_id, manager.hub_id, lane=host)
+
+    clean(monkeypatch)
+
+    out = capsys.readouterr().out
+    assert configured.is_dir() and (configured / "scratch.txt").is_file()
+    assert host.is_dir() and (host / "scratch.txt").is_file()
+    assert (
+        f"Refused {configured}: recorded path is or contains a system temp root "
+        f"({configured})" in out
+    )
+    assert f"Refused {host}: recorded path is or contains a system temp root ({host})" in out
 
 
 def test_clean_ignores_temp_areas_recorded_for_another_hub(
