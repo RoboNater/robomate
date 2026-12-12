@@ -716,9 +716,7 @@ def test_a_symlinked_lane_tmp_root_is_refused(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
-def test_a_real_lane_tmp_root_still_passes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_real_lane_tmp_root_still_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#905: only a symlinked root is refused; a real directory is still usable."""
 
     lane_root = (tmp_path / "lanes").resolve()
@@ -743,7 +741,6 @@ def test_a_lane_tmp_root_under_a_symlinked_parent_is_not_checked(tmp_path: Path)
     (tmp_path / "link").symlink_to(real, target_is_directory=True)
 
     START.check_lane_tmp_root(tmp_path / "link" / "lanes")
-
 
 
 # -- what a start derives -----------------------------------------------------------
