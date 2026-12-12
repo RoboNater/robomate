@@ -101,6 +101,13 @@ submit; the reviewer confirms it.
    before reporting. At the final head, the PR description covers whatever
    the statement says the PR must describe (#297).
 
+   When the issue's triage note removed a check from merge acceptance, list
+   the check in the description under its own heading, as
+   `Proposed live-validation entry: <check>` for a check ordinary runs will
+   exercise, or `Tracked on #N: <check>` for an open operator-run issue or
+   pointer comment. Do not edit the repository's live-validation issue
+   yourself; the description's entry is the run's proposal.
+
    When the issue, its comments, or the statement list numbered or bulleted
    requested items, give the change-request description one row per item,
    including items added in comments. Each row gives where the item lives

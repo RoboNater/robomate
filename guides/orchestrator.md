@@ -627,6 +627,16 @@ proposes each decision item: a content decision names the implementing worker,
 and an operator decision is written as an open question for the operator; the
 orchestrator is never named as the decider.
 
+<!-- Triage-removed checks: #887. -->
+
+A check the issue's triage note removed from merge acceptance is not a
+team-agreed deferral and needs no new tracking issue. The triage note names its
+home: an entry in the repository's live-validation issue for a check ordinary
+runs will exercise, or an open operator-run issue (or a pointer comment on one)
+for a check that needs the operator. Before merge, make sure the change-request
+description lists the check with that home. If the triage note names no home,
+route the check as an ordinary deferral.
+
 <!-- Refused filing fallback: #366. -->
 
 The FOLLOW-UP route keeps filing in the worker's hands with no permission
@@ -992,7 +1002,10 @@ before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,
 evidence required for verified). An issue item routed under KICKOFF that is
 still open is listed in `outstanding_items` with its issue URL or reason,
-never reported as `none`. Omit credentials and transcripts; 32 KiB cap.
+never reported as `none`. A check the issue's triage note removed from merge
+acceptance is listed with its home's URL — its live-validation entry, or the
+open operator-run issue or pointer comment — never reported as `none`. Omit
+credentials and transcripts; 32 KiB cap.
 Identical retries return the same receipt; different reports are rejected.
 Your report may arrive after the worker deadline, until run finalization.
 Missing reports are recorded explicitly, not reconstructed for another author.
