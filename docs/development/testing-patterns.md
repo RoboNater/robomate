@@ -2,9 +2,9 @@
 
 Short recipes for recurring test situations in `tests/`: Windows process
 identity and liveness, child environments and launcher preflights, nested
-pytest sessions, and Windows text decoding. For clocks, condition waits, holds
-and the slow-host latency probe, see
-[`testing-time-and-waits.md`](testing-time-and-waits.md).
+pytest sessions, Windows text decoding, and Windows handles, appends and
+sockets. For clocks, condition waits, holds and the slow-host latency probe,
+see [`testing-time-and-waits.md`](testing-time-and-waits.md).
 
 Each recipe states its **trigger**, a **working example** or a link to a
 current test on `main`, and the **failure it catches**.
@@ -329,6 +329,14 @@ current test on `main`, and the **failure it catches**.
       ...
   ```
 
+  For a stdlib-only child that must keep that encoding, launch it with
+  `python -S`, not `-I`: isolated mode implies `-E`, so it ignores
+  `PYTHONIOENCODING` and the child no longer exercises cp1252.
+  `test_cp1252_stdout_and_stdlib_only_subprocess` in
+  [`tests/test_view_agent_log.py`](../../tests/test_view_agent_log.py) runs the
+  viewer under `PYTHONIOENCODING=cp1252:strict` with `-S`, decodes its output as
+  cp1252, and asserts the result.
+
   Because a Linux-only local run with default UTF-8 streams never hits `cp1252`,
   also watch the `windows` CI job's fast **"Run changed test files"** step on
   the PR (`AGENTS.md` Validation) whenever a test touches subprocess text or
@@ -338,3 +346,119 @@ current test on `main`, and the **failure it catches**.
   and crash native Windows consoles or redirected pipes with
   `UnicodeEncodeError: 'charmap' codec can't encode character ...` (#3 body/6,
   #239 / PR #267).
+
+## 5. Windows handles, appends and sockets
+
+### Give a child's log or stderr a delete-on-close temp file after a tree kill
+
+- **Trigger:** a test captures a child's `stdout` or `stderr` in a file, then
+  kills the child's process tree (a timeout, or test teardown), and the test
+  or a fixture later deletes that file or its directory.
+- **Example:** pass a `tempfile.TemporaryFile()`'s `fileno()` as the child's
+  `stderr` and read the parent's own handle for diagnostics, as `_probe` in
+  [`packages/cli/src/robomate/mcp_probe.py`](../../packages/cli/src/robomate/mcp_probe.py)
+  does. `TemporaryFile` is delete-on-close (`O_TEMPORARY` on Windows), so the
+  OS removes it when the last handle closes, however long a terminated
+  descendant keeps its inherited copy.
+  `test_probe_terminates_tree_holding_stdout` in
+  [`tests/test_install.py`](../../tests/test_install.py) runs a descendant that
+  inherits the capture handle, kills the tree after a timeout, and checks that
+  the whole tree exits.
+- **Failure it catches:** on Windows, a descendant can still hold an inherited
+  handle briefly after a process-tree kill. A named capture file
+  (`NamedTemporaryFile(delete=False)`, `tmp_path`) that the test unlinks after
+  the kill fails with `PermissionError` (a sharing violation), and a
+  `TemporaryDirectory` cleanup can fail the same way — a test that passes on
+  Linux. A `TemporaryFile` has no name to delete, so cleanup cannot race the
+  tree.
+
+### Keep a listener across restarted children with `asyncio.SelectorEventLoop`
+
+- **Trigger:** a test binds one listening socket in the parent and starts,
+  hard-kills, and restarts child processes that serve that same socket — a hub
+  restart fixture, for example.
+- **Example:** run the serving child's event loop as
+  `asyncio.Runner(loop_factory=asyncio.SelectorEventLoop)`, as `serve_hub` in
+  [`tests/test_resume.py`](../../tests/test_resume.py) does for the hub killed
+  and restarted by
+  `test_killed_http_hub_recovers_held_closeout_and_worker_takeover` in the same
+  file.
+- **Failure it catches:** Windows' default `ProactorEventLoop` registers the
+  socket with the child's I/O completion port. A second child cannot register
+  the socket the first child served, and its `accept` fails with `WinError 87`
+  (invalid parameter), so the restart serves nothing. A selector loop waits on
+  the descriptor with `select()` and reuses the same socket and address
+  (PR #824).
+
+### Append whole lines across processes with an `O_APPEND` handle under a lock
+
+- **Trigger:** two processes append to one log file — `start-run.py`'s
+  redirected launcher and a hand `agent-launcher.py resume`, or a test that
+  shares a log between a child and its parent — and either can write lines
+  longer than a buffer.
+- **Example:** route every writer through `LockedLog` and `LockedLines` in
+  [`internal/log_append.py`](../../internal/log_append.py). Each opens its own
+  `O_APPEND | O_BINARY` handle to the log and holds a cross-process lock on the
+  sibling `<log>.lock` (a byte-range lock on Windows, `flock` on POSIX) while
+  it seeks to the end and writes one whole encoded line including its newline.
+  `start-run.py` puts the log path in `ROBOMATE_RUN_LOG_FILE`, and the launcher
+  wraps `stdout`/`stderr` with `install_stdout_locking()` rather than trusting
+  the redirected handle it inherited.
+  `test_the_run_log_appends_whole_lines_alongside_start_runs_writer` in
+  [`tests/test_start_run.py`](../../tests/test_start_run.py) runs both real
+  writers concurrently; every 20th line is 20,000 bytes (well over 8 KiB and
+  past `TextIOWrapper`'s buffer), and all 400 lines must stay whole.
+- **Failure it catches:** on Windows an inherited stdout handle does not carry
+  the CRT `O_APPEND` flag, and `open('a')` seeks and then writes, so concurrent
+  writers interleave and a line over the buffer splits across writes. In
+  PR #833 the concurrent test kept 203 of 400 lines on Windows while passing
+  on Linux, and a simplified stand-in writer had passed locally too. Test the
+  production writers, not a stand-in, and include a line over the buffer.
+
+### Check a Proactor listener's `fileno()`, not `is_serving()`
+
+- **Trigger:** a test asserts that a hub or another `asyncio` server keeps
+  accepting connections, or that it exits after losing its listening socket.
+- **Example:** check each listening socket's `fileno()` and treat `-1` as
+  listener loss, as `HubServer.on_tick` in
+  [`packages/hub/src/agent_hub/main.py`](../../packages/hub/src/agent_hub/main.py)
+  does on every Uvicorn tick.
+  `test_hub_exits_when_accept_error_closes_listener` in
+  [`tests/test_main.py`](../../tests/test_main.py) injects a failed `AcceptEx`
+  (`WinError 64`) into the Proactor's `accept` future and expects the hub to
+  exit with the listener-loss error.
+- **Failure it catches:** a failed `AcceptEx` makes Windows' Proactor close the
+  listening socket and schedule no further accept, while
+  `asyncio.Server.is_serving()` still returns `True`; the process stays alive
+  but unreachable (#690). A selector does not close the listener on that
+  error, so the Linux branch of the test simulates the closure through
+  `_stop_serving` before checking the same outcome.
+
+### Retry a denied read after an atomic replace, with a no-share handle in the test
+
+- **Trigger:** a test or production code reads a small state file (`hub.json`,
+  `hubs.json`, a PID file) that another process or a scanner can hold open
+  while it writes and `os.replace`s it.
+- **Example:** wrap the read or replace in `retry_sharing_violation` with a
+  bounded delay list, as `read_hub_json` and `write_hub_json` in
+  [`packages/common/src/agent_hub_common/discovery.py`](../../packages/common/src/agent_hub_common/discovery.py)
+  do (about 0.6 s in total, and no retries off Windows; #103, #114). A test
+  reader that polls, as `watch_pids_file` in
+  [`tests/test_win32_compat.py`](../../tests/test_win32_compat.py) does, treats
+  a denied read as "not there yet" and keeps waiting to its `LIVENESS_S`
+  deadline. Reproduce the denial deterministically with a no-share
+  `CreateFileW` handle and release it only after the reader has met the denial:
+  `test_watch_pids_file_waits_out_a_writer_that_denies_share_access` in
+  `tests/test_win32_compat.py` holds the handle without a share mode, waits on
+  a `threading.Event` set by the reader's own `PermissionError`, and requires
+  at least two reads. `test_hub_json_read_survives_windows_sharing_violation`
+  in [`tests/test_discovery.py`](../../tests/test_discovery.py) covers the
+  retrying `hub.json` reader and its bounded delay list.
+- **Failure it catches:** Windows cannot replace a destination that another
+  process holds open without `FILE_SHARE_DELETE`, and Python's `open()` never
+  passes that flag. A reader that opens the file during the replace, or while
+  an antivirus or indexer holds it, gets `PermissionError` (EACCES/winerror 5)
+  although the new file is complete; Linux has no such sharing check, so the
+  test passes there. A fixed `time.sleep` or a timer-based release makes the
+  test a race; the no-share handle plus the reader's own denial event makes the
+  order deterministic.
