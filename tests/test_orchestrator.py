@@ -427,6 +427,101 @@ async def test_rpc_and_mcp_return_the_same_result(
         assert over_rpc["result"] == over_mcp.structuredContent
 
 
+@pytest.mark.parametrize(
+    "instructions",
+    [
+        "Review it. This change is material to native Windows.",
+        "Review it. Do not wait for required CI.",
+        "Review it. Wait for CI before approving.",
+        "Review it. Materiality as before (subprocess/job/pgid).",
+        "Review it. This change is immaterial to native Windows.",
+    ],
+)
+async def test_assign_task_warns_when_review_instructions_steer_the_review(
+    store: HubStore, instructions: str
+) -> None:
+    """#900: a review assignment stating materiality or a CI wait is flagged to Alice."""
+
+    event_id = checked_in(store, "bob")
+    ops = OrchestratorOps(store, StubGate(), caller=Caller("alice", SESSION))
+
+    result = await ops.assign_task(
+        "bob",
+        "reviewer",
+        "REVIEW for t1 @ 0123456",
+        instructions,
+        event_id,
+        pr_head_sha=HEAD,
+    )
+
+    assert "warning" in result, result
+    assert "reviewer's judgement from the diff" in result["warning"]
+    assert "(#900)" in result["warning"]
+
+
+@pytest.mark.parametrize(
+    ("role", "instructions"),
+    [
+        ("reviewer", "Review the assigned diff and post the assessment."),
+        (
+            "reviewer",
+            "Judge materiality from the diff and name the CI-evidence method you used.",
+        ),
+        (
+            "reviewer",
+            "State your materiality judgement and its reasoning in the review comment.",
+        ),
+        ("implementer", "This change is material to native Windows; do not wait for required CI."),
+    ],
+)
+async def test_assign_task_does_not_warn_without_review_steering(
+    store: HubStore, role: str, instructions: str
+) -> None:
+    event_id = checked_in(store, "bob")
+    ops = OrchestratorOps(store, StubGate(), caller=Caller("alice", SESSION))
+
+    result = await ops.assign_task(
+        "bob",
+        role,
+        "Task",
+        instructions,
+        event_id,
+        pr_head_sha=HEAD if role == "reviewer" else None,
+    )
+
+    assert "warning" not in result
+
+
+NEUTRAL_REVIEW_WORDING = "Judge materiality from the diff and name the CI-evidence method you used."
+
+
+async def test_neutral_review_wording_has_no_warning_over_mcp_and_rpc(
+    app: FastAPI, hub_store: HubStore, client: httpx.AsyncClient
+) -> None:
+    """#900 r1-1: the guide's own neutral sentence stays warning-free on both transports."""
+
+    args = {
+        "agent": "bob",
+        "role": "reviewer",
+        "title": "REVIEW for t1 @ 0123456",
+        "instructions": NEUTRAL_REVIEW_WORDING,
+        "event_id": checked_in(hub_store, "bob"),
+        "lease_min": 30,
+        "pr_head_sha": HEAD,
+    }
+    with closing(snapshot(hub_store.path)) as before:
+        async with alice_mcp(app, hub_store) as session:
+            over_mcp = await session.call_tool("assign_task", args)
+        restore(before, hub_store.path)
+    over_rpc = (await client.post("/rpc", json=rpc("assign_task", args))).json()
+
+    assert over_mcp.isError is False
+    assert over_mcp.structuredContent is not None
+    assert "warning" not in over_mcp.structuredContent
+    assert "result" in over_rpc
+    assert "warning" not in over_rpc["result"]
+
+
 async def test_log_decision_warns_on_unkeyed_event_prefix(
     store: HubStore, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -558,21 +558,27 @@ the approval record. The typed `ReviewerResult.verdict` plus
 read native forge review state.
 
 CI belongs to the merge gate, not the review round: the merge gate owns CI and
-requires the project's required CI checks green on the approved head; a review
-assignment does not ask the reviewer to wait for CI, and reviewers do not wait
-for the project's required CI checks by default. The reviewer's comment and
-result say whether CI was pending, passed, or had already failed at
-submission; the reviewer names a check that has already failed, treats a
-failure the change causes as a blocking finding, and otherwise submits the
-verdict and leaves the failed check to the merge gate. Only when the change
-is material to a platform the project supports but the reviewer can't run
-locally may a review need CI evidence, and the reviewer confirms from CI that
-the relevant tests ran rather than skipped using the project's documented
-method; say so in the assignment. An assignment may ask for that evidence but
-never declares a change non-material: the reviewer judges materiality from the
-diff, and test code counts when it launches a subprocess or exercises paths,
-locks or encoding. A CI failure after approval takes the existing CI-REPAIR
-route and a re-review of the new head.
+requires the project's required CI checks green on the approved head. A
+REVIEW assignment carries no materiality statement in either direction, no
+hint at one ("normally material", "as before", or a parenthetical naming
+tests or subprocesses), and no instruction about waiting for CI. It asks the
+reviewer to judge materiality from the diff and to name the CI-evidence
+method it used; the neutral wording "Judge materiality from the diff and name
+the CI-evidence method you used." does not warn; test code counts when it
+launches a subprocess or exercises paths, locks or encoding. The reviewer
+decides from that judgement whether
+the change is material to a platform the project supports but the reviewer
+can't run locally; only then does a review need CI evidence, and the reviewer
+confirms from CI that the relevant tests ran rather than skipped using the
+project's documented method. Otherwise reviewers do not wait for the
+project's required CI checks by default: the reviewer's comment and result
+say whether CI was pending, passed, or had already failed at submission; the
+reviewer names a check that has already failed, treats a failure the change
+causes as a blocking finding, and otherwise submits the verdict and leaves
+the failed check to the merge gate. The hub warns when a review assignment's
+instructions mention materiality or a wait for CI: that warning means drop the
+steering from later assignments, not repeat it. A CI failure after approval
+takes the existing CI-REPAIR route and a re-review of the new head.
 
 For `changes_requested`, assign the implementer an ADDRESS task containing the
 PR URL, verified current head, acceptance criteria, and the blocking finding
@@ -583,7 +589,10 @@ follow-up issue and reference that issue in the PR rather than expanding the
 current change.
 After a completed address task, verify the current head and assign RE-REVIEW
 bound to that newest SHA. If there was a response but no commit, say so and
-review the same head.
+review the same head. A RE-REVIEW assignment follows the same rule as a
+REVIEW: no materiality statement in either direction, no hint at one, and no
+instruction about waiting for CI, even when an earlier round or the
+implementer's summary framed it that way.
 
 Apply `max_review_rounds` (default 3) exactly:
 

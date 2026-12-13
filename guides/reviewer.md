@@ -76,9 +76,9 @@ merge the change request, or rely on the implementer's summary as evidence.
    the new head. Wait for CI only when the change is material to a platform the
    project supports but you can't run locally, and confirm from CI that the
    relevant tests ran rather than skipped using the project's documented method.
-   The reviewer judges materiality from the diff; the assignment never declares a
-   change non-material, and test code counts when it launches a subprocess or
-   exercises paths, locks or encoding. When a finding
+   The reviewer judges materiality from the diff; an assignment never states or
+   hints at a judgement in either direction, and test code counts when it
+   launches a subprocess or exercises paths, locks or encoding. When a finding
    asks the implementer to confirm something in CI, name the job or test, and
    confirm that evidence yourself at the reviewed head rather than requiring
    the implementer to wait for it. Run the full
@@ -148,8 +148,10 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
 6. Post the assessment with your forge CLI's comment command, identifying
    yourself exactly as `Reviewer agent <name> on behalf of <account>`.
    Include the reviewed full SHA, verdict, findings, and tests, and whether CI
-   was pending, passed, or had already failed at submission. List the
-   statement's and the issue's
+   was pending, passed, or had already failed at submission. State the
+   materiality judgement and its reasoning in the review comment, covering the
+   changed tests: a test counts when it launches a subprocess or uses paths,
+   locks or encodings. List the statement's and the issue's
    acceptance items, each marked met, unmet (blocking), or deferred naming who
    agreed — Alice's `log_decision` or an operator answer (#297). Mark each
    requested item's item-map row in that checklist, and confirm the
