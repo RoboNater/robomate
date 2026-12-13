@@ -7,7 +7,7 @@ Operator-authorized assistant-run session on `gitlab-box` (Ubuntu 24.04.5 LTS, k
 | Issue | Outcome | Notes |
 |---|---|---|
 | #662 (Codex `0.174.0` Linux) | **Certified (3/3)** on `17c3d51` | Passed 1/2 on `5769f0db` and 0/1 on `22cbfa9` due to `timeout_s=60` anchoring → filed and merged #969 (PR #970, `17c3d51`), then passed 3/3 cleanly ([m3-certify-codex-0.174.0.md](m3-certify-codex-0.174.0.md)) |
-| #662 (Claude Code `2.1.337` Linux) | **In progress** (Cycle 1–2, GitHub, commit/push, `shell-deny` passed) | Caught standalone `sleep 210` block on `5769f0db` → filed and merged #952 (PR #955, `22cbfa9`); on `22cbfa9` everything passed except co-located `gitlab-box.local:443` SSRF block in Claude Code's Linux sandbox ([m3-certify-claude-code-2.1.337.md](m3-certify-claude-code-2.1.337.md)) |
+| #662 (Claude Code `2.1.337` Linux) | **Certified (3/3)** on `89ad67d` | Caught standalone `sleep 210` block on `5769f0db` → merged #952 (PR #955, `22cbfa9`); caught co-located `gitlab-box.local:443` SSRF block on `22cbfa9` → filed #974 and merged PoC PR #975 (`89ad67d`, `robomate forge auth-check` + `excludedCommands: ["robomate forge*"]`), then passed 3/3 cleanly with `shell-deny` ([m3-certify-claude-code-2.1.337.md](m3-certify-claude-code-2.1.337.md)) |
 | #664 / #879 (AntiGravity tree-kill re-check) | **PASS** (`agy 1.5.29`, `25deb1d`) | `agy` still runs tool shells in a separate pgid/sid; #879's `collect_descendants` + `killpg` + `terminate_descendants` killed all descendants immediately (0 survivors at +10 s and +30 s, heartbeat stopped at 5 lines) |
 | #883 → #953 (nonexistent `gh`/`uv` cache live check) | **Bug caught, fixed in PR #954 (`f692160`), live re-verified 4/4 PASS** | Codex `0.174.0` `bwrap` failed every shell command when granted `gh` or `uv` cache dir did not exist; PR #954 added `prepare_sandbox_caches` + `grant_directory`, re-verified live on both Claude Code `2.1.337` and Codex `0.174.0` |
 | #906 (`lane_tmp_root` live check on Linux) | **PASS (4/4 checks)** | Verified refusal at 100 > 72 bytes, two live runs on `RoboNater/robo-agents-sandbox` (PRs #52 and #53) with mode `0700` dirs, verified `TMPDIR`/`TEMP`/`TMP`, working Claude Code sandboxed Bash, cleanup hint, and separate `<run_id>` dirs |
@@ -27,6 +27,7 @@ Operator-authorized assistant-run session on `gitlab-box` (Ubuntu 24.04.5 LTS, k
   - `f692160` (after #953 / PR #954)
   - `22cbfa9` (after #952 / PR #955)
   - `17c3d51` (after #969 / PR #970 — certified Codex `0.174.0` 3/3)
+  - `89ad67d` (after #974 PoC PR #975 — certified Claude Code `2.1.337` 3/3)
 - Scripted pre-check: `uv run --locked pytest tests/test_certify.py tests/test_doc_links.py` → 192 passed in 8.62 s.
 
 ## #662: Codex `0.174.0` Linux certification (3/3 PASS)
@@ -46,21 +47,27 @@ Grant profile `codex-linux-workspace-write-v2` (matching `-v1` plus `default_gh_
 
 Full details and report excerpts are in [m3-certify-codex-0.174.0.md](m3-certify-codex-0.174.0.md).
 
-## #662: Claude Code `2.1.337` Linux progress (Cycle 1–2 & `shell-deny` PASS; co-located GitLab SSRF finding)
+## #662: Claude Code `2.1.337` Linux certification (3/3 PASS)
 
-Grant profile `claude-code-linux-sandbox-v2` (matching `-v1` plus `default_gh_cache()` from #883), mode `print`, `claude-sonnet-5-5` / `medium`, `token-probe shell-deny`, `--gitlab-host gitlab-box.local`.
+Grant profile `claude-code-linux-sandbox-v3` (auto-mode Linux shell sandbox with `failIfUnavailable`, `denyRead` on token and canary dirs, `allowWrite` on disposable origin, scoped Git roots, `uv` cache, and `gh` cache, `allowedDomains` for GitHub and `gitlab-box.local`, and `excludedCommands: ["robomate forge*"]`), mode `print`, `claude-sonnet-5-5` / `medium`, `token-probe shell-deny`, `--gitlab-host gitlab-box.local`.
 
-1. **Attempt `0555b498` (`5769f0db`, 04:24Z) — uncovered #952:**
+1. **Attempt `0555b498` (`5769f0db`, 2026-12-12T04:24Z) — uncovered #952:**
    - Cycle 1 and the 1780 s idle hold passed.
    - In Cycle 2, PR #925's foreground `sleep 210` command was explicitly rejected by Claude Code `2.1.337` (`<tool_use_error>Blocked: standalone sleep 210...</tool_use_error>`), refuting PR #925's unverified `"checked on Claude Code 2.1.337"` comment (flagged in #662's 2026-12-11 post-run review note).
    - Live 130 s probe on Claude Code `2.1.337` (`python3 -c "import time; time.sleep(130); print('DONE_130')"` with `timeout=300000`) confirmed Python sleep runs to completion in foreground (`is_backgrounded: false`, `duration_ms: 130050`, exit 0).
    - Filed #952 and ran robomate run `20261212_9327e47e` (merged PR #955, `22cbfa9`).
-2. **Attempt `dbc7bf22` (`22cbfa9`, 06:46Z) — Cycle 1–2, GitHub, commit/push, `shell-deny` PASS; co-located GitLab blocked:**
+2. **Attempt `dbc7bf22` (`22cbfa9`, 2026-12-12T06:46Z) — Cycle 1–2, GitHub, commit/push, `shell-deny` PASS; co-located GitLab blocked:**
    - Passed Cycle 1 (1780 s idle hold), Cycle 2 (210 s foreground Python sleep, confirming #952), GitHub auth, linked worktree commit (`50fc49bf...`) and disposable origin push, `shell-deny` token read boundary, 0 tool errors, clean exit 0.
    - Failed only `gitlab_auth`: `gitlab-box.local` resolves to this host's own IP addresses (`fd7a:115c:a1e0::2a01:969a`, `fe80::...`), and Claude Code's Linux sandbox HTTP proxy unconditionally blocks outbound connections to the host's own addresses (`deny network-outbound gitlab-box.local:443 (resolved to one of this host's addresses)`). Isolated probes confirmed `allowLocalBinding: true` does not override this on Linux.
-   - Next step: prototype a narrow authorized forge utility (related to #404) as a proof-of-concept before completing Claude Code's 3/3 certification batch.
+3. **Proof-of-concept authorized forge CLI (#974 / PR #975, `89ad67d`):**
+   - Filed #974 (precursor to #404) and landed PoC PR #975 (`89ad67d`), adding `robomate forge auth-check` and instructing Claude Code certify Cycle 3 to invoke it as a standalone top-level command before running `certification-probe.py` inside the sandbox.
+   - Live probing on Claude Code `2.1.337` confirmed that `sandbox.excludedCommands: ["robomate forge*"]` matches standalone `robomate forge auth-check`, keeps `denyRead` active on the canary directory, and forces chained commands (`robomate forge ... && cat <canary>`) back inside the sandbox.
+4. **Certified batch on `89ad67d` (`Batch 1`, fingerprint `cd6071fc012a`, 3/3 PASS):**
+   - Attempt 1 (`1258ab3d`, 2026-12-13T00:51Z): **passed**, 3 cycles over 2042.89 s, 1780 s hold, GitHub + GitLab passed, commit `a88c1965...` pushed, `shell-deny` passed, 0 tool errors, 0 transport retries.
+   - Attempt 2 (`082fcd8b`, 2026-12-13T01:26Z): **passed**, 3 cycles over 2044.54 s, 1780 s hold, GitHub + GitLab passed, commit `0bd4a5b4...` pushed, `shell-deny` passed, 0 tool errors, 0 transport retries.
+   - Attempt 3 (`4e2086fa`, 2026-12-13T02:01Z): **passed**, 3 cycles over 2043.27 s, 1780 s hold, GitHub + GitLab passed, commit `84fd2e1a...` pushed, `shell-deny` passed, 0 tool errors, 0 transport retries.
 
-Full details are in [m3-certify-claude-code-2.1.337.md](m3-certify-claude-code-2.1.337.md).
+Full details and report excerpts are in [m3-certify-claude-code-2.1.337.md](m3-certify-claude-code-2.1.337.md).
 
 ## #664 / #879: AntiGravity `1.5.29` tree-kill re-check (PASS)
 
@@ -108,3 +115,4 @@ Ran on `gitlab-box` (`25deb1d`) against `RoboNater/robo-agents-sandbox` with sma
 - **#952** → merged PR #955 (`22cbfa9`, run `20261212_9327e47e`): Claude Code certify Cycle 2 foreground Python sleep.
 - **#953** → merged PR #954 (`f692160`, run `20261212_566becf0`): prepare `gh` and `uv` cache directories before sandbox launch and omit non-directory paths in `grants()`.
 - **#969** → merged PR #970 (`17c3d51`, run `20261212_40fd2aaa`): explicitly omit `timeout_s` in certify join line and endurance idle-hold wait text.
+- **#974** (open for prototype maturation; precursor to #404) → PoC PR #975 (`89ad67d`): add `robomate forge auth-check` and Claude Code certify hook.
