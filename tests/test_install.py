@@ -1328,7 +1328,91 @@ def test_shared_skill_link_uses_the_layered_effective_entry(
     with pytest.raises(ValueError) as error:
         _run("claude-code")
 
-    assert f"opencode expects {other / 'skills' / 'worker'}" in str(error.value)
+    message = str(error.value)
+    assert f"opencode expects {other / 'skills' / 'worker'} from its user-scope entry" in message
+    assert f"update the robomate entry at project ({project / 'opencode.json'})" in message
+    assert "--scope" not in message
+    assert shared.resolve() == stale.resolve()
+
+    _write(
+        project / "opencode.json",
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {
+                        "robomate": {
+                            "type": "local",
+                            "command": ["robomate", "mcp", "--harness", "opencode"],
+                        }
+                    }
+                }
+            }
+        ),
+    )
+    assert _run("claude-code") == 0
+    assert (home / ".claude/skills/worker").resolve() == Path(
+        fake_bridge.source["skills"]
+    ) / "worker"
+
+
+def test_shared_skill_refusal_names_a_read_only_entry(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838 r2-2: an entry outside user/project scope gets a manual update step."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    custom = tmp_path / "custom opencode"
+    custom.mkdir()
+    other = tmp_path / "other checkout"
+    (other / "skills").mkdir(parents=True)
+    _write(
+        custom / "opencode.json",
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {
+                        "robomate": {
+                            "type": "local",
+                            "command": [
+                                "uv",
+                                "run",
+                                "--locked",
+                                "--project",
+                                str(other),
+                                "robomate",
+                                "mcp",
+                                "--harness",
+                                "opencode",
+                            ],
+                        }
+                    }
+                }
+            }
+        ),
+    )
+    monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(custom))
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    message = str(error.value)
+    assert f"opencode expects {other / 'skills' / 'worker'}" in message
+    assert (
+        f"update the robomate entry at OPENCODE_CONFIG_DIR ({custom / 'opencode.json'})" in message
+    )
+    assert "--scope None" not in message
+    assert shared.resolve() == stale.resolve()
 
 
 def test_shared_skill_retarget_rolls_back_after_config_failure(

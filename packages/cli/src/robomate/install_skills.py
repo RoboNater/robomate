@@ -30,6 +30,8 @@ class SharedSkillSource:
     reason: str = ""
     scope: str | None = None
     entry: str = ""
+    effective_scope: str | None = None
+    effective_entry: str = ""
 
 
 def skill_roots(harness: str, cwd: Path, project: Path | None) -> dict[str, tuple[Path, ...]]:
@@ -296,14 +298,18 @@ def install_skills(
                     chosen = disagreeing[first]
                     if chosen.path is None:
                         next_step = f"fix {first}'s robomate entry so it resolves"
-                    elif chosen.scope in {"user", "project"}:
+                    elif (
+                        chosen.scope in {"user", "project"}
+                        and chosen.scope == chosen.effective_scope
+                    ):
                         next_step = (
                             f"run robomate uninstall {first} --scope {chosen.scope}, then "
                             f"robomate install {first} --scope {chosen.scope}"
                         )
                     else:
                         next_step = (
-                            f"update the robomate entry at {chosen.entry} so it uses "
+                            f"update the robomate entry at "
+                            f"{chosen.effective_entry or chosen.entry} so it uses "
                             f"{canonical.parent}"
                         )
                     raise ValueError(
