@@ -8868,6 +8868,19 @@ def test_doctor_refuses_an_opencode_model_it_cannot_verify(
     assert not (run["denise"] / "consultations").exists()
 
 
+def test_doctor_refuses_when_the_opencode_model_probe_cannot_run(tmp_path: Path) -> None:
+    with pytest.raises(CLI.Usage, match="failed or timed out") as failure:
+        CLI.verify_doctor_opencode_model(
+            [str(tmp_path / "missing opencode")],
+            {"PATH": ""},
+            tmp_path,
+            "opencode-go/glm-5.3",
+            profile=tmp_path / "profile",
+            v2=True,
+        )
+    assert "/connect" in str(failure.value)
+
+
 @pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
 @pytest.mark.parametrize("interactive", [False, True])
 def test_resume_model_and_effort_switch_persists_and_updates_bridge_env(
