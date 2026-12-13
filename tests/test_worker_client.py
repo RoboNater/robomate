@@ -179,7 +179,16 @@ async def test_worker_join_reports_the_launch_mode_for_status(
 
 @pytest.mark.hub_settings(max_wait_s=1800)
 @pytest.mark.parametrize(
-    ("environ", "ad", "launch_mode", "mode", "max_hold_s", "client_budget_s", "degraded"),
+    (
+        "environ",
+        "ad",
+        "launch_mode",
+        "mode",
+        "max_hold_s",
+        "client_budget_s",
+        "degraded",
+        "reason",
+    ),
     [
         (
             {"HUB_HARNESS_MODE": "print"},
@@ -189,6 +198,7 @@ async def test_worker_join_reports_the_launch_mode_for_status(
             1780.0,
             1900.0,
             False,
+            None,
         ),
         (
             {"HUB_HARNESS_MODE": "print"},
@@ -198,6 +208,7 @@ async def test_worker_join_reports_the_launch_mode_for_status(
             100.0,
             None,
             True,
+            "fallback",
         ),
         (
             {},
@@ -207,9 +218,20 @@ async def test_worker_join_reports_the_launch_mode_for_status(
             100.0,
             None,
             False,
+            None,
+        ),
+        (
+            {},
+            {"mode": "print", "client_budget_s": 300},
+            "unknown",
+            "print",
+            285.0,
+            300.0,
+            True,
+            "below-profile",
         ),
     ],
-    ids=["launched-full", "launched-fallback", "manual"],
+    ids=["launched-full", "launched-fallback", "manual", "known-mode-below-profile"],
 )
 async def test_worker_join_records_the_negotiated_wait_profile(
     app: Any,
@@ -223,6 +245,7 @@ async def test_worker_join_records_the_negotiated_wait_profile(
     max_hold_s: float,
     client_budget_s: float | None,
     degraded: bool,
+    reason: str | None,
 ) -> None:
     """#852: the join telemetry event carries the profile and its degradation."""
 
@@ -247,7 +270,7 @@ async def test_worker_join_records_the_negotiated_wait_profile(
     assert join["max_hold_s"] == max_hold_s
     assert join["client_budget_s"] == client_budget_s
     assert join["degraded"] is degraded
-    assert join["degraded_reason"] == ("fallback" if degraded else None)
+    assert join["degraded_reason"] == reason
 
 
 @pytest.mark.hub_settings(max_wait_s=1800)

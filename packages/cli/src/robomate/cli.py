@@ -1480,23 +1480,29 @@ def _listening_lines(status: dict[str, Any], agent: dict[str, Any]) -> list[str]
 
 
 def _wait_profile_lines(profile: Any, *, indent: str = "    ") -> list[str]:
-    """Warn when a launched agent's negotiated hold is below its harness profile (#775).
+    """Explain a launched agent's negotiated hold against its harness profile (#775).
 
-    A fallback is judged only when the bridge reported the mode its launch used;
-    without it the join may be a manual bridge whose short hold says nothing
-    about the profile. A known mode is compared directly, so a short
-    advertisement or hub ceiling is visible wherever the hub report is read.
-    The condition and the profile comparison are shared with the bridge's
-    durable join record (#852).
+    A known mode is compared directly, so a short advertisement or hub ceiling
+    is a warning. A fallback is judged only when the bridge reported the mode
+    its launch used; without it the join may be a manual bridge or a rejoin that
+    did not re-advertise its mode, so it gets an informational line instead of a
+    warning (#852). The condition is shared with the bridge's durable join
+    record.
     """
 
     if not isinstance(profile, dict):
         return []
-    from agent_hub_common.waits import wait_profile_shortfall
+    from agent_hub_common.waits import assess_wait_profile
 
-    shortfall = wait_profile_shortfall(profile)
+    assessment = assess_wait_profile(profile)
+    shortfall = assessment.shortfall
     if shortfall is None:
-        return []
+        if assessment.unjudged_fallback_s is None:
+            return []
+        return [
+            f"{indent}wait profile: launch mode unknown,"
+            f" {assessment.unjudged_fallback_s:g} s hold (fallback)"
+        ]
     kind = "interactive" if shortfall.intended_mode == "interactive" else "headless"
     cause = " (fallback)" if shortfall.fallback else ""
     return [

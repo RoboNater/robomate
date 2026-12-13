@@ -311,8 +311,8 @@ class RpcDispatcher:
                 if session.wait_profile is not None:
                     orchestrator_profile = asdict(session.wait_profile)
                     # Always name the launch mode: a session restored from a
-                    # re-advertisement after a restart without one is unknown,
-                    # not a manual bridge (#852).
+                    # re-advertisement after a restart declared none, so it is
+                    # unknown and status says it could not be judged (#852).
                     orchestrator_profile["launch_mode"] = session.harness_mode or UNKNOWN
                     orchestrator["wait_profile"] = orchestrator_profile
             return {

@@ -571,9 +571,9 @@ class A2AProtocol:
         In-memory only, like the negotiation it reports: a hub restart clears
         it and the next re-advertisement restores it. A profile without a
         launched mode names ``launch_mode`` as ``unknown`` rather than omitting
-        it, so a rejoin after a restart without one is reported as unknown
-        instead of being mistaken for a manual bridge (#852). Additive, so wire
-        ``hub.schema_version`` stays 1.
+        it, so a rejoin after a restart without one is reported as unknown and
+        status can say its fallback could not be judged (#852). Additive, so
+        wire ``hub.schema_version`` stays 1.
         """
 
         return {

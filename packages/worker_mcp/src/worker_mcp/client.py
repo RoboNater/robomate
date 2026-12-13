@@ -943,8 +943,8 @@ class WorkerHubClient:
         self._joined = True
         # #852: the durable record of the negotiated wait profile. It names all
         # four fields and records whether the status warning condition holds, so
-        # a post-run review can find a degraded join, including a rejoin without
-        # a launch mode (recorded as unknown).
+        # a post-run review can find a degraded join; an explicit join without a
+        # launch mode records it as unknown.
         self.telemetry.emit(
             "join",
             **wait_profile_record(

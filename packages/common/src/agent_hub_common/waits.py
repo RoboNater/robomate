@@ -274,8 +274,10 @@ class WaitProfileShortfall:
     """A launched agent's negotiated hold is below its harness profile (#775).
 
     ``intended_mode`` is the mode the profile is judged against: the launch mode
-    for a fallback, else the negotiated mode. ``fallback`` says which of the two
-    causes it was, and ``profile_s`` is the full hold for that mode.
+    for a fallback, else the negotiated mode. ``launch_mode`` is that declared
+    mode, or ``unknown`` when the mode was known but the launch was not.
+    ``fallback`` says which of the two causes it was, and ``profile_s`` is the
+    full hold for that mode.
     """
 
     harness: str
@@ -292,12 +294,28 @@ class WaitProfileShortfall:
         return "fallback" if self.fallback else "below-profile"
 
 
-def wait_profile_shortfall(profile: Mapping[str, Any]) -> WaitProfileShortfall | None:
-    """Why a launched agent's hold is the fallback or below its profile, if it is (#775).
+@dataclass(frozen=True, slots=True)
+class WaitProfileAssessment:
+    """What a negotiated profile alone can say (#775, #852).
 
-    A join that declared no launch mode cannot be judged: it may be a manual
-    bridge, whose short hold says nothing about the profile (#852). A known mode
-    is compared directly, so a short advertisement or hub ceiling is visible too.
+    ``shortfall`` is set when the hold is below its harness profile.
+    ``unjudged_fallback_s`` is the negotiated hold when the mode is the fallback
+    and no launch mode was declared: a manual bridge, or a rejoin after a
+    restart that did not re-advertise its mode. That case cannot be compared
+    with a profile, so ``robomate status`` reports it without a warning.
+    """
+
+    shortfall: WaitProfileShortfall | None = None
+    unjudged_fallback_s: float | None = None
+
+
+def assess_wait_profile(profile: Mapping[str, Any]) -> WaitProfileAssessment:
+    """Judge a negotiated hold against its harness profile (#775).
+
+    A fallback is judged only when the bridge declared the mode its launch used;
+    without it the join may be a manual bridge, whose short hold says nothing
+    about the profile (#852). A known negotiated mode is compared directly, so a
+    short advertisement or hub ceiling is visible wherever the report is read.
     """
 
     harness = profile.get("harness")
@@ -305,30 +323,38 @@ def wait_profile_shortfall(profile: Mapping[str, Any]) -> WaitProfileShortfall |
     hold = profile.get("max_hold_s")
     launch_mode = profile.get("launch_mode")
     if not isinstance(harness, str) or not harness:
-        return None
+        return WaitProfileAssessment()
     if not isinstance(mode, str) or not mode:
-        return None
+        return WaitProfileAssessment()
     if isinstance(hold, bool) or not isinstance(hold, int | float):
-        return None
+        return WaitProfileAssessment()
     try:
         hold_s = float(hold)
     except OverflowError:
-        return None
+        return WaitProfileAssessment()
     if not math.isfinite(hold_s):
-        return None
-    if (
-        not isinstance(launch_mode, str)
-        or launch_mode == UNKNOWN
-        or not valid_wait_mode(launch_mode)
-    ):
-        return None
-    intended = launch_mode if mode == "fallback" else mode
+        return WaitProfileAssessment()
+    declared = (
+        launch_mode
+        if isinstance(launch_mode, str) and launch_mode != UNKNOWN and valid_wait_mode(launch_mode)
+        else None
+    )
+    if mode == "fallback":
+        if declared is None:
+            return WaitProfileAssessment(unjudged_fallback_s=hold_s)
+        intended = declared
+    else:
+        intended = mode
     if intended == "headless" and harness == "claude-code":
         intended = "print"
     full = profile_wait_s(harness, intended)
     if hold_s >= full:
-        return None
-    return WaitProfileShortfall(harness, launch_mode, intended, hold_s, full, mode == "fallback")
+        return WaitProfileAssessment()
+    return WaitProfileAssessment(
+        shortfall=WaitProfileShortfall(
+            harness, declared or UNKNOWN, intended, hold_s, full, mode == "fallback"
+        )
+    )
 
 
 def wait_profile_record(
@@ -350,7 +376,7 @@ def wait_profile_record(
     max_hold_s = _record_seconds(effective.get("max_hold_s"))
     client_budget_s = _record_seconds(effective.get("client_budget_s"))
     declared = launch_mode if valid_wait_mode(launch_mode) else UNKNOWN
-    shortfall = wait_profile_shortfall(effective | {"launch_mode": declared})
+    shortfall = assess_wait_profile(effective | {"launch_mode": declared}).shortfall
     return {
         "launch_mode": declared,
         "mode": mode,

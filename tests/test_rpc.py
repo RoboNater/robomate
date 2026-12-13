@@ -340,6 +340,56 @@ async def test_worker_rejoin_after_restart_without_launch_mode_reports_unknown(
 
 
 @pytest.mark.hub_settings(max_wait_s=1800)
+async def test_orchestrator_rejoin_after_restart_without_launch_mode_reports_unknown(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    frozen_clock: FrozenClock,
+) -> None:
+    """#852 r1-3: Alice's restored session names an undeclared launch mode."""
+
+    from agent_hub_common.waits import HARNESS_MODE_HEADER, WAIT_ADVERTISEMENT_HEADER
+
+    joined = await call(
+        client,
+        "join",
+        headers={HARNESS_MODE_HEADER: "print"},
+        name="alice",
+        profile={"harness": "claude-code", "harness_source": "env"},
+    )
+    assert joined["result"]["wait_profile"]["harness"] == "claude-code"
+
+    restarted = create_app(settings)
+    frozen_clock.install(restarted.state.store)
+    cast(RpcDispatcher, restarted.state.rpc).hub_info = {
+        "repo_root": "/repo",
+        "origin": "git@github.com:example/repo.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    async with restarted.router.lifespan_context(restarted):
+        heartbeat = await bare_call(
+            restarted,
+            "hub.heartbeat",
+            headers=CALLER_HEADERS
+            | {WAIT_ADVERTISEMENT_HEADER: '{"mode":"print","client_budget_s":1900}'},
+        )
+        assert heartbeat["result"] == {"ok": True}
+        status = (await bare_call(restarted, "hub.status"))["result"]
+
+    profile = status["orchestrator"]["wait_profile"]
+    assert profile.get("launch_mode") == "unknown"
+    assert profile == {
+        "harness": "claude-code",
+        "mode": "print",
+        "max_hold_s": 1780.0,
+        "client_budget_s": 1900.0,
+        "launch_mode": "unknown",
+    }
+
+
+@pytest.mark.hub_settings(max_wait_s=1800)
 async def test_hub_status_reports_the_orchestrator_wait_profile(
     app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
 ) -> None:
