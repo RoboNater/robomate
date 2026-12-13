@@ -47,9 +47,9 @@ robomate certify codex --mode headless --provider openai --model gpt-6.1-terra -
 
 | Attempt | Report | Result | Cycles / elapsed | Idle hold | Forge checks | Token read boundary | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | `codex-0.174.0-2026-12-12.md`, attempt `9a70c6ac` (batch 1, `be3217c228cb`, 2026-12-12T17:44Z) | Passed | 3 cycles over 2065.92 s | Passed (1800 s) | GitHub passed, GitLab passed | Guide-only; technical read denial unverified | Tool errors 0; transport retries 0; listener closed |
-| 2 | `codex-0.174.0-2026-12-12.md`, attempt `c835781d` (batch 1, `be3217c228cb`, 2026-12-12T18:20Z) | Passed | 3 cycles over 2067.3 s | Passed (1800 s) | GitHub passed, GitLab passed | Guide-only; technical read denial unverified | Tool errors 0; transport retries 0; listener closed |
-| 3 | `codex-0.174.0-2026-12-12.md`, attempt `41f72662` (batch 1, `be3217c228cb`, 2026-12-12T18:55Z) | Passed | 3 cycles over 2068.91 s | Passed (1800 s) | GitHub passed, GitLab passed | Guide-only; technical read denial unverified | Tool errors 0; transport retries 0; listener closed |
+| 1 | `codex-0.174.0-2026-12-12.md`, attempt `9a70c6ac` (batch 1, `be3217c228cb`, 2026-12-12T17:44Z) | Passed | 3 cycles over 2065.92 s | Passed (1800 s) | GitHub passed, GitLab passed, commit + push passed | Guide-only; technical read denial unverified | Tool errors 0; transport retries 0; listener closed |
+| 2 | `codex-0.174.0-2026-12-12.md`, attempt `c835781d` (batch 1, `be3217c228cb`, 2026-12-12T18:20Z) | Passed | 3 cycles over 2067.3 s | Passed (1800 s) | GitHub passed, GitLab passed, commit + push passed | Guide-only; technical read denial unverified | Tool errors 0; transport retries 0; listener closed |
+| 3 | `codex-0.174.0-2026-12-12.md`, attempt `41f72662` (batch 1, `be3217c228cb`, 2026-12-12T18:55Z) | Passed | 3 cycles over 2068.91 s | Passed (1800 s) | GitHub passed, GitLab passed, commit + push passed | Guide-only; technical read denial unverified | Tool errors 0; transport retries 0; listener closed |
 
 ## Excluded attempts
 
