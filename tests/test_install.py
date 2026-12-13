@@ -1055,6 +1055,7 @@ def test_shared_skill_link_refuses_when_sources_differ(
     assert "shared by claude-code and opencode" in message
     assert f"claude-code expects {Path(fake_bridge.source['skills']) / 'worker'}" in message
     assert f"opencode expects {other / 'skills' / 'worker'}" in message
+    assert f"points to {stale.resolve()}" in message
     assert "robomate uninstall opencode" in message
     assert shared.resolve() == stale.resolve()
     assert config.read_bytes() == baseline
@@ -1082,9 +1083,11 @@ def test_shared_skill_link_refuses_unreadable_harness_source(
     install_skills._remove(shared)
     install_skills._create_link(stale, shared)
 
-    with pytest.raises(ValueError, match="opencode expects an unresolved source"):
+    with pytest.raises(ValueError) as error:
         _run("claude-code")
 
+    assert "opencode expects an unresolved source" in str(error.value)
+    assert "fix opencode's robomate entry" in str(error.value)
     assert shared.resolve() == stale.resolve()
 
 

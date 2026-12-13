@@ -289,11 +289,16 @@ def install_skills(
                         else f"{client} expects {resolved.path / name}"
                         for client, resolved in sources.items()
                     )
-                    next_step = next(iter(disagreeing))
+                    first = next(iter(disagreeing))
+                    next_step = (
+                        f"fix {first}'s robomate entry so it resolves"
+                        if disagreeing[first].path is None
+                        else f"run robomate uninstall {first}, then robomate install {first}"
+                    )
                     raise ValueError(
-                        f"{path} is shared by {harness} and {', '.join(sources)} and {detail}; "
-                        f"{harness} expects {canonical}; {expected_by}; "
-                        f"run robomate uninstall {next_step}, then robomate install {next_step}"
+                        f"{path} is shared by {harness} and {', '.join(sources)} and "
+                        f"points to {_link_target(path)}; {harness} expects {canonical}; "
+                        f"{expected_by}; {next_step}"
                     )
                 retarget = bool(sources)
                 if retarget:
