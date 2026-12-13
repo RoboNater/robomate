@@ -345,6 +345,10 @@ class GateReport:
     # Forge-reported commit that completed the merge on the base branch.
     # GitHub mergeCommit is the squash/merge commit or final rebased commit.
     merged_sha: str | None = None
+    # Every issue the forge will close when the change request merges. An open
+    # change request whose description does not name each of them on a closing
+    # line is refused rather than reported as mergeable (#897).
+    closing_issues: list[int] = field(default_factory=list)
 
 
 def _merged_sha(value: Any) -> str | None:
@@ -391,6 +395,77 @@ def _mergeable(mergeable: str, merge_state_status: str) -> Mergeable:
     if mergeable == "MERGEABLE":
         return Mergeable.CLEAN
     return Mergeable.UNKNOWN
+
+
+# A line that opens with a closing keyword names an issue the author means to
+# close. The same keyword anywhere else still closes the issue on both forges
+# (GitLab's default pattern adds implement/implements/implemented and an
+# instance may extend it), so only a line like this counts as intended (#897).
+_CLOSING_LINE_RE = re.compile(
+    r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?"
+    r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)\b(.*)$",
+    re.IGNORECASE,
+)
+_ISSUE_NUMBER_RE = re.compile(r"#([1-9][0-9]*)")
+_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+
+
+def intended_closing_issues(description: str) -> set[int]:
+    """The issue numbers the description names on a closing-keyword line.
+
+    A leading list marker is allowed, so `- Closes #660` counts. A keyword in
+    prose, a blockquote or a backtick example does not: those close issues on
+    the forge without the author intending it, which is the failure this gate
+    catches. Fenced code blocks are examples too, and are skipped.
+    """
+
+    issues: set[int] = set()
+    in_fence = False
+    for line in description.splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = _CLOSING_LINE_RE.match(line)
+        if match is not None:
+            issues.update(int(number) for number in _ISSUE_NUMBER_RE.findall(match[1]))
+    return issues
+
+
+def unexpected_closing_issues(closing_issues: Sequence[int], description: str) -> list[int]:
+    """The forge's closing issues that the description does not name on a line."""
+
+    intended = intended_closing_issues(description)
+    return [number for number in closing_issues if number not in intended]
+
+
+def closing_issue_refusal(unexpected: Sequence[int], closing: Sequence[int]) -> str:
+    """Name the stray closing issue and how to reword the description (#897)."""
+
+    extra = ", ".join(f"#{number}" for number in unexpected)
+    listed = ", ".join(f"#{number}" for number in closing)
+    example = unexpected[0]
+    return (
+        f"the change request closes {extra}, which its description does not name "
+        "on a `Closes #N` line; reword the prose to drop the closing keyword "
+        f'(for example "see #{example}" or "tracked by #{example}") and call '
+        f"check_merge_gate again. closing_issues: {listed}"
+    )
+
+
+def _closing_issue_numbers(raw: Any, *, key: str, source: str) -> list[int]:
+    """Validate one forge's closing-issue list, sorted and deduplicated."""
+
+    if not isinstance(raw, list):
+        raise MergeGateError(f"{source} did not report the closing-issue list")
+    numbers: set[int] = set()
+    for item in raw:
+        number = item.get(key) if isinstance(item, dict) else None
+        if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+            raise MergeGateError(f"{source} reported a closing issue without a number")
+        numbers.add(number)
+    return sorted(numbers)
 
 
 def ci_may_resolve(ci: CiStatus) -> bool:
@@ -529,9 +604,19 @@ class MergeGate:
                 "view",
                 ref.url,
                 "--json",
-                "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit",
+                "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
+                "body,closingIssuesReferences",
             ]
         )
+        body = _string(view, "body")
+        closing_issues = _closing_issue_numbers(
+            view.get("closingIssuesReferences"), key="number", source="gh pr view"
+        )
+        pr_state = _pr_state(_string(view, "state"))
+        if pr_state is PrState.OPEN:
+            unexpected = unexpected_closing_issues(closing_issues, body)
+            if unexpected:
+                raise MergeGateError(closing_issue_refusal(unexpected, closing_issues))
         head = _string(view, "headRefOid").lower()
         if not SHA_HEX_40_RE.fullmatch(head):
             raise MergeGateError("gh pr view reported a head that is not a commit SHA")
@@ -555,7 +640,6 @@ class MergeGate:
         behind_by = compare.get("behind_by")
         if not isinstance(behind_by, int) or isinstance(behind_by, bool):
             raise MergeGateError("gh api compare did not report behind_by")
-        pr_state = _pr_state(_string(view, "state"))
         merge_commit = view.get("mergeCommit")
         merged_sha = (
             _merged_sha(merge_commit.get("oid"))
@@ -577,6 +661,7 @@ class MergeGate:
             base_behind_main=behind_by > 0,
             mergeable=_mergeable(_string(view, "mergeable"), merge_state_status),
             merge_state_status=merge_state_status,
+            closing_issues=closing_issues,
         )
 
     async def _checks(self, ref: PullRequestRef) -> list[Check]:
@@ -695,5 +780,8 @@ __all__ = [
     "PullRequestRef",
     "UnboundGitHubGate",
     "classify_checks",
+    "closing_issue_refusal",
+    "intended_closing_issues",
     "run_gh",
+    "unexpected_closing_issues",
 ]

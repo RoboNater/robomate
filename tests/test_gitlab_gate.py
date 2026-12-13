@@ -57,6 +57,9 @@ async def test_orchestrator_records_gitlab_reading(store: HubStore) -> None:
             assert json.loads(row["checks_json"]) == [
                 {"name": c["name"], "bucket": c["bucket"]} for c in value
             ]
+        elif key == "closing_issues":
+            # Read from the forge on each call; no schema column stores it.
+            continue
         else:
             assert row[key] == value
 
@@ -158,6 +161,10 @@ def mr(head_pipeline: dict[str, Any] | None = None, **fields: Any) -> dict[str, 
     return data | fields
 
 
+def issue(iid: int, project_id: int = 2) -> dict[str, Any]:
+    return {"iid": iid, "project_id": project_id}
+
+
 def routes(
     mr_data: dict[str, Any] | str,
     pipelines: list[Any] | list[GlabResult],
@@ -175,6 +182,7 @@ def routes(
             "repository/branches/main": ok(load_fixture("branch_main.json")),
             "pipelines?sha=": responses(pipelines),
             "statuses": responses(statuses),
+            "closes_issues": ok([]),
             **(extra or {}),
         }
     )
@@ -465,6 +473,58 @@ async def test_clean_green_mr_passes() -> None:
     ]
     assert report.checks[1].link == f"{WEB}/-/pipelines/10"
     assert report.checks[2].link == "https://sec.example.com/scan/1"
+    assert report.closing_issues == []
+
+
+async def test_gitlab_refuses_a_closing_issue_outside_the_closes_lines() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(465), issue(660)])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError, match="#465") as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    message = str(refused.value)
+    assert "reword the prose" in message
+    assert "see #465" in message and "tracked by #465" in message
+    assert "closing_issues: #465, #660" in message
+
+
+async def test_gitlab_reports_closing_issues_that_match_the_closes_lines() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660, #661"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(661), issue(660)])},
+    )
+    gate, _ = make_gate(runner)
+
+    report = await gate.check(MR_URL, HEAD_SHA)
+
+    assert report.closing_issues == [660, 661]
+
+
+async def test_gitlab_refuses_a_prose_only_closing_description() -> None:
+    runner = routes(
+        mr(
+            pipeline(10, "success"),
+            description="This can resolve #465 once it merges; `fixes #3` is quoted.",
+        ),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(3), issue(465)])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    message = str(refused.value)
+    assert "#3" in message and "#465" in message
 
 
 async def test_pipeline_and_status_queries_enumerate_the_head_explicitly() -> None:
@@ -644,6 +704,7 @@ async def test_stale_mr_detects_diverged_commits_and_stops_immediately() -> None
             "repository/branches/main": ok(load_fixture("branch_main.json")),
             "pipelines?sha=": ok([]),
             "statuses": ok([job("test", "success", 11)]),
+            "closes_issues": ok([]),
         }
     )
     gate, clock = make_gate(runner)
@@ -667,6 +728,7 @@ async def test_conflicting_mr_stops_immediately() -> None:
             "pipelines?sha=": ok([]),
             "statuses": ok([]),
             "files/.gitlab-ci.yml": ok("404 File Not Found"),
+            "closes_issues": ok([]),
             "api projects/RoboNater%2Frobomate-glab-sandbox --": ok(
                 load_fixture("project_clean.json")
             ),

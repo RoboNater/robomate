@@ -699,6 +699,9 @@ Route every failed term rather than weakening the invariant:
 - `pr_state == closed`: escalate.
 - `head_matches == false`: RE-REVIEW the reported `current_head_sha`, regardless
   of diff size. A forge head-match refusal is the same safe outcome.
+- the gate refuses a `closing_issues` entry the description does not name on a
+  `Closes #N` line: have the implementer reword the prose (for example
+  "see #N" or "tracked by #N") and read the gate again.
 - stale base or conflicts: REBASE.
 - `ci == pending`: call `wait_for_event()` in the foreground. Keep the
   MERGE-source event unacknowledged. The connected wait renews its delivery

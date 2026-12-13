@@ -25,6 +25,7 @@ from agent_hub.merge_gate import (
     PullRequestRef,
     UnboundGitHubGate,
     classify_checks,
+    intended_closing_issues,
     run_gh,
 )
 from agent_hub.orchestrator import OrchestratorOps
@@ -66,6 +67,9 @@ async def test_orchestrator_records_github_reading_once_per_call(store: HubStore
                 assert json.loads(row["checks_json"]) == [
                     {"name": c["name"], "bucket": c["bucket"]} for c in value
                 ]
+            elif key == "closing_issues":
+                # Read from the forge on each call; no schema column stores it.
+                continue
             else:
                 assert row[key] == value
     assert rows[0]["elapsed_s"] == 10.0
@@ -92,15 +96,19 @@ def view(
     state: str = "CLEAN",
     base: str = "main",
     pr_state: str = "OPEN",
+    body: str = "",
+    closing: Sequence[int] = (),
 ) -> GhResult:
-    body = {
+    data = {
         "state": pr_state,
         "headRefOid": head,
         "baseRefName": base,
         "mergeable": mergeable,
         "mergeStateStatus": state,
+        "body": body,
+        "closingIssuesReferences": [{"number": number} for number in closing],
     }
-    return GhResult(0, json.dumps(body), "")
+    return GhResult(0, json.dumps(data), "")
 
 
 def checks(*buckets: str) -> GhResult:
@@ -471,7 +479,91 @@ async def test_a_current_clean_green_pr_passes_every_field_at_once() -> None:
     assert (report.base_ref, report.base_sha, report.main_sha) == ("main", MAIN, MAIN)
     assert report.mergeable is Mergeable.CLEAN
     assert report.elapsed_s == 0 and clock.now == 0
+    assert report.closing_issues == []
     assert gh.count("view") == 1
+
+
+# -- closing issues outside the intended `Closes` set (#897) -----------------
+
+
+async def test_a_prose_closing_keyword_outside_the_closes_set_is_refused() -> None:
+    """`resolve #465` in prose closes #465 on merge; only `Closes #660` is meant."""
+
+    gh = FakeGh(
+        view=view(
+            body="triage can resolve #465 once this merges.\n\nCloses #660",
+            closing=[465, 660],
+        )
+    )
+    merge_gate, _ = gate(gh)
+
+    with pytest.raises(MergeGateError, match="#465") as refused:
+        await merge_gate.check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "reword the prose" in message
+    assert "see #465" in message and "tracked by #465" in message
+    assert "closing_issues: #465, #660" in message
+
+
+async def test_closing_issues_are_reported_when_they_match_the_closes_lines() -> None:
+    gh = FakeGh(view=view(body="Closes #660", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+    assert report.mergeable is Mergeable.CLEAN
+
+
+async def test_prose_only_and_quoted_closing_examples_are_refused_naming_both() -> None:
+    """No intended `Closes` line: the description only quotes the keywords."""
+
+    body = (
+        "The inbox policy uses `closes #3` as a warning example.\n"
+        "\n"
+        "> A quoted `resolve #465` closes it too.\n"
+    )
+    gh = FakeGh(view=view(body=body, closing=[3, 465]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "#3" in message and "#465" in message
+
+
+async def test_a_fenced_closes_line_is_an_example_not_an_intended_closing() -> None:
+    body = "An example follows:\n\n```\nCloses #3\n```\n"
+    gh = FakeGh(view=view(body=body, closing=[3]))
+
+    with pytest.raises(MergeGateError, match="#3"):
+        await gate(gh)[0].check(PR, HEAD)
+
+
+def test_intended_closing_issues_reads_only_closing_keyword_lines() -> None:
+    description = (
+        "- Closes #660\n"
+        "\n"
+        "This prose can resolve #465 but does not mean to.\n"
+        "> closes #3\n"
+        "`fixes #4`\n"
+        "```\n"
+        "Resolves #5\n"
+        "```\n"
+    )
+
+    assert intended_closing_issues(description) == {660}
+
+
+async def test_a_merged_change_request_reports_closing_issues_without_refusing() -> None:
+    """The merge already happened; the recovery read must not block WRAP-UP."""
+
+    gh = FakeGh(view=view(pr_state="MERGED", body="resolve #465", closing=[465]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.pr_state is PrState.MERGED
+    assert report.closing_issues == [465]
 
 
 async def test_a_base_behind_main_is_reported_even_when_it_merges_cleanly() -> None:
@@ -753,7 +845,8 @@ async def test_gh_is_called_with_the_pr_url_and_a_bounded_compare() -> None:
         "view",
         PR,
         "--json",
-        "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit",
+        "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
+        "body,closingIssuesReferences",
     ]
     assert gh.calls[1] == ["pr", "checks", PR, "--json", "name,bucket,link"]
     assert gh.calls[2][:3] == [
@@ -1111,6 +1204,7 @@ async def test_the_mcp_tool_reports_the_gate_as_plain_json(tmp_path: Path) -> No
     assert report["ci"] == "pass"
     assert report["mergeable"] == "clean"
     assert report["base_behind_main"] is True
+    assert report["closing_issues"] == []
     assert report["guidance"] == ["Assign a rebase for the approved head and check the gate again."]
     assert report["pr_state"] == "open"
     assert report["checks"] == [

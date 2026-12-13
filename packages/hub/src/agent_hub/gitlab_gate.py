@@ -33,11 +33,14 @@ from .merge_gate import (
     Mergeable,
     MergeGateError,
     PrState,
+    _closing_issue_numbers,
     _communicate,
     _forge_failure,
     _merged_sha,
     _poll_gate,
     classify_checks,
+    closing_issue_refusal,
+    unexpected_closing_issues,
 )
 from .signals import Signals
 
@@ -394,6 +397,12 @@ class GitLabGate:
             ref.api(f"merge_requests/{ref.iid}?include_diverged_commits_count=true")
         )
 
+        description = mr_data.get("description")
+        if description is None:
+            description = ""
+        if not isinstance(description, str):
+            raise GitLabGateError("glab api reported a description that is not text")
+
         raw_state = str(mr_data.get("state", "")).lower()
         pr_state = (
             PrState.OPEN
@@ -407,6 +416,12 @@ class GitLabGate:
                 "glab api reported an MR head that is not a commit SHA; check the MR on GitLab "
                 "and report persistent malformed output to the operator"
             )
+
+        closing_issues = await self._closing_issues(ref)
+        if pr_state is PrState.OPEN:
+            unexpected = unexpected_closing_issues(closing_issues, description)
+            if unexpected:
+                raise GitLabGateError(closing_issue_refusal(unexpected, closing_issues))
 
         base_ref = str(mr_data.get("target_branch", "main"))
         detailed_merge_status = str(mr_data.get("detailed_merge_status") or "")
@@ -475,7 +490,16 @@ class GitLabGate:
             base_behind_main=base_behind_main,
             mergeable=mergeable,
             merge_state_status=merge_state_status or detailed_merge_status,
+            closing_issues=closing_issues,
         )
+
+    async def _closing_issues(self, ref: MergeRequestRef) -> list[int]:
+        args = ref.api(f"merge_requests/{ref.iid}/closes_issues?per_page=100", paginate=True)
+        items = await self._json_list(args)
+        try:
+            return _closing_issue_numbers(items, key="iid", source="glab api")
+        except MergeGateError as exc:
+            raise GitLabGateError(str(exc)) from None
 
     async def _pipeline_checks(
         self, ref: MergeRequestRef, head: str, head_pipeline: Any
