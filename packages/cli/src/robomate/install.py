@@ -212,7 +212,7 @@ def _server(harness: str, major: int, before: Settings, tools: dict[str, Any]) -
                 timeouts = {}
             entry[timeout.field] = {
                 **timeouts,
-                **dict.fromkeys(("startup", "catalog", "execution"), raw_budget),
+                **dict.fromkeys(timeout.subfields, raw_budget),
             }
         else:
             entry[timeout.field] = raw_budget
@@ -495,15 +495,20 @@ def _tier_status(harness: str, version: tuple[int, int, int] | None) -> str:
 def _timeout_report(harness: str, entry: Settings) -> str:
     profile = harness_profile(harness)
     timeout = profile.timeout if profile else None
-    settings = (
-        f"{timeout.field}={entry.get(timeout.field, timeout.default)}"
-        if timeout
-        else (
+    if timeout is None:
+        settings = (
             f"timeout={entry.get('timeout', 'client default')}"
             if harness == "cline"
             else "client default"
         )
-    )
+    else:
+        value = entry.get(timeout.field, timeout.default)
+        if timeout.subfields and isinstance(value, dict):
+            settings = ", ".join(
+                f"{name}={value.get(name, timeout.default)}" for name in timeout.subfields
+            )
+        else:
+            settings = f"{timeout.field}={value}"
     env = entry.get(_env_key(harness), {})
     ad = env.get(_BUDGET, "100 s fallback") if isinstance(env, dict) else "invalid environment"
     return f"timeout {settings}; bridge budget {ad}"

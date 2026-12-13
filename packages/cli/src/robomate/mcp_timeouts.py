@@ -26,8 +26,8 @@ def timeout_problems(harness: str, entry: dict[str, Any], mode: str | None) -> l
         return []
     timeout = profile.timeout
     raw = entry.get(timeout.field, timeout.default)
-    if harness == "opencode" and isinstance(raw, dict):
-        raw = raw.get("execution", timeout.default)
+    if timeout.call_field is not None and isinstance(raw, dict):
+        raw = raw.get(timeout.call_field, timeout.default)
     client = _number(raw) if isinstance(raw, int | float) else None
     if harness == "antigravity" and client == 0:
         client = timeout.default
@@ -39,9 +39,9 @@ def timeout_problems(harness: str, entry: dict[str, Any], mode: str | None) -> l
     required = profile.max_hold_s + HTTP_MARGIN_S
     problems = []
     if not unlimited and (client is None or client < required):
-        problems.append(f"{timeout.field} must allow at least {required:g} s")
+        problems.append(f"{timeout.label} must allow at least {required:g} s")
     if advertised is None or advertised < required:
         problems.append(f"{BUDGET_KEY} must advertise at least {required:g} s")
     elif not unlimited and client is not None and advertised > client:
-        problems.append(f"{BUDGET_KEY}={advertised:g} s exceeds {timeout.field} ({client:g} s)")
+        problems.append(f"{BUDGET_KEY}={advertised:g} s exceeds {timeout.label} ({client:g} s)")
     return problems
