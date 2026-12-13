@@ -81,6 +81,36 @@ def test_a_fenced_heading_is_code_not_a_section() -> None:
     assert section(text, "Before") == ("## Before\n\n```markdown\n## Not a heading\n```\n\n")
 
 
+def test_a_fence_closer_must_be_the_marker_alone() -> None:
+    """#888 r1-2: a marker with suffix text is code, not a closing fence."""
+
+    text = "## A\n\n```\n```with-suffix\n## A\n```\n\n## B\n\nbody\n"
+
+    assert section(text, "A") == "## A\n\n```\n```with-suffix\n## A\n```\n\n"
+
+
+def test_a_fence_closer_may_be_indented_and_carry_trailing_spaces() -> None:
+    text = "## A\n\n  ```python\n  code\n   ```   \n\n## B\n"
+
+    assert section(text, "A") == "## A\n\n  ```python\n  code\n   ```   \n\n"
+
+
+def test_a_tilde_fence_hides_headings_too() -> None:
+    text = "## A\n\n~~~\n## Not a heading\n~~~\n\n## B\n"
+
+    with pytest.raises(ValueError, match=r"missing heading 'Not a heading'"):
+        section(text, "Not a heading")
+
+
+def test_a_bare_heading_is_an_empty_section_boundary() -> None:
+    """#888 r1-2: `##` closes the previous section like any other heading."""
+
+    text = "## A\n\nbody\n\n##\n\nother\n\n## C\n\nlast\n"
+
+    assert section(text, "A") == "## A\n\nbody\n\n"
+    assert section(text, "") == "##\n\nother\n\n"
+
+
 def test_only_the_whole_heading_title_matches() -> None:
     with pytest.raises(ValueError, match=r"missing heading 'Fir'"):
         section(TEXT, "Fir")

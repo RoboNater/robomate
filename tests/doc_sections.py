@@ -9,11 +9,26 @@ from __future__ import annotations
 
 import re
 
-# ATX heading: up to three leading spaces, one to six hashes, a space, the
-# title, and an optional closing run of hashes introduced by whitespace.
-_ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(?P<title>.*?)(?:[ \t]+#+)?[ \t]*$")
-# A fenced code block opener or closer: three or more backticks or tildes.
-_FENCE = re.compile(r"^[ \t]*(?P<marker>`{3,}|~{3,})")
+# ATX heading: up to three leading spaces, one to six hashes, then a space, a
+# tab, or the end of the line. The title may end with a closing hash run.
+_ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
+_CLOSING_HASHES = re.compile(r"(?:^|[ \t])#+$")
+# A fenced code block opener: three or more backticks or tildes, then an info
+# string. A closer is the same marker followed by whitespace only.
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})[ \t]*$")
+
+
+def _atx_heading(line: str) -> tuple[int, str] | None:
+    """The level and title of an ATX heading line, or None."""
+    match = _ATX_HEADING.match(line)
+    if match is None:
+        return None
+    title = (match.group(2) or "").rstrip(" \t")
+    closing = _CLOSING_HASHES.search(title)
+    if closing is not None:
+        title = title[: closing.start()].rstrip(" \t")
+    return len(match.group(1)), title
 
 
 def _headings(text: str) -> list[tuple[int, int, str]]:
@@ -22,20 +37,23 @@ def _headings(text: str) -> list[tuple[int, int, str]]:
     fence: str | None = None
     offset = 0
     for line in text.splitlines(keepends=True):
-        fence_match = _FENCE.match(line)
+        stripped = line.rstrip("\r\n")
         if fence is None:
-            if fence_match:
-                fence = fence_match.group("marker")
+            opener = _FENCE_OPEN.match(stripped)
+            if opener is not None:
+                fence = opener.group("marker")
             else:
-                heading = _ATX_HEADING.match(line.rstrip("\r\n"))
+                heading = _atx_heading(stripped)
                 if heading is not None:
-                    headings.append((offset, len(heading.group(1)), heading.group("title").strip()))
-        elif (
-            fence_match is not None
-            and fence_match.group("marker")[0] == fence[0]
-            and len(fence_match.group("marker")) >= len(fence)
-        ):
-            fence = None
+                    headings.append((offset, heading[0], heading[1]))
+        else:
+            closer = _FENCE_CLOSE.match(stripped)
+            if (
+                closer is not None
+                and closer.group("marker")[0] == fence[0]
+                and len(closer.group("marker")) >= len(fence)
+            ):
+                fence = None
         offset += len(line)
     return headings
 
@@ -44,11 +62,12 @@ def section(text: str, heading: str, level: int | None = None) -> str:
     """Return the section titled ``heading`` as it appears in ``text``.
 
     Only ATX headings (``#`` through ``######``) are recognized; a heading-looking
-    line inside a fenced code block is ignored. The returned text starts at the
-    heading line and stops at the next heading of the same or a higher level
-    (fewer hashes), or at the end of the text. Subheadings are included.
-    ``heading`` is the title without its hashes; ``level`` requires that heading
-    level when given.
+    line inside a fenced code block is ignored, and a closing fence is only the
+    marker followed by whitespace. The returned text starts at the heading line
+    and stops at the next heading of the same or a higher level (fewer hashes),
+    or at the end of the text. Subheadings are included. ``heading`` is the
+    title without its hashes; an empty heading such as ``##`` has the empty
+    title. ``level`` requires that heading level when given.
 
     Raises ``ValueError`` when no heading has that title at that level, when the
     title appears more than once, or when ``level`` is outside 1-6.

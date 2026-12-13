@@ -351,7 +351,8 @@ def test_served_git_rules_point_to_the_stash_ban(role: str, forge: str) -> None:
 def test_linux_grants_and_spec_common_directory_clarification() -> None:
     """Step 7d's measured grants must not regress to a broad common-dir grant."""
     root = CHECKED_IN_GUIDES.parent
-    guide = (root / "docs/user-guide.md").read_text(encoding="utf-8")
+    user_guide = (root / "docs/user-guide.md").read_text(encoding="utf-8")
+    guide = " ".join(section(user_guide, "Linux sandbox grants").split())
     for fragment in (
         "Claude Code 2.1.337",
         "Codex 0.174.0",
@@ -374,12 +375,10 @@ def test_linux_grants_and_spec_common_directory_clarification() -> None:
         "deny network-outbound api.github.com:443",
     ):
         assert fragment in guide
-    assert "--add-dir" not in guide
+    assert "--add-dir" not in user_guide
     spec = (root / "docs/mvp-spec.md").read_text(encoding="utf-8")
-    for spec_section in (
-        spec.split("## 6.", 1)[1].split("## 7.", 1)[0],
-        spec.split("## 12.", 1)[1],
-    ):
+    for title in ("6. Workspaces", "12. Security (MVP threat model)"):
+        spec_section = " ".join(section(spec, title).split())
         assert "git rev-parse --git-common-dir" in spec_section
         assert "linked worktree's `.git` file" in spec_section
 
@@ -828,9 +827,9 @@ def test_served_gitlab_reviewer_guide_builds_review_url_from_note_id() -> None:
 
     reviewer = (CHECKED_IN_GUIDES / "reviewer.md").read_text(encoding="utf-8")
     appendix = (CHECKED_IN_GUIDES / "forge" / "gitlab.md").read_text(encoding="utf-8")
-    served = reviewer + "\n\n" + appendix
-    assert "<MR URL>#note_<id>" in served
-    assert "resolvable" in served
+    note_recipe = " ".join(section(reviewer + "\n\n" + appendix, "Discussions and reviews").split())
+    assert "<MR URL>#note_<id>" in note_recipe
+    assert "resolvable" in note_recipe
 
 
 def test_served_implementer_guide_names_the_run_branch() -> None:
@@ -1032,10 +1031,12 @@ def test_served_issue_read_recipe_returns_body_and_full_discussion(role: str, fo
     """#588: a piped issue read must bring back the body and every note, not page one."""
 
     if role == "orchestrator":
-        # The orchestrator appendices have one heading, so their whole appendix
-        # is the section that carries the recipe.
-        appendix = {"github": "GitHub", "gitlab": "GitLab"}[forge]
-        text = served_guide(role, forge, f"{appendix} Orchestrator Appendix", level=1)
+        # The GitHub orchestrator appendix has one heading; the GitLab one puts
+        # its read recipes under a level-three heading.
+        if forge == "gitlab":
+            text = served_guide(role, forge, "GitLab CLI equivalents for reads", level=3)
+        else:
+            text = served_guide(role, forge, "GitHub Orchestrator Appendix", level=1)
     else:
         heading = (
             "Change requests (pull requests)"
@@ -1360,18 +1361,21 @@ def test_served_guides_state_the_refused_filing_fallback(forge: str) -> None:
 def test_github_appendix_uses_the_gh_cli_for_forge_writes() -> None:
     """#366: a built-in connector drew the refusal and posts under another identity."""
 
-    appendix = " ".join(
-        (CHECKED_IN_GUIDES / "forge" / "github.md").read_text(encoding="utf-8").split()
-    )
+    appendix = (CHECKED_IN_GUIDES / "forge" / "github.md").read_text(encoding="utf-8")
+    # The body-file and CLI rules sit in the appendix preamble, before its first
+    # heading; the issue command lives in its own section.
+    preamble = " ".join(appendix.split("## Change requests (pull requests)", 1)[0].split())
     for fragment in (
         "Make every forge write with the `gh` CLI",
         "not with a harness's built-in GitHub connector",
         "`codex_apps/github.*`",
         "posts under a different identity",
-        "gh issue create --title",
         "--body-file",
     ):
-        assert fragment in appendix
+        assert fragment in preamble
+
+    follow_up = " ".join(section(appendix, "Follow-up issues").split())
+    assert "gh issue create --title" in follow_up
 
 
 @pytest.mark.parametrize("role", ["worker", "implementer", "reviewer", "rebase", "orchestrator"])
@@ -1402,10 +1406,8 @@ def test_orchestrator_appendices_read_back_the_merge_with_the_gate(appendix: str
 def test_orchestrator_guide_posts_the_merge_record_comment_on_the_pr() -> None:
     """#707: the PR, not only the hub log, carries the path from approval to merge."""
 
-    orchestrator = " ".join(
-        (CHECKED_IN_GUIDES / "orchestrator.md").read_text(encoding="utf-8").split()
-    )
-    merge = orchestrator.split("## MERGE", 1)[1].split("## Escalation", 1)[0]
+    orchestrator = (CHECKED_IN_GUIDES / "orchestrator.md").read_text(encoding="utf-8")
+    merge = " ".join(section(orchestrator, "MERGE").split())
     for fragment in (
         "After the merged read-back succeeds",
         "agent-identified comment on the PR",
@@ -1446,7 +1448,7 @@ def test_orchestrator_guide_posts_the_merge_record_comment_on_the_pr() -> None:
     ):
         assert fragment in merge, f"MERGE missing {fragment!r}"
 
-    wrap_up = orchestrator.split("## WRAP-UP", 1)[1]
+    wrap_up = " ".join(section(orchestrator, "WRAP-UP").split())
     for fragment in (
         "`deliver: pr`",
         "same agent-identified PR record comment",
@@ -1595,12 +1597,7 @@ def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: 
     ):
         assert fragment in implementer, f"implementer/{forge} missing {fragment!r}"
 
-    orchestrator = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
-    event_loop = orchestrator.split("## Durable event loop", 1)[1].split("## Typed result", 1)[0]
+    event_loop = served_guide("orchestrator", forge, "Durable event loop")
     for fragment in (
         "A timeout is normal: immediately call `wait_for_event` again, "
         "and never end your turn on a timeout",
@@ -1612,7 +1609,7 @@ def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: 
     ):
         assert fragment in event_loop, f"orchestrator/{forge} event loop missing {fragment!r}"
 
-    escalation = orchestrator.split("## Escalation", 1)[1].split("## WRAP-UP", 1)[0]
+    escalation = served_guide("orchestrator", forge, "Escalation")
     for fragment in (
         "After `ask_user` returns, keep calling `wait_for_event` until the `user_answered` event",
         "a timeout is normal and means call `wait_for_event` again",
@@ -1709,8 +1706,7 @@ def test_served_reviewer_guide_compares_branches_and_inverse_operations(
 def test_served_orchestrator_guide_routes_items_naming_it_as_decider(forge: str) -> None:
     """#886: an item naming the orchestrator is routed; open ones stay outstanding."""
 
-    guide = served_guide("orchestrator", forge)
-    kickoff = guide.split("## KICKOFF and PLAN", 1)[1].split("## Choose the worker pair", 1)[0]
+    kickoff = served_guide("orchestrator", forge, "KICKOFF and PLAN")
     for fragment in (
         "names the orchestrator as its decider is routed, not taken",
         "a content question goes to the implementer to propose",
@@ -1720,7 +1716,7 @@ def test_served_orchestrator_guide_routes_items_naming_it_as_decider(forge: str)
     ):
         assert fragment in kickoff, f"orchestrator/{forge} KICKOFF missing {fragment!r}"
 
-    wrap_up = guide.split("## WRAP-UP", 1)[1]
+    wrap_up = served_guide("orchestrator", forge, "WRAP-UP")
     for fragment in (
         "An issue item routed under KICKOFF that is still open is listed in `outstanding_items`",
         "never reported as `none`",
@@ -1789,14 +1785,19 @@ def test_forge_appendices_name_the_change_request_state_read(
 ) -> None:
     """#915: each worker appendix names the closeout state read in its PR section."""
 
-    text = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
-    section = text.split("## Change requests", 1)[1].split("## ", 1)[0]
-    assert "Read a change request's current state" in section
-    assert command in section, f"{appendix} PR section missing {command!r}"
-    assert "before a report states whether the change request is open or merged" in section
-    assert "time of the read" in section
+    raw = (CHECKED_IN_GUIDES / "forge" / appendix).read_text(encoding="utf-8")
+    title = (
+        "Change requests (pull requests)"
+        if appendix == "github.md"
+        else "Change requests (merge requests)"
+    )
+    change_requests = " ".join(section(raw, title).split())
+    assert "Read a change request's current state" in change_requests
+    assert command in change_requests, f"{appendix} PR section missing {command!r}"
+    assert "before a report states whether the change request is open or merged" in change_requests
+    assert "time of the read" in change_requests
     for field in fields:
-        assert field in section, f"{appendix} PR section missing {field!r}"
+        assert field in change_requests, f"{appendix} PR section missing {field!r}"
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
@@ -1942,8 +1943,7 @@ def test_served_orchestrator_guide_reports_triage_removed_checks_outstanding(
 ) -> None:
     """#887: the close-out report gives a triage-removed check its home URL."""
 
-    guide = served_guide("orchestrator", forge)
-    wrap_up = guide.split("## WRAP-UP", 1)[1]
+    wrap_up = served_guide("orchestrator", forge, "WRAP-UP")
     for fragment in (
         "A check the issue's triage note removed from merge acceptance is listed "
         "with its home's URL",
@@ -1961,6 +1961,12 @@ def test_served_orchestrator_guide_reports_triage_removed_checks_outstanding(
 def test_served_guides_use_generic_live_validation_wording(role: str, forge: str) -> None:
     """#887: served guides name the repository's live-validation issue, never #800."""
 
+    headings = {
+        "orchestrator": "REVIEW, ADDRESS, and RE-REVIEW",
+        "implementer": "Implement or address",
+        "reviewer": "Review",
+    }
     guide = served_guide(role, forge)
-    assert "the repository's live-validation issue" in guide
+    text = served_guide(role, forge, headings[role])
+    assert "the repository's live-validation issue" in text
     assert "#800" not in guide
