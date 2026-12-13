@@ -1376,6 +1376,40 @@ def test_grants_are_flags_for_the_measured_harnesses(
     assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache), str(gh_cache)]
 
 
+def test_forge_exclusion_is_narrow_and_only_for_a_non_github_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#974: a non-GitHub forge gets `robomate forge*`, with the token deny intact."""
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    repos: dict[str, Path] = {}
+    for name, origin in (
+        ("github", "https://github.com/example/target.git"),
+        ("gitlab-https", "https://gitlab-box.local/group/target.git"),
+        ("gitlab-ssh", "git@gitlab-box.local:group/target.git"),
+    ):
+        repo = tmp_path / name
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "remote", "add", "origin", origin)
+        repos[name] = repo
+
+    token = tmp_path / "token" / "token"
+    github = json.loads(CLI.grants("claude-code", repos["github"], token)[1])["sandbox"]
+    assert "excludedCommands" not in github
+    assert github["network"]["allowedDomains"] == ["github.com", "api.github.com"]
+
+    for name in ("gitlab-https", "gitlab-ssh"):
+        sandbox = json.loads(CLI.grants("claude-code", repos[name], token)[1])["sandbox"]
+        assert sandbox["excludedCommands"] == ["robomate forge*"]
+        assert sandbox["network"]["allowedDomains"] == ["gitlab-box.local"]
+        # The exclusion is command-scoped: the token-directory read deny and
+        # every other sandboxed command stay in force.
+        assert sandbox["filesystem"]["denyRead"] == [str(token.parent)]
+
+    assert CLI.forge_sandbox_exclusions(tmp_path / "not-a-repository") == []
+
+
 def test_grants_omit_paths_that_are_not_existing_directories(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

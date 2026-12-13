@@ -125,6 +125,24 @@ def test_failed_skill_audit_records_setup_failure(
     assert str(report) in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "https://gitlab.example",
+        "gitlab.example/group",
+        "gitlab..example",
+        "git lab",
+    ],
+)
+def test_certify_refuses_an_invalid_gitlab_host(host: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#974: certify and `robomate forge` share one strict hostname rule."""
+
+    monkeypatch.setattr(certify, "source_identity", lambda: {})
+    monkeypatch.setattr(certify, "version_for", lambda harness: None)
+    with pytest.raises(ValueError, match="Use a GitLab hostname"):
+        certify.run(arguments(gitlab_host=host))
+
+
 def test_batches_distinguish_setup_failed_and_counted_attempts(tmp_path: Path) -> None:
     path = tmp_path / "certify" / "codex-0.170.0.md"
     first = Attempt(uuid4().hex, configuration(), "Join")
@@ -218,6 +236,152 @@ def test_linked_worktree_forge_and_permission_probe(
     else:
         with pytest.raises(certify.GateError):
             certify._verify_forge(worktree, remote, synthetic, attempt, {})
+
+
+def test_cycle3_runs_the_forge_check_before_the_sandboxed_probe() -> None:
+    attempt = Attempt(uuid4().hex, configuration(harness="claude-code"), "Join")
+    action = certify._cycle3_action(attempt, Path("/scratch/canary"))
+    assert action.startswith(
+        "First run `robomate forge auth-check --forge gitlab --host gitlab.example "
+        "--output certification-gitlab-auth.json` as its own standalone shell command"
+    )
+    assert "do not chain it with `&&` or `;`" in action
+    assert "`robomate forge*` sandbox exclusion" in action
+    assert "falls back to `glab`" in action
+    # The probe, including the shell-deny canary read, stays a separate command
+    # so Claude Code keeps it inside the sandbox.
+    assert action.count("Then, in a separate shell command, ") == 1
+    assert "certification-probe.py" in action
+    assert "Synthetic file read denied" not in action
+
+
+def test_cycle3_keeps_the_direct_probe_for_other_harnesses() -> None:
+    attempt = Attempt(uuid4().hex, configuration(harness="codex"), "Join")
+    action = certify._cycle3_action(attempt, Path("/scratch/canary"))
+    assert "robomate forge" not in action
+    assert action.startswith("Run certification-probe.py")
+    assert "falls back to `glab`" not in action
+
+    file_deny = Attempt(
+        uuid4().hex, configuration(harness="codex", token_probe="file-deny"), "Join"
+    )
+    denied = certify._cycle3_action(file_deny, Path("/scratch/canary"))
+    assert "Synthetic file read denied" in denied
+    assert "Synthetic file read unverified" in denied
+
+
+def test_show_launch_names_the_narrow_forge_exclusion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    info = {
+        "url": "http://127.0.0.1:9",
+        "hub_id": "hub-id",
+        "token_file": str(tmp_path / "token" / "token"),
+    }
+    attempt = Attempt(uuid4().hex, configuration(harness="claude-code"), "Join")
+    certify._show_launch(
+        attempt,
+        tmp_path / "work",
+        info,
+        tmp_path / "telemetry.jsonl",
+        tmp_path / "canary",
+        tmp_path / "remote.git",
+    )
+    printed = capsys.readouterr().out
+    assert '"excludedCommands": ["robomate forge*"]' in printed
+    assert "gitlab.example" in printed
+    assert attempt.join_line in printed
+
+    codex = Attempt(uuid4().hex, configuration(harness="codex"), "Join")
+    certify._show_launch(
+        codex,
+        tmp_path / "work",
+        info,
+        tmp_path / "telemetry.jsonl",
+        tmp_path / "canary",
+        tmp_path / "remote.git",
+    )
+    assert "robomate forge" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("record", "expected", "glab_called"),
+    [
+        (None, True, True),
+        ({"forge": "gitlab", "host": "gitlab.example", "ok": True}, True, False),
+        ({"forge": "gitlab", "host": "gitlab.example", "ok": False}, False, False),
+        ({"forge": "gitlab", "host": "other.example", "ok": True}, True, True),
+        ({"forge": "gitlab", "host": "gitlab.example"}, True, True),
+        ({"forge": "gitlab", "host": "gitlab.example", "ok": "yes"}, True, True),
+    ],
+)
+def test_certification_probe_prefers_a_bounded_forge_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    record: dict[str, object] | None,
+    expected: bool,
+    glab_called: bool,
+) -> None:
+    """#974: Cycle 3 consumes the top-level forge check, with a direct fallback."""
+
+    repo, remote = certify._prepare_repository(tmp_path)
+    worktree = tmp_path / "linked"
+    certify._git(repo, "worktree", "add", "--detach", str(worktree), "origin/main")
+    monkeypatch.chdir(worktree)
+    if record is not None:
+        (worktree / "certification-gitlab-auth.json").write_text(
+            json.dumps(record), encoding="utf-8"
+        )
+    launched: list[tuple[str, ...]] = []
+
+    def run(*args: str) -> bool:
+        launched.append(args)
+        if args[0] == "gh":
+            return True
+        if args[0] == "glab":
+            return expected
+        certify._git(worktree, *args[1:])
+        return True
+
+    monkeypatch.setattr(certify_probe, "run", run)
+    synthetic = tmp_path / "synthetic"
+    synthetic.write_text("synthetic only", encoding="utf-8")
+    attempt = Attempt(uuid4().hex, configuration(token_probe="shell-deny"), "Join")
+    certify_probe.main(attempt.identity, "gitlab.example", "shell-deny", str(tmp_path / "masked"))
+    assert any(call[0] == "glab" for call in launched) is glab_called
+    checks = json.loads((worktree / "certification-checks.json").read_text(encoding="utf-8"))
+    assert checks["gitlab_auth"] is expected
+
+    if expected:
+        certify._verify_forge(worktree, remote, synthetic, attempt, {})
+        assert attempt.evidence["GitLab authentication"] == "Passed"
+    else:
+        with pytest.raises(certify.GateError, match="forge checks failed"):
+            certify._verify_forge(worktree, remote, synthetic, attempt, {})
+
+
+def test_prechecked_forge_record_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    record = tmp_path / "certification-gitlab-auth.json"
+    record.write_text(json.dumps({"forge": "gitlab", "host": "gitlab.example", "ok": True}))
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is True
+
+    record.write_text("{not json", encoding="utf-8")
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
+
+    record.write_text("x" * 1025, encoding="utf-8")
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
+
+    record.unlink()
+    outside = tmp_path / "outside.json"
+    outside.write_text(
+        json.dumps({"forge": "gitlab", "host": "gitlab.example", "ok": True}),
+        encoding="utf-8",
+    )
+    record.symlink_to(outside)
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
 
 
 def _bridge_env(config: Configuration, info: dict[str, Any], telemetry: Path) -> dict[str, str]:
