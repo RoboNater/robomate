@@ -107,7 +107,13 @@ The installer links the `worker` and `alice-orchestrator` skills to the
 checkout or installed tool that serves the bridge. On native Windows it uses
 directory junctions. If linking fails, it reports the cause and copies the
 source files. Reinstall backs up stale and retired skills in the robomate state
-directory and reports their backup paths.
+directory and reports their backup paths. A skill root such as
+`~/.claude/skills` or `~/.agents/skills` can be shared by several harnesses.
+When every configured harness that discovers the root resolves to the same
+source as the bridge being installed, the installer retargets a stale link and
+names the harnesses it also serves. It refuses only when a sharing harness
+resolves to a different source, naming each source and the harness to
+reinstall.
 
 Project skills are local to each worktree. The installer adds their paths to
 Git's local excludes. Commit the portable MCP entry and optional join rule when

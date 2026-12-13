@@ -17,7 +17,7 @@ from agent_hub_common.waits import CLIENT_TIMEOUT_S, harness_profile
 from worker_mcp.install_probe import source_identity
 from worker_mcp.tools import create_worker_mcp
 
-from .install_skills import audit_skills, install_skills
+from .install_skills import SharedSkillSource, audit_skills, install_skills
 from .mcp_config_files import Settings, Snapshot, apply_updates, newline
 from .mcp_discovery import (
     HARNESSES,
@@ -671,6 +671,95 @@ def _skill_source(catalog: Catalog) -> Path:
     return Path(source)
 
 
+def _shared_skill_source(
+    client: str, entry: Settings, *, executable: Path, source: Path, cwd: Path
+) -> SharedSkillSource:
+    """Resolve the skill source another configured harness's entry would use."""
+    command = _command(entry)
+    if command is None:
+        return SharedSkillSource(None, "its entry has no stdio command")
+    if command == _argv(client):
+        return SharedSkillSource(source)
+    legacy = _legacy_source(command, client)
+    if legacy is not None:
+        return SharedSkillSource(legacy / "skills")
+    pinned = _pinned_executable(command, client)
+    if pinned is not None:
+        if pinned == executable.resolve():
+            return SharedSkillSource(source)
+        path, _ = harness_path(os.environ)
+        try:
+            catalog = probe(
+                [str(pinned), *_argv(client)[1:]],
+                cwd,
+                path=os.defpath if path is None else path,
+            )
+            return SharedSkillSource(_skill_source(catalog))
+        except ValueError as exc:
+            reason = str(exc).splitlines()[0]
+            return SharedSkillSource(
+                None, f"its entry pins {pinned}, which failed to resolve: {reason}"
+            )
+    return SharedSkillSource(None, "its entry is not a recognized robomate command")
+
+
+def _configured_skill_source(
+    client: str, cwd: Path, project: Path | None, *, executable: Path, source: Path
+) -> SharedSkillSource | None:
+    """Resolve a configured client's skill source, or None when it is unconfigured."""
+    version = version_for(client)
+    if version is None or not supported_scopes(client, version):
+        return None
+    entries = [_read(loc, client) for loc in locations(client, version, cwd, project)]
+    for item in entries:
+        if item.error:
+            return SharedSkillSource(
+                None,
+                f"cannot read {item.location.description}: {item.error}",
+                item.location.writable_scope,
+                item.location.description,
+                item.location.writable_scope,
+                item.location.description,
+            )
+    active = [item for item in entries if item.entry is not None]
+    if not active:
+        return None
+    deciding = next(
+        (
+            item
+            for item in reversed(active)
+            if isinstance(item.entry, dict) and "command" in item.entry
+        ),
+        None,
+    )
+    effective = active[-1].location
+    scope = deciding.location.writable_scope if deciding is not None else None
+    description = deciding.location.description if deciding is not None else ""
+    entry = _effective_entry(client, active)
+    if not isinstance(entry, dict):
+        return SharedSkillSource(
+            None,
+            "its robomate entry is not a server object",
+            scope,
+            description,
+            effective.writable_scope,
+            effective.description,
+        )
+    if conflict := _config_conflict(client, entry):
+        return SharedSkillSource(
+            None, conflict, scope, description, effective.writable_scope, effective.description
+        )
+    resolved = _shared_skill_source(client, entry, executable=executable, source=source, cwd=cwd)
+    return SharedSkillSource(
+        resolved.path,
+        resolved.reason,
+        scope,
+        description,
+        effective.writable_scope,
+        effective.description,
+    )
+
+
 def audit_catalog(harness: str, cwd: Path, asserted: Path | None) -> int:
     """Compare bridge tools and input schemas independently of client discovery."""
     try:
@@ -804,18 +893,18 @@ def run_install(
         if scope == "project":
             shareable.add(rule_update[0].path)
     changed = any(item.original != content for item, content in updates)
+    skill_source = _skill_source(catalog)
+    resolved: dict[str, SharedSkillSource | None] = {}
 
-    def configured(client: str) -> bool:
-        other_version = version_for(client)
-        if other_version is None or not supported_scopes(client, other_version):
-            return False
-        other_entries = (
-            _read(loc, client) for loc in locations(client, other_version, cwd, project)
-        )
-        return any(item.entry is not None or item.error for item in other_entries)
+    def shared_source(client: str) -> SharedSkillSource | None:
+        if client not in resolved:
+            resolved[client] = _configured_skill_source(
+                client, cwd, project, executable=exe, source=skill_source
+            )
+        return resolved[client]
 
     with install_skills(
-        harness, scope, cwd, project, _skill_source(catalog), _backup_root(), configured
+        harness, scope, cwd, project, skill_source, _backup_root(), shared_source
     ) as (skills_changed, skill_notices):
         backups = apply_updates(updates, _backup_root(), shareable=shareable)
     changed = changed or skills_changed
