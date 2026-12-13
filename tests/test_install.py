@@ -31,13 +31,17 @@ def _write(path: Path, data: str | bytes) -> Path:
     return path
 
 
-def _run(harness: str, *args: str, **options: Any) -> int:
+def _run(harness: str | None, *args: str, **options: Any) -> int:
     return install.run_install(
         harness,
         scope=options.get("scope", "user"),
         list_only="list" in args,
         with_rules="rule" in args,
         asserted=options.get("asserted"),
+        check_all=bool(options.get("check_all")),
+        verbose=bool(options.get("verbose")),
+        quiet=bool(options.get("quiet")),
+        required=tuple(options.get("required", ())),
     )
 
 
@@ -315,7 +319,7 @@ def test_same_name_schema_drift_is_stale(
         return {**TOOLS, "join": {"type": "object", "required": ["name"]}}
 
     monkeypatch.setattr(install, "_local_schemas", changed_schema)
-    assert _run("codex", "list") == 1
+    assert _run("codex", "list", verbose=True) == 1
     assert "different tool catalog or input schema" in capsys.readouterr().out
 
 
@@ -522,9 +526,11 @@ def test_audit_checks_the_merged_server(
     else:
         _write(user_config, json.dumps({"mcp": {"servers": {"robomate": lower}}}))
     before = user_config.read_bytes()
-    assert _run(harness, "list") == 1
+    assert _run(harness, "list", verbose=True) == 1
     output = capsys.readouterr().out
-    assert "lower precedence layer" in output and str(user_config) in output and problem in output
+    assert "lower precedence layer" in output
+    assert install._short_path(user_config) in output
+    assert problem in output
     assert user_config.read_bytes() == before
 
 
@@ -543,17 +549,17 @@ def test_claude_discovers_nested_and_ancestor_entries(
     with pytest.raises(ValueError, match="Claude nested project.*shadow"):
         _run("claude-code", scope="project")
     assert not (project / ".mcp.json").exists()
-    assert _run("claude-code", "list") == 1
+    assert _run("claude-code", "list", verbose=True) == 1
     assert "effective entry: Claude nested project" in capsys.readouterr().out
     nested_file.unlink()
     ancestor_file = _write(
         project.parent / ".mcp.json",
         '{"mcpServers":{"robomate":{"command":"other-ancestor"}}}\n',
     )
-    assert _run("claude-code", "list") == 1
+    assert _run("claude-code", "list", verbose=True) == 1
     output = capsys.readouterr().out
     assert "effective entry: Claude ancestor" in output
-    assert str(ancestor_file) in output
+    assert install._short_path(ancestor_file) in output
 
 
 @pytest.mark.parametrize(
@@ -614,7 +620,7 @@ def test_uv_run_added_path_does_not_prove_harness_resolution(
     monkeypatch.setenv("PATH", str(venv_bin) + os.pathsep + injected_only)
     assert _run("codex", asserted=SOURCE) == 0
     monkeypatch.setenv("PATH", injected_only)
-    assert _run("codex", "list", asserted=SOURCE) == 1
+    assert _run("codex", "list", asserted=SOURCE) == 2
     monkeypatch.setenv("PATH", str(venv_bin) + os.pathsep + injected_only)
     assert _run("codex", "list", asserted=SOURCE) == 0
 
@@ -663,8 +669,8 @@ def test_installer_audits_harness_path(
     if depth is not None:
         assert "cannot tell" in audit.err
         expected.unlink()
-        assert _run("codex", "list", asserted=SOURCE) == 1
-        assert "unverified (robomate is missing from the harness PATH" in capsys.readouterr().out
+        assert _run("codex", "list", asserted=SOURCE) == 2
+        assert "robomate is missing from the harness PATH" in capsys.readouterr().out
 
 
 def test_toml_update_keeps_mixed_endings(
@@ -749,7 +755,7 @@ def test_skill_copy_audit_and_reinstall(
     assert not retired.exists()
     assert unrelated.read_text(encoding="utf-8") == "leave this alone"
     _write(primary / "worker/references/file.txt", "modified")
-    assert _run("codex", "list") == 1
+    assert _run("codex", "list", verbose=True) == 1
     assert "mismatched copy" in capsys.readouterr().out
     assert _run("codex") == 0
     assert (primary / "worker/references/file.txt").read_bytes() == extra.read_bytes()
@@ -781,12 +787,12 @@ def test_skill_audit_reports_alternate_and_missing_skills(
     broken_source.rmdir()
     install_skills._remove(primary / "alice-orchestrator")
     _write(legacy / "alice-relay/SKILL.md", "retired")
-    assert _run("codex", "list") == 1
+    assert _run("codex", "list", verbose=True) == 1
     report = capsys.readouterr().out
     for status in ("other-checkout link", "broken link", "retired skill"):
         assert status in report
     install_skills._remove(legacy / "alice-orchestrator")
-    assert _run("codex", "list") == 1
+    assert _run("codex", "list", verbose=True) == 1
     assert "missing skill" in capsys.readouterr().out
 
 
@@ -951,7 +957,7 @@ def test_opencode_timeout_report_matches_the_installed_object() -> None:
         "environment": {"HUB_MCP_TIMEOUT_S": "1900"},
     }
     assert install._timeout_report("opencode", entry) == (
-        "timeout startup=1900000, catalog=1900000, execution=1900000; bridge budget 1900"
+        "timeout startup=1900000, catalog=1900000, execution=1900000; bridge timeout 1900"
     )
 
 
@@ -1524,3 +1530,277 @@ def test_source_identity_never_inherits_the_mcp_stdin(
     assert [argv[0] for argv, _ in calls] == ["git"]
     assert all(kwargs["stdin"] is subprocess.DEVNULL for _, kwargs in calls)
     assert all(kwargs["encoding"] == "utf-8" for _, kwargs in calls)
+
+
+def _legacy_codex_config(path: Path, checkout: Path) -> bytes:
+    args = ["run", "--locked", "--project", str(checkout)]
+    args += ["robomate", "mcp", "--harness", "codex"]
+    lines = [
+        "[mcp_servers.robomate]",
+        'command = "uv"',
+        "args = [" + ", ".join(json.dumps(value) for value in args) + "]",
+        "startup_timeout_sec = 120",
+        "",
+    ]
+    for name in TOOLS:
+        lines.extend([f"[mcp_servers.robomate.tools.{name}]", 'approval_mode = "approve"'])
+        if name == "join":
+            lines.append("output_token_limit = 321")
+    lines.extend(
+        [
+            "",
+            "[mcp_servers.robomate.tools.retired]",
+            'approval_mode = "approve"',
+        ]
+    )
+    return _write(path, "\n".join(lines) + "\n").read_bytes()
+
+
+def test_install_migrates_a_legacy_checkout_pin(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 test 1: a legacy pin migrates to the portable entry, keeping approvals."""
+    monkeypatch.setattr(
+        install, "version_for", lambda harness: (0, 171, 0) if harness == "codex" else None
+    )
+    legacy = tmp_path / "legacy checkout"
+    config = home / ".codex/config.toml"
+    original = _legacy_codex_config(config, legacy)
+    projected = install._short_path(config)
+
+    assert _run(None, check_all=True) == 1
+    report = capsys.readouterr().out
+    assert "codex" in report
+    assert "STALE" in report
+    assert "fix: robomate install codex" in report
+
+    assert _run("codex") == 0
+    output = capsys.readouterr().out
+    assert "migrated: replaced the legacy checkout pin" in output
+    entry = Snapshot.read(config).config()["mcp_servers"]["robomate"]
+    assert entry["command"] == "robomate"
+    assert entry["args"] == ["mcp", "--harness", "codex"]
+    assert entry["tools"] == {
+        "join": {"approval_mode": "approve", "output_token_limit": 321},
+        "whoami": {"approval_mode": "approve"},
+    }
+    assert [path.read_bytes() for path in _backups()] == [original]
+    for name in ("worker", "alice-orchestrator"):
+        assert (home / ".agents/skills" / name).resolve() == Path(
+            fake_bridge.source["skills"]
+        ) / name
+
+    assert _run("codex", "list") == 0
+    listing = capsys.readouterr().out
+    assert listing.startswith("Bridge: ")
+    assert "codex" in listing and " OK " in listing and "current in user scope" in listing
+    assert "portable PATH candidate" not in listing
+    assert "bridge budget" not in listing
+    assert str(home) not in listing
+
+    assert _run("codex", "list", verbose=True) == 0
+    detail = capsys.readouterr().out
+    assert f"effective entry: user ({projected})" in detail
+    assert "bridge timeout 1900" in detail
+
+    assert _run(None, "list") == 0
+    listing = capsys.readouterr().out
+    assert listing.count("Bridge:") == 1
+    assert len(listing.splitlines()) == 1 + len(mcp_discovery.HARNESSES)
+
+    assert _run(None, check_all=True) == 0
+    summary = capsys.readouterr().out
+    assert "All detected harnesses are current." in summary
+
+
+def test_install_refuses_a_legacy_migration_without_the_intended_bridge(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#831: the refusal names how to make the intended bridge available."""
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    config = home / ".codex/config.toml"
+    original = _legacy_codex_config(config, tmp_path / "legacy checkout")
+    fake_bridge.source["checkout"] = str(tmp_path / "other checkout")
+
+    with pytest.raises(ValueError, match=r"cannot migrate .*first one on the harness PATH"):
+        _run("codex")
+
+    assert config.read_bytes() == original
+    assert not _backups()
+
+
+def test_check_all_requires_a_probeable_bridge(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#831 test 3: no robomate on PATH is an exit-2 probe failure."""
+    real_which = shutil.which
+    monkeypatch.setattr(
+        install,
+        "version_for",
+        lambda _: pytest.fail("check-all probed client configuration without a bridge"),
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            shutil,
+            "which",
+            lambda name, **kw: None if name == "robomate" else real_which(name, **kw),
+        )
+        assert _run(None, check_all=True) == 2
+    assert "cannot probe the robomate bridge" in capsys.readouterr().out
+
+
+def test_check_all_quiet_and_require(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 test 4: quiet succeeds silently and --require fails on undetected."""
+    monkeypatch.setattr(
+        install, "version_for", lambda harness: (0, 171, 0) if harness == "codex" else None
+    )
+    assert _run("codex") == 0
+    capsys.readouterr()
+
+    assert _run(None, check_all=True, quiet=True) == 0
+    assert capsys.readouterr().out == ""
+
+    assert _run(None, check_all=True, required=("devin",)) == 1
+    required = capsys.readouterr().out
+    assert "devin" in required and "NOT DETECTED" in required and "(required)" in required
+    assert "fix: install devin and rerun" in required
+    assert "Some harnesses need attention." in required
+
+    assert _run(None, check_all=True, required=("codex",)) == 0
+
+
+def test_check_all_reports_a_missing_entry_and_the_native_gap(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831: a detected harness without an entry is MISSING; native checks are named."""
+    versions = {"codex": (0, 171, 0), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("codex") == 0
+    capsys.readouterr()
+
+    assert _run(None, check_all=True, verbose=True) == 1
+    summary = capsys.readouterr().out
+    assert "opencode" in summary and "MISSING" in summary
+    assert "fix: robomate install opencode" in summary
+    assert "effective entry: user" in summary
+    assert "does not run a harness-native connection check" in summary
+    assert "claude mcp get robomate" in summary
+
+
+def test_migration_retargets_shared_skill_links_from_the_legacy_checkout(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 / #838: migration moves shared links off the checkout it replaced."""
+    from robomate import install_skills
+
+    versions = {
+        "claude-code": (2, 1, 332),
+        "codex": (0, 171, 0),
+        "opencode": (2, 4, 1),
+    }
+    monkeypatch.setattr(install, "version_for", versions.get)
+    legacy = tmp_path / "legacy checkout"
+    legacy_skills = legacy / "skills"
+    for name in install_skills.CURRENT_SKILLS:
+        _write(legacy_skills / name / "SKILL.md", "legacy checkout")
+    for root in (home / ".claude/skills", home / ".agents/skills"):
+        root.mkdir(parents=True)
+        for name in install_skills.CURRENT_SKILLS:
+            install_skills._create_link(legacy_skills / name, root / name)
+
+    def legacy_args(harness: str) -> list[str]:
+        return [
+            "uv",
+            "run",
+            "--locked",
+            "--project",
+            str(legacy),
+            "robomate",
+            "mcp",
+            "--harness",
+            harness,
+        ]
+
+    _write(
+        home / ".claude.json",
+        json.dumps(
+            {
+                "mcpServers": {
+                    "robomate": {
+                        "command": "uv",
+                        "args": legacy_args("claude-code")[1:],
+                        "type": "stdio",
+                    }
+                }
+            }
+        ),
+    )
+    _legacy_codex_config(home / ".codex/config.toml", legacy)
+    opencode = mcp_discovery.opencode_home() / "opencode.json"
+    _write(
+        opencode,
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {
+                        "robomate": {
+                            "type": "local",
+                            "command": legacy_args("opencode"),
+                        }
+                    }
+                }
+            }
+        ),
+    )
+
+    canonical = Path(fake_bridge.source["skills"])
+    assert _run("claude-code") == 0
+    report = capsys.readouterr().out
+    assert "also serves opencode" in report
+    assert (home / ".claude/skills/worker").resolve() == canonical / "worker"
+
+    assert _run("codex") == 0
+    report = capsys.readouterr().out
+    assert "also serves opencode" in report
+    assert (home / ".agents/skills/worker").resolve() == canonical / "worker"
+
+    assert _run("opencode") == 0
+    assert _run(None, check_all=True) == 0
+
+
+def test_check_all_exits_2_on_an_unreadable_config(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831: an unreadable harness config is a cannot-probe result."""
+    monkeypatch.setattr(
+        install, "version_for", lambda harness: (0, 171, 0) if harness == "codex" else None
+    )
+    _write(home / ".codex/config.toml", "[mcp_servers.robomate\n")
+
+    assert _run(None, check_all=True) == 2
+    summary = capsys.readouterr().out
+    assert "codex" in summary and "STALE" in summary
+    assert "cannot read ~/.codex/config.toml" in summary
+    assert "Could not probe one or more harnesses." in summary

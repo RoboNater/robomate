@@ -63,6 +63,7 @@ Run the installer for each harness from the environment that launches it.
 robomate install codex
 robomate install claude-code
 robomate install --list
+robomate install --check-all
 ```
 
 The default user scope works across worktrees. To share the entry in a
@@ -73,6 +74,41 @@ trusted. Claude Code uses a named project approval and honors existing denies.
 For the Cline IDE, open Configure MCP Servers and set
 `CLINE_MCP_SETTINGS_PATH` to the absolute path of the file the IDE opens.
 Run the installer on that extension host.
+
+An entry written before the uv tool install can still launch robomate through a
+checkout:
+
+```
+uv run --locked --project <checkout> robomate mcp --harness <harness>
+```
+
+`robomate install <harness>` replaces that legacy pin with the portable
+`robomate mcp --harness <harness>` entry when the harness PATH resolves to the
+robomate running the command. It backs the file up first and reports what it
+replaced. Only the launch command changes, so per-tool settings such as Codex
+`[mcp_servers.robomate.tools.*]` approvals survive. If PATH resolves to a
+different installation, the refusal names the expected bridge PATH: run the
+installer from the intended installation or fix the harness PATH, then retry.
+`--project <robomate-checkout>` instead asserts a specific source; omit it when
+migrating a checkout pin to the tool install.
+
+`robomate install --list` prints one verdict line per harness: `OK`, `STALE`,
+`MISSING` or `NOT DETECTED`, followed by a short cause and one command to fix
+it. Paths are shortened with `~`, and the bridge source is shown once at the
+top. `--verbose` adds the effective scope, timeout, approval and skill detail
+under each harness. The listing exits nonzero when a selected harness is stale,
+missing or not detected.
+
+`robomate install --check-all` checks every detected harness's entry, bridge
+source, tool catalog and input schemas, timeouts and skills in one pass. Exit
+codes are 0 when every detected harness is current, 1 when at least one is
+stale, missing or mismatched, and 2 when it cannot probe the bridge or read a
+configuration file. Undetected harnesses are reported but do not fail the
+check. `--quiet` prints nothing when the check succeeds.
+`--require <harness>[,<harness>...]` makes a named harness that is missing or
+not detected a failure. The check does not run the harness's own connection
+test (`claude mcp get robomate`, `opencode mcp list`); use that separately when
+you need to confirm the client itself can reach the bridge.
 
 The installed argv is `robomate mcp --harness <harness>`. Make the intended
 `robomate` executable available on the harness PATH. A uv tool install normally
@@ -93,12 +129,13 @@ selects the expected robomate source. The current Git worktree still selects
 the target of `--scope project`.
 
 The installer checks the source of the running stdio bridge, preserves other
-servers, and backs up changed files. Inspect `robomate install <harness> --list`
-from the intended launch directory to see its effective scope, bridge source,
-timeouts, approvals, and skills. A selected audit exits nonzero if the entry is
-missing, stale, or unverified. Run `robomate install --check-catalog` to check
-the bridge catalog and input schemas independently of client configuration.
-That check exits 0 for current, 1 for stale, and 2 when it cannot probe the bridge. Resolve any reported shadows at their source.
+servers, and backs up changed files. Inspect `robomate install <harness> --list
+--verbose` from the intended launch directory to see its effective scope,
+bridge source, timeouts, approvals, and skills. A selected audit exits nonzero
+if the entry is missing, stale, or unverified. Run `robomate install
+--check-catalog` to check the bridge catalog and input schemas independently of
+client configuration. That check exits 0 for current, 1 for stale, and 2 when
+it cannot probe the bridge. Resolve any reported shadows at their source.
 After reinstalling, start a fresh client session or reload the harness daemon
 to pick up the current config and tool list. Keep hub URLs, credentials and
 agent identities in the launch environment.
@@ -111,9 +148,11 @@ directory and reports their backup paths. A skill root such as
 `~/.claude/skills` or `~/.agents/skills` can be shared by several harnesses.
 When every configured harness that discovers the root resolves to the same
 source as the bridge being installed, the installer retargets a stale link and
-names the harnesses it also serves. It refuses only when a sharing harness
-resolves to a different source, naming each source and the harness to
-reinstall.
+names the harnesses it also serves. A sharing harness that still pins the same
+legacy checkout the selected entry is leaving counts as agreeing: the link
+follows the migration to the robomate on PATH. The installer refuses only when
+a sharing harness resolves to a different source, naming each source and the
+harness to reinstall.
 
 Project skills are local to each worktree. The installer adds their paths to
 Git's local excludes. Commit the portable MCP entry and optional join rule when
