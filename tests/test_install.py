@@ -1920,6 +1920,7 @@ def test_check_all_quiet_suppresses_harness_path_warnings(
     monkeypatch.setattr(
         install, "version_for", lambda harness: (0, 171, 0) if harness == "codex" else None
     )
+    monkeypatch.setattr(install, "source_identity", lambda: fake_bridge.source)
     assert _run("codex") == 0
     capsys.readouterr()
 
@@ -1928,17 +1929,9 @@ def test_check_all_quiet_suppresses_harness_path_warnings(
     operator_bin.mkdir()
     (operator_bin / CLI.name).touch()
     (operator_bin / CLI.name).chmod(0o700)
-    # source_identity() shells out to git, so keep a git executable on PATH.
-    git_bin = home / "git bin"
-    git_bin.mkdir()
-    git = shutil.which("git")
-    assert git is not None
-    (git_bin / Path(git).name).symlink_to(git)
     monkeypatch.setenv("VIRTUAL_ENV", str(venv_bin.parent))
     monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "2")
-    monkeypatch.setenv(
-        "PATH", os.pathsep.join(map(str, (venv_bin, venv_bin, operator_bin, git_bin)))
-    )
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (venv_bin, venv_bin, operator_bin))))
 
     assert _run(None, check_all=True, quiet=True) == 0
     captured = capsys.readouterr()
