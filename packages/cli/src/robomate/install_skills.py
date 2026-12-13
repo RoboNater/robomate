@@ -138,7 +138,14 @@ def _status(path: Path, source: Path, expected: dict[Path, bytes]) -> tuple[str,
     return "mismatched copy", f"contents differ from {source}"
 
 
-def audit_skills(harness: str, cwd: Path, project: Path | None, source: Path) -> bool:
+def audit_skills(
+    harness: str,
+    cwd: Path,
+    project: Path | None,
+    source: Path,
+    *,
+    emit: Callable[[str], None] = print,
+) -> bool:
     """Audit all discovered robomate names without modifying any root."""
     source = source.resolve(strict=True)
     roots = skill_roots(harness, cwd, project)
@@ -153,15 +160,15 @@ def audit_skills(harness: str, cwd: Path, project: Path | None, source: Path) ->
             if state == "missing skill":
                 continue
             found = True
-            print(f"  skill {state}: {path}" + (f" ({detail})" if detail else ""))
+            emit(f"skill {state}: {path}" + (f" ({detail})" if detail else ""))
             ok = ok and state == "current"
         if not found:
-            print(f"  missing skill: {name} (searched {', '.join(map(str, effective))})")
+            emit(f"missing skill: {name} (searched {', '.join(map(str, effective))})")
             ok = False
     for root in effective:
         for name in RETIRED_SKILLS:
             if _present(root / name):
-                print(f"  retired skill: {root / name}")
+                emit(f"retired skill: {root / name}")
                 ok = False
     return ok
 
