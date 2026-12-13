@@ -1054,9 +1054,9 @@ def test_shared_skill_link_refuses_when_sources_differ(
     message = str(error.value)
     assert "shared by claude-code and opencode" in message
     assert f"claude-code expects {Path(fake_bridge.source['skills']) / 'worker'}" in message
-    assert f"opencode expects {other / 'skills' / 'worker'}" in message
+    assert f"opencode expects {other / 'skills' / 'worker'} from its user-scope entry" in message
     assert f"points to {stale.resolve()}" in message
-    assert "robomate uninstall opencode" in message
+    assert "robomate install opencode --scope user" in message
     assert shared.resolve() == stale.resolve()
     assert config.read_bytes() == baseline
 
@@ -1157,6 +1157,178 @@ def test_shared_skill_link_resolves_a_pinned_harness_source(
 
     assert f"opencode expects {other_skills / 'worker'}" in str(error.value)
     assert shared.resolve() == stale.resolve()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"environment": {"PATH": "/other checkout/.venv/bin"}},
+        {"cwd": "/other checkout"},
+    ],
+    ids=["environment", "cwd"],
+)
+def test_shared_skill_link_refuses_a_portable_entry_with_launch_settings(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, Any],
+) -> None:
+    """#838 r1-1: a portable command with its own PATH or cwd is not the same source."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    config = mcp_discovery.opencode_home() / "opencode.json"
+    data = jsonc_object(config.read_text(encoding="utf-8"))
+    data["mcp"]["servers"]["robomate"].update(extra)
+    config.write_text(json.dumps(data), encoding="utf-8")
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    message = str(error.value)
+    assert "opencode expects an unresolved source" in message
+    assert "own transport, working directory, or environment" in message
+    assert "fix opencode's robomate entry" in message
+    assert shared.resolve() == stale.resolve()
+
+
+def test_shared_skill_refusal_names_the_project_scope(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838 r1-2: the next step uses the scope of the entry that decides the source."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    other = tmp_path / "other checkout"
+    (other / "skills").mkdir(parents=True)
+    _write(
+        project / "opencode.json",
+        json.dumps(
+            {
+                "mcp": {
+                    "servers": {
+                        "robomate": {
+                            "type": "local",
+                            "command": [
+                                "uv",
+                                "run",
+                                "--locked",
+                                "--project",
+                                str(other),
+                                "robomate",
+                                "mcp",
+                                "--harness",
+                                "opencode",
+                            ],
+                        }
+                    }
+                }
+            }
+        ),
+    )
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    message = str(error.value)
+    assert f"opencode expects {other / 'skills' / 'worker'} from its project-scope entry" in message
+    assert "robomate uninstall opencode --scope project" in message
+    assert "robomate install opencode --scope project" in message
+    assert shared.resolve() == stale.resolve()
+
+
+def test_non_primary_shared_root_retargets_instead_of_removing(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838 r1-3: opencode retargets ~/.claude/skills, which claude-code also uses."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("opencode") == 0
+    assert _run("claude-code") == 0
+    canonical = Path(fake_bridge.source["skills"])
+    stale = tmp_path / "old checkout/skills"
+    for name in ("worker", "alice-orchestrator"):
+        path = home / ".claude/skills" / name
+        install_skills._remove(path)
+        _write(stale / name / "SKILL.md", "old checkout")
+        install_skills._create_link(stale / name, path)
+
+    assert _run("opencode") == 0
+
+    for name in ("worker", "alice-orchestrator"):
+        assert (home / ".claude/skills" / name).resolve() == canonical / name
+
+
+def test_shared_skill_link_uses_the_layered_effective_entry(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838 r1-4: the merged entry decides the source, not only the highest layer."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    other = tmp_path / "other checkout"
+    (other / "skills").mkdir(parents=True)
+    config = mcp_discovery.opencode_home() / "opencode.json"
+    data = jsonc_object(config.read_text(encoding="utf-8"))
+    data["mcp"]["servers"]["robomate"]["command"] = [
+        "uv",
+        "run",
+        "--locked",
+        "--project",
+        str(other),
+        "robomate",
+        "mcp",
+        "--harness",
+        "opencode",
+    ]
+    config.write_text(json.dumps(data), encoding="utf-8")
+    _write(
+        project / "opencode.json",
+        json.dumps({"mcp": {"servers": {"robomate": {"timeout": 1800000}}}}),
+    )
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    assert f"opencode expects {other / 'skills' / 'worker'}" in str(error.value)
 
 
 def test_shared_skill_retarget_rolls_back_after_config_failure(

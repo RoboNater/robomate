@@ -713,14 +713,27 @@ def _configured_skill_source(
     entries = [_read(loc, client) for loc in locations(client, version, cwd, project)]
     for item in entries:
         if item.error:
-            return SharedSkillSource(None, f"cannot read {item.location.description}: {item.error}")
+            return SharedSkillSource(
+                None,
+                f"cannot read {item.location.description}: {item.error}",
+                item.location.writable_scope,
+                item.location.description,
+            )
     active = [item for item in entries if item.entry is not None]
     if not active:
         return None
+    effective = active[-1].location
+    scope = effective.writable_scope
+    description = effective.description
     entry = _effective_entry(client, active)
     if not isinstance(entry, dict):
-        return SharedSkillSource(None, "its config layers define conflicting server settings")
-    return _shared_skill_source(client, entry, executable=executable, source=source, cwd=cwd)
+        return SharedSkillSource(
+            None, "its config layers define conflicting server settings", scope, description
+        )
+    if conflict := _config_conflict(client, entry):
+        return SharedSkillSource(None, conflict, scope, description)
+    resolved = _shared_skill_source(client, entry, executable=executable, source=source, cwd=cwd)
+    return SharedSkillSource(resolved.path, resolved.reason, scope, description)
 
 
 def audit_catalog(harness: str, cwd: Path, asserted: Path | None) -> int:

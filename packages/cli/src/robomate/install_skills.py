@@ -28,6 +28,8 @@ class SharedSkillSource:
 
     path: Path | None
     reason: str = ""
+    scope: str | None = None
+    entry: str = ""
 
 
 def skill_roots(harness: str, cwd: Path, project: Path | None) -> dict[str, tuple[Path, ...]]:
@@ -287,14 +289,23 @@ def install_skills(
                         f"{client} expects an unresolved source ({resolved.reason})"
                         if resolved.path is None
                         else f"{client} expects {resolved.path / name}"
+                        + (f" from its {resolved.scope}-scope entry" if resolved.scope else "")
                         for client, resolved in sources.items()
                     )
                     first = next(iter(disagreeing))
-                    next_step = (
-                        f"fix {first}'s robomate entry so it resolves"
-                        if disagreeing[first].path is None
-                        else f"run robomate uninstall {first}, then robomate install {first}"
-                    )
+                    chosen = disagreeing[first]
+                    if chosen.path is None:
+                        next_step = f"fix {first}'s robomate entry so it resolves"
+                    elif chosen.scope in {"user", "project"}:
+                        next_step = (
+                            f"run robomate uninstall {first} --scope {chosen.scope}, then "
+                            f"robomate install {first} --scope {chosen.scope}"
+                        )
+                    else:
+                        next_step = (
+                            f"update the robomate entry at {chosen.entry} so it uses "
+                            f"{canonical.parent}"
+                        )
                     raise ValueError(
                         f"{path} is shared by {harness} and {', '.join(sources)} and "
                         f"points to {_link_target(path)}; {harness} expects {canonical}; "
