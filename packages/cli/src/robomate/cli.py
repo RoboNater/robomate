@@ -3227,6 +3227,9 @@ def main() -> None:
     )
     certify.add_argument("--gitlab-host", default="gitlab.com", help="authenticated GitLab host")
     certify.add_argument("--new-batch", action="store_true", help="start a new three-attempt batch")
+    from .forge import add_subparser as add_forge_subparser
+
+    add_forge_subparser(commands)
     mcp = commands.add_parser("mcp", help="serve an agent's MCP tools over stdio")
     mcp.add_argument("--harness")
     mcp.add_argument(
@@ -3359,6 +3362,13 @@ def main() -> None:
             from .certify import run
 
             exit_code = run(args)
+            if exit_code:
+                raise SystemExit(exit_code)
+        elif args.command == "forge":
+            escape_unencodable_output()
+            from .forge import run as run_forge
+
+            exit_code = run_forge(args)
             if exit_code:
                 raise SystemExit(exit_code)
         else:
