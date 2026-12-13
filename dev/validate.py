@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,36 @@ def keep_console_printable() -> None:
             stream.reconfigure(errors="backslashreplace")
 
 
+def step_environment() -> dict[str, str]:
+    """Run each step as if it came from the caller's shell, not a nested uv run.
+
+    This script is normally started with ``uv run``, which marks its own
+    recursion and activation and adds the project venv to ``PATH``. A step's
+    ``uv run`` would then add that entry a second time and see
+    ``UV_RUN_RECURSION_DEPTH=2``; code under test treats a higher depth as an
+    uncertain PATH and drops only one entry
+    (``agent_hub_common.launch_env.harness_path``), so the installer and
+    launcher tests see a different environment than a shell run does.
+    ``internal/launcher_common.launch_environment`` clears the same markers for
+    the same reason; dropping the wrapper's venv entry leaves the one the
+    step's own ``uv run`` adds.
+    """
+    environment = dict(os.environ)
+    venv = environment.pop("VIRTUAL_ENV", None)
+    environment.pop("UV_RUN_RECURSION_DEPTH", None)
+    if venv and "PATH" in environment:
+        bin_dir = os.path.normcase(
+            os.path.realpath(os.path.join(venv, "Scripts" if os.name == "nt" else "bin"))
+        )
+        entries = [
+            entry
+            for entry in environment["PATH"].split(os.pathsep)
+            if os.path.normcase(os.path.realpath(entry)) != bin_dir
+        ]
+        environment["PATH"] = os.pathsep.join(entries)
+    return environment
+
+
 def run_step(commands: Sequence[Sequence[str]], log_path: Path) -> int:
     """Run one step's commands in order, appending everything to its log."""
     with log_path.open("wb") as log:
@@ -69,6 +100,7 @@ def run_step(commands: Sequence[Sequence[str]], log_path: Path) -> int:
                 result = subprocess.run(
                     list(command),
                     cwd=ROOT,
+                    env=step_environment(),
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     check=False,

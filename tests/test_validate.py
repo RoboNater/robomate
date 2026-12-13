@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shlex
 import sys
@@ -102,6 +103,28 @@ def test_every_passing_step_reports_zero_and_keeps_its_own_log(
     assert alpha.parent == beta.parent
     assert "alpha-output" in alpha.read_text(encoding="utf-8")
     assert "beta-output" in beta.read_text(encoding="utf-8")
+
+
+def test_steps_run_as_if_from_the_callers_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    activation = tmp_path / "activation"
+    (activation / "bin").mkdir(parents=True)
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "2")
+    monkeypatch.setenv("VIRTUAL_ENV", str(activation))
+    monkeypatch.setenv("PATH", str(activation / "bin") + os.pathsep + os.environ["PATH"])
+    code = (
+        "import os; "
+        f"bin_dir = os.path.realpath({str(activation / 'bin')!r}); "
+        "paths = [os.path.realpath(p) for p in os.environ['PATH'].split(os.pathsep)]; "
+        "bad = (os.environ.get('UV_RUN_RECURSION_DEPTH') "
+        "or os.environ.get('VIRTUAL_ENV') or bin_dir in paths); "
+        "raise SystemExit(3 if bad else 0)"
+    )
+    steps = (("environment", (stub(code),)),)
+    monkeypatch.setattr(VALIDATE, "STEPS", steps)
+
+    assert VALIDATE.main([]) == 0
 
 
 def test_only_runs_the_named_steps_in_step_order(
