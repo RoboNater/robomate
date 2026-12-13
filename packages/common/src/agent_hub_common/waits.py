@@ -34,11 +34,31 @@ def declared_harness_mode(env: Mapping[str, str]) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class ClientTimeout:
-    """Setting within the per-server entry, with timeout units per second."""
+    """Setting within the per-server entry, with timeout units per second.
+
+    Most clients take one value at ``field``. OpenCode 2.x instead takes an
+    object there, so ``subfields`` names the keys it writes and ``call_field``
+    is the one that bounds a tool call.
+    """
 
     field: str
     units_per_second: int
     default: int | None = None
+    subfields: tuple[str, ...] = ()
+    call_field: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.subfields:
+            if self.call_field is not None:
+                raise ValueError("call_field requires subfields")
+        elif self.call_field not in self.subfields:
+            raise ValueError("call_field must name one of subfields")
+
+    @property
+    def label(self) -> str:
+        """The setting named in audit messages, for example ``timeout.execution``."""
+
+        return self.field if self.call_field is None else f"{self.field}.{self.call_field}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,11 +102,18 @@ _CODEX = HarnessProfile(
     limits="Long calls on the execution tool path need the foreground polling instruction",
 )
 _OPENCODE = HarnessProfile(
-    supported_client_range="1.x (measured on 1.19.5)",
+    supported_client_range="2.4+ (measured on 2.4.2)",
     max_hold_s=MAX_WAIT_S,
-    user_config="opencode.json[c] in the OpenCode XDG config directory",
-    project_config="opencode.json[c]",
-    timeout=ClientTimeout("timeout", 1000),
+    user_config=(
+        "opencode.json[c] in the OpenCode XDG config directory, servers under mcp.servers"
+    ),
+    project_config="opencode.json[c], servers under mcp.servers",
+    timeout=ClientTimeout(
+        "timeout",
+        1000,
+        subfields=("startup", "catalog", "execution"),
+        call_field="execution",
+    ),
     approval_controls="Named MCP tool permissions",
     bridge_grants="Read its token and identity; connect to the hub",
     agent_grants=(
@@ -94,7 +121,7 @@ _OPENCODE = HarnessProfile(
         "shell checks are best effort"
     ),
     continuation="Resume by session ID",
-    limits="2.x config schema and timeout settings are tracked separately",
+    limits="Long holds need the execution timeout and the bridge budget",
 )
 _ANTIGRAVITY = HarnessProfile(
     supported_client_range="1.x (measured on 1.5.9)",
