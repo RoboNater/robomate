@@ -7,7 +7,6 @@ import errno
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import socket
@@ -1487,47 +1486,25 @@ def _wait_profile_lines(profile: Any, *, indent: str = "    ") -> list[str]:
     without it the join may be a manual bridge whose short hold says nothing
     about the profile. A known mode is compared directly, so a short
     advertisement or hub ceiling is visible wherever the hub report is read.
+    The condition and the profile comparison are shared with the bridge's
+    durable join record (#852).
     """
 
     if not isinstance(profile, dict):
         return []
-    harness = profile.get("harness")
-    mode = profile.get("mode")
-    hold = profile.get("max_hold_s")
-    if (
-        not isinstance(harness, str)
-        or not harness
-        or not isinstance(mode, str)
-        or isinstance(hold, bool)
-        or not isinstance(hold, int | float)
-    ):
-        return []
-    try:
-        hold_s = float(hold)
-    except OverflowError:
-        return []
-    if not math.isfinite(hold_s):
-        return []
-    from agent_hub_common.waits import profile_wait_s
+    from agent_hub_common.waits import wait_profile_shortfall
 
-    intended = mode
-    if mode == "fallback":
-        launch = profile.get("launch_mode")
-        if not isinstance(launch, str) or not launch:
-            return []
-        intended = launch
-    if intended == "headless" and harness == "claude-code":
-        intended = "print"
-    full = profile_wait_s(harness, intended)
-    if hold_s >= full:
+    shortfall = wait_profile_shortfall(profile)
+    if shortfall is None:
         return []
-    kind = "interactive" if intended == "interactive" else "headless"
-    cause = " (fallback)" if mode == "fallback" else ""
+    kind = "interactive" if shortfall.intended_mode == "interactive" else "headless"
+    cause = " (fallback)" if shortfall.fallback else ""
     return [
-        f"{indent}WARNING: {kind} {_printable(harness)} launch negotiated a"
-        f" {hold_s:g} s hold{cause}, below the {_printable(intended)} profile's"
-        f" {full:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and HUB_MAX_WAIT_S,"
-        f" then run robomate install {_printable(harness)}"
+        f"{indent}WARNING: {kind} {_printable(shortfall.harness)} launch negotiated a"
+        f" {shortfall.hold_s:g} s hold{cause}, below the"
+        f" {_printable(shortfall.intended_mode)} profile's"
+        f" {shortfall.profile_s:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and"
+        f" HUB_MAX_WAIT_S, then run robomate install {_printable(shortfall.harness)}"
     ]
 
 

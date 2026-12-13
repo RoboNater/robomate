@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .config import ConfigurationError
-from .constants import MAX_HOLD_DEFAULT_S
+from .constants import MAX_HOLD_DEFAULT_S, UNKNOWN
 from .models import ModelSource
 
 MAX_WAIT_S = 1800.0
@@ -267,3 +267,105 @@ def bridge_wait_settings(
 
 def default_wait_s(harness: str, env: Mapping[str, str]) -> float:
     return bridge_wait_settings(harness, env)[1]
+
+
+@dataclass(frozen=True, slots=True)
+class WaitProfileShortfall:
+    """A launched agent's negotiated hold is below its harness profile (#775).
+
+    ``intended_mode`` is the mode the profile is judged against: the launch mode
+    for a fallback, else the negotiated mode. ``fallback`` says which of the two
+    causes it was, and ``profile_s`` is the full hold for that mode.
+    """
+
+    harness: str
+    launch_mode: str
+    intended_mode: str
+    hold_s: float
+    profile_s: float
+    fallback: bool
+
+    @property
+    def reason(self) -> str:
+        """A stable label for a durable record: ``fallback`` or ``below-profile``."""
+
+        return "fallback" if self.fallback else "below-profile"
+
+
+def wait_profile_shortfall(profile: Mapping[str, Any]) -> WaitProfileShortfall | None:
+    """Why a launched agent's hold is the fallback or below its profile, if it is (#775).
+
+    A join that declared no launch mode cannot be judged: it may be a manual
+    bridge, whose short hold says nothing about the profile (#852). A known mode
+    is compared directly, so a short advertisement or hub ceiling is visible too.
+    """
+
+    harness = profile.get("harness")
+    mode = profile.get("mode")
+    hold = profile.get("max_hold_s")
+    launch_mode = profile.get("launch_mode")
+    if not isinstance(harness, str) or not harness:
+        return None
+    if not isinstance(mode, str) or not mode:
+        return None
+    if isinstance(hold, bool) or not isinstance(hold, int | float):
+        return None
+    try:
+        hold_s = float(hold)
+    except OverflowError:
+        return None
+    if not math.isfinite(hold_s):
+        return None
+    if (
+        not isinstance(launch_mode, str)
+        or launch_mode == UNKNOWN
+        or not valid_wait_mode(launch_mode)
+    ):
+        return None
+    intended = launch_mode if mode == "fallback" else mode
+    if intended == "headless" and harness == "claude-code":
+        intended = "print"
+    full = profile_wait_s(harness, intended)
+    if hold_s >= full:
+        return None
+    return WaitProfileShortfall(harness, launch_mode, intended, hold_s, full, mode == "fallback")
+
+
+def wait_profile_record(
+    profile: Mapping[str, Any] | None, *, launch_mode: str | None
+) -> dict[str, Any]:
+    """The durable join record of a negotiated profile (#852).
+
+    It always names all four negotiated fields so a post-run review can find a
+    join that could not report its launch mode. ``launch_mode`` is the literal
+    ``unknown`` when the bridge declared none: a manual bridge, or a launched
+    one that reconnected without re-advertising its mode. ``degraded`` is the
+    ``robomate status`` warning condition, judged by the same helper, so the
+    durable record and the live warning cannot disagree.
+    """
+
+    effective = dict(profile) if isinstance(profile, Mapping) else {}
+    raw_mode = effective.get("mode")
+    mode = raw_mode if isinstance(raw_mode, str) and raw_mode else UNKNOWN
+    max_hold_s = _record_seconds(effective.get("max_hold_s"))
+    client_budget_s = _record_seconds(effective.get("client_budget_s"))
+    declared = launch_mode if valid_wait_mode(launch_mode) else UNKNOWN
+    shortfall = wait_profile_shortfall(effective | {"launch_mode": declared})
+    return {
+        "launch_mode": declared,
+        "mode": mode,
+        "max_hold_s": max_hold_s,
+        "client_budget_s": client_budget_s,
+        "degraded": shortfall is not None,
+        "degraded_reason": None if shortfall is None else shortfall.reason,
+    }
+
+
+def _record_seconds(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) else None

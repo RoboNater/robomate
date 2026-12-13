@@ -257,6 +257,89 @@ async def test_hub_status_reports_the_negotiated_worker_wait_profile(
 
 
 @pytest.mark.hub_settings(max_wait_s=1800)
+async def test_worker_rejoin_after_restart_without_launch_mode_reports_unknown(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    frozen_clock: FrozenClock,
+) -> None:
+    """#852: a restart gap is visible as unknown, not mistaken for a manual bridge."""
+
+    dispatcher = cast(RpcDispatcher, app.state.rpc)
+    dispatcher.hub_info = {
+        "repo_root": "/repo",
+        "origin": "git@github.com:example/repo.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    joined = await client.post(
+        "/a2a",
+        json=rpc(
+            "message/send",
+            message(
+                "READY",
+                metadata={
+                    MetaKeys.AGENT: "bob",
+                    MetaKeys.HARNESS: "claude-code",
+                    MetaKeys.HARNESS_SOURCE: "env",
+                    MetaKeys.HARNESS_MODE: "print",
+                    MetaKeys.WAIT_ADVERTISEMENT: {"mode": "print", "client_budget_s": 1900},
+                    MetaKeys.SCHEMA_VERSION: 1,
+                    MetaKeys.OPERATION_ID: "restart-profile",
+                    MetaKeys.WORKER_INSTANCE_ID: "bob-1",
+                },
+            ),
+        ),
+    )
+    assert joined.status_code == 200
+    before = (await call(client, "hub.status"))["result"]
+    bob = next(agent for agent in before["agents"] if agent["name"] == "bob")
+    assert bob["wait_profile"]["launch_mode"] == "print"
+
+    restarted = create_app(settings)
+    frozen_clock.install(restarted.state.store)
+    cast(RpcDispatcher, restarted.state.rpc).hub_info = dispatcher.hub_info
+    async with (
+        restarted.router.lifespan_context(restarted),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=restarted),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as rejoined,
+    ):
+        response = await rejoined.post(
+            "/a2a",
+            json=rpc(
+                "message/send",
+                message(
+                    "HEARTBEAT",
+                    metadata={
+                        MetaKeys.KIND: "heartbeat",
+                        MetaKeys.AGENT: "bob",
+                        MetaKeys.WORKER_INSTANCE_ID: "bob-1",
+                        MetaKeys.WAIT_ADVERTISEMENT: {"mode": "print", "client_budget_s": 1900},
+                        MetaKeys.SCHEMA_VERSION: 1,
+                    },
+                ),
+            ),
+        )
+        assert response.status_code == 200
+        assert response.json()["result"]["metadata"][MetaKeys.ACCEPTED] is True
+        status = (await bare_call(restarted, "hub.status"))["result"]
+
+    bob = next(agent for agent in status["agents"] if agent["name"] == "bob")
+    assert bob["wait_profile"].get("launch_mode") == "unknown"
+    assert bob["wait_profile"] == {
+        "harness": "claude-code",
+        "mode": "print",
+        "max_hold_s": 1780.0,
+        "client_budget_s": 1900.0,
+        "launch_mode": "unknown",
+    }
+
+
+@pytest.mark.hub_settings(max_wait_s=1800)
 async def test_hub_status_reports_the_orchestrator_wait_profile(
     app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
 ) -> None:
