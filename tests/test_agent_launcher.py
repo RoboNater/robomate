@@ -1376,10 +1376,10 @@ def test_grants_are_flags_for_the_measured_harnesses(
     assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache), str(gh_cache)]
 
 
-def test_forge_exclusion_is_narrow_and_only_for_a_self_hosted_origin(
+def test_forge_exclusion_is_narrow_and_only_for_a_non_github_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#974: a self-hosted forge gets `robomate forge*`, with the token deny intact."""
+    """#974: a non-GitHub forge gets `robomate forge*`, with the token deny intact."""
 
     monkeypatch.setattr(sys, "platform", "linux")
     repos: dict[str, Path] = {}

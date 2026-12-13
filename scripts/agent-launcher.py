@@ -818,7 +818,7 @@ def forge_hosts(workdir: Path) -> list[str]:
 
 
 def forge_sandbox_exclusions(workdir: Path) -> list[str]:
-    """Claude Code command prefixes excluded from the sandbox for a self-hosted forge.
+    """Claude Code command prefixes excluded from the sandbox for a non-GitHub forge.
 
     A co-located or corporate GitLab host resolves to loopback, link-local or
     one of the host's own addresses, which Claude Code's Linux sandbox refuses
@@ -827,8 +827,11 @@ def forge_sandbox_exclusions(workdir: Path) -> list[str]:
     validates the host and keeps ``--output`` inside the working directory, so
     excluding the narrow ``robomate forge*`` prefix leaves ``denyRead`` on the
     token directory in force for every sandboxed command and returns chained
-    commands (``&&``, ``;``) to the sandbox. A public GitHub origin keeps its
-    ordinary network grant, so no exclusion is added for it (#404).
+    commands (``&&``, ``;``) to the sandbox. A GitHub origin (``github.com``)
+    keeps its ordinary network grant, so no exclusion is added for it. Any
+    other origin host may be self-hosted or co-located, so it gets the narrow
+    exclusion (#404). A local-path or missing origin gets no exclusion, so an
+    isolated smoke hub keeps its sandbox unchanged (#403).
     """
 
     hosts = forge_hosts(workdir)
@@ -847,9 +850,8 @@ def grants(
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
     Claude Code: its sandbox with the forge hosts, a read-deny on the hub's
-    token directory, writes to the uv and ``gh`` caches, and, for a
-    self-hosted origin host, the narrow ``robomate forge*`` excluded command
-    (#974). Codex:
+    token directory, writes to the uv and ``gh`` caches, and, for a non-GitHub
+    origin host, the narrow ``robomate forge*`` excluded command (#974). Codex:
     workspace-write with network and the linked worktree's own git roots plus
     the uv and ``gh`` caches, never the whole common directory. Other
     harnesses' grants are measured in M3 (§9.2): none here.
