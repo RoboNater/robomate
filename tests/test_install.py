@@ -2118,3 +2118,96 @@ def test_legacy_migration_repairs_an_invalid_timeout_component(
         assert timeout["catalog"] == 1800000
         assert timeout["execution"] == 1900000
     assert _run(harness, "list") == 0
+
+
+def _trusted_codex_project(home: Path, project: Path) -> None:
+    config = home / ".codex/config.toml"
+    document = Snapshot.read(config)
+    data = document.config()
+    data["projects"] = {str(project): {"trust_level": "trusted"}}
+    _write(config, document.update(data))
+
+
+def _portable_project_entry(project: Path) -> None:
+    _write(
+        project / ".codex/config.toml",
+        '[mcp_servers.robomate]\ncommand = "robomate"\n'
+        'args = ["mcp", "--harness", "codex"]\nstartup_timeout_sec = 123\n',
+    )
+
+
+def test_codex_policy_fix_names_the_layer_defining_a_tool_approval(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r3-1: name the file that defines the approval, not just the top layer."""
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex") == 0
+    _trusted_codex_project(home, project)
+    user = home / ".codex/config.toml"
+    document = Snapshot.read(user)
+    data = document.config()
+    data["mcp_servers"]["robomate"]["tools"]["join"]["approval_mode"] = "prompt"
+    _write(user, document.update(data))
+    _portable_project_entry(project)
+    capsys.readouterr()
+
+    assert _run("codex", "list") == 1
+    listing = capsys.readouterr().out
+    review = (
+        f"review approval_mode for join in {install._short_path(user)}; "
+        'set "approve" for tools that should run unattended'
+    )
+    assert review in listing
+    assert (
+        f"approval_mode for join in {install._short_path(project / '.codex/config.toml')}"
+        not in listing
+    )
+
+    document = Snapshot.read(user)
+    data = document.config()
+    data["mcp_servers"]["robomate"]["tools"]["join"]["approval_mode"] = "approve"
+    _write(user, document.update(data))
+    assert _run("codex", "list") == 0
+
+
+def test_codex_policy_fix_names_the_layer_defining_the_default_approval(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r3-1: an inherited default approval mode is attributed to its layer."""
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex") == 0
+    _trusted_codex_project(home, project)
+    user = home / ".codex/config.toml"
+    document = Snapshot.read(user)
+    data = document.config()
+    entry = data["mcp_servers"]["robomate"]
+    entry.pop("tools", None)
+    entry["default_tools_approval_mode"] = "prompt"
+    _write(user, document.update(data))
+    _portable_project_entry(project)
+    capsys.readouterr()
+
+    assert _run("codex", "list") == 1
+    listing = capsys.readouterr().out
+    review = (
+        f'review default_tools_approval_mode = "prompt" in {install._short_path(user)}; '
+        'set "approve" for tools that should run unattended'
+    )
+    assert review in listing
+    assert install._short_path(project / ".codex/config.toml") not in listing
+
+    document = Snapshot.read(user)
+    data = document.config()
+    entry = data["mcp_servers"]["robomate"]
+    entry["default_tools_approval_mode"] = "approve"
+    entry["tools"] = {name: {"approval_mode": "approve"} for name in TOOLS}
+    _write(user, document.update(data))
+    assert _run("codex", "list") == 0

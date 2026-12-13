@@ -113,15 +113,35 @@ def _install_fix(harness: str, location: Location) -> str:
     return f"edit or remove the robomate entry in {target}"
 
 
+def _setting_layer(layers: list[ConfigEntry], *keys: str) -> Location | None:
+    """Return the layer that defines a setting, highest precedence first."""
+    for item in reversed(layers):
+        node: Any = item.entry
+        if not isinstance(node, dict):
+            continue
+        for key in keys:
+            if not isinstance(node, dict) or key not in node:
+                node = None
+                break
+            node = node[key]
+        if node is not None:
+            return item.location
+    return None
+
+
+def _layer_target(location: Location) -> str:
+    return _short_path(location.path) if location.path else location.label
+
+
 def _policy_review_fix(
     harness: str,
     entry: Settings,
     tools: dict[str, Any],
     problems: list[str],
-    location: Location,
+    layers: list[ConfigEntry],
+    effective: Location,
 ) -> str | None:
-    """Name the preserved operator policy that an install cannot change."""
-    target = _short_path(location.path) if location.path else location.label
+    """Name the layer and setting of a preserved policy an install cannot change."""
     approval_problem = any(problem.endswith("lack explicit approval") for problem in problems)
     if harness == "codex" and approval_problem:
         settings = _codex_tool_settings(entry)
@@ -132,23 +152,38 @@ def _policy_review_fix(
             and "approval_mode" in settings[name]
             and settings[name]["approval_mode"] != "approve"
         )
-        if explicit:
-            return (
-                f"review approval_mode for {', '.join(explicit)} in {target}; "
-                'set "approve" for tools that should run unattended'
-            )
+        grouped: dict[str, list[str]] = {}
+        for name in explicit:
+            location = _setting_layer(layers, "tools", name, "approval_mode") or effective
+            grouped.setdefault(_layer_target(location), []).append(name)
+        parts = [
+            f"approval_mode for {', '.join(names)} in {target}" for target, names in grouped.items()
+        ]
         default = entry.get("default_tools_approval_mode", "approve")
-        if default != "approve":
+        if default != "approve" and any(
+            name not in settings or "approval_mode" not in settings[name] for name in tools
+        ):
+            location = _setting_layer(layers, "default_tools_approval_mode") or effective
+            parts.append(f'default_tools_approval_mode = "{default}" in {_layer_target(location)}')
+        if parts:
             return (
-                f'review default_tools_approval_mode = "{default}" in {target}; '
-                'set "approve" for tools that should run unattended'
+                f'review {" and ".join(parts)}; set "approve" for tools that should run unattended'
             )
     if "server disabled by client config" in problems:
-        return f"review the disabled robomate entry in {target}"
+        key = "disabled" if entry.get("disabled") is True else "enabled"
+        location = _setting_layer(layers, key) or effective
+        return f"review the disabled robomate entry in {_layer_target(location)}"
     if "configured tool exposure limits" in problems:
-        return f"review enabled_tools/disabled_tools in {target}"
+        targets = []
+        for key in ("enabled_tools", "disabled_tools", "enabledTools", "disabledTools"):
+            if key in entry:
+                target = _layer_target(_setting_layer(layers, key) or effective)
+                if target not in targets:
+                    targets.append(target)
+        return f"review enabled_tools/disabled_tools in {' and '.join(targets)}"
     if "configured autoApprove differs from the tool catalog" in problems:
-        return f"review autoApprove in {target}"
+        location = _setting_layer(layers, "autoApprove") or effective
+        return f"review autoApprove in {_layer_target(location)}"
     return None
 
 
@@ -1006,7 +1041,9 @@ def _audit_config(
         for problem in problems:
             _problem(report, problem)
         report.cause = problems[0]
-        policy_fix = _policy_review_fix(harness, entry, catalog.schemas, problems, effective)
+        policy_fix = _policy_review_fix(
+            harness, entry, catalog.schemas, problems, active, effective
+        )
         report.fix = trust_fix or policy_fix or _install_fix(harness, effective)
         return report
     if not skills_ok:
