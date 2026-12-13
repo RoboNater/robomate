@@ -24,6 +24,7 @@ from agent_hub.merge_gate import (
     PrState,
     PullRequestRef,
     UnboundGitHubGate,
+    _closing_issue_numbers,
     classify_checks,
     intended_closing_issues,
     run_gh,
@@ -553,6 +554,12 @@ def test_intended_closing_issues_reads_only_closing_keyword_lines() -> None:
     )
 
     assert intended_closing_issues(description) == {660}
+
+
+@pytest.mark.parametrize("raw", [None, {}, [{}], [{"number": True}], [{"number": 0}]])
+def test_a_malformed_closing_issue_list_is_refused(raw: Any) -> None:
+    with pytest.raises(MergeGateError, match="closing"):
+        _closing_issue_numbers(raw, key="number", source="gh pr view")
 
 
 async def test_a_merged_change_request_reports_closing_issues_without_refusing() -> None:
