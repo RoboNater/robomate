@@ -49,6 +49,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    discussion and compare them with the change-request description's
    `Closes #N` and `Part of #N: <what remains>` list (#827). Raise a finding
    for any folded issue that is missing, or marked closed but not actually met.
+   Read the change request's forge closing-issue list (`closing_issues` in a
+   merge gate reading) and raise a blocking finding for any issue there that the
+   description does not name on a `Closes #N` line: a closing keyword in prose
+   still closes it on merge.
    Check the change-request description's item map against the issue, its
    comments and the statement: every numbered or bulleted requested item,
    including one added in a comment, has a row giving where it lives, its test

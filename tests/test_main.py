@@ -778,6 +778,9 @@ async def _pending_gh(args: Sequence[str]) -> GhResult:
                     "mergeable": "MERGEABLE",
                     "mergeStateStatus": "BLOCKED",
                     "mergeCommit": None,
+                    "body": "",
+                    "closingIssuesReferences": [],
+                    "url": _GATE_PR,
                 }
             ),
             "",

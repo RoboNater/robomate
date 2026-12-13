@@ -57,6 +57,9 @@ async def test_orchestrator_records_gitlab_reading(store: HubStore) -> None:
             assert json.loads(row["checks_json"]) == [
                 {"name": c["name"], "bucket": c["bucket"]} for c in value
             ]
+        elif key == "closing_issues":
+            # Read from the forge on each call; no schema column stores it.
+            continue
         else:
             assert row[key] == value
 
@@ -158,6 +161,13 @@ def mr(head_pipeline: dict[str, Any] | None = None, **fields: Any) -> dict[str, 
     return data | fields
 
 
+def issue(iid: int, project_id: int = 2, *, full: str | None = None) -> dict[str, Any]:
+    data: dict[str, Any] = {"iid": iid, "project_id": project_id}
+    if full is not None:
+        data["references"] = {"full": full}
+    return data
+
+
 def routes(
     mr_data: dict[str, Any] | str,
     pipelines: list[Any] | list[GlabResult],
@@ -175,6 +185,7 @@ def routes(
             "repository/branches/main": ok(load_fixture("branch_main.json")),
             "pipelines?sha=": responses(pipelines),
             "statuses": responses(statuses),
+            "closes_issues": ok([]),
             **(extra or {}),
         }
     )
@@ -465,6 +476,229 @@ async def test_clean_green_mr_passes() -> None:
     ]
     assert report.checks[1].link == f"{WEB}/-/pipelines/10"
     assert report.checks[2].link == "https://sec.example.com/scan/1"
+    assert report.closing_issues == []
+
+
+async def test_gitlab_refuses_a_closing_issue_outside_the_closes_lines() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(465), issue(660)])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError, match="#465") as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    message = str(refused.value)
+    assert "closes #465, which" in message
+    assert "see #465" in message and "tracked by #465" in message
+    assert "put the issue on its own plain `Closes #N` line" in message
+    assert "closing_issues: #465, #660" in message
+
+
+async def test_gitlab_reports_closing_issues_that_match_the_closes_lines() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660, #661"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(661), issue(660)])},
+    )
+    gate, _ = make_gate(runner)
+
+    report = await gate.check(MR_URL, HEAD_SHA)
+
+    assert report.closing_issues == [660, 661]
+
+
+async def test_gitlab_refuses_a_prose_only_closing_description() -> None:
+    runner = routes(
+        mr(
+            pipeline(10, "success"),
+            description="This can resolve #465 once it merges; `fixes #3` is quoted.",
+        ),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(3), issue(465)])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes #3, #465, which" in str(refused.value)
+
+
+async def test_gitlab_refuses_a_cross_project_closing_issue_with_the_same_number() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660), issue(660, project_id=9, full="other/repo#660")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes other/repo#660, which" in str(refused.value)
+
+
+async def test_gitlab_refuses_a_wrapped_fragment_filling_its_own_line() -> None:
+    runner = routes(
+        mr(
+            pipeline(10, "success"),
+            description="triage can\nresolve #465.\n\nCloses #660\n",
+        ),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(465), issue(660)])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_gitlab_refuses_a_same_owner_sibling_closing_issue() -> None:
+    """Another repository of the same owner is not this project."""
+
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660), issue(660, project_id=9, full="RoboNater/poc#660")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes robonater/poc#660, which" in str(refused.value)
+
+
+async def test_gitlab_stray_same_owner_sibling_issue_is_shown_with_its_name() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660), issue(465, project_id=9, full="RoboNater/poc#465")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes robonater/poc#465, which" in str(refused.value)
+
+
+async def test_gitlab_external_tracker_message_explains_the_refusal() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([{"id": "PROJECT-123", "title": "Jira issue"}])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError, match="external-tracker"):
+        await gate.check(MR_URL, HEAD_SHA)
+
+
+async def test_gitlab_same_project_id_matches_a_transferred_project() -> None:
+    """A project transfer keeps project_id, so the plain reference still means it."""
+
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660, full="other-group/renamed-project#660")])},
+    )
+    gate, _ = make_gate(runner)
+
+    report = await gate.check(MR_URL, HEAD_SHA)
+
+    assert report.closing_issues == [660]
+
+
+async def test_gitlab_full_reference_number_must_match_the_iid() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660, project_id=9, full="other/repo#661")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError, match="malformed full reference"):
+        await gate.check(MR_URL, HEAD_SHA)
+
+
+async def test_gitlab_closing_issues_follow_paginated_pages() -> None:
+    paginated = ok(json.dumps([issue(660)]) + json.dumps([issue(661)]))
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660, #661"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": paginated},
+    )
+    gate, _ = make_gate(runner)
+
+    report = await gate.check(MR_URL, HEAD_SHA)
+
+    assert report.closing_issues == [660, 661]
+    (call,) = runner.calls_to("closes_issues")
+    assert "--paginate" in call
+    assert call[1].endswith("/closes_issues?per_page=100")
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        [{}],
+        [{"iid": 0, "project_id": 2}],
+        [{"iid": 660, "project_id": 2, "references": {"full": "not-a-reference"}}],
+        [{"iid": 660, "project_id": 2, "references": {"full": "other/repo#661"}}],
+        [{"iid": 660, "project_id": 9}],
+    ],
+)
+async def test_gitlab_malformed_closing_issues_raise_the_gitlab_error(
+    items: list[Any],
+) -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok(items)},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError):
+        await gate.check(MR_URL, HEAD_SHA)
+
+
+async def test_a_finished_gitlab_mr_reports_closing_issues_without_refusing() -> None:
+    """A merged MR's recovery read must not block WRAP-UP (#897, r1-2)."""
+
+    runner = routes(
+        mr(
+            pipeline(10, "success"),
+            state="merged",
+            description="triage can resolve #465 once this merges.",
+        ),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(465)])},
+    )
+    gate, _ = make_gate(runner)
+
+    report = await gate.check(MR_URL, HEAD_SHA)
+
+    assert report.pr_state is PrState.MERGED
+    assert report.closing_issues == [465]
 
 
 async def test_pipeline_and_status_queries_enumerate_the_head_explicitly() -> None:
@@ -644,6 +878,7 @@ async def test_stale_mr_detects_diverged_commits_and_stops_immediately() -> None
             "repository/branches/main": ok(load_fixture("branch_main.json")),
             "pipelines?sha=": ok([]),
             "statuses": ok([job("test", "success", 11)]),
+            "closes_issues": ok([]),
         }
     )
     gate, clock = make_gate(runner)
@@ -667,6 +902,7 @@ async def test_conflicting_mr_stops_immediately() -> None:
             "pipelines?sha=": ok([]),
             "statuses": ok([]),
             "files/.gitlab-ci.yml": ok("404 File Not Found"),
+            "closes_issues": ok([]),
             "api projects/RoboNater%2Frobomate-glab-sandbox --": ok(
                 load_fixture("project_clean.json")
             ),
