@@ -727,6 +727,17 @@ if argv[:2] == ["debug", "config"]:
         data = data[:65_536]
     sys.stdout.buffer.write(data)
     sys.exit(0)
+if argv[:1] == ["models"]:
+    if os.environ.get("FAKE_OPENCODE_MODELS_EXIT"):
+        sys.exit(1)
+    raw = os.environ.get("FAKE_OPENCODE_MODELS")
+    if raw is None:
+        # A signed-in profile lists its own model; echo the one the doctor pinned.
+        overlay = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
+        model = overlay.get("model") if isinstance(overlay, dict) else None
+        raw = model.split("#", 1)[0] if isinstance(model, str) else ""
+    print(raw)
+    sys.exit(0)
 if "mcp" in argv and "list" in argv and "--json" in argv:
     entries = json.loads(os.environ.get("FAKE_MCP_SERVERS", "[]"))
     if any("enabled=false" in word for word in argv) and not os.environ.get("FAKE_IGNORE_MCP_OFF"):
@@ -7904,8 +7915,113 @@ def test_opencode_v2_doctor_grants_selected_roots(tmp_path: Path) -> None:
             assert effect(action, root.as_posix()) == "allow"
             assert effect(action, (root / "nested" / "file").as_posix()) == "allow"
         assert effect(action, (tmp_path / "outside" / "file").as_posix()) == "ask"
+        # Traversal out of a granted root must still ask (#783, #881).
+        traversal = (roots[0] / ".." / "outside" / "file").as_posix()
+        assert effect(action, traversal) == "ask"
     for command in ("hostname", "ps"):
         assert effect("bash", command) == "ask"
+
+
+def test_opencode_v2_doctor_read_grants_are_read_only(tmp_path: Path) -> None:
+    from fnmatch import fnmatchcase
+
+    workdir = tmp_path / "consultation"
+    workdir.mkdir()
+    guide = tmp_path / "robomate" / "docs" / "denise" / "guide.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# guide\n", encoding="utf-8")
+    sibling = guide.parent / "other.md"
+    sibling.write_text("# other\n", encoding="utf-8")
+    logs = tmp_path / "run" / "logs"
+    logs.mkdir(parents=True)
+    hub_log = logs / "hub.log"
+    hub_log.write_text("log\n", encoding="utf-8")
+    env = CLI.doctor_opencode_environment(
+        {},
+        tmp_path / "profile",
+        [str(workdir)],
+        read_grants=[str(guide), str(logs)],
+        v2=True,
+    )
+    rules: list[dict[str, str]] = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"][
+        "permissions"
+    ]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    # OpenCode gates an outside file on its parent directory, so that gate is
+    # granted; the read itself stays on the named guide file.
+    assert effect("external_directory", guide.parent.as_posix() + "/*") == "allow"
+    assert effect("read", guide.as_posix()) == "allow"
+    assert effect("read", sibling.as_posix()) == "ask"
+    assert effect("edit", guide.as_posix()) == "ask"
+    assert effect("write", guide.as_posix()) == "ask"
+    # The indexed logs directory is readable, not writable.
+    assert effect("external_directory", logs.as_posix() + "/*") == "allow"
+    assert effect("read", logs.as_posix()) == "allow"
+    assert effect("read", hub_log.as_posix()) == "allow"
+    assert effect("edit", hub_log.as_posix()) == "ask"
+    assert effect("write", hub_log.as_posix()) == "ask"
+    assert effect("bash", "hostname") == "ask"
+
+
+def test_doctor_grants_the_guide_and_run_logs_read_only(
+    area: dict[str, Path], run: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fnmatch import fnmatchcase
+
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    logs = area["root"] / "run logs"
+    logs.mkdir()
+    (logs / "hub.log").write_text("log\n", encoding="utf-8")
+    CLI.denise.write_joined_settings(
+        run["run_dir"],
+        {
+            "settings_from": "none",
+            "harness": "opencode",
+            "model": "",
+            "effort": "",
+            "status": "ready",
+            "skip_reason": "",
+        },
+        logs_dir=logs,
+    )
+
+    assert (
+        invoke(
+            ["doctor", "--hub", str(area["checkout"]), "--run", RUN],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+
+    (launch,) = launches(area)
+    rules: list[dict[str, str]] = json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["agents"][
+        "build"
+    ]["permissions"]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    guide = ROOT / "docs" / "denise" / "guide.md"
+    assert effect("external_directory", guide.parent.as_posix() + "/*") == "allow"
+    assert effect("read", guide.as_posix()) == "allow"
+    assert effect("edit", guide.as_posix()) == "ask"
+    assert effect("write", guide.as_posix()) == "ask"
+    assert effect("external_directory", logs.as_posix() + "/*") == "allow"
+    assert effect("read", (logs / "hub.log").as_posix()) == "allow"
+    assert effect("write", (logs / "hub.log").as_posix()) == "ask"
 
 
 def test_opencode_v2_doctor_mcp_verification(
@@ -8547,6 +8663,108 @@ def test_doctor_opencode_model_variant_takes_precedence_over_effort(
     settings = json.loads((doctor_briefing(run) / "context.json").read_bytes())["settings"]
     assert settings["effort"] == ""
     assert "omitting effort 'high'" in settings["effort_note"]
+
+
+def test_doctor_refuses_an_opencode_model_the_profile_cannot_use(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    # An unsigned per-run profile only lists free models, as on 2.4.2 (#881).
+    monkeypatch.setenv("FAKE_OPENCODE_MODELS", "opencode/tinsel-alpha-free")
+
+    assert (
+        invoke(
+            [
+                "doctor",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+                "--harness",
+                "opencode",
+                "--model",
+                "opencode-go/glm-5.3",
+            ],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 2
+    )
+
+    err = capsys.readouterr().err
+    assert "cannot use model 'opencode-go/glm-5.3'" in err
+    assert "/connect" in err and "opencode auth login opencode-go" in err
+    profile = run["denise"] / "configs" / "opencode"
+    assert str(profile) in err
+    assert launches(area) == []
+    assert not (run["denise"] / "consultations").exists()
+
+
+def test_doctor_accepts_an_opencode_model_the_profile_lists(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    monkeypatch.setenv("FAKE_OPENCODE_MODELS", "opencode/tinsel-alpha-free\nopencode-go/glm-5.3")
+
+    assert (
+        invoke(
+            [
+                "doctor",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+                "--harness",
+                "opencode",
+                "--model",
+                "opencode-go/glm-5.3",
+            ],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    (launch,) = launches(area)
+    assert json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["model"] == "opencode-go/glm-5.3"
+
+
+def test_doctor_continues_when_the_opencode_model_probe_fails(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    monkeypatch.setenv("FAKE_OPENCODE_MODELS_EXIT", "1")
+
+    assert (
+        invoke(
+            [
+                "doctor",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+                "--harness",
+                "opencode",
+                "--model",
+                "opencode-go/glm-5.3",
+            ],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    assert "starting without the model check" in capsys.readouterr().err
+    (launch,) = launches(area)
 
 
 @pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])

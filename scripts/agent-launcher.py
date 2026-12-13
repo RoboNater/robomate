@@ -3326,11 +3326,20 @@ def doctor_codex_mcp_flags(argv: list[str], *, environment: dict[str, str], cwd:
     )
 
 
+def doctor_grant_path(value: str | Path) -> Path:
+    """A consultation grant path; a wildcard would grant more than the named file."""
+    path = Path(value)
+    if "*" in path.as_posix() or "?" in path.as_posix():
+        raise Usage("OpenCode consultation directory grants cannot contain wildcards")
+    return path
+
+
 def doctor_opencode_environment(
     environment: dict[str, str],
     profile: Path,
     write_roots: list[str],
     *,
+    read_grants: Sequence[str] = (),
     model: str = "",
     effort: str = "",
     v2: bool = False,
@@ -3349,11 +3358,22 @@ def doctor_opencode_environment(
 
         rules: list[dict[str, str]] = [{"action": "*", "resource": "*", "effect": "ask"}]
         for root in write_roots:
-            pattern = Path(root).as_posix().rstrip("/")
-            if "*" in pattern or "?" in pattern:
-                raise Usage("OpenCode consultation directory grants cannot contain wildcards")
+            path = doctor_grant_path(root)
             for tool in (*V2_FS_TOOLS, "external_directory"):
-                rules.extend(v2_root_allows(tool, Path(root)))
+                rules.extend(v2_root_allows(tool, path))
+        for grant in read_grants:
+            # OpenCode gates an outside file on its parent directory (#881): the
+            # external-directory resource is ``<dir>/*``. Allow that gate and
+            # the read only; edit and write still ask.
+            target = doctor_grant_path(grant)
+            gate = target if target.is_dir() else target.parent
+            rules.extend(v2_root_allows("external_directory", gate))
+            rules.extend(v2_root_allows("read", target))
+        for tool in (*V2_FS_TOOLS, "external_directory"):
+            # After every allow, so a path that traverses out of a granted root
+            # can never inherit it (#783).
+            for traversal in ("..", "../*", "*/..", "*/../*"):
+                rules.append({"action": tool, "resource": traversal, "effect": "ask"})
         content: dict[str, Any] = {
             "mcp": {"servers": {}},
             "agents": {"build": {"permissions": rules}},
@@ -3362,16 +3382,91 @@ def doctor_opencode_environment(
             content["model"] = f"{model}#{effort}" if effort and "#" not in model else model
         environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(content)
         return environment
+    # OpenCode 1.x is deprecated (#518) and keeps its existing keyed grants.
     external = {"*": "ask"}
     for root in write_roots:
-        pattern = Path(root).as_posix().rstrip("/")
-        if "*" in pattern or "?" in pattern:
-            raise Usage("OpenCode consultation directory grants cannot contain wildcards")
+        pattern = doctor_grant_path(root).as_posix().rstrip("/")
         external[pattern] = external[f"{pattern}/*"] = "allow"
     environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(
         {"mcp": {}, "permission": {"*": "ask", "external_directory": external}}
     )
     return environment
+
+
+def verify_doctor_opencode_model(
+    program: list[str],
+    environment: dict[str, str],
+    workdir: Path,
+    model: str,
+    *,
+    profile: Path,
+    v2: bool,
+) -> None:
+    """Refuse before launch when the per-run profile cannot use the requested model.
+
+    OpenCode silently falls back to an available model when the requested one
+    is not usable in the profile (#881). ``opencode models --standalone`` lists
+    the models this isolated profile can actually run, so check that list before
+    opening the consultation. A probe that cannot answer leaves the launch alone.
+    """
+    if not v2:
+        # 1.x is deprecated (#518); its ``models`` probe has no ``--standalone``
+        # and could consult the shared service instead of this profile.
+        return
+    wanted = model.split("#", 1)[0].strip()
+    if "/" not in wanted:
+        return
+    provider = wanted.split("/", 1)[0]
+    try:
+        probe = subprocess.run(
+            [*program, "models", "--standalone"],
+            cwd=workdir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        print(
+            "doctor: warning: could not list OpenCode's models; starting without the model check",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if probe.returncode != 0:
+        print(
+            "doctor: warning: `opencode models --standalone` failed; starting without the "
+            "model check",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    listed = {
+        line
+        for line in (word.strip() for word in probe.stdout.splitlines())
+        if "/" in line and not any(character.isspace() for character in line)
+    }
+    if not listed:
+        print(
+            "doctor: warning: `opencode models --standalone` listed no models; starting "
+            "without the model check",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if wanted in listed:
+        return
+    raise Usage(
+        f"Denise's OpenCode profile {profile} cannot use model {wanted!r}: provider "
+        f"{provider!r} is not signed in there. Sign in first: with XDG_CONFIG_HOME="
+        f"{profile / 'config'}, XDG_DATA_HOME={profile / 'data'}, XDG_STATE_HOME="
+        f"{profile / 'state'} and XDG_CACHE_HOME={profile / 'cache'} set, run `opencode "
+        f"--standalone` and use /connect, or run `opencode auth login {provider}` in that "
+        "environment. Run doctor again after signing in."
+    )
 
 
 def verify_doctor_opencode_mcp(
@@ -3715,6 +3810,13 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     write_roots = [
         root["path"] for root in context["access_inventory"]["roots"] if root["mode"] == "write"
     ]
+    # Denise's first actions read the guide and the run's logs, which sit outside
+    # the write roots; grant those reads without granting their checkouts (#881).
+    read_grants = [
+        item["path"]
+        for item in (context["tooling"]["guide"], context["run"].get("logs_dir") or {})
+        if item.get("access") == "present" and item.get("path")
+    ]
     login = ""
     if effective_clean_login or harness in denise.ISOLATED_HARNESSES:
         # Separate homes keep authentication and MCP configuration scoped to this run.
@@ -3737,6 +3839,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 environment,
                 profile,
                 write_roots,
+                read_grants=read_grants,
                 model=settings["model"],
                 effort=settings["effort"],
                 v2=oc_v2,
@@ -3746,7 +3849,8 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             )
             context["access_inventory"]["enforcement"] = (
                 "OpenCode 2.x ordered tool permissions with --standalone profile isolation; "
-                "shell commands require operator review and retain OS access"
+                "the Denise guide and the run's logs are read-only grants; shell commands "
+                "require operator review and retain OS access"
                 if oc_v2
                 else "OpenCode external directory tool grants; shell commands require operator "
                 "review and retain OS access"
@@ -3765,6 +3869,17 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             )
             environment.update({key: str(profile) for key in ("HOME", "USERPROFILE", "AGY_HOME")})
             login = f"Denise's AntiGravity home is {profile}. Follow the agy sign-in prompt."
+    if harness == "opencode" and settings["model"]:
+        workdir = Path(doctor_dir["workdir"])
+        workdir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        verify_doctor_opencode_model(
+            program,
+            environment,
+            workdir,
+            settings["model"],
+            profile=Path(doctor_dir["profile"]),
+            v2=oc_v2,
+        )
     report = denise.render_joined(context)
     prompt = f"Read {doctor_dir['startup']} and follow the instructions in it"
     flags = model_flags(
