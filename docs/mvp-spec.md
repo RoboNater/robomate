@@ -1383,9 +1383,10 @@ header; older hubs ignore both, and the status fields are additive and
 in-memory, so a hub restart or an older status client simply omits them. A
 profile reported without a launch mode names it `unknown` rather than omitting
 it. That covers both a manual bridge and a rejoin after a restart that
-re-advertises only the budget, so status prints an informational
-`wait profile: launch mode unknown, …` line instead of a warning: neither can
-be judged against a profile.
+re-advertises only the budget. A fallback without a declared launch mode cannot
+be judged, so status prints an informational
+`wait profile: launch mode unknown, …` line instead of a warning; a known
+negotiated mode is still compared directly and warns when it is short.
 
 The bridge also records the negotiated profile durably as a `join` telemetry
 event: `launch_mode`, `mode`, `max_hold_s`, `client_budget_s`, and `degraded`
