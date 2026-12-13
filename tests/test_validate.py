@@ -110,11 +110,12 @@ def test_steps_run_as_if_from_the_callers_shell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     activation = tmp_path / "activation"
-    (activation / "bin").mkdir(parents=True)
+    bin_name = "Scripts" if os.name == "nt" else "bin"
+    (activation / bin_name).mkdir(parents=True)
     observed = tmp_path / "environment.json"
     monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "2")
     monkeypatch.setenv("VIRTUAL_ENV", str(activation))
-    monkeypatch.setenv("PATH", str(activation / "bin") + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("PATH", str(activation / bin_name) + os.pathsep + os.environ["PATH"])
     code = (
         "import json, os; "
         f"open({str(observed)!r}, 'w', encoding='utf-8').write(json.dumps({{"
@@ -131,7 +132,7 @@ def test_steps_run_as_if_from_the_callers_shell(
     entries = [
         os.path.normcase(os.path.realpath(entry)) for entry in seen["path"].split(os.pathsep)
     ]
-    bin_dir = os.path.normcase(os.path.realpath(activation / "bin"))
+    bin_dir = os.path.normcase(os.path.realpath(activation / bin_name))
     assert (seen["depth"], seen["venv"], bin_dir in entries) == (None, None, False), seen
 
 
