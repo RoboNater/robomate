@@ -177,6 +177,148 @@ async def test_worker_join_reports_the_launch_mode_for_status(
     assert bob["wait_profile"]["mode"] == "fallback"
 
 
+@pytest.mark.hub_settings(max_wait_s=1800)
+@pytest.mark.parametrize(
+    (
+        "environ",
+        "ad",
+        "launch_mode",
+        "mode",
+        "max_hold_s",
+        "client_budget_s",
+        "degraded",
+        "reason",
+    ),
+    [
+        (
+            {"HUB_HARNESS_MODE": "print"},
+            {"mode": "print", "client_budget_s": 1900},
+            "print",
+            "print",
+            1780.0,
+            1900.0,
+            False,
+            None,
+        ),
+        (
+            {"HUB_HARNESS_MODE": "print"},
+            None,
+            "print",
+            "fallback",
+            100.0,
+            None,
+            True,
+            "fallback",
+        ),
+        (
+            {},
+            None,
+            "unknown",
+            "fallback",
+            100.0,
+            None,
+            False,
+            None,
+        ),
+        (
+            {},
+            {"mode": "print", "client_budget_s": 300},
+            "unknown",
+            "print",
+            285.0,
+            300.0,
+            True,
+            "below-profile",
+        ),
+    ],
+    ids=["launched-full", "launched-fallback", "manual", "known-mode-below-profile"],
+)
+async def test_worker_join_records_the_negotiated_wait_profile(
+    app: Any,
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    tmp_path: Path,
+    environ: dict[str, str],
+    ad: dict[str, Any] | None,
+    launch_mode: str,
+    mode: str,
+    max_hold_s: float,
+    client_budget_s: float | None,
+    degraded: bool,
+    reason: str | None,
+) -> None:
+    """#852: the join telemetry event carries the profile and its degradation."""
+
+    from agent_hub_common.waits import WaitAdvertisement
+
+    path = tmp_path / "bob.jsonl"
+    configured = replace(
+        worker_settings,
+        environ=environ,
+        telemetry_log=path,
+        wait_advertisement=None if ad is None else WaitAdvertisement.from_wire(ad),
+    )
+    worker = WorkerHubClient(configured, http_client=client)
+    await worker.join("bob", "implementer")
+
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    events = [record for record in records if record["event"] == "join"]
+    assert len(events) == 1
+    join = events[0]
+    assert join["launch_mode"] == launch_mode
+    assert join["mode"] == mode
+    assert join["max_hold_s"] == max_hold_s
+    assert join["client_budget_s"] == client_budget_s
+    assert join["degraded"] is degraded
+    assert join["degraded_reason"] == reason
+
+
+@pytest.mark.hub_settings(max_wait_s=1800)
+async def test_orchestrator_join_records_the_negotiated_wait_profile(
+    app: Any,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#852: Alice's registration records the same durable profile fields."""
+
+    app.state.rpc.hub_info = {
+        "repo_root": "/repo",
+        "origin": "git@github.com:example/repo.git",
+        "forge": "github",
+        "url": "http://hub.test",
+        "default_branch": "main",
+    }
+    settings.guides_dir.mkdir(parents=True, exist_ok=True)
+    (settings.guides_dir / "orchestrator.md").write_text("# Orchestrator\n", encoding="utf-8")
+    (settings.guides_dir / "forge").mkdir(exist_ok=True)
+    (settings.guides_dir / "forge" / "orchestrator-github.md").write_text(
+        "# Forge appendix\n", encoding="utf-8"
+    )
+    path = tmp_path / "alice.jsonl"
+    monkeypatch.setenv("HUB_TELEMETRY_LOG", str(path))
+    monkeypatch.setenv("HUB_HARNESS_MODE", "print")
+    declared = replace(
+        WorkerSettings.unjoined(environ={}),
+        agent_name="alice",
+        environ={"HUB_HARNESS_MODE": "print"},
+    )
+    worker = WorkerHubClient(declared, http_client=client)
+    await worker.join("alice", "orchestrator", harness="claude-code")
+
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    events = [record for record in records if record["event"] == "join"]
+    assert len(events) == 1
+    join = events[0]
+    assert join["launch_mode"] == "print"
+    assert join["mode"] == "fallback"
+    assert join["max_hold_s"] == 100.0
+    assert join["client_budget_s"] is None
+    assert join["degraded"] is True
+    assert join["degraded_reason"] == "fallback"
+
+
 def test_worker_instance_id_is_generated_once_per_client_startup(
     worker_settings: WorkerSettings,
 ) -> None:

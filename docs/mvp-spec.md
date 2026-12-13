@@ -1380,7 +1380,23 @@ reported, naming the effective and profile holds; a join at its full profile is
 silent. The worker's launch mode travels additively as `hub.harness_mode`
 metadata, and the orchestrator bridge sends it in the `X-Robomate-Harness-Mode`
 header; older hubs ignore both, and the status fields are additive and
-in-memory, so a hub restart or an older status client simply omits them.
+in-memory, so a hub restart or an older status client simply omits them. A
+profile reported without a launch mode names it `unknown` rather than omitting
+it. That covers both a manual bridge and a rejoin after a restart that
+re-advertises only the budget. A fallback without a declared launch mode cannot
+be judged, so status prints an informational
+`wait profile: launch mode unknown, …` line instead of a warning; a known
+negotiated mode is still compared directly and warns when it is short.
+
+The bridge also records the negotiated profile durably as a `join` telemetry
+event: `launch_mode`, `mode`, `max_hold_s`, `client_budget_s`, and `degraded`
+with its reason (`fallback` or `below-profile`) when the status warning
+condition holds. The record is written for launched agents and manual bridges;
+an explicit join without a declared launch mode records `launch_mode` as
+`unknown`. So a post-run review can find a degraded join. The event is written
+only by an explicit join or registration: a bridge that survives a hub restart
+restores its profile from heartbeat or call metadata and writes no `join`
+event.
 
 The same cap applies to omitted and explicit timeouts for worker NEXT, question
 waits and the orchestrator inbox. A bridge can use its `HUB_DEFAULT_WAIT_S` to

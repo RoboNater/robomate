@@ -6450,3 +6450,90 @@ def test_status_warns_when_the_orchestrator_fell_back_from_her_profile(
         "  WARNING: headless claude-code launch negotiated a 100 s hold (fallback),"
         " below the print profile's 1780 s"
     ) in output
+
+
+def test_status_warns_for_a_known_mode_below_profile_without_a_launch_mode(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#852 r1-1: a known negotiated mode is compared even without a launch mode."""
+
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    status = _wait_status(tmp_path, hub_store, harness="codex")
+    next(agent for agent in status["agents"] if agent["name"] == "bob")["wait_profile"] = {
+        "harness": "codex",
+        "mode": "headless",
+        "max_hold_s": 285.0,
+        "client_budget_s": 300.0,
+    }
+    monkeypatch.setattr(cli, "find_hub", lambda *a, **kw: HubEndpoint("http://hub.test", "t"))
+    monkeypatch.setattr(cli, "_rpc", lambda *a, **kw: status)
+    monkeypatch.setattr(cli, "_hub_location", lambda *a: (tmp_path, tmp_path / "token"))
+
+    cli._status(False, None)
+    output = capsys.readouterr().out
+    assert (
+        "    WARNING: headless codex launch negotiated a 285 s hold, below the"
+        " headless profile's 1800 s"
+    ) in output
+    assert "robomate install codex" in output
+
+
+@pytest.mark.parametrize(
+    ("profile", "noted"),
+    [
+        (
+            {
+                "harness": "claude-code",
+                "mode": "fallback",
+                "max_hold_s": 100.0,
+                "client_budget_s": None,
+            },
+            True,
+        ),
+        (
+            {
+                "harness": "claude-code",
+                "mode": "fallback",
+                "max_hold_s": 100.0,
+                "client_budget_s": None,
+                "launch_mode": "unknown",
+            },
+            True,
+        ),
+        (
+            {
+                "harness": "codex",
+                "mode": "headless",
+                "max_hold_s": 1800.0,
+                "client_budget_s": 1900.0,
+            },
+            False,
+        ),
+    ],
+    ids=["manual", "unknown-launch-mode", "known-mode-full"],
+)
+def test_status_names_an_unjudged_fallback_without_a_warning(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    profile: dict[str, Any],
+    noted: bool,
+) -> None:
+    """#852 r1-2: an unknown launch mode makes the fallback visible, not silent."""
+
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    status = _wait_status(tmp_path, hub_store, harness=str(profile["harness"]))
+    next(agent for agent in status["agents"] if agent["name"] == "bob")["wait_profile"] = profile
+    monkeypatch.setattr(cli, "find_hub", lambda *a, **kw: HubEndpoint("http://hub.test", "t"))
+    monkeypatch.setattr(cli, "_rpc", lambda *a, **kw: status)
+    monkeypatch.setattr(cli, "_hub_location", lambda *a: (tmp_path, tmp_path / "token"))
+
+    cli._status(False, None)
+    output = capsys.readouterr().out
+    assert "WARNING:" not in output
+    line = "    wait profile: launch mode unknown, 100 s hold (fallback)"
+    assert (line in output) is noted

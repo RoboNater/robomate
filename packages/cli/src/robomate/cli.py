@@ -7,7 +7,6 @@ import errno
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import socket
@@ -1481,53 +1480,37 @@ def _listening_lines(status: dict[str, Any], agent: dict[str, Any]) -> list[str]
 
 
 def _wait_profile_lines(profile: Any, *, indent: str = "    ") -> list[str]:
-    """Warn when a launched agent's negotiated hold is below its harness profile (#775).
+    """Explain a launched agent's negotiated hold against its harness profile (#775).
 
-    A fallback is judged only when the bridge reported the mode its launch used;
-    without it the join may be a manual bridge whose short hold says nothing
-    about the profile. A known mode is compared directly, so a short
-    advertisement or hub ceiling is visible wherever the hub report is read.
+    A known mode is compared directly, so a short advertisement or hub ceiling
+    is a warning. A fallback is judged only when the bridge reported the mode
+    its launch used; without it the join may be a manual bridge or a rejoin that
+    did not re-advertise its mode, so it gets an informational line instead of a
+    warning (#852). The condition is shared with the bridge's durable join
+    record.
     """
 
     if not isinstance(profile, dict):
         return []
-    harness = profile.get("harness")
-    mode = profile.get("mode")
-    hold = profile.get("max_hold_s")
-    if (
-        not isinstance(harness, str)
-        or not harness
-        or not isinstance(mode, str)
-        or isinstance(hold, bool)
-        or not isinstance(hold, int | float)
-    ):
-        return []
-    try:
-        hold_s = float(hold)
-    except OverflowError:
-        return []
-    if not math.isfinite(hold_s):
-        return []
-    from agent_hub_common.waits import profile_wait_s
+    from agent_hub_common.waits import assess_wait_profile
 
-    intended = mode
-    if mode == "fallback":
-        launch = profile.get("launch_mode")
-        if not isinstance(launch, str) or not launch:
+    assessment = assess_wait_profile(profile)
+    shortfall = assessment.shortfall
+    if shortfall is None:
+        if assessment.unjudged_fallback_s is None:
             return []
-        intended = launch
-    if intended == "headless" and harness == "claude-code":
-        intended = "print"
-    full = profile_wait_s(harness, intended)
-    if hold_s >= full:
-        return []
-    kind = "interactive" if intended == "interactive" else "headless"
-    cause = " (fallback)" if mode == "fallback" else ""
+        return [
+            f"{indent}wait profile: launch mode unknown,"
+            f" {assessment.unjudged_fallback_s:g} s hold (fallback)"
+        ]
+    kind = "interactive" if shortfall.intended_mode == "interactive" else "headless"
+    cause = " (fallback)" if shortfall.fallback else ""
     return [
-        f"{indent}WARNING: {kind} {_printable(harness)} launch negotiated a"
-        f" {hold_s:g} s hold{cause}, below the {_printable(intended)} profile's"
-        f" {full:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and HUB_MAX_WAIT_S,"
-        f" then run robomate install {_printable(harness)}"
+        f"{indent}WARNING: {kind} {_printable(shortfall.harness)} launch negotiated a"
+        f" {shortfall.hold_s:g} s hold{cause}, below the"
+        f" {_printable(shortfall.intended_mode)} profile's"
+        f" {shortfall.profile_s:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and"
+        f" HUB_MAX_WAIT_S, then run robomate install {_printable(shortfall.harness)}"
     ]
 
 

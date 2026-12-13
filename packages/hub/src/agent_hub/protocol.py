@@ -569,12 +569,15 @@ class A2AProtocol:
         """The negotiated worker profiles, for ``robomate status`` (#775).
 
         In-memory only, like the negotiation it reports: a hub restart clears
-        it and the status client treats its absence as unreported. Additive, so
+        it and the next re-advertisement restores it. A profile without a
+        launched mode names ``launch_mode`` as ``unknown`` rather than omitting
+        it, so a rejoin after a restart without one is reported as unknown and
+        status can say its fallback could not be judged (#852). Additive, so
         wire ``hub.schema_version`` stays 1.
         """
 
         return {
-            name: asdict(profile) | ({"launch_mode": launch_mode} if launch_mode else {})
+            name: asdict(profile) | {"launch_mode": launch_mode or UNKNOWN}
             for name, (_instance, profile, launch_mode) in self._wait_profiles.items()
         }
 

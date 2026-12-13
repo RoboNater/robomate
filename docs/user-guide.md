@@ -941,9 +941,16 @@ When the hub reports a join's negotiated wait profile, `status` adds a
 `WARNING` under a launched agent whose hold is the 100 s fallback or
 negotiated below the profile for the mode its bridge reported, naming the
 effective hold, the profile maximum and the `HUB_MCP_TIMEOUT_S`, client-timeout
-and `HUB_MAX_WAIT_S` settings to check. It judges a fallback only when the
-bridge reported the launch mode: a launched agent at its full profile, a manual
-bridge, and a hub or bridge that does not report the mode stay silent.
+and `HUB_MAX_WAIT_S` settings to check. A known mode is compared directly and a
+launched agent at its full profile stays silent. A profile reported without a
+launch mode names it `unknown` instead of omitting the field. That covers both
+a manual bridge and a rejoin after a hub restart that re-advertises only the
+budget. A fallback without a declared launch mode cannot be judged, so `status`
+prints an informational `wait profile: launch mode unknown, …` line instead of
+a `WARNING`; a known negotiated mode is still compared directly. The bridge's
+`join` telemetry event records the same four fields and whether the warning
+condition held, so a post-run review can find a degraded join; a bridge that
+only reconnects after a hub restart writes no join event.
 
 `--json` carries the same facts additively: a `run` object (status, created,
 age, branch, PR/MR URL, head and approved SHAs, issue or statement source and

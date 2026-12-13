@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from agent_hub_common import AgentProfile, ModelSource, token_matches, validate_agent_name
+from agent_hub_common import UNKNOWN, AgentProfile, ModelSource, token_matches, validate_agent_name
 from agent_hub_common.accounting import CallRecord, hub_id
 from agent_hub_common.orchestrator_tools import OPERATIONS, Timeout
 from agent_hub_common.waits import (
@@ -310,8 +310,11 @@ class RpcDispatcher:
                 }
                 if session.wait_profile is not None:
                     orchestrator_profile = asdict(session.wait_profile)
-                    if session.harness_mode is not None:
-                        orchestrator_profile["launch_mode"] = session.harness_mode
+                    # Always name the launch mode: a session restored from a
+                    # re-advertisement after a restart declared none, so it is
+                    # unknown. A fallback then prints an informational status
+                    # line instead of a warning (#852).
+                    orchestrator_profile["launch_mode"] = session.harness_mode or UNKNOWN
                     orchestrator["wait_profile"] = orchestrator_profile
             return {
                 "repo_root": self.hub_info["repo_root"],
