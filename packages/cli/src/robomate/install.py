@@ -703,6 +703,26 @@ def _shared_skill_source(
     return SharedSkillSource(None, "its entry is not a recognized robomate command")
 
 
+def _configured_skill_source(
+    client: str, cwd: Path, project: Path | None, *, executable: Path, source: Path
+) -> SharedSkillSource | None:
+    """Resolve a configured client's skill source, or None when it is unconfigured."""
+    version = version_for(client)
+    if version is None or not supported_scopes(client, version):
+        return None
+    entries = [_read(loc, client) for loc in locations(client, version, cwd, project)]
+    for item in entries:
+        if item.error:
+            return SharedSkillSource(None, f"cannot read {item.location.description}: {item.error}")
+    active = [item for item in entries if item.entry is not None]
+    if not active:
+        return None
+    entry = _effective_entry(client, active)
+    if not isinstance(entry, dict):
+        return SharedSkillSource(None, "its config layers define conflicting server settings")
+    return _shared_skill_source(client, entry, executable=executable, source=source, cwd=cwd)
+
+
 def audit_catalog(harness: str, cwd: Path, asserted: Path | None) -> int:
     """Compare bridge tools and input schemas independently of client discovery."""
     try:
@@ -837,26 +857,14 @@ def run_install(
             shareable.add(rule_update[0].path)
     changed = any(item.original != content for item, content in updates)
     skill_source = _skill_source(catalog)
+    resolved: dict[str, SharedSkillSource | None] = {}
 
     def shared_source(client: str) -> SharedSkillSource | None:
-        other_version = version_for(client)
-        if other_version is None or not supported_scopes(client, other_version):
-            return None
-        other_entries = [
-            _read(loc, client) for loc in locations(client, other_version, cwd, project)
-        ]
-        for item in other_entries:
-            if item.error:
-                return SharedSkillSource(
-                    None, f"cannot read {item.location.description}: {item.error}"
-                )
-        active = [item for item in other_entries if item.entry is not None]
-        if not active:
-            return None
-        entry = _effective_entry(client, active)
-        if not isinstance(entry, dict):
-            return SharedSkillSource(None, "its config layers define conflicting server settings")
-        return _shared_skill_source(client, entry, executable=exe, source=skill_source, cwd=cwd)
+        if client not in resolved:
+            resolved[client] = _configured_skill_source(
+                client, cwd, project, executable=exe, source=skill_source
+            )
+        return resolved[client]
 
     with install_skills(
         harness, scope, cwd, project, skill_source, _backup_root(), shared_source
