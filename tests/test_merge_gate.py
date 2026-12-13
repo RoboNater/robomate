@@ -3,7 +3,6 @@ import json
 import os
 import sqlite3
 import sys
-import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,6 +14,7 @@ from agent_hub.forge_preflight import run_gh as preflight_run_gh
 from agent_hub.gitlab_gate import run_glab
 from agent_hub.mcp import create_mcp
 from agent_hub.merge_gate import (
+    _REFERENCE_LIST_RE,
     Check,
     CiStatus,
     GhResult,
@@ -106,6 +106,7 @@ def view(
     pr_state: str = "OPEN",
     body: str = "",
     closing: Sequence[int | tuple[str, int]] = (),
+    url: str = PR,
 ) -> GhResult:
     data = {
         "state": pr_state,
@@ -115,6 +116,7 @@ def view(
         "mergeStateStatus": state,
         "body": body,
         "closingIssuesReferences": [closing_node(item) for item in closing],
+        "url": url,
     }
     return GhResult(0, json.dumps(data), "")
 
@@ -416,7 +418,7 @@ async def test_gate_after_wall_expiry_rearms_without_repeating_expiry(
     # Resumption can happen after a restart. The expiry's scope is the run.
     restarted = HubStore(store.path, detect_host_pauses=False)
     frozen_clock.install(restarted)
-    gh.responses["view"] = view(next_head)
+    gh.responses["view"] = view(next_head, url=next_pr)
     await OrchestratorOps(restarted, merge_gate).check_merge_gate(next_pr, next_head)
     watches = restarted.active_ci_watches()
     assert len(watches) == 1
@@ -576,23 +578,89 @@ async def test_a_repeated_closing_keyword_is_allowed() -> None:
 
 
 async def test_a_plain_closes_line_matches_a_renamed_repository() -> None:
-    """A repository rename keeps the owner, so the plain reference still means it."""
+    """The PR URL names the current repository, so a plain reference still means it."""
 
-    gh = FakeGh(view=view(body="Closes #660", closing=[("octo/renamed-sandbox", 660)]))
+    gh = FakeGh(
+        view=view(
+            body="Closes #660",
+            closing=[("octo/renamed-sandbox", 660)],
+            url="https://github.com/octo/renamed-sandbox/pull/7",
+        )
+    )
 
     report = await gate(gh)[0].check(PR, HEAD)
 
     assert report.closing_issues == [660]
 
 
-def test_a_long_run_of_spaces_does_not_stall_the_closing_parser() -> None:
-    """The reference-list pattern is linear; 65k spaces once took 27 s (r2-6)."""
+async def test_a_same_owner_sibling_closing_issue_is_refused() -> None:
+    """Another repository of the same owner is not this repository."""
 
-    started = time.monotonic()
+    gh = FakeGh(view=view(body="Closes #660", closing=[660, ("octo/poc", 660)]))
 
-    assert intended_closing_issues("Closes #1" + " " * 65_000 + "x") == set()
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
 
-    assert time.monotonic() - started < 5
+    assert "closes octo/poc#660, which" in str(refused.value)
+
+
+async def test_a_stray_same_owner_sibling_issue_is_shown_with_its_repository() -> None:
+    gh = FakeGh(view=view(body="Closes #660", closing=[660, ("octo/poc", 465)]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes octo/poc#465, which" in str(refused.value)
+
+
+async def test_a_closing_line_after_a_list_item_is_not_intended() -> None:
+    """A wrapped bullet fragment is prose, even though a list item is structure."""
+
+    body = "- The live check is owed; triage can\n  resolve #465.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_closing_line_after_a_quote_line_is_not_intended() -> None:
+    body = "> quoted prose\nresolve #465.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_closing_line_directly_under_a_label_is_not_intended() -> None:
+    body = "Issue:\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes #660, which" in message
+    assert "after a blank line" in message
+
+
+async def test_consecutive_closing_lines_are_all_intended() -> None:
+    gh = FakeGh(view=view(body="Closes #660\nCloses #661\n", closing=[660, 661]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660, 661]
+
+
+def test_the_reference_list_pattern_rejects_trailing_whitespace() -> None:
+    """The parser strips refs; the pattern itself must not take a trailing run."""
+
+    assert _REFERENCE_LIST_RE.fullmatch("#660") is not None
+    assert _REFERENCE_LIST_RE.fullmatch("#660 ") is None
+    assert _REFERENCE_LIST_RE.fullmatch("#660, #661 ") is None
 
 
 async def test_closing_issues_are_reported_when_they_match_the_closes_lines() -> None:
@@ -669,6 +737,7 @@ def test_intended_closing_issues_accepts_only_reference_lists() -> None:
     description = (
         "Closes: #661, #662\n"
         "- Fixes RoboNater/robomate#663 and #664.\n"
+        "\n"
         "Resolved #665!\n"
         "Closes #666. Then resolve #667.\n"
         "Implements #668\n"
@@ -1002,7 +1071,7 @@ async def test_gh_is_called_with_the_pr_url_and_a_bounded_compare() -> None:
         PR,
         "--json",
         "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
-        "body,closingIssuesReferences",
+        "body,closingIssuesReferences,url",
     ]
     assert gh.calls[1] == ["pr", "checks", PR, "--json", "name,bucket,link"]
     assert gh.calls[2][:3] == [
@@ -1205,7 +1274,7 @@ async def test_accepted_urls_read_the_origin_repository_only(
     origin: str, url: str, number: int
 ) -> None:
     project = GitHubProject.from_origin(origin)
-    gh = FakeGh()
+    gh = FakeGh(view=view(url=url))
     merge_gate, _ = bound_gate(gh, project)
 
     report = await merge_gate.check(url, HEAD)

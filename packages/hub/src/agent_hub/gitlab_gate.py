@@ -425,12 +425,11 @@ class GitLabGate:
         closing_refs = await self._closing_issues(ref, project_id)
         closing_issues = sorted({number for _, number in closing_refs})
         if pr_state is PrState.OPEN:
-            unexpected = unexpected_closing_issues(
-                closing_refs, description, project=self.project.path
-            )
+            projects = (self.project.path,)
+            unexpected = unexpected_closing_issues(closing_refs, description, projects=projects)
             if unexpected:
                 raise GitLabGateError(
-                    closing_issue_refusal(unexpected, closing_refs, project=self.project.path)
+                    closing_issue_refusal(unexpected, closing_refs, projects=projects)
                 )
 
         base_ref = str(mr_data.get("target_branch", "main"))
@@ -521,7 +520,11 @@ class GitLabGate:
                 raise GitLabGateError("glab api reported a closing issue that is not an object")
             iid = item.get("iid")
             if not isinstance(iid, int) or isinstance(iid, bool) or iid <= 0:
-                raise GitLabGateError("glab api reported a closing issue without an iid")
+                raise GitLabGateError(
+                    "glab api reported a closing issue without an iid; an "
+                    "external-tracker entry cannot be checked against a closing line, "
+                    "so the gate cannot report the MR mergeable"
+                )
             same_project = item.get("project_id") == project_id
             references = item.get("references")
             full = references.get("full") if isinstance(references, dict) else None

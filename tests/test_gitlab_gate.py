@@ -563,6 +563,51 @@ async def test_gitlab_refuses_a_wrapped_fragment_filling_its_own_line() -> None:
     assert "closes #465, which" in str(refused.value)
 
 
+async def test_gitlab_refuses_a_same_owner_sibling_closing_issue() -> None:
+    """Another repository of the same owner is not this project."""
+
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660), issue(660, project_id=9, full="RoboNater/poc#660")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes robonater/poc#660, which" in str(refused.value)
+
+
+async def test_gitlab_stray_same_owner_sibling_issue_is_shown_with_its_name() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660), issue(465, project_id=9, full="RoboNater/poc#465")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes robonater/poc#465, which" in str(refused.value)
+
+
+async def test_gitlab_external_tracker_message_explains_the_refusal() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([{"id": "PROJECT-123", "title": "Jira issue"}])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError, match="external-tracker"):
+        await gate.check(MR_URL, HEAD_SHA)
+
+
 async def test_gitlab_same_project_id_matches_a_transferred_project() -> None:
     """A project transfer keeps project_id, so the plain reference still means it."""
 

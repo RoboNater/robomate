@@ -817,7 +817,7 @@ class RecordingCli:
                 PR,
                 "--json",
                 "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
-                "body,closingIssuesReferences",
+                "body,closingIssuesReferences,url",
             ],
         ),
         (
@@ -829,7 +829,7 @@ class RecordingCli:
                 PR,
                 "--json",
                 "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
-                "body,closingIssuesReferences",
+                "body,closingIssuesReferences,url",
             ],
         ),
     ],

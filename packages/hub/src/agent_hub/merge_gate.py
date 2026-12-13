@@ -422,9 +422,11 @@ _REFERENCE_RE = re.compile(
 )
 _REPO_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-# A line that starts markdown structure, so a closing line after it is not a
-# wrapped continuation of prose (r2-1).
-_STRUCTURE_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>|```|~~~)")
+# A line that is itself a list item is an intended closing line wherever it
+# sits; a heading above a closing line is structure, but a list item or quote
+# above it may be prose that wrapped (r3-3).
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
+_HEADING_RE = re.compile(r"^\s*#{1,6}\s+")
 
 # Repository path, lowercased, or None for this change request's repository.
 IssueRef = tuple[str | None, int]
@@ -432,10 +434,22 @@ IssueRef = tuple[str | None, int]
 ForgeRef = tuple[str, int]
 
 
-def _is_structural(line: str) -> bool:
-    """True for blank or markdown-structure lines a closing line may follow."""
+def _is_list_item(line: str) -> bool:
+    return _LIST_ITEM_RE.match(line) is not None
 
-    return not line.strip() or _STRUCTURE_LINE_RE.match(line) is not None
+
+def _previous_allows_closing(previous: str | None) -> bool:
+    """True when a closing line here does not continue wrapped prose.
+
+    A blank line, a heading or another complete closing line separates an
+    intended closing line. A non-blank prose, list-item or quote line above it
+    does not: the fragment may have wrapped into a closing keyword (r2-1,
+    r3-3).
+    """
+
+    if previous is None or not previous.strip():
+        return True
+    return _HEADING_RE.match(previous) is not None or _complete_closing_refs(previous) is not None
 
 
 def _complete_closing_refs(line: str) -> str | None:
@@ -456,9 +470,10 @@ def intended_closing_issues(description: str) -> set[IssueRef]:
     "and", with an optional repeated keyword; `- Closes #660` counts. A keyword
     in prose, a blockquote or a backtick example does not, and neither does a
     line with extra words after the references: the forge still closes the
-    issue from those, which is the failure this gate catches. A closing line
-    that continues a non-blank prose line is a wrapped fragment, not an
-    intended line (r2-1). Fenced code blocks are skipped.
+    issue from those, which is the failure this gate catches. A non-list-item
+    closing line that continues a non-blank, non-heading prose line is a
+    wrapped fragment, not an intended line (r2-1, r3-3). Fenced code blocks
+    are skipped.
 
     Each reference is `(repository, number)`, with `None` repository for a
     plain `#660` (this change request's repository) and a lowercased path for
@@ -477,11 +492,7 @@ def intended_closing_issues(description: str) -> set[IssueRef]:
             previous = line
             continue
         refs = _complete_closing_refs(line)
-        previous_refs = None if previous is None else _complete_closing_refs(previous)
-        follows_structure = (
-            previous is None or _is_structural(previous) or previous_refs is not None
-        )
-        if refs is not None and (_is_structural(line) or follows_structure):
+        if refs is not None and (_is_list_item(line) or _previous_allows_closing(previous)):
             for reference in _REFERENCE_RE.finditer(refs):
                 repo = reference["repo"]
                 issues.add((repo.lower() if repo else None, int(reference["number"])))
@@ -489,47 +500,53 @@ def intended_closing_issues(description: str) -> set[IssueRef]:
     return issues
 
 
-def _same_owner(repo: str, project: str) -> bool:
-    """True when two repository paths share an owner (a rename keeps it, r2-3)."""
-
-    return repo.split("/", 1)[0].lower() == project.split("/", 1)[0].lower()
+def _own_paths(projects: Sequence[str]) -> set[str]:
+    return {project.lower() for project in projects}
 
 
-def _display_closing_ref(ref: IssueRef, project: str) -> str:
+def _display_closing_ref(ref: IssueRef, projects: Sequence[str]) -> str:
     repo, number = ref
-    if repo is None or _same_owner(repo, project):
+    if repo is None or repo.lower() in _own_paths(projects):
         return f"#{number}"
     return f"{repo}#{number}"
 
 
 def unexpected_closing_issues(
-    closing: Sequence[ForgeRef], description: str, *, project: str
+    closing: Sequence[ForgeRef],
+    description: str,
+    *,
+    projects: Sequence[str],
 ) -> list[ForgeRef]:
     """The forge's closing references the description does not name on a line."""
 
     intended = intended_closing_issues(description)
+    own = _own_paths(projects)
     return [
         (repo, number)
         for repo, number in closing
         if (repo.lower(), number) not in intended
-        and not (_same_owner(repo, project) and (None, number) in intended)
+        and not (repo.lower() in own and (None, number) in intended)
     ]
 
 
 def closing_issue_refusal(
-    unexpected: Sequence[ForgeRef], closing: Sequence[ForgeRef], *, project: str
+    unexpected: Sequence[ForgeRef],
+    closing: Sequence[ForgeRef],
+    *,
+    projects: Sequence[str],
 ) -> str:
     """Name the stray closing issue and how to fix the description (#897)."""
 
-    extra = ", ".join(_display_closing_ref(ref, project) for ref in unexpected)
-    listed = ", ".join(_display_closing_ref(ref, project) for ref in closing)
-    example = _display_closing_ref(unexpected[0], project)
+    extra = ", ".join(_display_closing_ref(ref, projects) for ref in unexpected)
+    listed = ", ".join(_display_closing_ref(ref, projects) for ref in closing)
+    example = _display_closing_ref(unexpected[0], projects)
     return (
         f"the change request closes {extra}, which its description does not name "
         "on a `Closes #N` line; reword the prose to drop the closing keyword "
         f'(for example "see {example}" or "tracked by {example}"), or put the issue '
-        "on its own plain `Closes #N` line if it is meant to close, or unlink it; then "
-        f"call check_merge_gate again. closing_issues: {listed}"
+        "on its own plain `Closes #N` line (after a blank line) if it is meant to "
+        "close, or unlink it; then call check_merge_gate again. "
+        f"closing_issues: {listed}"
     )
 
 
@@ -699,19 +716,25 @@ class MergeGate:
                 ref.url,
                 "--json",
                 "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
-                "body,closingIssuesReferences",
+                "body,closingIssuesReferences,url",
             ]
         )
         body = _string(view, "body")
         closing_refs = _github_closing_issues(view.get("closingIssuesReferences"))
         closing_issues = sorted({number for _, number in closing_refs})
-        project = self.project.slug if self.project is not None else f"{ref.owner}/{ref.repo}"
+        try:
+            current = PullRequestRef.parse(_string(view, "url"))
+        except ValueError as exc:
+            raise MergeGateError("gh pr view reported an unreadable URL") from exc
+        if current.host.lower() != ref.host.lower():
+            raise MergeGateError("gh pr view reported a URL on another forge host")
+        projects = (f"{ref.owner}/{ref.repo}", f"{current.owner}/{current.repo}")
         pr_state = _pr_state(_string(view, "state"))
         if pr_state is PrState.OPEN:
-            unexpected = unexpected_closing_issues(closing_refs, body, project=project)
+            unexpected = unexpected_closing_issues(closing_refs, body, projects=projects)
             if unexpected:
                 raise MergeGateError(
-                    closing_issue_refusal(unexpected, closing_refs, project=project)
+                    closing_issue_refusal(unexpected, closing_refs, projects=projects)
                 )
         head = _string(view, "headRefOid").lower()
         if not SHA_HEX_40_RE.fullmatch(head):
