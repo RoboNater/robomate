@@ -724,7 +724,14 @@ def _configured_skill_source(
     active = [item for item in entries if item.entry is not None]
     if not active:
         return None
-    deciding = next((item for item in reversed(active) if "command" in item.entry), None)
+    deciding = next(
+        (
+            item
+            for item in reversed(active)
+            if isinstance(item.entry, dict) and "command" in item.entry
+        ),
+        None,
+    )
     effective = active[-1].location
     scope = deciding.location.writable_scope if deciding is not None else None
     description = deciding.location.description if deciding is not None else ""
@@ -732,7 +739,7 @@ def _configured_skill_source(
     if not isinstance(entry, dict):
         return SharedSkillSource(
             None,
-            "its config layers define conflicting server settings",
+            "its robomate entry is not a server object",
             scope,
             description,
             effective.writable_scope,

@@ -1415,6 +1415,42 @@ def test_shared_skill_refusal_names_a_read_only_entry(
     assert shared.resolve() == stale.resolve()
 
 
+@pytest.mark.parametrize(
+    "entry", [True, False, 7, "robomate"], ids=["true", "false", "number", "string"]
+)
+def test_shared_skill_link_refuses_a_scalar_harness_entry(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: object,
+) -> None:
+    """#838 r3-1: a scalar robomate entry is refused, not a TypeError traceback."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    config = mcp_discovery.opencode_home() / "opencode.json"
+    data = jsonc_object(config.read_text(encoding="utf-8"))
+    data["mcp"]["servers"]["robomate"] = entry
+    config.write_text(json.dumps(data), encoding="utf-8")
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    message = str(error.value)
+    assert "opencode expects an unresolved source" in message
+    assert "not a server object" in message
+    assert shared.resolve() == stale.resolve()
+
+
 def test_shared_skill_retarget_rolls_back_after_config_failure(
     fake_bridge: Catalog,
     home: Path,
