@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -110,21 +111,28 @@ def test_steps_run_as_if_from_the_callers_shell(
 ) -> None:
     activation = tmp_path / "activation"
     (activation / "bin").mkdir(parents=True)
+    observed = tmp_path / "environment.json"
     monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "2")
     monkeypatch.setenv("VIRTUAL_ENV", str(activation))
     monkeypatch.setenv("PATH", str(activation / "bin") + os.pathsep + os.environ["PATH"])
     code = (
-        "import os; "
-        f"bin_dir = os.path.realpath({str(activation / 'bin')!r}); "
-        "paths = [os.path.realpath(p) for p in os.environ['PATH'].split(os.pathsep)]; "
-        "bad = (os.environ.get('UV_RUN_RECURSION_DEPTH') "
-        "or os.environ.get('VIRTUAL_ENV') or bin_dir in paths); "
-        "raise SystemExit(3 if bad else 0)"
+        "import json, os; "
+        f"open({str(observed)!r}, 'w', encoding='utf-8').write(json.dumps({{"
+        "'depth': os.environ.get('UV_RUN_RECURSION_DEPTH'), "
+        "'venv': os.environ.get('VIRTUAL_ENV'), "
+        "'path': os.environ.get('PATH')}))"
     )
     steps = (("environment", (stub(code),)),)
     monkeypatch.setattr(VALIDATE, "STEPS", steps)
 
     assert VALIDATE.main([]) == 0
+
+    seen = json.loads(observed.read_text(encoding="utf-8"))
+    entries = [
+        os.path.normcase(os.path.realpath(entry)) for entry in seen["path"].split(os.pathsep)
+    ]
+    bin_dir = os.path.normcase(os.path.realpath(activation / "bin"))
+    assert (seen["depth"], seen["venv"], bin_dir in entries) == (None, None, False), seen
 
 
 def test_only_runs_the_named_steps_in_step_order(

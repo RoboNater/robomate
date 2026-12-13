@@ -24,6 +24,7 @@ import difflib
 import io
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,12 +55,25 @@ def endpoints(repo: str, number: int, kind: str) -> tuple[str, str]:
     return read_endpoint, write_endpoint
 
 
-def fetch_body(endpoint: str) -> bytes:
-    """Fetch the body as exact UTF-8 bytes, never through ``-q .body``."""
+def run_gh(arguments: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
+    """Run ``gh`` by its resolved path, so a Windows ``gh.cmd`` shim works.
+
+    A bare ``gh`` in a subprocess argument list is searched for as ``gh.exe``
+    only on Windows; ``shutil.which`` honours PATHEXT, as the installer's
+    ``find_uv`` does.
+    """
+    executable = shutil.which("gh")
+    if executable is None:
+        raise EditError("gh was not found on PATH")
     try:
-        result = subprocess.run(["gh", "api", endpoint], capture_output=True, check=False)
+        return subprocess.run([executable, *arguments], capture_output=True, check=False)
     except OSError as exc:
         raise EditError(f"could not run gh: {exc}") from exc
+
+
+def fetch_body(endpoint: str) -> bytes:
+    """Fetch the body as exact UTF-8 bytes, never through ``-q .body``."""
+    result = run_gh(["api", endpoint])
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").strip()
         raise EditError(f"gh api {endpoint} exited {result.returncode}: {detail}")
@@ -82,14 +96,7 @@ def patch_body(endpoint: str, body: bytes, directory: Path) -> None:
     payload_path = directory / "payload.json"
     payload = json.dumps({"body": decode_utf8(body, "candidate")}, ensure_ascii=False)
     payload_path.write_bytes(payload.encode("utf-8"))
-    try:
-        result = subprocess.run(
-            ["gh", "api", "--method", "PATCH", endpoint, "--input", str(payload_path)],
-            capture_output=True,
-            check=False,
-        )
-    except OSError as exc:
-        raise EditError(f"could not run gh: {exc}") from exc
+    result = run_gh(["api", "--method", "PATCH", endpoint, "--input", str(payload_path)])
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").strip()
         raise EditError(f"gh api PATCH {endpoint} exited {result.returncode}: {detail}")
