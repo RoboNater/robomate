@@ -397,29 +397,51 @@ def _mergeable(mergeable: str, merge_state_status: str) -> Mergeable:
     return Mergeable.UNKNOWN
 
 
-# A line that opens with a closing keyword names an issue the author means to
-# close. The same keyword anywhere else still closes the issue on both forges
-# (GitLab's default pattern adds implement/implements/implemented and an
-# instance may extend it), so only a line like this counts as intended (#897).
+# GitLab's default closing pattern adds implement/implements/implemented, but
+# `Implements ...` is also how an ordinary opening sentence starts, so only the
+# close/fix/resolve families count as an intended closing line here (#897).
 _CLOSING_LINE_RE = re.compile(
     r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?"
-    r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|implement(?:s|ed)?)\b(.*)$",
+    r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?P<refs>.*)$",
     re.IGNORECASE,
 )
-_ISSUE_NUMBER_RE = re.compile(r"#([1-9][0-9]*)")
+# A whole closing line holds references only, separated by commas or "and",
+# with optional final punctuation. Anything else on the line is prose, which
+# the forge still closes from (#897, r1-1).
+_REFERENCE_TOKEN = r"(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)?#[1-9][0-9]*"
+_REFERENCE_LIST_RE = re.compile(
+    rf"\s*{_REFERENCE_TOKEN}(?:\s*(?:,\s*(?:and\s+)?|and\s+){_REFERENCE_TOKEN})*"
+    r"\s*[.!]?\s*",
+    re.IGNORECASE,
+)
+_REFERENCE_RE = re.compile(
+    r"(?:(?P<repo>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+))?#(?P<number>[1-9][0-9]*)"
+)
+_REPO_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 
+# Repository path, lowercased, or None for this change request's repository.
+IssueRef = tuple[str | None, int]
+# A forge-reported reference always names its repository.
+ForgeRef = tuple[str, int]
 
-def intended_closing_issues(description: str) -> set[int]:
-    """The issue numbers the description names on a closing-keyword line.
 
-    A leading list marker is allowed, so `- Closes #660` counts. A keyword in
-    prose, a blockquote or a backtick example does not: those close issues on
-    the forge without the author intending it, which is the failure this gate
-    catches. Fenced code blocks are examples too, and are skipped.
+def intended_closing_issues(description: str) -> set[IssueRef]:
+    """The issue references the description names on a closing line.
+
+    A closing line is a keyword (close/fix/resolve, with an optional list
+    marker and colon) followed only by references separated by commas or
+    "and"; `- Closes #660` counts. A keyword in prose, a blockquote or a
+    backtick example does not, and neither does a line with extra words after
+    the references: the forge still closes the issue from those, which is the
+    failure this gate catches. Fenced code blocks are skipped.
+
+    Each reference is `(repository, number)`, with `None` repository for a
+    plain `#660` (this change request's repository) and a lowercased path for
+    `owner/repo#660`.
     """
 
-    issues: set[int] = set()
+    issues: set[IssueRef] = set()
     in_fence = False
     for line in description.splitlines():
         if _FENCE_RE.match(line):
@@ -428,44 +450,80 @@ def intended_closing_issues(description: str) -> set[int]:
         if in_fence:
             continue
         match = _CLOSING_LINE_RE.match(line)
-        if match is not None:
-            issues.update(int(number) for number in _ISSUE_NUMBER_RE.findall(match[1]))
+        if match is None or not _REFERENCE_LIST_RE.fullmatch(match["refs"]):
+            continue
+        for reference in _REFERENCE_RE.finditer(match["refs"]):
+            repo = reference["repo"]
+            issues.add((repo.lower() if repo else None, int(reference["number"])))
     return issues
 
 
-def unexpected_closing_issues(closing_issues: Sequence[int], description: str) -> list[int]:
-    """The forge's closing issues that the description does not name on a line."""
+def _display_closing_ref(ref: IssueRef, project: str) -> str:
+    repo, number = ref
+    if repo is None or repo.lower() == project.lower():
+        return f"#{number}"
+    return f"{repo}#{number}"
+
+
+def unexpected_closing_issues(
+    closing: Sequence[ForgeRef], description: str, *, project: str
+) -> list[ForgeRef]:
+    """The forge's closing references the description does not name on a line."""
 
     intended = intended_closing_issues(description)
-    return [number for number in closing_issues if number not in intended]
+    own = project.lower()
+    return [
+        (repo, number)
+        for repo, number in closing
+        if (repo.lower(), number) not in intended
+        and not (repo.lower() == own and (None, number) in intended)
+    ]
 
 
-def closing_issue_refusal(unexpected: Sequence[int], closing: Sequence[int]) -> str:
-    """Name the stray closing issue and how to reword the description (#897)."""
+def closing_issue_refusal(
+    unexpected: Sequence[ForgeRef], closing: Sequence[ForgeRef], *, project: str
+) -> str:
+    """Name the stray closing issue and how to fix the description (#897)."""
 
-    extra = ", ".join(f"#{number}" for number in unexpected)
-    listed = ", ".join(f"#{number}" for number in closing)
-    example = unexpected[0]
+    extra = ", ".join(_display_closing_ref(ref, project) for ref in unexpected)
+    listed = ", ".join(_display_closing_ref(ref, project) for ref in closing)
+    example = _display_closing_ref(unexpected[0], project)
     return (
         f"the change request closes {extra}, which its description does not name "
         "on a `Closes #N` line; reword the prose to drop the closing keyword "
-        f'(for example "see #{example}" or "tracked by #{example}") and call '
-        f"check_merge_gate again. closing_issues: {listed}"
+        f'(for example "see {example}" or "tracked by {example}"), or put the issue '
+        "on a plain `Closes #N` line if it is meant to close, or unlink it; then "
+        f"call check_merge_gate again. closing_issues: {listed}"
     )
 
 
-def _closing_issue_numbers(raw: Any, *, key: str, source: str) -> list[int]:
-    """Validate one forge's closing-issue list, sorted and deduplicated."""
+def _github_closing_issues(raw: Any) -> list[ForgeRef]:
+    """Validate GitHub's closing-issue list, sorted and deduplicated.
+
+    Each entry carries its repository, so a stray `other/repo#660` cannot pass
+    beside an intended `#660` (#897, r1-4).
+    """
 
     if not isinstance(raw, list):
-        raise MergeGateError(f"{source} did not report the closing-issue list")
-    numbers: set[int] = set()
+        raise MergeGateError("gh pr view did not report the closing-issue list")
+    refs: set[ForgeRef] = set()
     for item in raw:
-        number = item.get(key) if isinstance(item, dict) else None
+        if not isinstance(item, dict):
+            raise MergeGateError("gh pr view reported a closing issue that is not an object")
+        number = item.get("number")
+        repository = item.get("repository")
+        owner = repository.get("owner") if isinstance(repository, dict) else None
+        login = owner.get("login") if isinstance(owner, dict) else None
+        name = repository.get("name") if isinstance(repository, dict) else None
         if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
-            raise MergeGateError(f"{source} reported a closing issue without a number")
-        numbers.add(number)
-    return sorted(numbers)
+            raise MergeGateError("gh pr view reported a closing issue without a number")
+        if not isinstance(login, str) or not isinstance(name, str):
+            raise MergeGateError("gh pr view reported a closing issue without a repository")
+        path = f"{login}/{name}"
+        if not _REPO_PATH_RE.fullmatch(path):
+            raise MergeGateError("gh pr view reported a closing issue with a malformed repository")
+        refs.add((path.lower(), number))
+    return sorted(refs)
 
 
 def ci_may_resolve(ci: CiStatus) -> bool:
@@ -609,14 +667,16 @@ class MergeGate:
             ]
         )
         body = _string(view, "body")
-        closing_issues = _closing_issue_numbers(
-            view.get("closingIssuesReferences"), key="number", source="gh pr view"
-        )
+        closing_refs = _github_closing_issues(view.get("closingIssuesReferences"))
+        closing_issues = sorted({number for _, number in closing_refs})
+        project = self.project.slug if self.project is not None else f"{ref.owner}/{ref.repo}"
         pr_state = _pr_state(_string(view, "state"))
         if pr_state is PrState.OPEN:
-            unexpected = unexpected_closing_issues(closing_issues, body)
+            unexpected = unexpected_closing_issues(closing_refs, body, project=project)
             if unexpected:
-                raise MergeGateError(closing_issue_refusal(unexpected, closing_issues))
+                raise MergeGateError(
+                    closing_issue_refusal(unexpected, closing_refs, project=project)
+                )
         head = _string(view, "headRefOid").lower()
         if not SHA_HEX_40_RE.fullmatch(head):
             raise MergeGateError("gh pr view reported a head that is not a commit SHA")

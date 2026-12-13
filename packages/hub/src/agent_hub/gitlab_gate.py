@@ -25,15 +25,17 @@ from urllib.parse import quote, urlsplit
 from agent_hub_common import SHA_HEX_40_RE
 
 from .merge_gate import (
+    _REFERENCE_RE,
+    _REPO_PATH_RE,
     POLL_INTERVAL_S,
     POLL_TIMEOUT_S,
     Check,
     CiStatus,
+    ForgeRef,
     GateReport,
     Mergeable,
     MergeGateError,
     PrState,
-    _closing_issue_numbers,
     _communicate,
     _forge_failure,
     _merged_sha,
@@ -417,11 +419,19 @@ class GitLabGate:
                 "and report persistent malformed output to the operator"
             )
 
-        closing_issues = await self._closing_issues(ref)
+        project_id = mr_data.get("project_id")
+        if not isinstance(project_id, int) or isinstance(project_id, bool):
+            raise GitLabGateError("glab api did not report the MR's project_id")
+        closing_refs = await self._closing_issues(ref, project_id)
+        closing_issues = sorted({number for _, number in closing_refs})
         if pr_state is PrState.OPEN:
-            unexpected = unexpected_closing_issues(closing_issues, description)
+            unexpected = unexpected_closing_issues(
+                closing_refs, description, project=self.project.path
+            )
             if unexpected:
-                raise GitLabGateError(closing_issue_refusal(unexpected, closing_issues))
+                raise GitLabGateError(
+                    closing_issue_refusal(unexpected, closing_refs, project=self.project.path)
+                )
 
         base_ref = str(mr_data.get("target_branch", "main"))
         detailed_merge_status = str(mr_data.get("detailed_merge_status") or "")
@@ -493,13 +503,46 @@ class GitLabGate:
             closing_issues=closing_issues,
         )
 
-    async def _closing_issues(self, ref: MergeRequestRef) -> list[int]:
+    async def _closing_issues(self, ref: MergeRequestRef, project_id: int) -> list[ForgeRef]:
+        """Read every issue the MR closes, with its project (#897).
+
+        The list is paginated, and each entry's `references.full` keeps a
+        cross-project issue distinguishable from an intended same-project
+        `#N` (r1-4). A same-project entry without `references.full` falls back
+        to this project's path; one whose project cannot be named fails closed.
+        """
+
         args = ref.api(f"merge_requests/{ref.iid}/closes_issues?per_page=100", paginate=True)
         items = await self._json_list(args)
-        try:
-            return _closing_issue_numbers(items, key="iid", source="glab api")
-        except MergeGateError as exc:
-            raise GitLabGateError(str(exc)) from None
+        refs: set[ForgeRef] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                raise GitLabGateError("glab api reported a closing issue that is not an object")
+            iid = item.get("iid")
+            if not isinstance(iid, int) or isinstance(iid, bool) or iid <= 0:
+                raise GitLabGateError("glab api reported a closing issue without an iid")
+            references = item.get("references")
+            full = references.get("full") if isinstance(references, dict) else None
+            if isinstance(full, str):
+                match = _REFERENCE_RE.fullmatch(full)
+                if match is None or match["number"] != str(iid):
+                    raise GitLabGateError(
+                        "glab api reported a closing issue with a malformed full reference"
+                    )
+                path = match["repo"]
+            elif item.get("project_id") == project_id:
+                path = self.project.path
+            else:
+                raise GitLabGateError(
+                    "glab api reported a closing issue outside this project "
+                    "without a full reference"
+                )
+            if not isinstance(path, str) or not _REPO_PATH_RE.fullmatch(path):
+                raise GitLabGateError(
+                    "glab api reported a closing issue with a malformed project path"
+                )
+            refs.add((path.lower(), iid))
+        return sorted(refs)
 
     async def _pipeline_checks(
         self, ref: MergeRequestRef, head: str, head_pipeline: Any
