@@ -400,18 +400,21 @@ def _mergeable(mergeable: str, merge_state_status: str) -> Mergeable:
 # GitLab's default closing pattern adds implement/implements/implemented, but
 # `Implements ...` is also how an ordinary opening sentence starts, so only the
 # close/fix/resolve families count as an intended closing line here (#897).
+_CLOSING_KEYWORD = r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)"
 _CLOSING_LINE_RE = re.compile(
-    r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?"
-    r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s*(?P<refs>.*)$",
+    rf"^\s*(?:[-*+]\s+|\d+[.)]\s+)?{_CLOSING_KEYWORD}\b:?\s*(?P<refs>.*)$",
     re.IGNORECASE,
 )
 # A whole closing line holds references only, separated by commas or "and",
-# with optional final punctuation. Anything else on the line is prose, which
-# the forge still closes from (#897, r1-1).
+# with an optional repeated keyword and optional final punctuation. Anything
+# else on the line is prose, which the forge still closes from (#897, r1-1).
+# The caller strips the refs first and this pattern has no trailing `\s*`, so a
+# long run of spaces cannot backtrack quadratically (r2-6).
 _REFERENCE_TOKEN = r"(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)?#[1-9][0-9]*"
 _REFERENCE_LIST_RE = re.compile(
-    rf"\s*{_REFERENCE_TOKEN}(?:\s*(?:,\s*(?:and\s+)?|and\s+){_REFERENCE_TOKEN})*"
-    r"\s*[.!]?\s*",
+    rf"{_REFERENCE_TOKEN}"
+    rf"(?:\s*(?:,\s*(?:and\s+)?|and\s+)(?:{_CLOSING_KEYWORD}\s+)?{_REFERENCE_TOKEN})*"
+    r"[.!]?",
     re.IGNORECASE,
 )
 _REFERENCE_RE = re.compile(
@@ -419,6 +422,9 @@ _REFERENCE_RE = re.compile(
 )
 _REPO_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# A line that starts markdown structure, so a closing line after it is not a
+# wrapped continuation of prose (r2-1).
+_STRUCTURE_LINE_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|>|```|~~~)")
 
 # Repository path, lowercased, or None for this change request's repository.
 IssueRef = tuple[str | None, int]
@@ -426,15 +432,33 @@ IssueRef = tuple[str | None, int]
 ForgeRef = tuple[str, int]
 
 
+def _is_structural(line: str) -> bool:
+    """True for blank or markdown-structure lines a closing line may follow."""
+
+    return not line.strip() or _STRUCTURE_LINE_RE.match(line) is not None
+
+
+def _complete_closing_refs(line: str) -> str | None:
+    """The reference list of a complete closing line, or None."""
+
+    match = _CLOSING_LINE_RE.match(line)
+    if match is None:
+        return None
+    refs = match["refs"].strip()
+    return refs if _REFERENCE_LIST_RE.fullmatch(refs) else None
+
+
 def intended_closing_issues(description: str) -> set[IssueRef]:
     """The issue references the description names on a closing line.
 
     A closing line is a keyword (close/fix/resolve, with an optional list
     marker and colon) followed only by references separated by commas or
-    "and"; `- Closes #660` counts. A keyword in prose, a blockquote or a
-    backtick example does not, and neither does a line with extra words after
-    the references: the forge still closes the issue from those, which is the
-    failure this gate catches. Fenced code blocks are skipped.
+    "and", with an optional repeated keyword; `- Closes #660` counts. A keyword
+    in prose, a blockquote or a backtick example does not, and neither does a
+    line with extra words after the references: the forge still closes the
+    issue from those, which is the failure this gate catches. A closing line
+    that continues a non-blank prose line is a wrapped fragment, not an
+    intended line (r2-1). Fenced code blocks are skipped.
 
     Each reference is `(repository, number)`, with `None` repository for a
     plain `#660` (this change request's repository) and a lowercased path for
@@ -443,24 +467,37 @@ def intended_closing_issues(description: str) -> set[IssueRef]:
 
     issues: set[IssueRef] = set()
     in_fence = False
+    previous: str | None = None
     for line in description.splitlines():
         if _FENCE_RE.match(line):
             in_fence = not in_fence
+            previous = line
             continue
         if in_fence:
+            previous = line
             continue
-        match = _CLOSING_LINE_RE.match(line)
-        if match is None or not _REFERENCE_LIST_RE.fullmatch(match["refs"]):
-            continue
-        for reference in _REFERENCE_RE.finditer(match["refs"]):
-            repo = reference["repo"]
-            issues.add((repo.lower() if repo else None, int(reference["number"])))
+        refs = _complete_closing_refs(line)
+        previous_refs = None if previous is None else _complete_closing_refs(previous)
+        follows_structure = (
+            previous is None or _is_structural(previous) or previous_refs is not None
+        )
+        if refs is not None and (_is_structural(line) or follows_structure):
+            for reference in _REFERENCE_RE.finditer(refs):
+                repo = reference["repo"]
+                issues.add((repo.lower() if repo else None, int(reference["number"])))
+        previous = line
     return issues
+
+
+def _same_owner(repo: str, project: str) -> bool:
+    """True when two repository paths share an owner (a rename keeps it, r2-3)."""
+
+    return repo.split("/", 1)[0].lower() == project.split("/", 1)[0].lower()
 
 
 def _display_closing_ref(ref: IssueRef, project: str) -> str:
     repo, number = ref
-    if repo is None or repo.lower() == project.lower():
+    if repo is None or _same_owner(repo, project):
         return f"#{number}"
     return f"{repo}#{number}"
 
@@ -471,12 +508,11 @@ def unexpected_closing_issues(
     """The forge's closing references the description does not name on a line."""
 
     intended = intended_closing_issues(description)
-    own = project.lower()
     return [
         (repo, number)
         for repo, number in closing
         if (repo.lower(), number) not in intended
-        and not (repo.lower() == own and (None, number) in intended)
+        and not (_same_owner(repo, project) and (None, number) in intended)
     ]
 
 
@@ -492,7 +528,7 @@ def closing_issue_refusal(
         f"the change request closes {extra}, which its description does not name "
         "on a `Closes #N` line; reword the prose to drop the closing keyword "
         f'(for example "see {example}" or "tracked by {example}"), or put the issue '
-        "on a plain `Closes #N` line if it is meant to close, or unlink it; then "
+        "on its own plain `Closes #N` line if it is meant to close, or unlink it; then "
         f"call check_merge_gate again. closing_issues: {listed}"
     )
 

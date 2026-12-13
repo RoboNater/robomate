@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -510,7 +511,7 @@ async def test_a_prose_closing_keyword_outside_the_closes_set_is_refused() -> No
     message = str(refused.value)
     assert "closes #465, which" in message
     assert "see #465" in message and "tracked by #465" in message
-    assert "put the issue on a plain `Closes #N` line" in message
+    assert "put the issue on its own plain `Closes #N` line" in message
     assert "closing_issues: #465, #660" in message
 
 
@@ -552,6 +553,46 @@ async def test_hard_wrapped_prose_does_not_make_an_issue_intended() -> None:
         await gate(gh)[0].check(PR, HEAD)
 
     assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_wrapped_fragment_filling_its_own_line_is_not_intended() -> None:
+    """A prose fragment that happens to fill a line is not a closing line."""
+
+    body = "triage can\nresolve #465.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_repeated_closing_keyword_is_allowed() -> None:
+    gh = FakeGh(view=view(body="Closes #660, closes #661", closing=[660, 661]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660, 661]
+
+
+async def test_a_plain_closes_line_matches_a_renamed_repository() -> None:
+    """A repository rename keeps the owner, so the plain reference still means it."""
+
+    gh = FakeGh(view=view(body="Closes #660", closing=[("octo/renamed-sandbox", 660)]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+def test_a_long_run_of_spaces_does_not_stall_the_closing_parser() -> None:
+    """The reference-list pattern is linear; 65k spaces once took 27 s (r2-6)."""
+
+    started = time.monotonic()
+
+    assert intended_closing_issues("Closes #1" + " " * 65_000 + "x") == set()
+
+    assert time.monotonic() - started < 5
 
 
 async def test_closing_issues_are_reported_when_they_match_the_closes_lines() -> None:
@@ -632,6 +673,8 @@ def test_intended_closing_issues_accepts_only_reference_lists() -> None:
         "Closes #666. Then resolve #667.\n"
         "Implements #668\n"
         "Closes the loop on #669\n"
+        "\n"
+        "Closes #670, closes #671.\n"
     )
 
     assert intended_closing_issues(description) == {
@@ -640,6 +683,8 @@ def test_intended_closing_issues_accepts_only_reference_lists() -> None:
         ("robonater/robomate", 663),
         (None, 664),
         (None, 665),
+        (None, 670),
+        (None, 671),
     }
 
 

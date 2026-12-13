@@ -494,7 +494,7 @@ async def test_gitlab_refuses_a_closing_issue_outside_the_closes_lines() -> None
     message = str(refused.value)
     assert "closes #465, which" in message
     assert "see #465" in message and "tracked by #465" in message
-    assert "put the issue on a plain `Closes #N` line" in message
+    assert "put the issue on its own plain `Closes #N` line" in message
     assert "closing_issues: #465, #660" in message
 
 
@@ -543,6 +543,53 @@ async def test_gitlab_refuses_a_cross_project_closing_issue_with_the_same_number
         await gate.check(MR_URL, HEAD_SHA)
 
     assert "closes other/repo#660, which" in str(refused.value)
+
+
+async def test_gitlab_refuses_a_wrapped_fragment_filling_its_own_line() -> None:
+    runner = routes(
+        mr(
+            pipeline(10, "success"),
+            description="triage can\nresolve #465.\n\nCloses #660\n",
+        ),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(465), issue(660)])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError) as refused:
+        await gate.check(MR_URL, HEAD_SHA)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_gitlab_same_project_id_matches_a_renamed_project() -> None:
+    """A project rename keeps project_id, so the plain reference still means it."""
+
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660, full="RoboNater/renamed-project#660")])},
+    )
+    gate, _ = make_gate(runner)
+
+    report = await gate.check(MR_URL, HEAD_SHA)
+
+    assert report.closing_issues == [660]
+
+
+async def test_gitlab_full_reference_number_must_match_the_iid() -> None:
+    runner = routes(
+        mr(pipeline(10, "success"), description="Closes #660"),
+        [pipeline(10, "success")],
+        [job("test", "success", 10)],
+        {"closes_issues": ok([issue(660, project_id=9, full="other/repo#661")])},
+    )
+    gate, _ = make_gate(runner)
+
+    with pytest.raises(GitLabGateError, match="malformed full reference"):
+        await gate.check(MR_URL, HEAD_SHA)
 
 
 async def test_gitlab_closing_issues_follow_paginated_pages() -> None:

@@ -508,8 +508,9 @@ class GitLabGate:
 
         The list is paginated, and each entry's `references.full` keeps a
         cross-project issue distinguishable from an intended same-project
-        `#N` (r1-4). A same-project entry without `references.full` falls back
-        to this project's path; one whose project cannot be named fails closed.
+        `#N` (r1-4). A same-project entry maps to this project's path even when
+        its full reference names a renamed project (r2-3); a different project
+        without a full reference fails closed.
         """
 
         args = ref.api(f"merge_requests/{ref.iid}/closes_issues?per_page=100", paginate=True)
@@ -521,6 +522,7 @@ class GitLabGate:
             iid = item.get("iid")
             if not isinstance(iid, int) or isinstance(iid, bool) or iid <= 0:
                 raise GitLabGateError("glab api reported a closing issue without an iid")
+            same_project = item.get("project_id") == project_id
             references = item.get("references")
             full = references.get("full") if isinstance(references, dict) else None
             if isinstance(full, str):
@@ -529,8 +531,8 @@ class GitLabGate:
                     raise GitLabGateError(
                         "glab api reported a closing issue with a malformed full reference"
                     )
-                path = match["repo"]
-            elif item.get("project_id") == project_id:
+                path = self.project.path if same_project else match["repo"]
+            elif same_project:
                 path = self.project.path
             else:
                 raise GitLabGateError(
