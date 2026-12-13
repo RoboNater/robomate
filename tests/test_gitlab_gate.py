@@ -563,14 +563,14 @@ async def test_gitlab_refuses_a_wrapped_fragment_filling_its_own_line() -> None:
     assert "closes #465, which" in str(refused.value)
 
 
-async def test_gitlab_same_project_id_matches_a_renamed_project() -> None:
-    """A project rename keeps project_id, so the plain reference still means it."""
+async def test_gitlab_same_project_id_matches_a_transferred_project() -> None:
+    """A project transfer keeps project_id, so the plain reference still means it."""
 
     runner = routes(
         mr(pipeline(10, "success"), description="Closes #660"),
         [pipeline(10, "success")],
         [job("test", "success", 10)],
-        {"closes_issues": ok([issue(660, full="RoboNater/renamed-project#660")])},
+        {"closes_issues": ok([issue(660, full="other-group/renamed-project#660")])},
     )
     gate, _ = make_gate(runner)
 
