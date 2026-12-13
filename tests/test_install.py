@@ -2085,6 +2085,7 @@ def test_legacy_migration_repairs_an_invalid_timeout_component(
         document = Snapshot.read(config)
         data = document.config()
         data["mcp_servers"]["robomate"]["startup_timeout_sec"] = "not-a-timeout"
+        _write(config, document.update(data))
     else:
         config = mcp_discovery.user_paths("opencode")[0]
         legacy = ["uv", "run", "--locked", "--project", str(tmp_path / "legacy checkout")]
@@ -2104,8 +2105,7 @@ def test_legacy_migration_repairs_an_invalid_timeout_component(
                 }
             }
         }
-        document = Snapshot.read(config) if config.exists() else None
-    _write(config, document.update(data) if document else json.dumps(data).encode("utf-8"))
+        _write(config, json.dumps(data))
 
     assert _run(harness) == 0
     entry = Snapshot.read(config).config()
