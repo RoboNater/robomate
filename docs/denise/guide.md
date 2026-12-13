@@ -244,11 +244,11 @@ Use OpenCode's `/connect` to sign in to a provider in that profile, or follow
 the AntiGravity CLI sign-in prompt. OpenCode uses isolated XDG directories and
 checks the effective MCP config before opening the consultation. On OpenCode
 2.x it also lists the profile's available models and refuses before launch when
-the requested model is unavailable there, so a signed-out profile never runs a
-fallback model: sign it in with `/connect` first. Its selected external
-directories are tool grants; the guide file and the run's recorded log directory
-are read-only tool grants. Shell commands still have the OS user's
-access and need interactive review. AntiGravity uses a separate home, an
+the requested model is unavailable there or its list cannot be verified, so a
+signed-out profile never runs a fallback model: sign it in with `/connect`
+first. Its selected external directories are tool grants; the guide file and
+the run's recorded log directory are read-only tool grants. Shell commands still
+have the OS user's access and need interactive review. AntiGravity uses a separate home, an
 empty MCP map and review settings. The launcher adds the run's directories
 to the workspace. Verify containment before depending on it. On Linux,
 `agy` 1.5.18 is trusted-only across all tools, not only shell commands: an
