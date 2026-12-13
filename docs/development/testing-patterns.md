@@ -526,15 +526,15 @@ current test on `main`, and the **failure it catches**.
   ```python
   from doc_sections import section
 
+
   def served_guide(
       role: str, forge: str, heading: str | None = None, level: int | None = None
   ) -> str:
-      text = bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode(
-          "utf-8"
-      )
+      text = bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8")
       if heading is not None:
           text = section(text, heading, level)
       return " ".join(text.split())
+
 
   submit = served_guide("reviewer", forge, "Submit `ReviewerResult`")
   assert "Cite the CI result or the native validation command and outcome" in submit
