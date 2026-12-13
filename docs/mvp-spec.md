@@ -1316,13 +1316,18 @@ source before converting it to portable argv.
 | Devin CLI / Local | POSIX `~/.config/devin/mcp_config.json`, Windows `%APPDATA%/devin/mcp_config.json` | CLI `.devin/mcp_config.json` |
 | Cline IDE | `cline_mcp_settings.json` on the extension host | Unsupported |
 
-`robomate install --list` shows locally detected versions, tiers, scopes,
-effective entries, shadows, bridge source, timeout, approvals and skill state.
-`robomate install <harness> --list` fails for a stale or unverified
-installation. The read-only check initializes the MCP stdio bridge and
-reads its catalog and input schemas before any hub connection.
-`robomate install --check-catalog` runs that comparison independently of
-harness configuration. Reinstall
+`robomate install --list` prints one verdict line per harness (`OK`, `STALE`,
+`MISSING`, `NOT DETECTED`) with a short cause and one fix, shortening home
+paths and showing the bridge source once. `--verbose` retains the full audit
+detail: locally detected versions and tiers, scopes, effective entries and
+shadows, timeouts, approvals and skill state. `robomate install <harness>
+--list` fails for a stale or unverified installation. `robomate install
+--check-all` runs the same audit for every detected harness: exit 0 when every
+detected harness is current, 1 for stale, missing or mismatched, and 2 when it
+cannot probe the bridge or read a configuration file. The read-only check
+initializes the MCP stdio bridge and reads its catalog and input schemas before
+any hub connection. `robomate install --check-catalog` runs that comparison
+independently of harness configuration. Reinstall
 refreshes the named entry and backs up files it changes while preserving
 unrelated settings and existing restrictions. A new bridge or a client
 reload picks up changes. The local audit covers discoverable files.

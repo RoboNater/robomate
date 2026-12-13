@@ -3175,6 +3175,33 @@ def main() -> None:
         action="store_true",
         help="compare bridge tools and input schemas independently of client configuration",
     )
+    audit.add_argument(
+        "--check-all",
+        action="store_true",
+        help=(
+            "check every detected harness: entry, bridge, catalog, timeouts and skills. "
+            "Exits 0 when all are current, 1 when one needs attention, 2 when it cannot probe"
+        ),
+    )
+    install.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="show full audit detail under each harness",
+    )
+    install.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="with --check-all, print nothing when every harness is current",
+    )
+    install.add_argument(
+        "--require",
+        action="append",
+        default=[],
+        metavar="HARNESS[,HARNESS...]",
+        help="with --check-all, fail when a named harness is missing or not detected",
+    )
     install.add_argument(
         "--with-rules", action="store_true", help="add a scoped robomate join rule"
     )
@@ -3306,10 +3333,25 @@ def main() -> None:
             from .install import run_install
             from .mcp_probe import ProbeError
 
-            if not (args.list or args.check_catalog) and args.harness is None:
-                install.error("choose a harness or pass --list or --check-catalog")
-            if (args.list or args.check_catalog) and (args.scope or args.with_rules):
+            if not (args.list or args.check_catalog or args.check_all) and args.harness is None:
+                install.error("choose a harness or pass --list, --check-all or --check-catalog")
+            if (args.list or args.check_catalog or args.check_all) and (
+                args.scope or args.with_rules
+            ):
                 install.error("audit options cannot be combined with --scope or --with-rules")
+            if args.check_all and args.harness is not None:
+                install.error("--check-all checks every harness; omit the harness argument")
+            if (args.quiet or args.require) and not args.check_all:
+                install.error("--quiet and --require go with --check-all")
+            required = tuple(
+                name
+                for item in args.require or ()
+                for name in (part.strip() for part in item.split(","))
+                if name
+            )
+            unknown = sorted(set(required) - set(HARNESSES))
+            if unknown:
+                install.error(f"unknown harness in --require: {', '.join(unknown)}")
             try:
                 exit_code = run_install(
                     args.harness,
@@ -3318,6 +3360,10 @@ def main() -> None:
                     with_rules=args.with_rules,
                     asserted=args.project,
                     catalog_only=args.check_catalog,
+                    check_all=args.check_all,
+                    verbose=args.verbose,
+                    quiet=args.quiet,
+                    required=required,
                 )
             except ProbeError as exc:
                 print(f"robomate: {exc}", file=sys.stderr)
