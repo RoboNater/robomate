@@ -1539,7 +1539,7 @@ def _legacy_codex_config(path: Path, checkout: Path) -> bytes:
         "[mcp_servers.robomate]",
         'command = "uv"',
         "args = [" + ", ".join(json.dumps(value) for value in args) + "]",
-        "startup_timeout_sec = 120",
+        "startup_timeout_sec = 123",
         "",
     ]
     for name in TOOLS:
@@ -1584,9 +1584,11 @@ def test_install_migrates_a_legacy_checkout_pin(
     entry = Snapshot.read(config).config()["mcp_servers"]["robomate"]
     assert entry["command"] == "robomate"
     assert entry["args"] == ["mcp", "--harness", "codex"]
+    assert entry["startup_timeout_sec"] == 123
     assert entry["tools"] == {
         "join": {"approval_mode": "approve", "output_token_limit": 321},
         "whoami": {"approval_mode": "approve"},
+        "retired": {"approval_mode": "approve"},
     }
     assert [path.read_bytes() for path in _backups()] == [original]
     for name in ("worker", "alice-orchestrator"):
@@ -1802,5 +1804,146 @@ def test_check_all_exits_2_on_an_unreadable_config(
     assert _run(None, check_all=True) == 2
     summary = capsys.readouterr().out
     assert "codex" in summary and "STALE" in summary
-    assert "cannot read ~/.codex/config.toml" in summary
+    assert f"cannot read {install._short_path(home / '.codex/config.toml')}" in summary
     assert "Could not probe one or more harnesses." in summary
+
+
+def test_codex_migration_preserves_non_default_approvals_and_retired_tools(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#831 r1-2: migration changes the launch command, not tool policy."""
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    config = home / ".codex/config.toml"
+    _legacy_codex_config(config, tmp_path / "legacy checkout")
+    document = Snapshot.read(config)
+    data = document.config()
+    tools = data["mcp_servers"]["robomate"]["tools"]
+    tools["join"]["approval_mode"] = "prompt"
+    tools["whoami"]["approval_mode"] = "deny"
+    _write(config, document.update(data))
+
+    assert _run("codex") == 0
+    entry = Snapshot.read(config).config()["mcp_servers"]["robomate"]
+    assert entry["command"] == "robomate"
+    assert entry["startup_timeout_sec"] == 123
+    assert entry["tools"]["join"]["approval_mode"] == "prompt"
+    assert entry["tools"]["whoami"]["approval_mode"] == "deny"
+    assert entry["tools"]["retired"] == {"approval_mode": "approve"}
+
+
+def test_check_all_shares_the_catalog_check_when_project_names_another_source(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r1-3: --check-all must catch catalog drift for an asserted checkout too."""
+    monkeypatch.setattr(
+        install, "version_for", lambda harness: (0, 171, 0) if harness == "codex" else None
+    )
+    assert _run("codex") == 0
+    capsys.readouterr()
+
+    asserted = tmp_path / "asserted checkout"
+    (asserted / "packages/worker_mcp/src/worker_mcp").mkdir(parents=True)
+    (asserted / "packages/worker_mcp/src/worker_mcp/main.py").write_text("", encoding="utf-8")
+    (asserted / "uv.lock").write_text("", encoding="utf-8")
+    fake_bridge.source["checkout"] = str(asserted)
+
+    async def changed_schema() -> dict[str, dict[str, Any]]:
+        return {**TOOLS, "join": {"type": "object", "required": ["name"]}}
+
+    monkeypatch.setattr(install, "_local_schemas", changed_schema)
+    assert _run(None, check_all=True, asserted=asserted) == 1
+    summary = capsys.readouterr().out
+    assert "bridge catalog or input schemas differ" in summary
+    assert "fix: install the robomate build that matches the asserted checkout" in summary
+
+    assert install.audit_catalog("codex", Path.cwd(), asserted) == 1
+    assert "catalog or input schemas differ" in capsys.readouterr().out
+
+
+def test_list_fix_uses_the_effective_project_scope(
+    fake_bridge: Catalog,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r1-4: the printed fix must be the command that migrates this entry."""
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    config = project / ".codex/config.toml"
+    _legacy_codex_config(config, tmp_path / "legacy checkout")
+
+    assert _run("codex", "list") == 1
+    listing = capsys.readouterr().out
+    assert "fix: robomate install codex --scope project" in listing
+    assert "fix: robomate install codex\n" not in listing
+
+    assert _run("codex", scope="project") == 0
+    entry = Snapshot.read(config).config()["mcp_servers"]["robomate"]
+    assert entry["command"] == "robomate"
+
+
+def test_list_fix_names_a_read_only_entry_instead_of_an_install_command(
+    fake_bridge: Catalog,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r1-4: a read-only entry gets a concrete file action, not a bad install."""
+    monkeypatch.setattr(install, "version_for", lambda _: (2, 1, 332))
+    args = ["run", "--locked", "--project", str(tmp_path / "legacy checkout")]
+    args += ["robomate", "mcp", "--harness", "claude-code"]
+    ancestor = _write(
+        project.parent / ".mcp.json",
+        json.dumps({"mcpServers": {"robomate": {"command": "uv", "args": args, "type": "stdio"}}}),
+    )
+
+    assert _run("claude-code", "list") == 1
+    listing = capsys.readouterr().out
+    assert f"fix: edit or remove the robomate entry in {install._short_path(ancestor)}" in listing
+
+
+def test_check_all_quiet_suppresses_harness_path_warnings(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r1-5: a successful quiet check writes nothing to either stream."""
+    monkeypatch.setattr(
+        install, "version_for", lambda harness: (0, 171, 0) if harness == "codex" else None
+    )
+    assert _run("codex") == 0
+    capsys.readouterr()
+
+    venv_bin = CLI.parent
+    operator_bin = home / "operator bin"
+    operator_bin.mkdir()
+    (operator_bin / CLI.name).touch()
+    (operator_bin / CLI.name).chmod(0o700)
+    # source_identity() shells out to git, so keep a git executable on PATH.
+    git_bin = home / "git bin"
+    git_bin.mkdir()
+    git = shutil.which("git")
+    assert git is not None
+    (git_bin / Path(git).name).symlink_to(git)
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv_bin.parent))
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "2")
+    monkeypatch.setenv(
+        "PATH", os.pathsep.join(map(str, (venv_bin, venv_bin, operator_bin, git_bin)))
+    )
+
+    assert _run(None, check_all=True, quiet=True) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
+
+    assert _run(None, check_all=True) == 0
+    assert "cannot tell" in capsys.readouterr().err

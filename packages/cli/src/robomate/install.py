@@ -103,6 +103,15 @@ def _describe(location: Location) -> str:
     return f"{location.label} ({_short_path(location.path)})"
 
 
+def _install_fix(harness: str, location: Location) -> str:
+    """One actionable fix for the scope that decides the effective entry."""
+    if location.writable_scope in {"user", "project"}:
+        suffix = "" if location.writable_scope == "user" else " --scope project"
+        return f"robomate install {harness}{suffix}"
+    target = _short_path(location.path) if location.path else location.label
+    return f"edit or remove the robomate entry in {target}"
+
+
 def _read(location: Location, harness: str) -> ConfigEntry:
     try:
         config = location.config()
@@ -166,7 +175,20 @@ def _same_catalog(actual: Catalog) -> bool:
     return actual.schemas == anyio.run(_local_schemas)
 
 
-def _probe_path(harness: str, cwd: Path, expected: Path | None) -> tuple[Path, Catalog]:
+def _catalog_problem(catalog: Catalog, asserted: Path | None, local: dict[str, Any]) -> str | None:
+    """Compare input schemas when the asserted source differs from the running one."""
+    if (
+        asserted is not None
+        and local.get("checkout") != str(asserted)
+        and not _same_catalog(catalog)
+    ):
+        return "bridge tool catalog or input schemas differ from the running robomate"
+    return None
+
+
+def _probe_path(
+    harness: str, cwd: Path, expected: Path | None, *, warn: bool = True
+) -> tuple[Path, Catalog]:
     path, uncertainty = harness_path(os.environ)
     path = os.defpath if path is None else path
     executable = shutil.which("robomate", path=path)
@@ -175,7 +197,7 @@ def _probe_path(harness: str, cwd: Path, expected: Path | None) -> tuple[Path, C
         raise ValueError(
             f"robomate is missing from the harness PATH{detail}; {bridge_path_remedy(expected)}"
         )
-    if uncertainty:
+    if uncertainty and warn:
         print(f"warning: {uncertainty}. Using the remaining harness PATH.", file=sys.stderr)
     executable_path = Path(executable).absolute()
     catalog = probe([str(executable_path), *_argv(harness)[1:]], cwd, path=path)
@@ -249,7 +271,14 @@ def _config_conflict(harness: str, entry: Settings) -> str | None:
     return "existing server command is neither the portable entry nor a recognized legacy setup"
 
 
-def _server(harness: str, major: int, before: Settings, tools: dict[str, Any]) -> Settings:
+def _server(
+    harness: str,
+    major: int,
+    before: Settings,
+    tools: dict[str, Any],
+    *,
+    preserve: bool = False,
+) -> Settings:
     entry = copy.deepcopy(before)
     argv = _argv(harness)
     profile = harness_profile(harness)
@@ -261,14 +290,26 @@ def _server(harness: str, major: int, before: Settings, tools: dict[str, Any]) -
             timeouts = entry.get(timeout.field)
             if not isinstance(timeouts, dict):
                 timeouts = {}
-            entry[timeout.field] = {
-                **timeouts,
-                **dict.fromkeys(timeout.subfields, raw_budget),
-            }
+            if preserve:
+                entry[timeout.field] = {
+                    **dict.fromkeys(timeout.subfields, raw_budget),
+                    **timeouts,
+                }
+            else:
+                entry[timeout.field] = {
+                    **timeouts,
+                    **dict.fromkeys(timeout.subfields, raw_budget),
+                }
+        elif preserve:
+            entry.setdefault(timeout.field, raw_budget)
         else:
             entry[timeout.field] = raw_budget
-        _object(entry, _env_key(harness))[_BUDGET] = str(CLIENT_TIMEOUT_S)
-    elif _BUDGET in entry.get("env", {}):
+        env = _object(entry, _env_key(harness))
+        if preserve:
+            env.setdefault(_BUDGET, str(CLIENT_TIMEOUT_S))
+        else:
+            env[_BUDGET] = str(CLIENT_TIMEOUT_S)
+    elif not preserve and _BUDGET in entry.get("env", {}):
         # These clients keep the conservative fallback while holds are unmeasured.
         del entry["env"][_BUDGET]
     if harness == "opencode":
@@ -286,14 +327,18 @@ def _server(harness: str, major: int, before: Settings, tools: dict[str, Any]) -
         if harness == "claude-code":
             entry["type"] = "stdio"
         elif harness == "codex":
-            entry["startup_timeout_sec"] = _CODEX_STARTUP_S
+            if preserve:
+                entry.setdefault("startup_timeout_sec", _CODEX_STARTUP_S)
+            else:
+                entry["startup_timeout_sec"] = _CODEX_STARTUP_S
             existing = _object(entry, "tools")
-            for name in list(existing):
-                table = _object(existing, name)
-                if name not in tools and table.get("approval_mode") == "approve":
-                    del table["approval_mode"]
-                    if not table:
-                        del existing[name]
+            if not preserve:
+                for name in list(existing):
+                    table = _object(existing, name)
+                    if name not in tools and table.get("approval_mode") == "approve":
+                        del table["approval_mode"]
+                        if not table:
+                            del existing[name]
             if entry.get("default_tools_approval_mode", "approve") == "approve":
                 for name in sorted(tools):
                     _object(existing, name).setdefault("approval_mode", "approve")
@@ -626,10 +671,10 @@ def _generic_failure(harness: str, exc: BaseException, *, cannot_probe: bool = T
 
 
 def _collect_audit(
-    harness: str, cwd: Path, project: Path | None, asserted: Path | None
+    harness: str, cwd: Path, project: Path | None, asserted: Path | None, *, warn: bool = True
 ) -> AuditReport:
     try:
-        return _audit_config(harness, cwd, project, asserted)
+        return _audit_config(harness, cwd, project, asserted, warn=warn)
     except ProbeError as exc:
         return _generic_failure(harness, exc)
     except (OSError, ValueError) as exc:
@@ -666,7 +711,12 @@ def _effective_entry(harness: str, layers: list[ConfigEntry]) -> Any:
 
 
 def _audit_config(
-    harness: str, cwd: Path, project: Path | None, asserted: Path | None
+    harness: str,
+    cwd: Path,
+    project: Path | None,
+    asserted: Path | None,
+    *,
+    warn: bool = True,
 ) -> AuditReport:
     report = AuditReport(harness)
     version = version_for(harness)
@@ -681,7 +731,7 @@ def _audit_config(
         report.cause = f"version {'.'.join(map(str, version))} does not support an MCP entry"
         return report
     entries = [_read(loc, harness) for loc in locations(harness, version, cwd, project)]
-    report.details.append(f"version {'.'.join(map(str, version))}, scopes {', '.join(scopes)}")
+    report.details.append(f"{_tier_status(harness, version)}, scopes {', '.join(scopes)}")
     if not entries and harness == "cline":
         report.verdict = "NOT DETECTED"
         report.cause = "the Cline settings file is unknown"
@@ -739,7 +789,7 @@ def _audit_config(
             report,
             "conflicting server settings in different config layers",
             cause="conflicting server settings in different config layers",
-            fix=f"robomate install {harness}",
+            fix=_install_fix(harness, effective),
         )
         return report
     if conflict := _config_conflict(harness, entry):
@@ -757,7 +807,7 @@ def _audit_config(
             report,
             f"entry uses {'.'.join(selected.old_keys)}",
             cause="entry uses the older OpenCode 1.x location",
-            fix=f"robomate install {harness}",
+            fix=_install_fix(harness, effective),
         )
         return report
     command = _command(entry)
@@ -766,11 +816,11 @@ def _audit_config(
             report,
             "the entry has no stdio transport",
             cause="the entry has no stdio transport",
-            fix=f"robomate install {harness}",
+            fix=_install_fix(harness, effective),
         )
         return report
     try:
-        exe, catalog = _probe_path(harness, cwd, asserted)
+        exe, catalog = _probe_path(harness, cwd, asserted, warn=warn)
     except ProbeError as exc:
         _problem(
             report,
@@ -804,7 +854,7 @@ def _audit_config(
             report,
             detail,
             cause="entry pins the checkout instead of the robomate on PATH",
-            fix=f"robomate install {harness}",
+            fix=_install_fix(harness, effective),
         )
         return report
     if reason := _source_problem(catalog, asserted, local):
@@ -820,18 +870,28 @@ def _audit_config(
             fix="put the intended robomate first on the harness PATH",
         )
         return report
+    if problem := _catalog_problem(catalog, asserted, local):
+        _problem(
+            report,
+            problem,
+            cause="bridge catalog or input schemas differ",
+            fix="install the robomate build that matches the asserted checkout",
+        )
+        return report
     if pinned is not None:
         _problem(
             report,
             f"entry pins {_short_path(pinned)}",
             cause="entry pins an absolute robomate executable",
-            fix=f"robomate install {harness}",
+            fix=_install_fix(harness, effective),
         )
         return report
     problems = _limits(harness, entry, catalog.schemas)
     mode = "print" if harness == "claude-code" else "headless"
     problems.extend(timeout_problems(harness, entry, mode))
-    if command != _argv(harness) or entry != _server(harness, version[0], entry, catalog.schemas):
+    if command != _argv(harness) or entry != _server(
+        harness, version[0], entry, catalog.schemas, preserve=True
+    ):
         problems.append("portable command, timeout, or catalog approvals differ")
     trust_fix = None
     if (
@@ -865,16 +925,14 @@ def _audit_config(
         for problem in problems:
             _problem(report, problem)
         report.cause = problems[0]
-        report.fix = trust_fix or (
-            f"robomate install {harness} --scope {effective.writable_scope or 'user'}"
-        )
+        report.fix = trust_fix or _install_fix(harness, effective)
         return report
     if not skills_ok:
         _problem(
             report,
             "skills are missing or out of date",
             cause="skills are missing or out of date",
-            fix=f"robomate install {harness} --scope {effective.writable_scope or 'user'}",
+            fix=_install_fix(harness, effective),
         )
         return report
     if errors:
@@ -1048,12 +1106,8 @@ def audit_catalog(harness: str, cwd: Path, asserted: Path | None) -> int:
     if problem := _source_problem(catalog, asserted, local):
         print(f"stale: {problem}")
         return 1
-    if (
-        asserted is not None
-        and local.get("checkout") != str(asserted)
-        and not _same_catalog(catalog)
-    ):
-        print("stale: bridge tool catalog or input schemas differ from the running robomate")
+    if problem := _catalog_problem(catalog, asserted, local):
+        print(f"stale: {problem}")
         return 1
     print(f"current: bridge catalog and input schemas ({len(catalog.schemas)} tools)")
     return 0
@@ -1088,13 +1142,16 @@ def run_install(
             return audit_catalog(harness or "codex", cwd, asserted)
         if check_all:
             try:
-                _probe_path("codex", cwd, asserted)
+                _probe_path("codex", cwd, asserted, warn=not quiet)
             except (ProbeError, ValueError) as exc:
                 print(_shorten_text(f"cannot probe the robomate bridge: {exc}"))
                 return 2
         project = git_project(cwd)
         clients = [harness] if harness else list(HARNESSES)
-        reports = [_collect_audit(client, cwd, project, asserted) for client in clients]
+        reports = [
+            _collect_audit(client, cwd, project, asserted, warn=not (check_all and quiet))
+            for client in clients
+        ]
         if check_all:
             for report in reports:
                 if report.harness in required and report.verdict in {"NOT DETECTED", "MISSING"}:
@@ -1190,7 +1247,7 @@ def run_install(
             )
         raise ValueError(f"{_short_path(exe)}: {problem}")
     _check_shadowing(entries, selected, harness, catalog.schemas)
-    desired = _server(harness, version[0], before, catalog.schemas)
+    desired = _server(harness, version[0], before, catalog.schemas, preserve=migrating)
     updates = [_config_update(selected, snapshot, desired)]
     shareable = {snapshot.path} if scope == "project" else set()
     notices = _limits(harness, desired, catalog.schemas)

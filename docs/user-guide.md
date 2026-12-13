@@ -85,19 +85,23 @@ uv run --locked --project <checkout> robomate mcp --harness <harness>
 `robomate install <harness>` replaces that legacy pin with the portable
 `robomate mcp --harness <harness>` entry when the harness PATH resolves to the
 robomate running the command. It backs the file up first and reports what it
-replaced. Only the launch command changes, so per-tool settings such as Codex
-`[mcp_servers.robomate.tools.*]` approvals survive. If PATH resolves to a
-different installation, the refusal names the expected bridge PATH: run the
-installer from the intended installation or fix the harness PATH, then retry.
+replaced. Existing settings keep their values: per-tool approvals (including
+modes other than `approve`), Codex tool tables (including retired ones) and
+explicit timeouts are preserved. The install only fills in a required launch,
+timeout or budget field that is missing. If PATH resolves to a different
+installation, the refusal names the expected bridge PATH: run the installer
+from the intended installation or fix the harness PATH, then retry.
 `--project <robomate-checkout>` instead asserts a specific source; omit it when
 migrating a checkout pin to the tool install.
 
 `robomate install --list` prints one verdict line per harness: `OK`, `STALE`,
-`MISSING` or `NOT DETECTED`, followed by a short cause and one command to fix
-it. Paths are shortened with `~`, and the bridge source is shown once at the
-top. `--verbose` adds the effective scope, timeout, approval and skill detail
-under each harness. The listing exits nonzero when a selected harness is stale,
-missing or not detected.
+`MISSING` or `NOT DETECTED`, followed by a short cause and one fix, with
+`~`-shortened paths and the bridge source shown once at the top. The fix uses
+the scope that decides the entry, so a project entry prints `robomate install
+<harness> --scope project`; a read-only entry prints the file to edit or remove.
+`--verbose` adds the effective scope, timeout, approval and skill detail under
+each harness, including the detected version and tier. The listing exits
+nonzero when a selected harness is stale, missing or not detected.
 
 `robomate install --check-all` checks every detected harness's entry, bridge
 source, tool catalog and input schemas, timeouts and skills in one pass. Exit
