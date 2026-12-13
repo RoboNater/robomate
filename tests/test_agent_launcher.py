@@ -728,7 +728,27 @@ if argv[:2] == ["debug", "config"]:
     sys.stdout.buffer.write(data)
     sys.exit(0)
 if argv[:1] == ["models"]:
-    if os.environ.get("FAKE_OPENCODE_MODELS_EXIT"):
+    data_home = os.environ.get("XDG_DATA_HOME", "")
+    config_home = os.environ.get("XDG_CONFIG_HOME", "")
+    isolated = (
+        "--standalone" in argv
+        and bool(data_home)
+        and os.path.dirname(data_home) == os.path.dirname(config_home)
+        and os.path.basename(data_home) == "data"
+        and os.path.basename(config_home) == "config"
+    )
+    probe = {
+        "argv": argv,
+        "cwd": os.getcwd(),
+        "isolated": isolated,
+        "xdg_config_home": config_home,
+        "xdg_data_home": data_home,
+    }
+    models_log = os.environ.get("FAKE_MODELS_LOG")
+    if models_log:
+        with open(models_log, "a", encoding="utf-8") as stream:
+            print(json.dumps(probe), file=stream)
+    if not isolated or os.environ.get("FAKE_OPENCODE_MODELS_EXIT"):
         sys.exit(1)
     raw = os.environ.get("FAKE_OPENCODE_MODELS")
     if raw is None:
@@ -921,6 +941,7 @@ def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     fake = harness_dir / "fake harness.py"
     fake.write_text(FAKE_HARNESS, encoding="utf-8")
     monkeypatch.setenv("FAKE_LOG", str(harness_dir / "launches.jsonl"))
+    monkeypatch.setenv("FAKE_MODELS_LOG", str(harness_dir / "models.jsonl"))
     monkeypatch.setenv("FAKE_PID", str(harness_dir / "pid"))
     monkeypatch.setenv("FAKE_MARK", "kept")
     # A real launch prepares the gh and uv cache directories it grants (#953):
@@ -951,6 +972,13 @@ def use_harness(harness: str, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def launches(area: dict[str, Path]) -> list[dict[str, Any]]:
     path = area["harness_dir"] / "launches.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def models_probes(area: dict[str, Path]) -> list[dict[str, Any]]:
+    path = area["harness_dir"] / "models.jsonl"
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -7970,6 +7998,53 @@ def test_opencode_v2_doctor_read_grants_are_read_only(tmp_path: Path) -> None:
     assert effect("bash", "hostname") == "ask"
 
 
+def test_opencode_v2_doctor_read_grants_stay_read_only_under_write_roots(
+    tmp_path: Path,
+) -> None:
+    from fnmatch import fnmatchcase
+
+    checkout = tmp_path / "robomate"
+    guide = checkout / "docs" / "denise" / "guide.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# guide\n", encoding="utf-8")
+    readme = checkout / "README.md"
+    readme.write_text("readme\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    logs = run_dir / "logs"
+    logs.mkdir(parents=True)
+    hub_log = logs / "hub.log"
+    hub_log.write_text("log\n", encoding="utf-8")
+    env = CLI.doctor_opencode_environment(
+        {},
+        tmp_path / "profile",
+        [str(checkout), str(run_dir)],
+        read_grants=[str(guide), str(logs)],
+        v2=True,
+    )
+    rules: list[dict[str, str]] = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"][
+        "permissions"
+    ]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    # The guide sits under a writable checkout: it stays readable, not writable.
+    assert effect("read", guide.as_posix()) == "allow"
+    assert effect("edit", guide.as_posix()) == "ask"
+    assert effect("write", guide.as_posix()) == "ask"
+    # The logs sit under the writable run directory: the same override applies.
+    assert effect("read", hub_log.as_posix()) == "allow"
+    assert effect("edit", hub_log.as_posix()) == "ask"
+    assert effect("write", hub_log.as_posix()) == "ask"
+    # The override reaches only the granted paths, not the rest of the roots.
+    assert effect("edit", readme.as_posix()) == "allow"
+    assert effect("write", (run_dir / "manifest.json").as_posix()) == "allow"
+
+
 def test_doctor_grants_the_guide_and_run_logs_read_only(
     area: dict[str, Path], run: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -7977,7 +8052,8 @@ def test_doctor_grants_the_guide_and_run_logs_read_only(
 
     monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
     monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
-    logs = area["root"] / "run logs"
+    # Nest the indexed logs under the writable run directory (r1-1 overlap).
+    logs = run["run_dir"] / "logs"
     logs.mkdir()
     (logs / "hub.log").write_text("log\n", encoding="utf-8")
     CLI.denise.write_joined_settings(
@@ -8700,6 +8776,8 @@ def test_doctor_refuses_an_opencode_model_the_profile_cannot_use(
     assert "/connect" in err and "opencode auth login opencode-go" in err
     profile = run["denise"] / "configs" / "opencode"
     assert str(profile) in err
+    (probe,) = models_probes(area)
+    assert probe["isolated"] is True
     assert launches(area) == []
     assert not (run["denise"] / "consultations").exists()
 
@@ -8733,17 +8811,35 @@ def test_doctor_accepts_an_opencode_model_the_profile_lists(
     )
     (launch,) = launches(area)
     assert json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["model"] == "opencode-go/glm-5.3"
+    # The probe must run against the isolated per-run profile, not the shared
+    # service or the operator's own profile (#881 review r1-3).
+    (probe,) = models_probes(area)
+    profile = (run["denise"] / "configs" / "opencode").resolve()
+    assert probe["isolated"] is True
+    assert "--standalone" in probe["argv"]
+    assert Path(probe["cwd"]).resolve() == (run["denise"] / "workspace").resolve()
+    assert probe["xdg_config_home"] == str(profile / "config")
+    assert probe["xdg_data_home"] == str(profile / "data")
 
 
-def test_doctor_continues_when_the_opencode_model_probe_fails(
+@pytest.mark.parametrize(
+    ("failure", "detail"),
+    [("exit", "exited 1"), ("empty", "listed no models")],
+)
+def test_doctor_refuses_an_opencode_model_it_cannot_verify(
     area: dict[str, Path],
     run: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    failure: str,
+    detail: str,
 ) -> None:
     monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
     monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
-    monkeypatch.setenv("FAKE_OPENCODE_MODELS_EXIT", "1")
+    if failure == "exit":
+        monkeypatch.setenv("FAKE_OPENCODE_MODELS_EXIT", "1")
+    else:
+        monkeypatch.setenv("FAKE_OPENCODE_MODELS", "")
 
     assert (
         invoke(
@@ -8761,10 +8857,15 @@ def test_doctor_continues_when_the_opencode_model_probe_fails(
             programs=programs(area),
             reader=no_hub(),
         )
-        == 0
+        == 2
     )
-    assert "starting without the model check" in capsys.readouterr().err
-    (launch,) = launches(area)
+
+    err = capsys.readouterr().err
+    assert "could not verify that Denise's OpenCode profile" in err
+    assert detail in err
+    assert "/connect" in err and "opencode auth login opencode-go" in err
+    assert launches(area) == []
+    assert not (run["denise"] / "consultations").exists()
 
 
 @pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])

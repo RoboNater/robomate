@@ -3334,6 +3334,15 @@ def doctor_grant_path(value: str | Path) -> Path:
     return path
 
 
+def v2_path_asks(action: str, path: Path) -> list[dict[str, str]]:
+    """Ask for ``action`` on a path and its descendants, after any earlier allow."""
+    pattern = path.as_posix().rstrip("/")
+    return [
+        {"action": action, "resource": pattern, "effect": "ask"},
+        {"action": action, "resource": f"{pattern}/*", "effect": "ask"},
+    ]
+
+
 def doctor_opencode_environment(
     environment: dict[str, str],
     profile: Path,
@@ -3369,6 +3378,10 @@ def doctor_opencode_environment(
             gate = target if target.is_dir() else target.parent
             rules.extend(v2_root_allows("external_directory", gate))
             rules.extend(v2_root_allows("read", target))
+            # The grant can sit under an allowed write root, whose earlier allow
+            # would otherwise make it writable; override exactly this path.
+            for tool in ("edit", "write"):
+                rules.extend(v2_path_asks(tool, target))
         for tool in (*V2_FS_TOOLS, "external_directory"):
             # After every allow, so a path that traverses out of a granted root
             # can never inherit it (#783).
@@ -3393,6 +3406,17 @@ def doctor_opencode_environment(
     return environment
 
 
+def doctor_opencode_sign_in(profile: Path, provider: str) -> str:
+    """How the operator signs Denise's isolated OpenCode profile in."""
+    return (
+        "Fix or sign in to that profile: with XDG_CONFIG_HOME="
+        f"{profile / 'config'}, XDG_DATA_HOME={profile / 'data'}, XDG_STATE_HOME="
+        f"{profile / 'state'} and XDG_CACHE_HOME={profile / 'cache'} set, run `opencode "
+        f"--standalone` and use /connect, or run `opencode auth login {provider}`; then run "
+        "doctor again."
+    )
+
+
 def verify_doctor_opencode_model(
     program: list[str],
     environment: dict[str, str],
@@ -3402,12 +3426,12 @@ def verify_doctor_opencode_model(
     profile: Path,
     v2: bool,
 ) -> None:
-    """Refuse before launch when the per-run profile cannot use the requested model.
+    """Refuse before launch unless the per-run profile can use the requested model.
 
     OpenCode silently falls back to an available model when the requested one
     is not usable in the profile (#881). ``opencode models --standalone`` lists
-    the models this isolated profile can actually run, so check that list before
-    opening the consultation. A probe that cannot answer leaves the launch alone.
+    the models this isolated profile can actually run, so a requested model must
+    be verified against that list before the consultation opens.
     """
     if not v2:
         # 1.x is deprecated (#518); its ``models`` probe has no ``--standalone``
@@ -3417,6 +3441,7 @@ def verify_doctor_opencode_model(
     if "/" not in wanted:
         return
     provider = wanted.split("/", 1)[0]
+    remedy = doctor_opencode_sign_in(profile, provider)
     try:
         probe = subprocess.run(
             [*program, "models", "--standalone"],
@@ -3430,42 +3455,30 @@ def verify_doctor_opencode_model(
             timeout=60,
         )
     except (OSError, subprocess.SubprocessError):
-        print(
-            "doctor: warning: could not list OpenCode's models; starting without the model check",
-            file=sys.stderr,
-            flush=True,
-        )
-        return
+        raise Usage(
+            f"could not verify that Denise's OpenCode profile {profile} can use model "
+            f"{wanted!r}: `opencode models --standalone` failed or timed out. {remedy}"
+        ) from None
     if probe.returncode != 0:
-        print(
-            "doctor: warning: `opencode models --standalone` failed; starting without the "
-            "model check",
-            file=sys.stderr,
-            flush=True,
+        raise Usage(
+            f"could not verify that Denise's OpenCode profile {profile} can use model "
+            f"{wanted!r}: `opencode models --standalone` exited {probe.returncode}. {remedy}"
         )
-        return
     listed = {
-        line
-        for line in (word.strip() for word in probe.stdout.splitlines())
-        if "/" in line and not any(character.isspace() for character in line)
+        entry
+        for entry in (line.strip() for line in probe.stdout.splitlines())
+        if "/" in entry and not any(character.isspace() for character in entry)
     }
     if not listed:
-        print(
-            "doctor: warning: `opencode models --standalone` listed no models; starting "
-            "without the model check",
-            file=sys.stderr,
-            flush=True,
+        raise Usage(
+            f"could not verify that Denise's OpenCode profile {profile} can use model "
+            f"{wanted!r}: `opencode models --standalone` listed no models. {remedy}"
         )
-        return
     if wanted in listed:
         return
     raise Usage(
         f"Denise's OpenCode profile {profile} cannot use model {wanted!r}: provider "
-        f"{provider!r} is not signed in there. Sign in first: with XDG_CONFIG_HOME="
-        f"{profile / 'config'}, XDG_DATA_HOME={profile / 'data'}, XDG_STATE_HOME="
-        f"{profile / 'state'} and XDG_CACHE_HOME={profile / 'cache'} set, run `opencode "
-        f"--standalone` and use /connect, or run `opencode auth login {provider}` in that "
-        "environment. Run doctor again after signing in."
+        f"{provider!r} is not signed in there. {remedy}"
     )
 
 
