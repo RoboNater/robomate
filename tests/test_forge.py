@@ -85,8 +85,10 @@ def test_resolve_workspace_output_rejects_escape_and_symlinks(tmp_path: Path) ->
 
     for bad in (
         str(outside),
+        str(workspace / "check.json"),
         "../outside.json",
         "reports/../../outside.json",
+        "reports/../check.json",
         "",
         ".",
         "missing/check.json",
