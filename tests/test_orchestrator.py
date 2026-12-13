@@ -432,6 +432,7 @@ async def test_rpc_and_mcp_return_the_same_result(
     [
         "Review it. This change is material to native Windows.",
         "Review it. Do not wait for required CI.",
+        "Review it. Wait for CI before approving.",
         "Review it. Materiality as before (subprocess/job/pgid).",
     ],
 )
