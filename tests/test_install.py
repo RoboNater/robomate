@@ -1091,6 +1091,76 @@ def test_shared_skill_link_refuses_unreadable_harness_source(
     assert shared.resolve() == stale.resolve()
 
 
+def test_shared_skill_link_resolves_a_pinned_harness_source(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838: a pinned sharing harness resolves from the executable its entry uses."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    other = tmp_path / "bin/robomate"
+    other.parent.mkdir()
+    other.write_text("", encoding="utf-8")
+    other_skills = tmp_path / "pinned checkout/skills"
+    _write(other_skills / "worker/SKILL.md", "pinned checkout")
+    config = mcp_discovery.opencode_home() / "opencode.json"
+
+    def pin(executable: Path) -> None:
+        config.write_text(
+            json.dumps(
+                {
+                    "mcp": {
+                        "servers": {
+                            "robomate": {
+                                "type": "local",
+                                "command": [str(executable), "mcp", "--harness", "opencode"],
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    current_probe = install.probe
+
+    def pinned_probe(argv: list[str], cwd: Path, **kwargs: Any) -> Catalog:
+        if argv[0] == str(other):
+            return Catalog(
+                {"name": "robomate"},
+                {**fake_bridge.source, "skills": str(other_skills)},
+                TOOLS,
+                [],
+            )
+        return current_probe(argv, cwd, **kwargs)
+
+    monkeypatch.setattr(install, "probe", pinned_probe)
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+
+    pin(CLI)
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+    assert _run("claude-code") == 0
+    assert shared.resolve() == Path(fake_bridge.source["skills"]) / "worker"
+
+    pin(other)
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    assert f"opencode expects {other_skills / 'worker'}" in str(error.value)
+    assert shared.resolve() == stale.resolve()
+
+
 def test_shared_skill_retarget_rolls_back_after_config_failure(
     fake_bridge: Catalog,
     home: Path,
