@@ -71,6 +71,16 @@ live in `internal/`. Contributor and CI tools live in `dev/`.
 
 ## Validation
 
+Run the validation block below as one command with
+`uv run --locked python dev/validate.py`. It runs those steps in order, writes
+each to its own log in a temporary directory, prints
+`<step> exit <code> log <path>`, and stops at the first failure with the end of
+that log and a nonzero status. `--only <step>` and `--skip <step>` select steps
+(`sync`, `ruff-check`, `ruff-format`, `mypy`, `pytest`, `license-check`,
+`license-update`). The block stays the authority; a test compares it with the
+script's step list. Running `dev/validate.py` replaces no other rule on this
+page.
+
 On a pull request, `test` and `windows` first run the PR's added, modified or
 renamed `tests/test_*.py` files ("Run changed test files", after `mypy`); a
 failure there ends the job in a few minutes, before the full suite starts.
@@ -261,8 +271,9 @@ served reviewer and implementer guides.
   described in [her local guide](docs/denise/guide.md). She may leave the
   restored run hub running for the operator and team.
 - **Edit a shared issue or PR body (including reservations #409) so that a failure
-  writes nothing.** Follow the [shared-body procedure](docs/development/editing-shared-bodies.md):
-  snapshot into a unique temporary directory, decode JSON and write the body
+  writes nothing.** Use `dev/edit-shared-body.py` (`plan`, review its diff, then
+  `apply`), or follow the [shared-body procedure](docs/development/editing-shared-bodies.md)
+  manually as the fallback: snapshot into a unique temporary directory, decode JSON and write the body
   string as UTF-8 without a BOM or added newline, and replace only anchored text.
   Check for U+FEFF, unintended non-ASCII changes and excessive changed lines;
   re-fetch immediately before writing and stop or rebuild if the snapshot is stale,
