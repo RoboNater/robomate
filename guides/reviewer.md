@@ -151,8 +151,7 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
    was pending, passed, or had already failed at submission. State the
    materiality judgement and its reasoning in the review comment, covering the
    changed tests: a test counts when it launches a subprocess or uses paths,
-   locks or encodings. List the
-   statement's and the issue's
+   locks or encodings. List the statement's and the issue's
    acceptance items, each marked met, unmet (blocking), or deferred naming who
    agreed — Alice's `log_decision` or an operator answer (#297). Mark each
    requested item's item-map row in that checklist, and confirm the

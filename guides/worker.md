@@ -199,8 +199,8 @@ supports but the reviewer can't run locally, confirming from CI that the
 relevant tests ran rather than skipped using the project's documented method.
 The reviewer judges materiality from the diff; an assignment never states or
 hints at a judgement in either direction, and test code counts when it
-launches a subprocess or exercises paths, locks or encoding. That exception is the reviewer's, and an
-implementer never waits for it.
+launches a subprocess or exercises paths, locks or encoding. That exception is
+the reviewer's, and an implementer never waits for it.
 Run a full local suite for review only when CI is absent on that head (pending
 CI is not absent) or the change risks the test harness itself. A clean rebase
 with no hand resolutions relies on CI;
