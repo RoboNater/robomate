@@ -35,7 +35,10 @@ not invent a run or initiate a fresh workflow.
 
 The access inventory names selected-run repair roots and actual resolved git
 common directories, including linked worktrees and bare repositories. Installation
-code/docs are read context. An inventory in a prompt does not enforce a sandbox
+code/docs are read context; on OpenCode 2.x the guide file and the run's recorded
+log directory are also read-only tool grants, so reading them needs no prompt
+while other files in the tooling checkout still do. An inventory in a prompt
+does not enforce a sandbox
 or authenticate CLI commands. Inspect effects on sibling worktrees before writing
 shared git metadata. Never grant a shared run parent or every host checkout.
 
@@ -239,9 +242,13 @@ approval entries; the launch checks still apply. `start-run.py` accepts
 OpenCode and AntiGravity always use separate profiles under `denise/configs/`.
 Use OpenCode's `/connect` to sign in to a provider in that profile, or follow
 the AntiGravity CLI sign-in prompt. OpenCode uses isolated XDG directories and
-checks the effective MCP config before opening the consultation. Its selected
-external directories are tool grants. Shell commands still have the OS user's
-access and need interactive review. AntiGravity uses a separate home, an
+checks the effective MCP config before opening the consultation. On OpenCode
+2.x it also lists the profile's available models and refuses before launch when
+the requested model is unavailable there or its list cannot be verified, so a
+signed-out profile never runs a fallback model: sign it in with `/connect`
+first. Its selected external directories are tool grants; the guide file and
+the run's recorded log directory are read-only tool grants. Shell commands still
+have the OS user's access and need interactive review. AntiGravity uses a separate home, an
 empty MCP map and review settings. The launcher adds the run's directories
 to the workspace. Verify containment before depending on it. On Linux,
 `agy` 1.5.18 is trusted-only across all tools, not only shell commands: an
