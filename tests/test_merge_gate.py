@@ -711,7 +711,7 @@ async def test_prose_only_and_quoted_closing_examples_are_refused_naming_both() 
 
 
 async def test_a_fenced_closes_line_is_an_example_not_an_intended_closing() -> None:
-    body = "An example follows:\n\n```\nCloses #3\n```\n"
+    body = "An example follows:\n\n```\n\nCloses #3\n\n```\n"
     gh = FakeGh(view=view(body=body, closing=[3]))
 
     with pytest.raises(MergeGateError, match="#3"):
@@ -726,6 +726,7 @@ def test_intended_closing_issues_reads_only_closing_keyword_lines() -> None:
         "> closes #3\n"
         "`fixes #4`\n"
         "```\n"
+        "\n"
         "Resolves #5\n"
         "```\n"
     )
