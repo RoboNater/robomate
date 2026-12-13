@@ -593,6 +593,55 @@ async def test_a_plain_closes_line_matches_a_renamed_repository() -> None:
     assert report.closing_issues == [660]
 
 
+async def test_a_plain_closes_line_matches_the_origin_name() -> None:
+    """The origin path also matches when the PR URL reports a renamed repository."""
+
+    gh = FakeGh(
+        view=view(
+            body="Closes #660",
+            closing=[("octo/sandbox", 660)],
+            url="https://github.com/octo/renamed-sandbox/pull/7",
+        )
+    )
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_a_pr_url_on_another_host_is_refused() -> None:
+    gh = FakeGh(
+        view=view(url="https://ghe.example.com/octo/sandbox/pull/7"),
+    )
+
+    with pytest.raises(MergeGateError, match="another forge host"):
+        await gate(gh)[0].check(PR, HEAD)
+
+
+async def test_a_list_item_closing_line_directly_under_prose_is_intended() -> None:
+    gh = FakeGh(view=view(body="A paragraph.\n- Closes #660\n", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_a_closing_line_directly_under_a_heading_is_intended() -> None:
+    gh = FakeGh(view=view(body="## Summary\nCloses #660\n", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_trailing_spaces_are_stripped_from_a_closing_line() -> None:
+    gh = FakeGh(view=view(body="Closes #660   \n", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
 async def test_a_same_owner_sibling_closing_issue_is_refused() -> None:
     """Another repository of the same owner is not this repository."""
 
