@@ -2,9 +2,9 @@
 
 Short recipes for recurring test situations in `tests/`: Windows process
 identity and liveness, child environments and launcher preflights, nested
-pytest sessions, Windows text decoding, and Windows handles, appends and
-sockets. For clocks, condition waits, holds and the slow-host latency probe,
-see [`testing-time-and-waits.md`](testing-time-and-waits.md).
+pytest sessions, Windows text decoding, Windows handles, appends and sockets,
+and document pins. For clocks, condition waits, holds and the slow-host
+latency probe, see [`testing-time-and-waits.md`](testing-time-and-waits.md).
 
 Each recipe states its **trigger**, a **working example** or a link to a
 current test on `main`, and the **failure it catches**.
@@ -508,3 +508,65 @@ current test on `main`, and the **failure it catches**.
   test passes there. A fixed `time.sleep` or a timer-based release makes the
   test a race; the no-share handle plus the reader's own denial event makes the
   order deterministic.
+
+## 6. Document pins
+
+### Pin the section that carries a rule, then mutate each copy
+
+- **Trigger:** a test pins a rule in a guide or other document
+  (`tests/test_guides.py`, `tests/test_runtime_content.py`) and the pin searches
+  the whole text for a fragment. It matters most when the document may state
+  the rule in more than one place.
+- **Example:** cut the section with `section()` from
+  [`tests/doc_sections.py`](../../tests/doc_sections.py). Its `heading` is the
+  title without the hashes, and `level` optionally names the heading level. It
+  returns the text from the heading line to the next heading of the same or a
+  higher level, and raises when the heading is missing or ambiguous:
+
+  ```python
+  from doc_sections import section
+
+  def served_guide(
+      role: str, forge: str, heading: str | None = None, level: int | None = None
+  ) -> str:
+      text = bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode(
+          "utf-8"
+      )
+      if heading is not None:
+          text = section(text, heading, level)
+      return " ".join(text.split())
+
+  submit = served_guide("reviewer", forge, "Submit `ReviewerResult`")
+  assert "Cite the CI result or the native validation command and outcome" in submit
+  ```
+
+  In a scratch copy made per [`regression-check.md`](regression-check.md),
+  change the document and re-run only the affected pin:
+
+  1. **Delete each copy of the rule on its own.** When a rule is stated twice,
+     delete the first copy, run the pin, and restore it; then delete the second
+     and run again. Each deletion must fail the pin scoped to the section it was
+     deleted from. A whole-file search passes on the surviving copy, so a green
+     run here means that copy is unpinned.
+  2. **Move required text outside the pinned section.** Move the sentence into
+     another section and confirm the pin fails on its own assertion: the text
+     still exists, but not where the rule lives. Restore it and confirm the
+     control passes.
+  3. **Place forbidden text inside and outside the section.** For a pin that
+     asserts a fragment is absent, add the text inside the section and confirm
+     the pin fails; move the same text outside the section and confirm it
+     passes. That shows the negative assertion is scoped.
+  4. **Restore and run the control.** Put the document back in the same copy and
+     run the pin again. It must pass, and each failure above must come from the
+     pin's assertion, not from a broken checkout.
+
+  State a rule once where a document allows it. When it must repeat a rule, pin
+  each copy in its own section. `section()` raises on a duplicate title, so use
+  its `level=` argument only when two headings legitimately share a title at
+  different levels.
+- **Failure it catches:** at PR #788 the #736 pins searched all of
+  `guides/reviewer.md`. The guide states the CI rule in step 4 and again under
+  `## Submit \`ReviewerResult\``, so restoring the base guides failed five pins
+  and looked like a sound mutation check, while deleting one clause at a time
+  passed six of six: the other copy satisfied every fragment. Section-scoped
+  pins fail on the deletion and the move they are meant to guard (#888).

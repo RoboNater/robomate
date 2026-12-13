@@ -18,6 +18,7 @@ from conftest import (
     collect_launcher_env_keys,
     launcher_env_stripped,
 )
+from doc_sections import section
 from fastapi import FastAPI, HTTPException
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
@@ -214,6 +215,17 @@ def test_only_a_role_slug_names_a_guide(guides: Path, role: str) -> None:
 CHECKED_IN_GUIDES = Path(__file__).resolve().parents[1] / "guides"
 
 
+def served_guide(
+    role: str, forge: str, heading: str | None = None, level: int | None = None
+) -> str:
+    """A served guide or one of its sections, whitespace-normalized for pins."""
+
+    text = bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8")
+    if heading is not None:
+        text = section(text, heading, level)
+    return " ".join(text.split())
+
+
 def served_section(text: str, start: str, end: str) -> str:
     """The normalized served text between two anchors, for per-paragraph pins."""
 
@@ -224,9 +236,8 @@ def served_section(text: str, start: str, end: str) -> str:
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_guides_carry_the_codex_hub_wait_instruction(role: str, forge: str) -> None:
     """#558: Codex polls a hub wait unless its exec yield outlasts the hold."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
+    heading = "Waiting" if role == "worker" else "Durable event loop"
+    text = served_guide(role, forge, heading)
     assert all(
         fragment in text
         for fragment in (
@@ -247,9 +258,7 @@ def test_served_guides_carry_the_codex_hub_wait_instruction(role: str, forge: st
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_worker_boundaries_and_git_hygiene(forge: str) -> None:
     """Step 7d: check the actual served contract, including its prohibitions."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge=forge).body).decode("utf-8").split()
-    )
+    text = served_guide("worker", forge, "Workspace boundaries and git hygiene")
     for fragment in (
         "Never read the hub's state or token directory",
         "the bridge, not the agent, reads it",
@@ -284,8 +293,7 @@ def test_served_worker_boundaries_and_git_hygiene(forge: str) -> None:
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_orchestrator_hub_boundary(forge: str) -> None:
-    response = guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge)
-    text = " ".join(bytes(response.body).decode("utf-8").split())
+    text = served_guide("orchestrator", forge, "Join")
     for fragment in (
         "Never read the hub's state or token directory, including legacy `.robomate/`",
         "This rule binds the agent and every tool it runs",
@@ -302,8 +310,7 @@ def test_served_orchestrator_hub_boundary(forge: str) -> None:
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_orchestrator_guide_handles_bridge_skew(forge: str) -> None:
-    guide = bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
-    text = " ".join(guide.decode("utf-8").split())
+    text = served_guide("orchestrator", forge, "Bridge skew")
     for fragment in (
         "registration reports a result schema fingerprint mismatch",
         "ask the operator to check the worker's registration error and the hub log",
@@ -319,9 +326,7 @@ def test_served_orchestrator_guide_handles_bridge_skew(forge: str) -> None:
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_rebase_guide_preserves_branch_push_rules(forge: str) -> None:
     """Decision 1 also applies when an existing branch is rebased or merged."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "rebase", forge=forge).body).decode("utf-8").split()
-    )
+    text = served_guide("rebase", forge, "Procedure")
     assert all(
         fragment in text
         for fragment in (
@@ -336,9 +341,8 @@ def test_served_rebase_guide_preserves_branch_push_rules(forge: str) -> None:
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_git_rules_point_to_the_stash_ban(role: str, forge: str) -> None:
     """#500: repeated git rules carry the worker guide's shared-stack ban."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
+    heading = "Implement or address" if role == "implementer" else "Procedure"
+    text = served_guide(role, forge, heading)
     assert "Never use `git stash`" in text
     assert "shared across the clone's worktrees" in text
     assert "worker guide" in text
@@ -372,9 +376,12 @@ def test_linux_grants_and_spec_common_directory_clarification() -> None:
         assert fragment in guide
     assert "--add-dir" not in guide
     spec = (root / "docs/mvp-spec.md").read_text(encoding="utf-8")
-    for section in (spec.split("## 6.", 1)[1].split("## 7.", 1)[0], spec.split("## 12.", 1)[1]):
-        assert "git rev-parse --git-common-dir" in section
-        assert "linked worktree's `.git` file" in section
+    for spec_section in (
+        spec.split("## 6.", 1)[1].split("## 7.", 1)[0],
+        spec.split("## 12.", 1)[1],
+    ):
+        assert "git rev-parse --git-common-dir" in spec_section
+        assert "linked worktree's `.git` file" in spec_section
 
 
 @pytest.mark.parametrize("source", ["explicit-file", "discovered-file", "inline-token"])
@@ -445,7 +452,10 @@ async def test_local_doctor_guide_is_not_served_to_workers(settings: HubSettings
 def test_the_rebase_guide_documents_every_result_field() -> None:
     """A worker fills in RebaseResult from this guide alone, so none may be missing."""
 
-    text = (CHECKED_IN_GUIDES / f"{TaskRole.REBASE}.md").read_text(encoding="utf-8")
+    text = section(
+        (CHECKED_IN_GUIDES / f"{TaskRole.REBASE}.md").read_text(encoding="utf-8"),
+        "`RebaseResult`",
+    )
 
     assert {name for name in RebaseResult.model_fields if f"`{name}`" not in text} == set()
 
@@ -691,25 +701,20 @@ async def test_two_instances_serve_identical_bytes(settings: HubSettings, guides
 def test_served_guides_name_progress_milestones_and_stall_cadence() -> None:
     """Workers stay visible during long validation instead of tripping a stall (#170)."""
 
-    def normalized(text: str) -> str:
-        return " ".join(text.split())
-
-    for role in ("implementer", "reviewer", "worker"):
+    headings = {
+        "implementer": "Implement or address",
+        "reviewer": "Review",
+        "worker": "Protocol",
+    }
+    for role, heading in headings.items():
         for forge in ("github", "gitlab"):
-            served = bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode(
-                "utf-8"
-            )
-            flat = normalized(served)
-            assert "stall_after_min" in flat
-            assert "agent_stalled" in flat
-            assert "before any wait expected to run longer than a few minutes" in flat
-    worker = normalized(
-        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge="github").body).decode("utf-8")
-    )
+            text = served_guide(role, forge, heading)
+            assert "stall_after_min" in text
+            assert "agent_stalled" in text
+            assert "before any wait expected to run longer than a few minutes" in text
+    worker = served_guide("worker", "github", "Protocol")
     assert "regression tests failing before the fix" in worker
-    implementer = normalized(
-        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge="github").body).decode("utf-8")
-    )
+    implementer = served_guide("implementer", "github", "Implement or address")
     assert "Do not wait for forge CI before `submit_result`" in implementer
 
 
@@ -717,11 +722,7 @@ def test_served_guides_name_progress_milestones_and_stall_cadence() -> None:
 def test_served_implementer_guide_opens_the_pr_early(forge: str) -> None:
     """#736: open the PR when targeted tests pass so CI overlaps remaining validation."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    text = served_guide("implementer", forge, "Implement or address")
     for fragment in (
         "open (or update) the change request as soon as the work is committed",
         "the targeted tests pass",
@@ -735,11 +736,8 @@ def test_served_implementer_guide_opens_the_pr_early(forge: str) -> None:
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_implementer_guide_submits_without_waiting_for_ci(forge: str) -> None:
     """#798: submit on own validation; the reviewer owns CI-only-platform evidence."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    guide = served_guide("implementer", forge)
+    text = served_guide("implementer", forge, "Implement or address")
     assert all(
         fragment in text
         for fragment in (
@@ -757,15 +755,13 @@ def test_served_implementer_guide_submits_without_waiting_for_ci(forge: str) -> 
             "the reviewer confirms it",
         )
     )
-    assert "If you wait for CI " + "anyway" not in text
+    assert "If you wait for CI " + "anyway" not in guide
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_rebase_guide_submits_without_waiting_for_ci(forge: str) -> None:
     """#798: a rebase also submits when its own validation passes."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "rebase", forge=forge).body).decode("utf-8").split()
-    )
+    text = served_guide("rebase", forge, "Procedure")
     assert all(
         fragment in text
         for fragment in (
@@ -780,11 +776,10 @@ def test_served_rebase_guide_submits_without_waiting_for_ci(forge: str) -> None:
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_worker_guide_turn_rule_does_not_instruct_a_ci_wait(forge: str) -> None:
     """#798/#115: the turn rule says how to wait, never to wait for CI."""
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge=forge).body).decode("utf-8").split()
-    )
+    guide = served_guide("worker", forge)
+    text = served_guide("worker", forge, "Waiting")
     assert "If you wait for CI or other work, wait in the foreground" in text
-    assert "Wait for CI" + " and other work in the foreground" not in text
+    assert "Wait for CI" + " and other work in the foreground" not in guide
     assert "Do not end your turn until await_assignment returns release: true" in text
 
 
@@ -842,9 +837,7 @@ def test_served_implementer_guide_names_the_run_branch() -> None:
     """M2 Step 7c (#315): the implementer guide carries the named-branch lines."""
 
     for forge in ("github", "gitlab"):
-        served = bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body).decode(
-            "utf-8"
-        )
+        served = served_guide("implementer", forge, "Implement or address")
         assert "robomate/<hub>/<agent>/<label>" in served
         assert "hub.branch" in served or "hub names" in served
         assert "later tasks" in served and "reuse" in served
@@ -885,9 +878,8 @@ async def test_orchestrator_route_has_only_its_orchestrator_appendix(
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_guides_preserve_statement_precedence_and_authority(role: str, forge: str) -> None:
     """#302: real composed guides carry precedence, recording and all safeguards."""
-    response = guide_response(CHECKED_IN_GUIDES, role, forge=forge)
-    assert response.status_code == 200
-    text = " ".join(bytes(response.body).decode("utf-8").split())
+    heading = "Questions and blockers" if role == "worker" else "Task requirements and authority"
+    text = served_guide(role, forge, heading)
     for fragment in (
         "When the statement of work served by `get_statement` modifies or conflicts",
         "follow the statement for that specific instruction",
@@ -910,9 +902,8 @@ def test_served_guides_preserve_statement_precedence_and_authority(role: str, fo
 def test_served_orchestrator_guide_states_closeout_policy_window(forge: str) -> None:
     """#386: served orchestrator guide names closeout_wait_s, 300 s, no 100 s max."""
 
-    response = guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge)
-    assert response.status_code == 200
-    text = " ".join(bytes(response.body).decode("utf-8").split())
+    guide = served_guide("orchestrator", forge)
+    text = served_guide("orchestrator", forge, "WRAP-UP")
     assert "closeout_wait_s" in text
     assert "default 300 seconds" in text
     assert "maximum 1800 seconds" in text
@@ -920,18 +911,16 @@ def test_served_orchestrator_guide_states_closeout_policy_window(forge: str) -> 
     assert "Proceed as soon as no worker remains `awaiting_report`" in text
     assert "A `worker_lost` missing reason records known loss immediately" in text
     assert "needs no further waiting" in text
-    assert "maximum 100 seconds" not in text.lower()
-    assert "at most 100 seconds" not in text.lower()
-    assert "default and maximum worker window" not in text.lower()
+    assert "maximum 100 seconds" not in guide.lower()
+    assert "at most 100 seconds" not in guide.lower()
+    assert "default and maximum worker window" not in guide.lower()
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_orchestrator_guide_names_the_submitted_statement_hash(forge: str) -> None:
     """#595: find the submitted statement hash in submit/status output."""
 
-    response = guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge)
-    assert response.status_code == 200
-    text = bytes(response.body).decode("utf-8")
+    text = served_guide("orchestrator", forge, "KICKOFF and PLAN")
     assert "printed by `robomate submit`" in text
     assert "shown as `Statement:`" in text
 
@@ -945,25 +934,28 @@ def test_github_orchestrator_merges_then_deletes_only_the_remote_branch() -> Non
     response = guide_response(CHECKED_IN_GUIDES, "orchestrator", forge="github")
     assert response.status_code == 200
     text = bytes(response.body).decode("utf-8")
-    assert "Never use `gh pr merge --delete-branch`" in text
-    assert "gh pr merge <pr_url> --<merge_method> --match-head-commit" in text
-    assert "--match-head-commit <approved head>" in text
-    delete_command = "gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/<branch>"
-    verify_command = "gh api repos/{owner}/{repo}/git/ref/heads/<branch>"
-    assert delete_command in text
-    assert verify_command in text
     assert "git push origin --delete" not in text
     assert "git ls-remote" not in text
-    appendix_start = text.index("# GitHub Orchestrator Appendix")
-    assert text.index(
-        "check_merge_gate(pr_url, expected_head_sha=<approved head>)",
-        appendix_start,
-    ) < text.index(delete_command, appendix_start)
-    assert text.index(delete_command, appendix_start) < text.index(verify_command, appendix_start)
+
+    appendix = section(text, "GitHub Orchestrator Appendix", level=1)
+    assert "Never use `gh pr merge --delete-branch`" in appendix
+    assert "gh pr merge <pr_url> --<merge_method> --match-head-commit" in appendix
+    assert "--match-head-commit <approved head>" in appendix
+    delete_command = "gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/<branch>"
+    verify_command = "gh api repos/{owner}/{repo}/git/ref/heads/<branch>"
+    assert delete_command in appendix
+    assert verify_command in appendix
+    assert appendix.index(
+        "check_merge_gate(pr_url, expected_head_sha=<approved head>)"
+    ) < appendix.index(delete_command)
+    assert appendix.index(delete_command) < appendix.index(verify_command)
 
 
 def test_worker_guide_explains_held_task_id_recovery() -> None:
-    guide = (Path(__file__).parents[1] / "guides" / "worker.md").read_text()
+    guide = section(
+        (Path(__file__).parents[1] / "guides" / "worker.md").read_text(encoding="utf-8"),
+        "Protocol",
+    )
     assert "compare the delivered `task_id`" in guide
     assert "your local copy of the ID is wrong" in guide
     assert "restarted bridge" in guide
@@ -971,8 +963,8 @@ def test_worker_guide_explains_held_task_id_recovery() -> None:
 
 def test_worker_smoke_documents_submit_limit_and_alternatives() -> None:
     """#403 Option 2: isolated smoke hides gh login; name credential-free routes."""
-    guide = (Path(__file__).parents[1] / "guides" / "worker.md").read_text()
-    normalized = " ".join(guide.split())
+    guide = (Path(__file__).parents[1] / "guides" / "worker.md").read_text(encoding="utf-8")
+    text = _smoke_recipe_section(guide)
     for fragment in (
         "Forge-bound `robomate submit` is not available in the smoke",
         "isolated `XDG_CONFIG_HOME`/`APPDATA` hides `gh`'s login",
@@ -982,7 +974,7 @@ def test_worker_smoke_documents_submit_limit_and_alternatives() -> None:
         "pytest hub fixture with the preflight stubbed",
         "prefer a GitHub origin for a realistic smoke",
     ):
-        assert fragment in normalized
+        assert fragment in text
     # No credential spread toward #404: the GH_CONFIG_DIR workaround stays out.
     assert "GH_CONFIG_DIR" not in guide
 
@@ -1039,9 +1031,18 @@ def test_worker_smoke_unsets_the_launcher_hub_variables() -> None:
 def test_served_issue_read_recipe_returns_body_and_full_discussion(role: str, forge: str) -> None:
     """#588: a piped issue read must bring back the body and every note, not page one."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
+    if role == "orchestrator":
+        # The orchestrator appendices have one heading, so their whole appendix
+        # is the section that carries the recipe.
+        appendix = {"github": "GitHub", "gitlab": "GitLab"}[forge]
+        text = served_guide(role, forge, f"{appendix} Orchestrator Appendix", level=1)
+    else:
+        heading = (
+            "Change requests (pull requests)"
+            if forge == "github"
+            else "Change requests (merge requests)"
+        )
+        text = served_guide(role, forge, heading)
     if forge == "github":
         assert "--json title,body,comments" in text
         assert "prints only the comments" in text
@@ -1055,11 +1056,7 @@ def test_served_issue_read_recipe_returns_body_and_full_discussion(role: str, fo
 def test_served_reviewer_guide_carries_comment_items_deferrals_and_mutations(forge: str) -> None:
     """#588/#600: comment scope, isolated negative cases and the producers search."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    text = served_guide("reviewer", forge, "Review")
     for fragment in (
         "Carry each acceptance item stated in the issue's comments into the checklist",
         "Give each negative case input that is valid except for the rule under test",
@@ -1080,9 +1077,8 @@ def test_served_reviewer_guide_carries_comment_items_deferrals_and_mutations(for
 def test_served_mutation_rule_points_at_the_project_recipe(role: str, forge: str) -> None:
     """#665/#678/#737: the generic rule is served; robomate's recipe lives in docs."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
+    heading = "Implement or address" if role == "implementer" else "Review"
+    text = served_guide(role, forge, heading)
     fragments = [
         "fails with the fix removed",
         "the project's documented method",
@@ -1144,6 +1140,28 @@ def test_regression_check_recipe_runs_the_copy_sources() -> None:
         assert fragment in text
 
 
+def test_mutation_recipe_pins_each_copy_in_its_own_section() -> None:
+    """#888: a document pin is mutated per copy, by moving text and for absence."""
+
+    path = CHECKED_IN_GUIDES.parent / "docs/development/testing-patterns.md"
+    recipe = " ".join(
+        section(
+            path.read_text(encoding="utf-8"),
+            "Pin the section that carries a rule, then mutate each copy",
+            level=3,
+        ).split()
+    )
+    for fragment in (
+        "Delete each copy of the rule on its own",
+        "Move required text outside the pinned section",
+        "Place forbidden text inside and outside the section",
+        "Restore and run the control",
+        "State a rule once where a document allows it",
+        "the other copy satisfied every fragment",
+    ):
+        assert fragment in recipe, f"testing-patterns recipe missing {fragment!r}"
+
+
 @pytest.mark.parametrize(
     ("role", "rules"),
     [
@@ -1172,9 +1190,8 @@ def test_served_guides_account_for_folded_issues(
 ) -> None:
     """#827: issues folded into a step are closed, or listed with what remains."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
+    heading = "Implement or address" if role == "implementer" else "Review"
+    text = served_guide(role, forge, heading)
     for fragment in (
         "name other issues the step takes or covers",
         'an `**Also covers:**` line, or "takes #N" in a triage comment',
@@ -1188,11 +1205,10 @@ def test_served_guides_account_for_folded_issues(
 def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) -> None:
     """#736/#798: verdicts don't wait for CI; the exception is a CI-only platform (#588)."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    # #888: the guide states the rule in step 4 and again under Submit. Pin each
+    # copy in its own section, so deleting either one fails instead of the other
+    # copy satisfying a whole-file fragment search.
+    review = served_guide("reviewer", forge, "Review")
     for fragment in (
         "do not wait for the project's required CI checks by default",
         "whether CI was pending, passed, or had already failed at submission",
@@ -1207,19 +1223,31 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "The reviewer judges materiality from the diff",
         "an assignment never states or hints at a judgement in either direction",
         "test code counts when it launches a subprocess or exercises paths, locks or encoding",
-        "State the materiality judgement and its reasoning in the review comment",
-        "a test counts when it launches a subprocess or uses paths, locks or encodings",
-        "approve only after the relevant checks have passed on that platform at the reviewed head",
         "CI failure after approval takes the existing CI-REPAIR route and a "
         "re-review of the new head",
-        "Cite the CI result or the native validation command and outcome",
-        "passed while they skipped, is not a pass",
         "When a finding asks the implementer to confirm something in CI",
         "name the job or test",
         "confirm that evidence yourself at the reviewed head",
         "rather than requiring the implementer to wait for it",
+        "State the materiality judgement and its reasoning in the review comment",
+        "a test counts when it launches a subprocess or uses paths, locks or encodings",
     ):
-        assert fragment in text
+        assert fragment in review, f"reviewer/{forge} Review missing {fragment!r}"
+
+    submit = served_guide("reviewer", forge, "Submit `ReviewerResult`")
+    for fragment in (
+        "do not wait for the project's required CI checks by default",
+        "whether CI was pending, passed, or had already failed at submission",
+        "the merge gate owns CI",
+        "a platform the project supports",
+        "the project's documented method",
+        "the relevant tests ran rather than skipped",
+        "Wait for CI only when the change is material to",
+        "approve only after the relevant checks have passed on that platform at the reviewed head",
+        "Cite the CI result or the native validation command and outcome",
+        "passed while they skipped, is not a pass",
+    ):
+        assert fragment in submit, f"reviewer/{forge} Submit missing {fragment!r}"
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
@@ -1265,11 +1293,7 @@ def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> No
 def test_served_orchestrator_guide_triages_ci_failures_before_repair(forge: str) -> None:
     """#588: a failed check is diagnosed before any repair task is assigned."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    text = served_guide("orchestrator", forge, "MERGE")
     for fragment in (
         "before assigning a repair, read the failed step",
         "compare its signature (exit code, killed process, message) with what the change does",
@@ -1278,21 +1302,21 @@ def test_served_orchestrator_guide_triages_ci_failures_before_repair(forge: str)
         "reproduce it on the base under comparable conditions",
         "A passing same-head re-run alone leaves the cause unresolved",
         "say so in the log",
-        "CI failure after approval takes the existing CI-REPAIR route and a "
-        "re-review of the new head",
     ):
         assert fragment in text
+
+    review = served_guide("orchestrator", forge, "REVIEW, ADDRESS, and RE-REVIEW")
+    assert (
+        "CI failure after approval takes the existing CI-REPAIR route and a "
+        "re-review of the new head"
+    ) in review
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_orchestrator_guide_secures_followup_tracking_urls(forge: str) -> None:
     """#588: agreed deferrals and operator-only items have a tracked URL before merge."""
 
-    text = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    text = served_guide("orchestrator", forge, "REVIEW, ADDRESS, and RE-REVIEW")
     for fragment in (
         (
             "secure an open tracking issue URL for each agreed deferral or "
@@ -1308,11 +1332,7 @@ def test_served_orchestrator_guide_secures_followup_tracking_urls(forge: str) ->
 def test_served_guides_state_the_refused_filing_fallback(forge: str) -> None:
     """#366: a refused forge write becomes blocked, then an operator filing."""
 
-    orchestrator = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    orchestrator = served_guide("orchestrator", forge, "REVIEW, ADDRESS, and RE-REVIEW")
     for fragment in (
         "FOLLOW-UP route keeps filing in the worker's hands with no permission change",
         "automatic approval review refuses that forge write",
@@ -1322,9 +1342,7 @@ def test_served_guides_state_the_refused_filing_fallback(forge: str) -> None:
     ):
         assert fragment in orchestrator
 
-    worker = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge=forge).body).decode("utf-8").split()
-    )
+    worker = served_guide("worker", forge, "Questions and blockers")
     for fragment in (
         "follow-up issue-filing or change-request (PR) creation task",
         "automatic approval review refuses the forge write",
@@ -1505,45 +1523,38 @@ def test_served_guides_state_role_principle_and_reservation_decision_ownership(
     forge: str,
 ) -> None:
     """#88: served orchestrator, implementer and reviewer guides assign decisions to workers."""
-    orchestrator = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    # The role principle sits in the preamble before the first heading; the
+    # reservation rule lives in KICKOFF, so pin each where it is stated.
+    orchestrator = served_guide("orchestrator", forge)
     for fragment in (
         "The orchestrator runs the process; it does not decide the work (spec §5).",
         '"Do not tell it which findings to accept"',
+    ):
+        assert fragment in orchestrator
+
+    kickoff = served_guide("orchestrator", forge, "KICKOFF and PLAN")
+    for fragment in (
         "The implementer proposes whether the work needs a shared monotonic counter",
         "Alice does not choose counter values or decide content questions about counters.",
         "Include the resolved reservations issue target in the assignment",
     ):
-        assert fragment in orchestrator
+        assert fragment in kickoff
 
-    implementer = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    implementer = served_guide("implementer", forge, "Implement or address")
     assert "Propose any shared-counter reservation decision in the change request" in implementer
     assert (
         "state the claimed counter and value in the change request for the reviewer to check"
         in implementer
     )
 
-    reviewer = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    reviewer = served_guide("reviewer", forge, "Review")
     assert "Check the implementer's proposed shared-counter reservation decision" in reviewer
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: str) -> None:
     """#396: repeat never-end-turn and forbidden phrasing at all three #316 break points."""
-    worker = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "worker", forge=forge).body).decode("utf-8").split()
-    )
+    protocol = served_guide("worker", forge, "Protocol")
     for fragment in (
         "A timeout is normal: immediately call `await_assignment()` again",
         "even after many consecutive timeouts",
@@ -1560,16 +1571,21 @@ def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: 
         "Do not leave `await_assignment()` to watch, diagnose, or retry CI on your own",
         "Alice's merge gate owns CI",
         "Never end your turn after submitting a result",
+    ):
+        assert fragment in protocol, f"worker/{forge} Protocol missing {fragment!r}"
+
+    waiting = served_guide("worker", forge, "Waiting")
+    for fragment in (
+        "interactive session",
+        '"stopped holding"',
+        '"ask me to keep waiting"',
+        '"tell me when…"',
         "An interactive session does not exit",
         "sits silently at its prompt while its MCP bridge keeps heartbeating",
     ):
-        assert fragment in worker, f"worker/{forge} missing {fragment!r}"
+        assert fragment in waiting, f"worker/{forge} Waiting missing {fragment!r}"
 
-    implementer = " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body)
-        .decode("utf-8")
-        .split()
-    )
+    implementer = served_guide("implementer", forge, "Submit `ImplementerResult`")
     for fragment in (
         "After `submit_result` returns, immediately call `await_assignment()` in the foreground",
         "even while forge CI is still running or has failed",
@@ -1608,14 +1624,6 @@ def test_served_guides_repeat_never_end_turn_at_interactive_break_points(forge: 
         '"tell me when…"',
     ):
         assert fragment in escalation, f"orchestrator/{forge} escalation missing {fragment!r}"
-
-
-def served_guide(role: str, forge: str) -> str:
-    """A served guide's bytes, whitespace-normalized for fragment pins."""
-
-    return " ".join(
-        bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8").split()
-    )
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
