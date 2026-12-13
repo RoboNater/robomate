@@ -763,6 +763,51 @@ protected git config. Agents never delete branches, local or remote; Codex
 cannot take `packed-refs.lock` under the narrow grant. Branch cleanup is an
 operator action (Step 8's `robomate clean`).
 
+### Co-located or private GitLab hosts
+
+Claude Code's Linux sandbox proxy refuses any outbound host that resolves to
+loopback, a link-local address or one of the machine's own interfaces, even
+when the host is in `sandbox.network.allowedDomains`. A GitLab host co-located
+on the same machine, or a corporate host reached through such an address,
+therefore fails a forge check with
+`deny network-outbound gitlab-box.local:443`; `robomate certify` Cycle 3 then
+reports `gitlab_auth` as failed.
+
+Keep the certification probe and its `shell-deny` canary inside the sandbox and
+exclude only the robomate-owned utility, by its narrow command prefix:
+
+```json
+{
+  "sandbox": {
+    "excludedCommands": ["robomate forge*"]
+  }
+}
+```
+
+```sh
+robomate forge auth-check --forge gitlab --host gitlab-box.local \
+  --output certification-gitlab-auth.json
+```
+
+A top-level `robomate forge ...` command runs with host network access,
+discards the raw API response, and prints and writes compact JSON such as
+`{"forge":"gitlab","host":"gitlab-box.local","ok":true}`. It exits 0 when
+authenticated, 1 when it is not, and 2 for invalid input. A chained command
+(`robomate forge ... && cat <canary>`) returns to the sandbox, and every other
+sandboxed command keeps `denyRead` on the token directory. Do not exclude raw
+`gh` or `glab`: their flags (`--body-file`, arbitrary endpoints) could reach
+paths the sandbox denies, while `robomate forge` validates the forge hostname
+and keeps `--output` inside the working directory.
+
+`"robomate forge*"` is the match measured on Claude Code `2.1.337`;
+`"robomate forge"`, `"robomate forge:*"`, `"robomate forge *"` and
+`"robomate"` did not match the standalone command, and `"robomate:*"` matched
+but is broader. The joined-agent launcher adds `"robomate forge*"` to its
+generated Claude Code settings when the checkout's origin host is not
+`github.com`; a `github.com` origin keeps the ordinary network grant and gets
+no exclusion. The utility is a stepping stone toward hub-brokered forge
+credentials ([#404](https://github.com/RoboNater/robomate/issues/404)).
+
 ### Hub token controls by harness
 
 Joined agents use the configured robomate MCP tools for all hub access. The

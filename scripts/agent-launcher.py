@@ -817,6 +817,29 @@ def forge_hosts(workdir: Path) -> list[str]:
     return ["github.com", "api.github.com"] if host == "github.com" else [host]
 
 
+def forge_sandbox_exclusions(workdir: Path) -> list[str]:
+    """Claude Code command prefixes excluded from the sandbox for a non-GitHub forge.
+
+    A co-located or corporate GitLab host resolves to loopback, link-local or
+    one of the host's own addresses, which Claude Code's Linux sandbox refuses
+    even when the host is in ``sandbox.network.allowedDomains`` (its SSRF
+    guard, #974). ``robomate forge`` is the robomate-owned escape hatch: it
+    validates the host and keeps ``--output`` inside the working directory, so
+    excluding the narrow ``robomate forge*`` prefix leaves ``denyRead`` on the
+    token directory in force for every sandboxed command and returns chained
+    commands (``&&``, ``;``) to the sandbox. A GitHub origin (``github.com``)
+    keeps its ordinary network grant, so no exclusion is added for it. Any
+    other origin host may be self-hosted or co-located, so it gets the narrow
+    exclusion (#404). A local-path or missing origin gets no exclusion, so an
+    isolated smoke hub keeps its sandbox unchanged (#403).
+    """
+
+    hosts = forge_hosts(workdir)
+    if not hosts or hosts[0] == "github.com":
+        return []
+    return ["robomate forge*"]
+
+
 def grants(
     harness: str,
     workdir: Path,
@@ -827,7 +850,8 @@ def grants(
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
     Claude Code: its sandbox with the forge hosts, a read-deny on the hub's
-    token directory, and writes to the uv and ``gh`` caches. Codex:
+    token directory, writes to the uv and ``gh`` caches, and, for a non-GitHub
+    origin host, the narrow ``robomate forge*`` excluded command (#974). Codex:
     workspace-write with network and the linked worktree's own git roots plus
     the uv and ``gh`` caches, never the whole common directory. Other
     harnesses' grants are measured in M3 (§9.2): none here.
@@ -846,6 +870,9 @@ def grants(
             "enabled": True,
             "network": {"allowedDomains": forge_hosts(workdir)},
         }
+        exclusions = forge_sandbox_exclusions(workdir)
+        if exclusions:
+            sandbox["excludedCommands"] = exclusions
         if sys.platform.startswith("linux"):
             sandbox["failIfUnavailable"] = True
         filesystem: dict[str, list[str]] = {}
