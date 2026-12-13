@@ -1060,6 +1060,34 @@ def test_shared_skill_link_refuses_when_sources_differ(
     assert config.read_bytes() == baseline
 
 
+def test_shared_skill_link_refuses_unreadable_harness_source(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838: an unreadable sharing config cannot prove agreement, so it refuses."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    mcp_discovery.opencode_home().joinpath("opencode.json").write_text(
+        "{not json", encoding="utf-8"
+    )
+    shared = home / ".claude/skills/worker"
+    stale = tmp_path / "stale checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
+    install_skills._remove(shared)
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError, match="opencode expects an unresolved source"):
+        _run("claude-code")
+
+    assert shared.resolve() == stale.resolve()
+
+
 def test_shared_skill_retarget_rolls_back_after_config_failure(
     fake_bridge: Catalog,
     home: Path,
