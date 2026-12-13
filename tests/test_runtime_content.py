@@ -1344,11 +1344,34 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "the reviewer names a check that has already failed",
             "treats a failure the change causes as a blocking finding",
             "otherwise submits the verdict and leaves the failed check to the merge gate",
-            "A REVIEW assignment carries no materiality statement in either direction",
-            "no instruction about waiting for CI",
-            "A RE-REVIEW assignment follows the same rule as a REVIEW",
-            "asks the reviewer to judge materiality from the diff",
             "test code counts when it launches a subprocess or exercises paths, locks or encoding",
+        ),
+    )
+    initial_review = section(
+        orchestrator,
+        "CI belongs to the merge gate, not the review round",
+        "For `changes_requested`",
+    )
+    assert_fragments(
+        initial_review,
+        (
+            "A REVIEW assignment carries no materiality statement in either direction",
+            'no hint at one ("normally material", "as before", or a parenthetical naming '
+            "tests or subprocesses)",
+            "and no instruction about waiting for CI",
+            "asks the reviewer to judge materiality from the diff",
+            "name the CI-evidence method it used",
+            "Judge materiality from the diff and name the CI-evidence method you used.",
+        ),
+    )
+    rereview = section(orchestrator, "After a completed address task", "Apply `max_review_rounds`")
+    assert_fragments(
+        rereview,
+        (
+            "A RE-REVIEW assignment follows the same rule as a REVIEW",
+            "no materiality statement in either direction",
+            "no hint at one",
+            "and no instruction about waiting for CI",
         ),
     )
     assert_fragments(

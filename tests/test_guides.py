@@ -214,6 +214,12 @@ def test_only_a_role_slug_names_a_guide(guides: Path, role: str) -> None:
 CHECKED_IN_GUIDES = Path(__file__).resolve().parents[1] / "guides"
 
 
+def served_section(text: str, start: str, end: str) -> str:
+    """The normalized served text between two anchors, for per-paragraph pins."""
+
+    return text.split(start, 1)[1].split(end, 1)[0]
+
+
 @pytest.mark.parametrize("role", ["worker", "orchestrator"])
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_guides_carry_the_codex_hub_wait_instruction(role: str, forge: str) -> None:
@@ -1218,25 +1224,41 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> None:
-    """#900: review and re-review assignments carry no materiality or CI steering."""
+    """#900 r1-2: pin the initial REVIEW and RE-REVIEW rules in their own paragraphs."""
 
     text = " ".join(
         bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
         .decode("utf-8")
         .split()
     )
+    initial = served_section(
+        text, "CI belongs to the merge gate, not the review round", "For `changes_requested`"
+    )
     for fragment in (
         "A REVIEW assignment carries no materiality statement in either direction",
-        'no hint at one ("normally material", "as before"',
+        "no hint at one",
+        'no hint at one ("normally material", "as before", or a parenthetical naming '
+        "tests or subprocesses)",
         "and no instruction about waiting for CI",
         "It asks the reviewer to judge materiality from the diff",
         "name the CI-evidence method it used",
-        "A RE-REVIEW assignment follows the same rule as a REVIEW",
-        "even when an earlier round or the implementer's summary framed it that way",
+        "the neutral wording "
+        '"Judge materiality from the diff and name the CI-evidence method you used."',
+        "does not warn",
         "The hub warns when a review assignment's instructions mention materiality",
         "that warning means drop the steering from later assignments, not repeat it",
     ):
-        assert fragment in text
+        assert fragment in initial, f"initial REVIEW paragraph missing {fragment!r}"
+
+    rereview = served_section(text, "After a completed address task", "Apply `max_review_rounds`")
+    for fragment in (
+        "A RE-REVIEW assignment follows the same rule as a REVIEW",
+        "no materiality statement in either direction",
+        "no hint at one",
+        "and no instruction about waiting for CI",
+        "even when an earlier round or the implementer's summary framed it that way",
+    ):
+        assert fragment in rereview, f"RE-REVIEW paragraph missing {fragment!r}"
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])

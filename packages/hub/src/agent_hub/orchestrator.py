@@ -49,7 +49,17 @@ logger = logging.getLogger(__name__)
 
 # #900: Alice's review assignments had been steering the reviewer's materiality
 # judgement. The guides forbid it, and this warning catches the hub's own words.
-REVIEW_STEERING_RE = re.compile(r"\bmaterial|wait for (?:required )?CI", re.IGNORECASE)
+# The pattern matches a verdict ("is/normally/not material", "materiality as
+# before"), not the noun alone, so the neutral instruction the guide prescribes
+# ("Judge materiality from the diff...") does not warn.
+REVIEW_STEERING_RE = re.compile(
+    r"\b(?:is|are|was|were|isn't|not|normally|probably|likely|clearly|definitely|obviously)"
+    r"\s+material(?:ity)?\b"
+    r"|\b(?:non-?|im)material\b"
+    r"|\bmateriality\s+(?:as|is|was|stays|remains)\b"
+    r"|wait for (?:required )?CI",
+    re.IGNORECASE,
+)
 REVIEW_STEERING_WARNING = (
     "the review instructions state or hint at materiality or a wait for CI; a review "
     "assignment leaves both to the reviewer's judgement from the diff (#900). Do not "

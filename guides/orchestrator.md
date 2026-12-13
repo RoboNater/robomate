@@ -563,8 +563,10 @@ REVIEW assignment carries no materiality statement in either direction, no
 hint at one ("normally material", "as before", or a parenthetical naming
 tests or subprocesses), and no instruction about waiting for CI. It asks the
 reviewer to judge materiality from the diff and to name the CI-evidence
-method it used; test code counts when it launches a subprocess or exercises
-paths, locks or encoding. The reviewer decides from that judgement whether
+method it used; the neutral wording "Judge materiality from the diff and name
+the CI-evidence method you used." does not warn; test code counts when it
+launches a subprocess or exercises paths, locks or encoding. The reviewer
+decides from that judgement whether
 the change is material to a platform the project supports but the reviewer
 can't run locally; only then does a review need CI evidence, and the reviewer
 confirms from CI that the relevant tests ran rather than skipped using the
