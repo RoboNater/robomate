@@ -1128,8 +1128,6 @@ def test_shared_skill_link_resolves_a_pinned_harness_source(
             encoding="utf-8",
         )
 
-    current_probe = install.probe
-
     def pinned_probe(argv: list[str], cwd: Path, **kwargs: Any) -> Catalog:
         if argv[0] == str(other):
             return Catalog(
@@ -1138,7 +1136,7 @@ def test_shared_skill_link_resolves_a_pinned_harness_source(
                 TOOLS,
                 [],
             )
-        return current_probe(argv, cwd, **kwargs)
+        return fake_bridge
 
     monkeypatch.setattr(install, "probe", pinned_probe)
     shared = home / ".claude/skills/worker"
