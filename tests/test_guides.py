@@ -1199,8 +1199,10 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "the relevant tests ran rather than skipped",
         "Wait for CI only when the change is material to",
         "The reviewer judges materiality from the diff",
-        "the assignment never declares a change non-material",
+        "an assignment never states or hints at a judgement in either direction",
         "test code counts when it launches a subprocess or exercises paths, locks or encoding",
+        "State the materiality judgement and its reasoning in the review comment",
+        "a test counts when it launches a subprocess or uses paths, locks or encodings",
         "approve only after the relevant checks have passed on that platform at the reviewed head",
         "CI failure after approval takes the existing CI-REPAIR route and a "
         "re-review of the new head",
@@ -1210,6 +1212,29 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "name the job or test",
         "confirm that evidence yourself at the reviewed head",
         "rather than requiring the implementer to wait for it",
+    ):
+        assert fragment in text
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> None:
+    """#900: review and re-review assignments carry no materiality or CI steering."""
+
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    for fragment in (
+        "A REVIEW assignment carries no materiality statement in either direction",
+        'no hint at one ("normally material", "as before"',
+        "and no instruction about waiting for CI",
+        "It asks the reviewer to judge materiality from the diff",
+        "name the CI-evidence method it used",
+        "A RE-REVIEW assignment follows the same rule as a REVIEW",
+        "even when an earlier round or the implementer's summary framed it that way",
+        "The hub warns when a review assignment's instructions mention materiality",
+        "that warning means drop the steering from later assignments, not repeat it",
     ):
         assert fragment in text
 
