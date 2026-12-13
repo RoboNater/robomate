@@ -918,18 +918,30 @@ def test_audit_timeout_profile(
 
 
 def test_opencode_timeout_problems_name_the_execution_subfield() -> None:
-    """#878: the audit compares and names the 2.x object's execution timeout."""
+    """#878 r1-1: both audit messages name the 2.x object's execution timeout."""
     from robomate.mcp_timeouts import timeout_problems
 
     entry = {
-        "timeout": {"startup": 1900000, "catalog": 1900000, "execution": 1815000},
+        "timeout": {"startup": 1900000, "catalog": 1900000, "execution": 1800000},
         "environment": {"HUB_MCP_TIMEOUT_S": "1900"},
     }
     assert timeout_problems("opencode", entry, "headless") == [
-        "HUB_MCP_TIMEOUT_S=1900 s exceeds timeout.execution (1815 s)"
+        "timeout.execution must allow at least 1815 s",
+        "HUB_MCP_TIMEOUT_S=1900 s exceeds timeout.execution (1800 s)",
     ]
     scalar = {"timeout": 1900000, "environment": {"HUB_MCP_TIMEOUT_S": "1900"}}
     assert timeout_problems("opencode", scalar, "headless") == []
+
+
+def test_opencode_legacy_scalar_timeout_keeps_the_outer_name() -> None:
+    """#878 r1-2: a deprecated 1.x scalar is named timeout, not timeout.execution."""
+    from robomate.mcp_timeouts import timeout_problems
+
+    entry = {"timeout": 5000, "environment": {"HUB_MCP_TIMEOUT_S": "1900"}}
+    assert timeout_problems("opencode", entry, "headless") == [
+        "timeout must allow at least 1815 s",
+        "HUB_MCP_TIMEOUT_S=1900 s exceeds timeout (5 s)",
+    ]
 
 
 def test_opencode_timeout_report_matches_the_installed_object() -> None:

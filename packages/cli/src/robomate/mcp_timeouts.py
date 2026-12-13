@@ -25,9 +25,14 @@ def timeout_problems(harness: str, entry: dict[str, Any], mode: str | None) -> l
     if profile is None or profile.timeout is None or profile.max_hold_s <= FALLBACK_WAIT_S:
         return []
     timeout = profile.timeout
+    call_field = timeout.call_field
     raw = entry.get(timeout.field, timeout.default)
-    if timeout.call_field is not None and isinstance(raw, dict):
-        raw = raw.get(timeout.call_field, timeout.default)
+    if call_field is not None and isinstance(raw, dict):
+        raw = raw.get(call_field, timeout.default)
+        label = timeout.label
+    else:
+        # A scalar entry (the deprecated 1.x form) has no subfield to name.
+        label = timeout.field
     client = _number(raw) if isinstance(raw, int | float) else None
     if harness == "antigravity" and client == 0:
         client = timeout.default
@@ -39,9 +44,9 @@ def timeout_problems(harness: str, entry: dict[str, Any], mode: str | None) -> l
     required = profile.max_hold_s + HTTP_MARGIN_S
     problems = []
     if not unlimited and (client is None or client < required):
-        problems.append(f"{timeout.label} must allow at least {required:g} s")
+        problems.append(f"{label} must allow at least {required:g} s")
     if advertised is None or advertised < required:
         problems.append(f"{BUDGET_KEY} must advertise at least {required:g} s")
     elif not unlimited and client is not None and advertised > client:
-        problems.append(f"{BUDGET_KEY}={advertised:g} s exceeds {timeout.label} ({client:g} s)")
+        problems.append(f"{BUDGET_KEY}={advertised:g} s exceeds {label} ({client:g} s)")
     return problems
