@@ -89,6 +89,14 @@ def test_a_fence_closer_must_be_the_marker_alone() -> None:
     assert section(text, "A") == "## A\n\n```\n```with-suffix\n## A\n```\n\n"
 
 
+def test_a_backtick_fence_opener_cannot_carry_a_backtick() -> None:
+    """#888 r2-1: inline code after three backticks is not a fence opener."""
+
+    text = "## A\n\n```Run `make` locally.```\n\n## B\n\nmoved text\n"
+
+    assert section(text, "A") == "## A\n\n```Run `make` locally.```\n\n"
+
+
 def test_a_fence_closer_may_be_indented_and_carry_trailing_spaces() -> None:
     text = "## A\n\n  ```python\n  code\n   ```   \n\n## B\n"
 

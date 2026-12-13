@@ -14,9 +14,21 @@ import re
 _ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 _CLOSING_HASHES = re.compile(r"(?:^|[ \t])#+$")
 # A fenced code block opener: three or more backticks or tildes, then an info
-# string. A closer is the same marker followed by whitespace only.
-_FENCE_OPEN = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})")
+# string. A closer is the same marker followed by whitespace only. A backtick
+# fence's info string may not contain a backtick (CommonMark).
+_FENCE_OPEN = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})[ \t]*$")
+
+
+def _fence_opener(line: str) -> str | None:
+    """The opening marker, or None when the line does not open a fence."""
+    match = _FENCE_OPEN.match(line)
+    if match is None:
+        return None
+    marker = match.group("marker")
+    if marker[0] == "`" and "`" in match.group("info"):
+        return None
+    return marker
 
 
 def _atx_heading(line: str) -> tuple[int, str] | None:
@@ -39,9 +51,9 @@ def _headings(text: str) -> list[tuple[int, int, str]]:
     for line in text.splitlines(keepends=True):
         stripped = line.rstrip("\r\n")
         if fence is None:
-            opener = _FENCE_OPEN.match(stripped)
+            opener = _fence_opener(stripped)
             if opener is not None:
-                fence = opener.group("marker")
+                fence = opener
             else:
                 heading = _atx_heading(stripped)
                 if heading is not None:
