@@ -87,8 +87,9 @@ uv run --locked --project <checkout> robomate mcp --harness <harness>
 robomate running the command. It backs the file up first and reports what it
 replaced. Existing settings keep their values: per-tool approvals (including
 modes other than `approve`), Codex tool tables (including retired ones) and
-explicit timeouts are preserved. The install only fills in a required launch,
-timeout or budget field that is missing. If PATH resolves to a different
+explicit timeouts are preserved. The install fills in a missing required
+launch, timeout or budget field and replaces a timeout value that is not a
+positive number. If PATH resolves to a different
 installation, the refusal names the expected bridge PATH: run the installer
 from the intended installation or fix the harness PATH, then retry.
 `--project <robomate-checkout>` instead asserts a specific source; omit it when
@@ -99,6 +100,9 @@ migrating a checkout pin to the tool install.
 `~`-shortened paths and the bridge source shown once at the top. The fix uses
 the scope that decides the entry, so a project entry prints `robomate install
 <harness> --scope project`; a read-only entry prints the file to edit or remove.
+When a preserved operator policy is the cause (per-tool approvals, a disabled
+server or configured tool limits), the fix names the setting and file to review
+instead, because an install leaves that policy unchanged.
 `--verbose` adds the effective scope, timeout, approval and skill detail under
 each harness, including the detected version and tier. The listing exits
 nonzero when a selected harness is stale, missing or not detected.

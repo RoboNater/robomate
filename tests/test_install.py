@@ -1813,8 +1813,9 @@ def test_codex_migration_preserves_non_default_approvals_and_retired_tools(
     home: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """#831 r1-2: migration changes the launch command, not tool policy."""
+    """#831 r1-2/r2-2: migration changes the launch command, not tool policy."""
     monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
     config = home / ".codex/config.toml"
     _legacy_codex_config(config, tmp_path / "legacy checkout")
@@ -1832,6 +1833,22 @@ def test_codex_migration_preserves_non_default_approvals_and_retired_tools(
     assert entry["tools"]["join"]["approval_mode"] == "prompt"
     assert entry["tools"]["whoami"]["approval_mode"] == "deny"
     assert entry["tools"]["retired"] == {"approval_mode": "approve"}
+
+    assert _run("codex", "list") == 1
+    listing = capsys.readouterr().out
+    review = (
+        f"review approval_mode for join, whoami in {install._short_path(config)}; "
+        'set "approve" for tools that should run unattended'
+    )
+    assert review in listing
+    assert "fix: robomate install codex" not in listing
+
+    assert _run("codex") == 0
+    again = Snapshot.read(config).config()["mcp_servers"]["robomate"]
+    assert again["tools"]["join"]["approval_mode"] == "prompt"
+    assert again["tools"]["whoami"]["approval_mode"] == "deny"
+    assert _run("codex", "list") == 1
+    assert review in capsys.readouterr().out
 
 
 def test_check_all_shares_the_catalog_check_when_project_names_another_source(
@@ -1865,6 +1882,80 @@ def test_check_all_shares_the_catalog_check_when_project_names_another_source(
 
     assert install.audit_catalog("codex", Path.cwd(), asserted) == 1
     assert "catalog or input schemas differ" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("harness", "version", "component"),
+    [
+        ("codex", (0, 171, 0), None),
+        ("opencode", (2, 4, 1), "startup"),
+        ("opencode", (2, 4, 1), "catalog"),
+    ],
+    ids=["codex-startup", "opencode-startup", "opencode-catalog"],
+)
+def test_an_invalid_timeout_setting_is_stale_and_repaired(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness: str,
+    version: tuple[int, int, int],
+    component: str | None,
+) -> None:
+    """#831 r2-1: every timeout field is validated, not only the call timeout."""
+    monkeypatch.setattr(install, "version_for", lambda name: version if name == harness else None)
+    assert _run(harness) == 0
+    capsys.readouterr()
+
+    config = mcp_discovery.user_paths(harness)[0]
+    document = Snapshot.read(config)
+    data = document.config()
+    if harness == "codex":
+        entry = data["mcp_servers"]["robomate"]
+        entry["startup_timeout_sec"] = "not-a-timeout"
+        message = "startup_timeout_sec must be a positive number"
+    else:
+        entry = data["mcp"]["servers"]["robomate"]
+        assert component is not None
+        entry["timeout"][component] = "not-a-timeout"
+        message = f"timeout.{component} must be a positive number"
+    _write(config, document.update(data))
+
+    assert _run(harness, "list") == 1
+    listing = capsys.readouterr().out
+    assert message in listing
+    assert f"fix: robomate install {harness}" in listing
+
+    assert _run(harness) == 0
+    repaired = Snapshot.read(config).config()
+    if harness == "codex":
+        value = repaired["mcp_servers"]["robomate"]["startup_timeout_sec"]
+    else:
+        value = repaired["mcp"]["servers"]["robomate"]["timeout"][component]
+    assert isinstance(value, int) and value > 0
+    assert _run(harness, "list") == 0
+
+
+def test_audit_accepts_a_valid_explicit_opencode_component_timeout(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#831 r2-1: the new component validation does not reject a positive 123."""
+    monkeypatch.setattr(
+        install, "version_for", lambda name: (2, 4, 1) if name == "opencode" else None
+    )
+    assert _run("opencode") == 0
+
+    config = mcp_discovery.user_paths("opencode")[0]
+    document = Snapshot.read(config)
+    data = document.config()
+    data["mcp"]["servers"]["robomate"]["timeout"]["startup"] = 123
+    _write(config, document.update(data))
+
+    assert _run("opencode", "list") == 0
+    entry = Snapshot.read(config).config()["mcp"]["servers"]["robomate"]
+    assert entry["timeout"]["startup"] == 123
 
 
 def test_list_fix_uses_the_effective_project_scope(
@@ -1940,3 +2031,38 @@ def test_check_all_quiet_suppresses_harness_path_warnings(
 
     assert _run(None, check_all=True) == 0
     assert "cannot tell" in capsys.readouterr().err
+
+
+def test_default_prompt_approval_gets_a_review_action(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#831 r2-2: a preserved default approval policy gets a review action too."""
+    monkeypatch.setattr(install, "version_for", lambda _: (0, 171, 0))
+    assert _run("codex") == 0
+    capsys.readouterr()
+
+    config = home / ".codex/config.toml"
+    document = Snapshot.read(config)
+    data = document.config()
+    entry = data["mcp_servers"]["robomate"]
+    entry.pop("tools", None)
+    entry["default_tools_approval_mode"] = "prompt"
+    _write(config, document.update(data))
+
+    review = (
+        f'review default_tools_approval_mode = "prompt" in {install._short_path(config)}; '
+        'set "approve" for tools that should run unattended'
+    )
+    assert _run("codex", "list") == 1
+    listing = capsys.readouterr().out
+    assert review in listing
+    assert "fix: robomate install codex" not in listing
+
+    assert _run("codex") == 0
+    after = Snapshot.read(config).config()["mcp_servers"]["robomate"]
+    assert after["default_tools_approval_mode"] == "prompt"
+    assert _run("codex", "list") == 1
+    assert review in capsys.readouterr().out

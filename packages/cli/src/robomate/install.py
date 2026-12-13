@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
 import re
 import shutil
@@ -110,6 +111,45 @@ def _install_fix(harness: str, location: Location) -> str:
         return f"robomate install {harness}{suffix}"
     target = _short_path(location.path) if location.path else location.label
     return f"edit or remove the robomate entry in {target}"
+
+
+def _policy_review_fix(
+    harness: str,
+    entry: Settings,
+    tools: dict[str, Any],
+    problems: list[str],
+    location: Location,
+) -> str | None:
+    """Name the preserved operator policy that an install cannot change."""
+    target = _short_path(location.path) if location.path else location.label
+    approval_problem = any(problem.endswith("lack explicit approval") for problem in problems)
+    if harness == "codex" and approval_problem:
+        settings = _codex_tool_settings(entry)
+        explicit = sorted(
+            name
+            for name in tools
+            if isinstance(settings.get(name), dict)
+            and "approval_mode" in settings[name]
+            and settings[name]["approval_mode"] != "approve"
+        )
+        if explicit:
+            return (
+                f"review approval_mode for {', '.join(explicit)} in {target}; "
+                'set "approve" for tools that should run unattended'
+            )
+        default = entry.get("default_tools_approval_mode", "approve")
+        if default != "approve":
+            return (
+                f'review default_tools_approval_mode = "{default}" in {target}; '
+                'set "approve" for tools that should run unattended'
+            )
+    if "server disabled by client config" in problems:
+        return f"review the disabled robomate entry in {target}"
+    if "configured tool exposure limits" in problems:
+        return f"review enabled_tools/disabled_tools in {target}"
+    if "configured autoApprove differs from the tool catalog" in problems:
+        return f"review autoApprove in {target}"
+    return None
 
 
 def _read(location: Location, harness: str) -> ConfigEntry:
@@ -251,6 +291,14 @@ def _env_key(harness: str) -> str:
     return "environment" if harness == "opencode" else "env"
 
 
+def _finite_timeout(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int | float) and math.isfinite(value)
+
+
+def _positive_timeout(value: Any) -> bool:
+    return _finite_timeout(value) and value > 0
+
+
 def _config_conflict(harness: str, entry: Settings) -> str | None:
     env = entry.get(_env_key(harness), {})
     if (
@@ -291,17 +339,23 @@ def _server(
             if not isinstance(timeouts, dict):
                 timeouts = {}
             if preserve:
-                entry[timeout.field] = {
-                    **dict.fromkeys(timeout.subfields, raw_budget),
-                    **timeouts,
-                }
+                merged = {**dict.fromkeys(timeout.subfields, raw_budget), **timeouts}
+                for name in timeout.subfields:
+                    if not _positive_timeout(merged.get(name)):
+                        merged[name] = raw_budget
+                entry[timeout.field] = merged
             else:
                 entry[timeout.field] = {
                     **timeouts,
                     **dict.fromkeys(timeout.subfields, raw_budget),
                 }
         elif preserve:
-            entry.setdefault(timeout.field, raw_budget)
+            current = entry.get(timeout.field)
+            valid = (
+                _finite_timeout(current) if harness == "antigravity" else _positive_timeout(current)
+            )
+            if not valid:
+                entry[timeout.field] = raw_budget
         else:
             entry[timeout.field] = raw_budget
         env = _object(entry, _env_key(harness))
@@ -328,7 +382,8 @@ def _server(
             entry["type"] = "stdio"
         elif harness == "codex":
             if preserve:
-                entry.setdefault("startup_timeout_sec", _CODEX_STARTUP_S)
+                if not _positive_timeout(entry.get("startup_timeout_sec")):
+                    entry["startup_timeout_sec"] = _CODEX_STARTUP_S
             else:
                 entry["startup_timeout_sec"] = _CODEX_STARTUP_S
             existing = _object(entry, "tools")
@@ -343,7 +398,8 @@ def _server(
                 for name in sorted(tools):
                     _object(existing, name).setdefault("approval_mode", "approve")
         elif harness == "cline":
-            entry.setdefault("timeout", _CLINE_TIMEOUT_S)
+            if not _positive_timeout(entry.get("timeout")):
+                entry["timeout"] = _CLINE_TIMEOUT_S
             entry.setdefault("autoApprove", sorted(tools))
     return entry
 
@@ -608,6 +664,30 @@ def _timeout_report(harness: str, entry: Settings) -> str:
     env = entry.get(_env_key(harness), {})
     ad = env.get(_BUDGET, "100 s fallback") if isinstance(env, dict) else "invalid environment"
     return f"timeout {settings}; bridge timeout {ad}"
+
+
+def _timeout_setting_problems(harness: str, entry: Settings) -> list[str]:
+    """Validate timeout settings that do not bound a call or advertise the budget."""
+    problems = []
+    profile = harness_profile(harness)
+    timeout = profile.timeout if profile else None
+    if timeout is not None and timeout.subfields:
+        raw = entry.get(timeout.field)
+        if isinstance(raw, dict):
+            for name in timeout.subfields:
+                if name == timeout.call_field:
+                    continue
+                if name in raw and not _positive_timeout(raw[name]):
+                    problems.append(f"{timeout.field}.{name} must be a positive number")
+    if (
+        harness == "codex"
+        and "startup_timeout_sec" in entry
+        and not _positive_timeout(entry["startup_timeout_sec"])
+    ):
+        problems.append("startup_timeout_sec must be a positive number")
+    if harness == "cline" and "timeout" in entry and not _positive_timeout(entry["timeout"]):
+        problems.append("timeout must be a positive number")
+    return problems
 
 
 def _bridge_source(catalog: Catalog, executable: Path) -> BridgeSource:
@@ -889,6 +969,7 @@ def _audit_config(
     problems = _limits(harness, entry, catalog.schemas)
     mode = "print" if harness == "claude-code" else "headless"
     problems.extend(timeout_problems(harness, entry, mode))
+    problems.extend(_timeout_setting_problems(harness, entry))
     if command != _argv(harness) or entry != _server(
         harness, version[0], entry, catalog.schemas, preserve=True
     ):
@@ -925,7 +1006,8 @@ def _audit_config(
         for problem in problems:
             _problem(report, problem)
         report.cause = problems[0]
-        report.fix = trust_fix or _install_fix(harness, effective)
+        policy_fix = _policy_review_fix(harness, entry, catalog.schemas, problems, effective)
+        report.fix = trust_fix or policy_fix or _install_fix(harness, effective)
         return report
     if not skills_ok:
         _problem(
