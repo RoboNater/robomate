@@ -1334,7 +1334,11 @@ the harness's primary skill directory. Links point into the checkout or tool
 artifact identified by the selected executable. A native Windows link is a
 junction. The installer reports link failures and copies the canonical tree
 as a fallback. The read-only audit checks file contents, link targets, and
-retired names in effective discovery roots, including shared roots. Reinstall
+retired names in effective discovery roots, including shared roots. Where a
+root is shared with another configured harness, a stale link is retargeted only
+when every sharing harness resolves to the same source, and the installer names
+the harnesses it also serves; otherwise it refuses, naming each source.
+Reinstall
 backs up stale and retired skills outside those roots. Project skill paths are
 locally excluded from Git and must be installed in each worktree.
 
