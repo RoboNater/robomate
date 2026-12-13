@@ -967,23 +967,137 @@ def test_project_skill_tracked_conflict(
     assert not (project / ".codex/config.toml").exists()
 
 
-def test_install_preserves_other_harness_shared_link(
-    fake_bridge: Catalog, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_shared_skill_links_retarget_when_sources_agree(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """#838 test 1: shared links to another checkout move to the bridge source."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "codex": (0, 171, 0), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    for harness in ("claude-code", "codex", "opencode"):
+        assert _run(harness) == 0
+    canonical = Path(fake_bridge.source["skills"])
+    stale = tmp_path / "other checkout/skills"
+    shared_roots = (home / ".claude/skills", home / ".agents/skills")
+    for root in shared_roots:
+        for name in ("worker", "alice-orchestrator"):
+            install_skills._remove(root / name)
+            _write(stale / name / "SKILL.md", "other checkout")
+            install_skills._create_link(stale / name, root / name)
+    capsys.readouterr()
+
+    assert _run("claude-code") == 0
+    report = capsys.readouterr().out
+    assert "also serves opencode" in report
+    for name in ("worker", "alice-orchestrator"):
+        assert (home / ".claude/skills" / name).resolve() == canonical / name
+    assert any(
+        install_skills._present(backup / "0" / "worker")
+        for backup in install._backup_root().glob("skills-*")
+    )
+
+    assert _run("codex") == 0
+    assert _run("opencode") == 0
+    for root in shared_roots:
+        for name in ("worker", "alice-orchestrator"):
+            assert (root / name).resolve() == canonical / name
+    assert (
+        install.run_install(None, scope="user", list_only=True, with_rules=False, asserted=None)
+        == 0
+    )
+
+
+def test_shared_skill_link_refuses_when_sources_differ(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838 test 2: a sharing harness on another source blocks the retarget."""
     from robomate import install_skills
 
     versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
     monkeypatch.setattr(install, "version_for", versions.get)
     assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    other = tmp_path / "other checkout"
+    (other / "skills").mkdir(parents=True)
+    config = mcp_discovery.opencode_home() / "opencode.json"
+    data = jsonc_object(config.read_text(encoding="utf-8"))
+    data["mcp"]["servers"]["robomate"]["command"] = [
+        "uv",
+        "run",
+        "--locked",
+        "--project",
+        str(other),
+        "robomate",
+        "mcp",
+        "--harness",
+        "opencode",
+    ]
+    config.write_text(json.dumps(data), encoding="utf-8")
+    baseline = config.read_bytes()
     shared = home / ".claude/skills/worker"
+    stale = tmp_path / "old checkout/skills/worker"
+    _write(stale / "SKILL.md", "old checkout")
     install_skills._remove(shared)
-    source = tmp_path / "other checkout/skills/worker"
-    _write(source / "SKILL.md", "different")
-    install_skills._create_link(source, shared)
-    with pytest.raises(ValueError, match="shared by opencode and claude-code"):
-        _run("opencode")
-    assert shared.resolve() == source
-    assert not (mcp_discovery.opencode_home() / "opencode.json").exists()
+    install_skills._create_link(stale, shared)
+
+    with pytest.raises(ValueError) as error:
+        _run("claude-code")
+
+    message = str(error.value)
+    assert "shared by claude-code and opencode" in message
+    assert f"claude-code expects {Path(fake_bridge.source['skills']) / 'worker'}" in message
+    assert f"opencode expects {other / 'skills' / 'worker'}" in message
+    assert "robomate uninstall opencode" in message
+    assert shared.resolve() == stale.resolve()
+    assert config.read_bytes() == baseline
+
+
+def test_shared_skill_retarget_rolls_back_after_config_failure(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#838 test 3: a failure after retargeting restores the original link."""
+    from robomate import install_skills
+
+    versions = {"claude-code": (2, 1, 332), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    assert _run("claude-code") == 0
+    assert _run("opencode") == 0
+    stale = tmp_path / "old checkout/skills"
+    for name in ("worker", "alice-orchestrator"):
+        path = home / ".claude/skills" / name
+        install_skills._remove(path)
+        _write(stale / name / "SKILL.md", "old checkout")
+        install_skills._create_link(stale / name, path)
+    created: list[Path] = []
+    create_link = install_skills._create_link
+
+    def record(source: Path, destination: Path) -> None:
+        created.append(destination)
+        create_link(source, destination)
+
+    def failed(*_args: object, **_kwargs: object) -> None:
+        raise OSError("test config write failed")
+
+    monkeypatch.setattr(install_skills, "_create_link", record)
+    monkeypatch.setattr(install, "apply_updates", failed)
+
+    with pytest.raises(OSError, match="test config write failed"):
+        _run("claude-code")
+
+    assert created == [home / ".claude/skills/worker", home / ".claude/skills/alice-orchestrator"]
+    for name in ("worker", "alice-orchestrator"):
+        assert (home / ".claude/skills" / name).resolve() == (stale / name).resolve()
 
 
 def test_source_identity_never_inherits_the_mcp_stdin(
