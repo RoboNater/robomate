@@ -2066,3 +2066,55 @@ def test_default_prompt_approval_gets_a_review_action(
     assert after["default_tools_approval_mode"] == "prompt"
     assert _run("codex", "list") == 1
     assert review in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_legacy_migration_repairs_an_invalid_timeout_component(
+    fake_bridge: Catalog,
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    harness: str,
+) -> None:
+    """#831 r2-1: migration replaces an invalid component while keeping valid ones."""
+    versions = {"codex": (0, 171, 0), "opencode": (2, 4, 1)}
+    monkeypatch.setattr(install, "version_for", versions.get)
+    if harness == "codex":
+        config = home / ".codex/config.toml"
+        _legacy_codex_config(config, tmp_path / "legacy checkout")
+        document = Snapshot.read(config)
+        data = document.config()
+        data["mcp_servers"]["robomate"]["startup_timeout_sec"] = "not-a-timeout"
+    else:
+        config = mcp_discovery.user_paths("opencode")[0]
+        legacy = ["uv", "run", "--locked", "--project", str(tmp_path / "legacy checkout")]
+        legacy += ["robomate", "mcp", "--harness", "opencode"]
+        data = {
+            "mcp": {
+                "servers": {
+                    "robomate": {
+                        "type": "local",
+                        "command": legacy,
+                        "timeout": {
+                            "startup": "not-a-timeout",
+                            "catalog": 1800000,
+                            "execution": 1900000,
+                        },
+                    }
+                }
+            }
+        }
+        document = Snapshot.read(config) if config.exists() else None
+    _write(config, document.update(data) if document else json.dumps(data).encode("utf-8"))
+
+    assert _run(harness) == 0
+    entry = Snapshot.read(config).config()
+    if harness == "codex":
+        value = entry["mcp_servers"]["robomate"]["startup_timeout_sec"]
+        assert isinstance(value, int) and value > 0
+    else:
+        timeout = entry["mcp"]["servers"]["robomate"]["timeout"]
+        assert isinstance(timeout["startup"], int) and timeout["startup"] > 0
+        assert timeout["catalog"] == 1800000
+        assert timeout["execution"] == 1900000
+    assert _run(harness, "list") == 0
