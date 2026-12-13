@@ -71,6 +71,16 @@ live in `internal/`. Contributor and CI tools live in `dev/`.
 
 ## Validation
 
+Run the validation block below as one command with
+`uv run --locked python dev/validate.py`. It runs those steps in order, writes
+each to its own log in a temporary directory, prints
+`<step> exit <code> log <path>`, and stops at the first failure with the end of
+that log and a nonzero status. `--only <step>` and `--skip <step>` select steps
+(`sync`, `ruff-check`, `ruff-format`, `mypy`, `pytest`, `license-check`,
+`license-update`). The block stays the authority; a test compares it with the
+script's step list. Running `dev/validate.py` replaces no other rule on this
+page.
+
 On a pull request, `test` and `windows` first run the PR's added, modified or
 renamed `tests/test_*.py` files ("Run changed test files", after `mypy`); a
 failure there ends the job in a few minutes, before the full suite starts.
@@ -105,15 +115,6 @@ uv run --locked pytest -n auto
 uv run --locked python dev/dependency-licenses.py --check
 uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 ```
-
-Run the block as one command with `uv run --locked python dev/validate.py`. It
-runs those steps in order, writes each to its own log in a temporary directory,
-prints `<step> exit <code> log <path>`, and stops at the first failure with the
-end of that log and a nonzero status. `--only <step>` and `--skip <step>`
-select steps (`sync`, `ruff-check`, `ruff-format`, `mypy`, `pytest`,
-`license-check`, `license-update`). The block above stays the authority; a test
-compares it with the script's step list. Running `dev/validate.py` replaces no
-other rule on this page.
 
 The "Prove pinned tool install and upgrade" step in `test` and `windows`
 installs the PR head with `scripts/install-tool.py` from its raw URL at the head

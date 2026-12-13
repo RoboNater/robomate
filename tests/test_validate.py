@@ -173,3 +173,10 @@ def test_steps_match_the_agents_md_validation_block() -> None:
     flattened = [command for _, commands in VALIDATE.STEPS for command in commands]
 
     assert flattened == agents_validation_commands()
+
+
+def test_validation_names_the_validator_before_the_reference_block() -> None:
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    section = agents.split("## Validation", 1)[1].split("\n## ", 1)[0]
+
+    assert section.index("uv run --locked python dev/validate.py") < section.index("```sh")

@@ -91,15 +91,20 @@ def fetch_body(endpoint: str) -> bytes:
     return body.encode("utf-8")
 
 
-def patch_body(endpoint: str, body: bytes, directory: Path) -> None:
-    """Send the body as a JSON PATCH; the payload file adds no newline to it."""
-    payload_path = directory / "payload.json"
-    payload = json.dumps({"body": decode_utf8(body, "candidate")}, ensure_ascii=False)
-    payload_path.write_bytes(payload.encode("utf-8"))
+def patch_body(endpoint: str, payload_path: Path) -> None:
+    """PATCH the prepared JSON payload, whose body string adds no newline."""
     result = run_gh(["api", "--method", "PATCH", endpoint, "--input", str(payload_path)])
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").strip()
         raise EditError(f"gh api PATCH {endpoint} exited {result.returncode}: {detail}")
+
+
+def prepare_payload(body: bytes, directory: Path) -> Path:
+    """Write the PATCH payload before the final fetch, so only local work follows it."""
+    payload_path = directory / "payload.json"
+    payload = json.dumps({"body": decode_utf8(body, "candidate")}, ensure_ascii=False)
+    payload_path.write_bytes(payload.encode("utf-8"))
+    return payload_path
 
 
 def read_utf8(path: Path, label: str) -> bytes:
@@ -126,18 +131,30 @@ def decode_utf8(data: bytes, label: str) -> str:
         raise EditError(f"{label} is not valid UTF-8: {exc}") from exc
 
 
+def overlapping_occurrences(body: bytes, old: bytes) -> int:
+    """Count every match, including overlapping ones such as ana in banana."""
+    count = 0
+    start = 0
+    while True:
+        index = body.find(old, start)
+        if index < 0:
+            return count
+        count += 1
+        start = index + 1
+
+
 def build(snapshot: bytes, old: bytes, new: bytes) -> bytes:
     """Replace the body's one exact occurrence of ``old`` with ``new``."""
     if not old:
         raise EditError("the old text is empty; the anchor must occur exactly once")
-    count = snapshot.count(old)
+    count = overlapping_occurrences(snapshot, old)
     if count != 1:
         raise EditError(f"the anchor occurs {count} times in the body; it must occur exactly once")
     return snapshot.replace(old, new, 1)
 
 
-def unified(before: bytes, after: bytes, fromfile: str, tofile: str) -> str:
-    return "".join(
+def diff_records(before: bytes, after: bytes, fromfile: str, tofile: str) -> list[str]:
+    return list(
         difflib.unified_diff(
             decode_utf8(before, fromfile).splitlines(keepends=True),
             decode_utf8(after, tofile).splitlines(keepends=True),
@@ -145,6 +162,15 @@ def unified(before: bytes, after: bytes, fromfile: str, tofile: str) -> str:
             tofile=tofile,
         )
     )
+
+
+def render_diff(records: Sequence[str]) -> str:
+    """Join diff records for display; an unterminated body line gets its own record."""
+    return "".join(record if record.endswith("\n") else record + "\n" for record in records)
+
+
+def unified(before: bytes, after: bytes, fromfile: str, tofile: str) -> str:
+    return render_diff(diff_records(before, after, fromfile, tofile))
 
 
 def check(
@@ -162,18 +188,11 @@ def check(
     if unexpected:
         shown = ", ".join(f"U+{ord(char):04X}" for char in unexpected[:5])
         raise EditError(f"non-ASCII change outside the replacement: {shown}")
-    delta = list(
-        difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
-            fromfile="snapshot",
-            tofile="candidate",
-        )
-    )
-    changed = sum(1 for line in delta[2:] if line.startswith(("+", "-")))
+    records = diff_records(snapshot, candidate, "snapshot", "candidate")
+    changed = sum(1 for line in records[2:] if line.startswith(("+", "-")))
     if changed > max_changed_lines:
         raise EditError(f"changed lines {changed} exceed --max-changed-lines {max_changed_lines}")
-    return changed, "".join(delta)
+    return changed, render_diff(records)
 
 
 def print_diff(diff: str) -> None:
@@ -265,6 +284,12 @@ def apply_command(args: argparse.Namespace) -> int:
     if candidate != build(snapshot, old, new):
         raise EditError("body.md differs from the anchored replacement; rebuild the plan")
     changed, diff = check(snapshot, candidate, new, max_changed_lines)
+    payload_path = prepare_payload(candidate, directory)
+    print_diff(diff)
+    print(f"Changed lines: {changed} (maximum {max_changed_lines})")
+    # Output and payload preparation are done: only the fresh fetch, its
+    # comparison and the PATCH run from here, so another editor seen by that
+    # fetch stops the write instead of being overwritten after the diff printed.
     fresh = fetch_body(read_endpoint)
     if fresh != snapshot:
         (directory / "fresh.md").write_bytes(fresh)
@@ -272,10 +297,7 @@ def apply_command(args: argparse.Namespace) -> int:
             f"stale snapshot: {read_endpoint} changed since plan; "
             f"inspect {directory / 'fresh.md'} and rebuild"
         )
-    print(f"snapshot matches {read_endpoint}")
-    print_diff(diff)
-    print(f"Changed lines: {changed} (maximum {max_changed_lines})")
-    patch_body(write_endpoint, candidate, directory)
+    patch_body(write_endpoint, payload_path)
     print(f"wrote {write_endpoint}")
     live = fetch_body(read_endpoint)
     (directory / "live.md").write_bytes(live)

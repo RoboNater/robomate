@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
@@ -250,6 +251,7 @@ def test_apply_writes_the_exact_bytes_and_verifies(tmp_path: Path) -> None:
     [
         ("one\ntwo\n", "absent", "occurs 0 times"),
         ("dup\ndup\n", "dup", "occurs 2 times"),
+        ("banana", "ana", "occurs 2 times"),
     ],
 )
 def test_plan_refuses_a_missing_or_duplicated_anchor(
@@ -316,6 +318,65 @@ def test_apply_refuses_a_tampered_candidate(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "differs from the anchored replacement" in result.stderr
     assert gh.written_bodies() == []
+
+
+def test_diffs_show_separate_records_when_the_body_lacks_a_final_newline(
+    tmp_path: Path,
+) -> None:
+    gh = FakeGh(tmp_path, "old")
+
+    plan_result, plan_dir = plan(gh, tmp_path, "old", "new")
+    assert plan_result.returncode == 0, plan_result.stderr
+    assert "-old\n+new" in plan_result.stdout
+    assert "-old+new" not in plan_result.stdout
+
+    result = gh.run("apply", "--plan-dir", str(plan_dir))
+
+    assert result.returncode == 0, result.stderr
+    assert "-old\n+new" in result.stdout
+    assert "-old+new" not in result.stdout
+    assert gh.written_bodies() == ["new"]
+    assert gh.body == "new"
+
+
+def test_apply_finishes_output_before_the_final_fetch_and_patch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A body change made while the review diff prints is seen by the final fetch."""
+    store = {"body": "old\n"}
+    patches: list[str] = []
+    monkeypatch.setattr(EDIT, "fetch_body", lambda endpoint: store["body"].encode("utf-8"))
+
+    def patch(endpoint: str, payload_path: Path) -> None:
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        patches.append(payload["body"])
+        store["body"] = payload["body"]
+
+    monkeypatch.setattr(EDIT, "patch_body", patch)
+    old_file = write_text(tmp_path / "old.md", "old")
+    new_file = write_text(tmp_path / "new.md", "new")
+    plan_dir = tmp_path / "plan"
+    plan_args = Namespace(
+        repo="RoboNater/robomate",
+        number=985,
+        kind="issue",
+        old_file=old_file,
+        new_file=new_file,
+        max_changed_lines=2,
+        plan_dir=plan_dir,
+    )
+    assert EDIT.plan_command(plan_args) == 0
+
+    def concurrent_edit(diff: str) -> None:
+        store["body"] = "another editor\n"
+
+    monkeypatch.setattr(EDIT, "print_diff", concurrent_edit)
+
+    with pytest.raises(EDIT.EditError, match="stale snapshot"):
+        EDIT.apply_command(Namespace(plan_dir=plan_dir))
+
+    assert patches == []
+    assert store["body"] == "another editor\n"
 
 
 def test_plan_defaults_to_a_new_temporary_directory(tmp_path: Path) -> None:
