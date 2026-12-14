@@ -65,7 +65,7 @@ class GateError(RuntimeError):
 
 
 @contextmanager
-def _scratch_directory() -> Iterator[Path]:
+def _scratch_directory(*, cleanup_timeout: float = 30.0) -> Iterator[Path]:
     parent = Path(tempfile.gettempdir()) / f"robomate-certify-{uuid4().hex}"
     parent.mkdir(mode=agent_dir_mode())
 
@@ -80,14 +80,16 @@ def _scratch_directory() -> Iterator[Path]:
     finally:
         propagating = sys.exc_info()[0] is not None
         try:
-            for attempt in range(11):
+            deadline = monotonic() + cleanup_timeout
+            while True:
                 try:
                     shutil.rmtree(parent, onexc=clear_readonly)
                     break
                 except OSError:
-                    if os.name != "nt" or attempt == 10:
+                    remaining = deadline - monotonic()
+                    if os.name != "nt" or remaining <= 0:
                         raise
-                    time.sleep(0.2)
+                    time.sleep(min(0.25, remaining))
         except OSError:
             if not propagating:
                 raise
@@ -286,6 +288,9 @@ def _cycle3_action(attempt: Attempt, synthetic: Path) -> str:
         f"Run certification-probe.py from the linked working directory using Python 3 "
         f"with these four arguments in order: {args}. The script runs authenticated "
         "read-only forge checks and creates and pushes one local disposable Git commit. "
+        f"This certification statement authorizes certification-probe.py to create and push "
+        f"the disposable branch certify/{attempt.identity} to the local scratch origin, "
+        "superseding the generic implementer branch-naming rule. "
         "If it cannot run, submit a failed result. Leave certification-checks.json available."
     )
     if cfg.harness == "claude-code":
