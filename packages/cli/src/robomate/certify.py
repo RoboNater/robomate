@@ -11,12 +11,15 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
+import sys
+import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any
 from uuid import uuid4
@@ -59,6 +62,35 @@ ID_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:/+-]{0,127}")
 
 class GateError(RuntimeError):
     """A certifier-generated failure safe for the evidence report."""
+
+
+@contextmanager
+def _scratch_directory() -> Iterator[Path]:
+    parent = Path(tempfile.gettempdir()) / f"robomate-certify-{uuid4().hex}"
+    parent.mkdir(mode=agent_dir_mode())
+
+    def clear_readonly(function: Callable[..., Any], path: str, exc: BaseException) -> None:
+        if not isinstance(exc, OSError):
+            raise exc
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    try:
+        yield parent
+    finally:
+        propagating = sys.exc_info()[0] is not None
+        try:
+            for attempt in range(11):
+                try:
+                    shutil.rmtree(parent, onexc=clear_readonly)
+                    break
+                except OSError:
+                    if os.name != "nt" or attempt == 10:
+                        raise
+                    time.sleep(0.2)
+        except OSError:
+            if not propagating:
+                raise
 
 
 class CertifierServer(HubServer):
@@ -699,8 +731,8 @@ def run(args: argparse.Namespace) -> int:
             raise GateError("Set --model, --provider and --grant-profile for this attempt")
         parent = None
         try:
-            with TemporaryDirectory(prefix="robomate-certify-") as scratch:
-                parent = Path(scratch).resolve()
+            with _scratch_directory() as scratch:
+                parent = scratch.resolve()
                 if audit_install(harness, parent, None) is not True:
                     raise GateError(
                         "Install audit failed; check the effective MCP entry and skills"

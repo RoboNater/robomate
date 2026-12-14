@@ -2,7 +2,11 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
+import stat
 import sys
+import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +18,7 @@ import httpx
 import pytest
 from agent_hub.store import HubStore
 from agent_hub_common import AgentProfile
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.discovery import HubEndpoint
 from robomate import certify, certify_probe, endurance
 from robomate.certify_report import Attempt, Configuration, record
@@ -64,6 +69,87 @@ def arguments(**kwargs: Any) -> argparse.Namespace:
         }
         | kwargs
     )
+
+
+def test_scratch_uses_agent_directory_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append(mode)
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with certify._scratch_directory() as scratch:
+        assert scratch.parent == tmp_path
+        assert calls == [agent_dir_mode()]
+        if os.name != "nt":
+            assert stat.S_IMODE(scratch.stat().st_mode) == 0o700
+    assert not scratch.exists()
+
+
+def test_scratch_removes_readonly_objects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    error = None
+    try:
+        with certify._scratch_directory() as scratch:
+            obj = scratch / "objects" / "ab" / "object"
+            obj.parent.mkdir(parents=True)
+            obj.write_text("object", encoding="utf-8")
+            obj.chmod(stat.S_IREAD)
+    except OSError as exc:
+        error = exc
+    assert error is None
+    assert not scratch.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows cleanup retry")
+def test_scratch_retries_transient_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    original = shutil.rmtree
+    calls = 0
+
+    def transient(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PermissionError("still in use")
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", transient)
+    error = None
+    try:
+        with certify._scratch_directory() as scratch:
+            assert scratch.exists()
+    except OSError as exc:
+        error = exc
+    assert error is None
+    assert calls == 2
+    assert not scratch.exists()
+
+
+def test_cleanup_failure_preserves_gate_error_in_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda harness: (0, 170, 0))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(certify, "audit_install", lambda *args: False)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr(shutil, "rmtree", fail_cleanup)
+    assert certify.run(arguments()) == 1
+    [report] = (tmp_path / "certify").glob("*.md")
+    evidence = report.read_text(encoding="utf-8")
+    assert "Install audit failed" in evidence
+    assert "Scratch directory" in evidence and "Cleanup failed" in evidence
 
 
 @pytest.mark.parametrize("leftover", ["idle", "busy", "released"])
