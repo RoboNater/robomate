@@ -118,7 +118,7 @@ def test_scratch_retries_transient_cleanup_error(
         now += seconds
 
     monkeypatch.setattr(certify, "monotonic", lambda: now)
-    monkeypatch.setattr(certify.time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", sleep)
 
     def transient(*args: Any, **kwargs: Any) -> None:
         nonlocal calls
@@ -155,7 +155,7 @@ def test_scratch_cleanup_timeout_is_configurable(
         raise PermissionError("still in use")
 
     monkeypatch.setattr(certify, "monotonic", lambda: now)
-    monkeypatch.setattr(certify.time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", sleep)
     monkeypatch.setattr(shutil, "rmtree", locked)
     with pytest.raises(PermissionError), certify._scratch_directory(cleanup_timeout=0.5):
         pass
