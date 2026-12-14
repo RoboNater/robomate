@@ -114,7 +114,7 @@ Function envDetectPage
     ; Check for harnesses
     StrCpy $1 "$1$\r$\nHarness CLIs on PATH:$\r$\n"
 
-    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" claude 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\where.exe" claude'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -123,7 +123,7 @@ Function envDetectPage
         StrCpy $1 "$1  [--]  claude not found$\r$\n"
     ${EndIf}
 
-    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" codex 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\where.exe" codex'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -132,7 +132,7 @@ Function envDetectPage
         StrCpy $1 "$1  [--]  codex not found$\r$\n"
     ${EndIf}
 
-    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" opencode 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\where.exe" opencode'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -141,7 +141,7 @@ Function envDetectPage
         StrCpy $1 "$1  [--]  opencode not found$\r$\n"
     ${EndIf}
 
-    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" agy 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\where.exe" agy'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -215,7 +215,6 @@ Function optionsPage
 
     ${NSD_CreateCheckbox} 0 52u 100% 12u "Clone a checkout for scripted runs (start-run.py, agent-launcher.py)"
     Pop $checkoutCheck
-
 
     ${NSD_CreateLabel} 20u 68u 60u 12u "Checkout path:"
     Pop $0
