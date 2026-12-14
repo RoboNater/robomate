@@ -212,20 +212,22 @@ database, and resuming agents. The operator performs the raw database edits.
 For Claude Code and Codex, `agent-launcher.py doctor` uses the operator's
 existing harness home and login by default. It leaves
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` unchanged,
-including leaving them absent when unset. User hooks, plugins and skills may
-still load: this is an intentional operator-profile consultation, and those
-customizations are acceptable. Choose `--clean-login` for a separate profile.
+including leaving them absent when unset. Claude Code hooks, plugins and skills
+may still load; Codex apps, hooks and plugins are disabled. Choose `--clean-login` for a separate profile.
 No team session is resumed or team credentials copied.
 
 The launcher passes `--strict-mcp-config` without `--mcp-config` and
 `--permission-mode default` to Claude Code. For Codex it reads
-`codex mcp list --json`, disables each configured server with
+`codex mcp list --json` with apps, hooks and plugins disabled so plugin MCP
+servers cannot break verification, disables each configured server with
 `-c mcp_servers.<name>.enabled=false`, and rechecks with the same launch
 settings and overrides. Special server names use quoted inline-table keys.
 Any enabled server, unreadable listing or failed check refuses startup and
 recommends `--clean-login`. `mcp_servers={}` does **not** clear existing servers
 on codex-cli 0.167.0. Codex also gets explicit `approval_policy=on-request` and
-`sandbox_mode=workspace-write`. Disabled servers can remain visible in the
+`sandbox_mode=workspace-write`, selected write roots via
+`sandbox_workspace_write.writable_roots`, and on Windows
+`windows.sandbox=unelevated`. Disabled servers can remain visible in the
 configuration listing but supply no tools. These flags override user defaults;
 they do not remove the operator's other customizations.
 
