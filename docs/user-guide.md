@@ -58,9 +58,12 @@ MSYS2 if you need the wizard to bootstrap standalone uv. The wizard can also
 install Python 3.12 through uv and configure the harnesses it finds. Stop
 running hubs and agents before replacing an existing installation.
 
-Choose a new or empty directory for the optional checkout. The corporate
-certificate option lets uv use Windows system trust. Git retains its own TLS
-configuration. Setup writes its log to `%LOCALAPPDATA%\robomate\setup.log` and
+Use the absolute path to a new or empty directory for the optional checkout.
+The corporate certificate option lets uv use Windows system trust. The uv
+bootstrap uses MSYS2 curl's trust configuration. If your proxy requires
+Windows certificate trust, install standalone uv beforehand. Git reads the
+Windows profile's Git configuration. Setup logs to
+`%LOCALAPPDATA%\robomate\setup.log` and
 offers to open it after a successful run. Open a new terminal before trying
 `robomate --help`.
 

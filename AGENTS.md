@@ -58,6 +58,7 @@ skills/               orchestrator join skill and retired skill pointers
 tests/                one test_<module>.py per module, top-level
 scripts/              operator commands; scripts/poc/ is frozen and not maintained
 internal/             launcher and support modules
+installer/            Windows NSIS wizard and MSYS2 setup script
 dev/                  contributor and CI tools, including test fakes
 docs/development/     milestone plans and operator procedures
 docs/historical/      frozen PoC docs: edit only to repair a link

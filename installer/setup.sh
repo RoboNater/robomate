@@ -46,14 +46,26 @@ bootstrap_uv() (
     local destination=$1 script
     script=$(mktemp)
     trap 'rm -f -- "$script"' EXIT
-    curl --proto '=https' --proto-redir '=https' -fsSL \
-        "https://astral.sh/uv/$bootstrap_uv_version/install.sh" -o "$script"
+    if ! curl --proto '=https' --proto-redir '=https' -fsSL \
+        "https://astral.sh/uv/$bootstrap_uv_version/install.sh" -o "$script"; then
+        die 'Could not download uv. If your proxy requires Windows certificate trust, install standalone uv first.'
+    fi
     UV_INSTALL_DIR="$destination" UV_NO_MODIFY_PATH=1 sh "$script"
 )
 
 setup() {
-    local ref=${ROBOMATE_REF:-}
+    local ref=${ROBOMATE_REF:-} checkout=
     [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || die 'ROBOMATE_REF must be a full, lowercase commit SHA.'
+    if [[ -n "${ROBOMATE_CHECKOUT:-}" ]]; then
+        checkout=$(shell_path "$ROBOMATE_CHECKOUT")
+        [[ "$checkout" == /* ]] || die 'Choose an absolute path for the optional checkout.'
+    fi
+
+    # MSYS2 login may set HOME to /home/<user>. Native Git looks at HOME first.
+    if [[ -n "${USERPROFILE:-}" ]]; then
+        HOME=$(shell_path "$USERPROFILE")
+        export HOME
+    fi
     git --version || die 'Git is required. Install Git for Windows and add it to PATH.'
 
     if [[ "${CORP_MODE:-0}" == 1 ]]; then
@@ -61,9 +73,7 @@ setup() {
         printf '%s\n' 'uv will use system certificate trust. Git uses its existing trust configuration.'
     fi
 
-    local user_dir=${USERPROFILE:-$HOME} uv_bin uv
-    user_dir=$(shell_path "$user_dir")
-    uv_bin="$user_dir/.local/bin"
+    local uv_bin="$HOME/.local/bin" uv
     export PATH="$uv_bin:$PATH"
     uv=$(type -P uv || true)
     if [[ -z "$uv" ]] || ! uv_supported "$uv"; then
@@ -82,14 +92,17 @@ setup() {
     UV=$(native_path "$uv")
     "$uv" --version
 
-    if ! "$uv" python find --no-project "$python_version"; then
+    local python_path
+    if ! python_path=$("$uv" python find --no-project "$python_version"); then
         [[ "${INSTALL_PYTHON:-1}" == 1 ]] ||
             die "Install Python $python_version or enable uv-managed Python downloads."
         "$uv" python install "$python_version"
+        python_path=$("$uv" python find --no-project "$python_version")
     fi
+    export UV_PYTHON="$python_path"
 
     # The supported installer handles the locked pins, staging and verification.
-    if ! "$uv" run --no-project --python "$python_version" \
+    if ! "$uv" run --no-project --python "$UV_PYTHON" \
         "$raw/$ref/scripts/install-tool.py" --ref "$ref"; then
         die "The pinned robomate install failed. See the installer's diagnostic above."
     fi
@@ -125,9 +138,7 @@ setup() {
     fi
     (( status == 0 )) || die 'Harness configuration failed. See the diagnostics above.'
 
-    if [[ -n "${ROBOMATE_CHECKOUT:-}" ]]; then
-        local checkout
-        checkout=$(shell_path "$ROBOMATE_CHECKOUT")
+    if [[ -n "$checkout" ]]; then
         printf 'Cloning %s at %s into %s\n' "$repository" "$ref" "$checkout"
         git clone --no-checkout -- "$repository" "$checkout"
         git -C "$checkout" fetch --no-tags origin "$ref"
