@@ -45,6 +45,28 @@ With uv's tool bin directory on `PATH` (`uv tool update-shell`), run
 The tool includes the CLI, its runtime packages, the role guides and the skills
 and can run after you remove any temporary checkout.
 
+### Windows installer preview
+
+The **Build Installer** workflow produces a seven-day test artifact for a
+selected commit, branch, or tag. The wizard displays the resolved commit and
+uses the same supported installer and optional source checkout at that commit.
+Release downloads are gated on [Windows desktop validation](https://github.com/RoboNater/robomate/issues/993).
+
+For preview testing, install MSYS2 and Git for Windows first and make Git and
+any harness CLIs available on Windows PATH. Install `curl` and `unzip` in
+MSYS2 if you need the wizard to bootstrap standalone uv. The wizard can also
+install Python 3.12 through uv and configure the harnesses it finds. Stop
+running hubs and agents before replacing an existing installation.
+
+Use the absolute path to a new or empty directory for the optional checkout.
+The corporate certificate option lets uv use Windows system trust. The uv
+bootstrap uses MSYS2 curl's trust configuration. If your proxy requires
+Windows certificate trust, install standalone uv beforehand. Git reads the
+Windows profile's Git configuration. Setup logs to
+`%LOCALAPPDATA%\robomate\setup.log` and
+offers to open it after a successful run. Open a new terminal before trying
+`robomate --help`.
+
 ## Prepare a source checkout
 
 This step is optional and only makes the first launch from a robomate checkout
