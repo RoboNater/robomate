@@ -145,6 +145,14 @@ def _loopback_git_remote(remote: Path, token: str) -> Iterator[str]:
         def log_message(self, format: str, *args: object) -> None:
             pass
 
+        def send_error(
+            self, code: int, message: str | None = None, explain: str | None = None
+        ) -> None:
+            if code == 501:
+                self.respond(404)
+            else:
+                super().send_error(code, message, explain)
+
         def respond(self, status: int, body: bytes = b"", content_type: str = "text/plain") -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)

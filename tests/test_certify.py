@@ -88,6 +88,7 @@ def test_loopback_git_remote(tmp_path: Path) -> None:
                 url + "/info/refs?service=bad",
             ):
                 assert client.get(path).status_code == 404
+            assert client.put(url + "/git-receive-pack").status_code == 404
             assert (
                 client.post(url + "/git-receive-pack", content=b"x" * (1024 * 1024 + 1)).status_code
                 == 413
