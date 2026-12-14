@@ -3,21 +3,45 @@
 ; Built by GitHub Actions; see .github/workflows/build-installer.yml
 
 ;---------------------------------------------------------------------------
-; Build-time defines (set by makensis -D or in the workflow)
-;   ROBOMATE_VERSION  display version          (default "dev")
-;   ROBOMATE_REF      git ref to pin           (default "main")
-;   ROBOMATE_SOURCE   git URL or PyPI name     (default git+https://...)
+; Pass the selected commit to makensis as ROBOMATE_REF.
+; ROBOMATE_VERSION is a display and filename label.
 ;---------------------------------------------------------------------------
 
 !ifndef ROBOMATE_VERSION
   !define ROBOMATE_VERSION "dev"
 !endif
 !ifndef ROBOMATE_REF
-  !define ROBOMATE_REF "main"
+  !error "Define ROBOMATE_REF as a full, lowercase commit SHA."
 !endif
-!ifndef ROBOMATE_SOURCE
-  !define ROBOMATE_SOURCE "git+https://github.com/RoboNater/robomate.git"
+
+; Normalize each hex digit to x, then require exactly 40 digits.
+!searchreplace ref_check "${ROBOMATE_REF}" "x" "!"
+!macro NormalizeHex digit
+    !searchreplace ref_next "${ref_check}" "${digit}" "x"
+    !undef ref_check
+    !define ref_check "${ref_next}"
+    !undef ref_next
+!macroend
+!insertmacro NormalizeHex 0
+!insertmacro NormalizeHex 1
+!insertmacro NormalizeHex 2
+!insertmacro NormalizeHex 3
+!insertmacro NormalizeHex 4
+!insertmacro NormalizeHex 5
+!insertmacro NormalizeHex 6
+!insertmacro NormalizeHex 7
+!insertmacro NormalizeHex 8
+!insertmacro NormalizeHex 9
+!insertmacro NormalizeHex a
+!insertmacro NormalizeHex b
+!insertmacro NormalizeHex c
+!insertmacro NormalizeHex d
+!insertmacro NormalizeHex e
+!insertmacro NormalizeHex f
+!if "${ref_check}" != "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  !error "ROBOMATE_REF must be a full, lowercase commit SHA."
 !endif
+!undef ref_check
 
 ;---------------------------------------------------------------------------
 ; General
@@ -25,9 +49,9 @@
 
 Name "robomate ${ROBOMATE_VERSION}"
 OutFile "robomate-setup-${ROBOMATE_VERSION}.exe"
-InstallDir "$PROFILE\robomate-installer"
+Unicode true
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 
 ;---------------------------------------------------------------------------
 ; Modern UI 2
@@ -36,19 +60,12 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
-!include "FileFunc.nsh"
-!include "WordFunc.nsh"
 
 !define MUI_ABORTWARNING
-; !define MUI_ICON "resources\icon.ico"
-; !define MUI_UNICON "resources\icon.ico"
 
 Var MSYS2_DIR
-Var MSYS2_BASH
-Var MSYS2_FOUND
 Var CORP_MODE
 Var CHECKOUT_DIR
-Var WANT_CHECKOUT
 Var SETUP_LOG
 Var SETUP_EXIT
 
@@ -57,10 +74,13 @@ Var SETUP_EXIT
 ;---------------------------------------------------------------------------
 
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "resources\license.txt"
+!insertmacro MUI_PAGE_LICENSE "..\LICENSE"
 Page custom envDetectPage envDetectPageLeave
 Page custom optionsPage optionsPageLeave
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_SHOWREADME ""
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Open setup log"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION openLog
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_LANGUAGE "English"
@@ -79,44 +99,11 @@ Function envDetectPage
         Abort
     ${EndIf}
 
-    ; --- Detect MSYS2 ---
-    StrCpy $MSYS2_FOUND "0"
-    StrCpy $MSYS2_DIR ""
-
-    ; Check common locations
-    IfFileExists "C:\msys64\usr\bin\bash.exe" 0 +3
-        StrCpy $MSYS2_DIR "C:\msys64"
-        StrCpy $MSYS2_FOUND "1"
-        Goto msys2_done
-
-    IfFileExists "$PROGRAMFILES\MSYS2\usr\bin\bash.exe" 0 +3
-        StrCpy $MSYS2_DIR "$PROGRAMFILES\MSYS2"
-        StrCpy $MSYS2_FOUND "1"
-        Goto msys2_done
-
-    IfFileExists "$PROGRAMFILES64\MSYS2\usr\bin\bash.exe" 0 +3
-        StrCpy $MSYS2_DIR "$PROGRAMFILES64\MSYS2"
-        StrCpy $MSYS2_FOUND "1"
-        Goto msys2_done
-
-    ; Check registry (MSYS2 sometimes registers here)
-    ReadRegStr $0 HKCU "Software\MSYS2" "InstallDir"
-    StrCmp $0 "" msys2_done 0
-    IfFileExists "$0\usr\bin\bash.exe" 0 msys2_done
-        StrCpy $MSYS2_DIR $0
-        StrCpy $MSYS2_FOUND "1"
-
-    msys2_done:
-
-    ${If} $MSYS2_FOUND == "1"
-        StrCpy $MSYS2_BASH "$MSYS2_DIR\usr\bin\bash.exe"
-    ${EndIf}
-
     ; --- Build detection summary ---
     StrCpy $1 "Environment Detection$\r$\n"
     StrCpy $1 "$1==============================$\r$\n$\r$\n"
 
-    ${If} $MSYS2_FOUND == "1"
+    ${If} $MSYS2_DIR != ""
         StrCpy $1 "$1[OK]  MSYS2 found: $MSYS2_DIR$\r$\n"
     ${Else}
         StrCpy $1 "$1[!!]  MSYS2 not found.$\r$\n"
@@ -124,25 +111,10 @@ Function envDetectPage
         StrCpy $1 "$1      Then re-run this installer.$\r$\n"
     ${EndIf}
 
-    ; Check for uv in known locations
-    IfFileExists "$PROFILE\.local\bin\uv.exe" 0 +3
-        StrCpy $1 "$1[OK]  Standalone uv found: $PROFILE\.local\bin\uv.exe$\r$\n"
-        Goto uv_done
-
-    ; Check MSYS2 home
-    ${If} $MSYS2_FOUND == "1"
-        IfFileExists "$MSYS2_DIR\home\$USERNAME\.local\bin\uv.exe" 0 +3
-            StrCpy $1 "$1[OK]  Standalone uv found: $MSYS2_DIR\home\$USERNAME\.local\bin\uv.exe$\r$\n"
-            Goto uv_done
-    ${EndIf}
-
-    StrCpy $1 "$1[--]  uv not found — will be installed$\r$\n"
-    uv_done:
-
     ; Check for harnesses
     StrCpy $1 "$1$\r$\nHarness CLIs on PATH:$\r$\n"
 
-    nsExec::ExecToStack 'cmd /c where claude 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" claude 2>nul'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -151,7 +123,7 @@ Function envDetectPage
         StrCpy $1 "$1  [--]  claude not found$\r$\n"
     ${EndIf}
 
-    nsExec::ExecToStack 'cmd /c where codex 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" codex 2>nul'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -160,7 +132,7 @@ Function envDetectPage
         StrCpy $1 "$1  [--]  codex not found$\r$\n"
     ${EndIf}
 
-    nsExec::ExecToStack 'cmd /c where opencode 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" opencode 2>nul'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -169,7 +141,7 @@ Function envDetectPage
         StrCpy $1 "$1  [--]  opencode not found$\r$\n"
     ${EndIf}
 
-    nsExec::ExecToStack 'cmd /c where agy 2>nul'
+    nsExec::ExecToStack '"$SYSDIR\cmd.exe" /d /c "$SYSDIR\where.exe" agy 2>nul'
     Pop $0
     Pop $2
     ${If} $0 == 0
@@ -189,9 +161,29 @@ Function envDetectPage
     nsDialogs::Show
 FunctionEnd
 
+; Use the same detection path for interactive and silent invocation.
+!macro FindMsys2At candidate
+    ${If} ${FileExists} "${candidate}\usr\bin\bash.exe"
+    ${AndIf} ${FileExists} "${candidate}\usr\bin\env.exe"
+        StrCpy $MSYS2_DIR "${candidate}"
+        Return
+    ${EndIf}
+!macroend
+
+Function .onInit
+    StrCpy $CORP_MODE "0"
+    !insertmacro FindMsys2At "C:\msys64"
+    !insertmacro FindMsys2At "$PROGRAMFILES\MSYS2"
+    !insertmacro FindMsys2At "$PROGRAMFILES64\MSYS2"
+    ReadRegStr $0 HKCU "Software\MSYS2" "InstallDir"
+    ${If} $0 != ""
+        !insertmacro FindMsys2At "$0"
+    ${EndIf}
+FunctionEnd
+
 Function envDetectPageLeave
-    ${If} $MSYS2_FOUND != "1"
-        MessageBox MB_YESNO "MSYS2 was not found. The installer requires MSYS2.$\r$\n$\r$\nInstall MSYS2 from https://www.msys2.org/ first.$\r$\n$\r$\nContinue anyway?" IDYES +2
+    ${If} $MSYS2_DIR == ""
+        MessageBox MB_OK|MB_ICONSTOP "Install MSYS2 from https://www.msys2.org/ and run the installer again."
         Abort
     ${EndIf}
 FunctionEnd
@@ -217,20 +209,25 @@ Function optionsPage
     CreateFont $1 "Segoe UI" 11 700
     SendMessage $0 ${WM_SETFONT} $1 1
 
-    ${NSD_CreateCheckbox} 0 32u 100% 12u "Corporate mode (apply SSL certificate fixes for proxy environments)"
+    ${NSD_CreateCheckbox} 0 32u 100% 12u "Use Windows certificate trust for uv (corporate proxies)"
     Pop $corpCheck
-    ${NSD_SetState} $corpCheck ${BST_UNCHECKED}
+    ${NSD_SetState} $corpCheck $CORP_MODE
 
     ${NSD_CreateCheckbox} 0 52u 100% 12u "Clone a checkout for scripted runs (start-run.py, agent-launcher.py)"
     Pop $checkoutCheck
-    ${NSD_SetState} $checkoutCheck ${BST_UNCHECKED}
+
 
     ${NSD_CreateLabel} 20u 68u 60u 12u "Checkout path:"
     Pop $0
 
     ${NSD_CreateText} 80u 66u 220u 14u "$PROFILE\robomate"
     Pop $checkoutInput
-    EnableWindow $checkoutInput 0
+    ${If} $CHECKOUT_DIR != ""
+        ${NSD_SetState} $checkoutCheck ${BST_CHECKED}
+        ${NSD_SetText} $checkoutInput $CHECKOUT_DIR
+    ${Else}
+        EnableWindow $checkoutInput 0
+    ${EndIf}
 
     ${NSD_OnClick} $checkoutCheck optionsToggleCheckout
 
@@ -256,10 +253,12 @@ Function optionsPageLeave
 
     ${NSD_GetState} $checkoutCheck $0
     ${If} $0 == ${BST_CHECKED}
-        StrCpy $WANT_CHECKOUT "1"
         ${NSD_GetText} $checkoutInput $CHECKOUT_DIR
+        ${If} $CHECKOUT_DIR == ""
+            MessageBox MB_OK|MB_ICONSTOP "Enter a path for the source checkout."
+            Abort
+        ${EndIf}
     ${Else}
-        StrCpy $WANT_CHECKOUT "0"
         StrCpy $CHECKOUT_DIR ""
     ${EndIf}
 FunctionEnd
@@ -268,78 +267,46 @@ FunctionEnd
 ; Install section
 ;---------------------------------------------------------------------------
 
+; Pass wizard choices as data through the process environment.
+!macro SetSetupEnvironment name value
+    StrCpy $0 "${value}"
+    System::Call 'Kernel32::SetEnvironmentVariableW(w "${name}", w r0) i .r1'
+    ${If} $1 == 0
+        SetErrorLevel 1
+        Abort "Could not set ${name} for setup."
+    ${EndIf}
+!macroend
+
 Section "Install" SecInstall
-    SetOutPath $INSTDIR
-    SetDetailsPrint textonly
-
-    ; Extract setup.sh
+    ${If} $MSYS2_DIR == ""
+        SetErrorLevel 1
+        Abort "MSYS2 is required. Install it from https://www.msys2.org/ and retry."
+    ${EndIf}
+    InitPluginsDir
+    SetOutPath $PLUGINSDIR
     File "setup.sh"
-
-    ; Build an env file that setup.sh sources — avoids quoting issues in
-    ; the NSIS→bash command line.
-    StrCpy $SETUP_LOG "$INSTDIR\setup.log"
-
-    FileOpen $0 "$INSTDIR\setup-env.sh" w
-    FileWrite $0 '#!/usr/bin/env bash$\n'
-    FileWrite $0 'export ROBOMATE_SOURCE="${ROBOMATE_SOURCE}"$\n'
-    FileWrite $0 'export ROBOMATE_REF="${ROBOMATE_REF}"$\n'
-    FileWrite $0 'export INSTALL_UV=1$\n'
-    FileWrite $0 'export INSTALL_PYTHON=1$\n'
-    FileWrite $0 'export PYTHON_VERSION=3.12$\n'
-    FileWrite $0 'export CORP_MODE=$CORP_MODE$\n'
-
-    ; Convert LOG_FILE path to forward slashes for bash
-    StrCpy $1 $SETUP_LOG
-    ${WordReplace} $1 "\" "/" "+" $2
-    FileWrite $0 'export LOG_FILE="$2"$\n'
-
-    ${If} $WANT_CHECKOUT == "1"
-        StrCpy $1 $CHECKOUT_DIR
-        ${WordReplace} $1 "\" "/" "+" $2
-        FileWrite $0 'export ROBOMATE_CHECKOUT="$2"$\n'
+    ClearErrors
+    CreateDirectory "$LOCALAPPDATA\robomate"
+    ${If} ${Errors}
+        SetErrorLevel 1
+        Abort "Could not create the setup log directory."
     ${EndIf}
 
-    FileClose $0
+    StrCpy $SETUP_LOG "$LOCALAPPDATA\robomate\setup.log"
+    !insertmacro SetSetupEnvironment "ROBOMATE_REF" "${ROBOMATE_REF}"
+    !insertmacro SetSetupEnvironment "ROBOMATE_CHECKOUT" "$CHECKOUT_DIR"
+    !insertmacro SetSetupEnvironment "CORP_MODE" "$CORP_MODE"
+    !insertmacro SetSetupEnvironment "LOG_FILE" "$SETUP_LOG"
 
-    ; Build a runner script that sources the env then runs setup.sh.
-    ; This avoids all quoting headaches in the nsExec line.
-    StrCpy $1 $INSTDIR
-    ${WordReplace} $1 "\" "/" "+" $3
-
-    FileOpen $0 "$INSTDIR\run-setup.sh" w
-    FileWrite $0 '#!/usr/bin/env bash$\n'
-    FileWrite $0 'export MSYSTEM=UCRT64$\n'
-    FileWrite $0 'source "$3/setup-env.sh"$\n'
-    FileWrite $0 'exec bash "$3/setup.sh"$\n'
-    FileClose $0
-
-    ; Run through MSYS2 bash
-    DetailPrint "Running setup via MSYS2 UCRT64 bash..."
-    DetailPrint "This may take several minutes (downloading packages)..."
-
-    nsExec::ExecToLog '"$MSYS2_BASH" --login "$INSTDIR\run-setup.sh"'
+    DetailPrint "Running setup via MSYS2 UCRT64. Log: $SETUP_LOG"
+    nsExec::ExecToLog '"$MSYS2_DIR\usr\bin\env.exe" MSYSTEM=UCRT64 MSYS2_PATH_TYPE=inherit CHERE_INVOKING=1 /usr/bin/bash --login ./setup.sh'
     Pop $SETUP_EXIT
-
-    ${If} $SETUP_EXIT == 0
-        DetailPrint "Setup completed successfully!"
-    ${Else}
-        DetailPrint "Setup finished with errors (exit code: $SETUP_EXIT)"
-        DetailPrint "Check the log at: $SETUP_LOG"
+    ${If} $SETUP_EXIT != 0
+        SetErrorLevel 1
+        Abort "Setup failed ($SETUP_EXIT). See the details and $SETUP_LOG."
     ${EndIf}
-
-    ; Copy log to a user-visible location
-    CopyFiles /SILENT "$SETUP_LOG" "$PROFILE\robomate-setup.log"
-
 SectionEnd
 
-;---------------------------------------------------------------------------
-; Finish page customization
-;---------------------------------------------------------------------------
-
-!define MUI_FINISHPAGE_SHOWREADME ""
-!define MUI_FINISHPAGE_SHOWREADME_TEXT "Open setup log"
-!define MUI_FINISHPAGE_SHOWREADME_FUNCTION openLog
-
 Function openLog
-    ExecShell "open" "$PROFILE\robomate-setup.log"
+    ExecShell "open" "$SETUP_LOG"
 FunctionEnd
