@@ -27,6 +27,7 @@ from agent_hub.main import HubServer
 from agent_hub.store import AgentRecord, HubStore
 from agent_hub.worktrees import WorktreeManager
 from agent_hub_common import AgentStatus, HubSettings, TaskState
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.config import DEFAULT_LOST_AFTER_S
 from agent_hub_common.config_layers import default_worktree_root
 from agent_hub_common.discovery import write_hub_json
@@ -530,7 +531,7 @@ async def _attempt(root: Path, attempt: Attempt) -> None:
     # mkdir is the namespace claim. Stop before opening a hub or consuming rows
     # whenever the destination already exists, even if it appears empty.
     try:
-        root.mkdir(mode=0o700)
+        root.mkdir(mode=agent_dir_mode())
     except FileExistsError as exc:
         raise GateError("Attempt namespace already exists; use a fresh attempt") from exc
     started = False

@@ -48,6 +48,21 @@ HARNESS = load("mock_harness_cli", ROOT / "dev/fakes/mock-harness.py")
 APPEND = load("log_append_test", ROOT / "internal" / "log_append.py")
 
 
+def test_agent_directories_use_agent_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Path, int]] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append((path, mode))
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(START, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    START.create_lane_tmp_dir(tmp_path / "lane")
+    START.private_dir(tmp_path / "private")
+    assert calls == [(tmp_path / "lane", 0o755), (tmp_path / "private", 0o755)]
+
+
 def settings(*words: str) -> tuple[dict[str, Any], dict[str, Any]]:
     values, policy = START.settings(START.parser().parse_args(list(words)))
     return values, policy

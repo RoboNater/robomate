@@ -98,6 +98,27 @@ async def test_refuses_attempt_namespace_with_matching_rows_and_telemetry(tmp_pa
         endurance.require_fresh_telemetry(rows)
 
 
+async def test_attempt_uses_agent_mode_for_root_but_private_mode_for_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "attempt"
+    calls: list[tuple[Path, int]] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append((path, mode))
+        if path == root / "state":
+            raise RuntimeError("stop after state")
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(certify, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(certify, "_prepare_repository", lambda _: (root, root))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with pytest.raises(RuntimeError, match="stop after state"):
+        await certify._attempt(root, Attempt(uuid4().hex, configuration(), "Join line"))
+    assert calls == [(root, 0o755), (root / "state", 0o700)]
+
+
 def test_failed_skill_audit_records_setup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

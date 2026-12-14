@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.launch_env import harness_path
 from opencode_headless import OpenCodeConfigError as OpenCodeConfigError
 
@@ -141,7 +142,7 @@ def claude_lane_tmp_problem(
         return None
     probe_path = lane_tmp / f"{CLAUDE_SOCKET_PREFIX}{uuid.uuid4().hex[:16]}.sock"
     try:
-        lane_tmp.mkdir(parents=True, mode=0o700, exist_ok=True)
+        lane_tmp.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as test:
             test.bind(str(probe_path))
     except OSError as exc:
