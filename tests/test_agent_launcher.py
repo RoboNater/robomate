@@ -4728,7 +4728,8 @@ def test_doctor_codex_probe_receives_sandbox_and_feature_flags(
 
     def capture(argv: list[str], *, environment: dict[str, str], cwd: str) -> list[str]:
         calls.append(argv.copy())
-        return original(argv, environment=environment, cwd=cwd)
+        result: list[str] = original(argv, environment=environment, cwd=cwd)
+        return result
 
     monkeypatch.setattr(CLI, "doctor_codex_mcp_flags", capture)
     assert (
