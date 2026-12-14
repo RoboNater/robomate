@@ -8,10 +8,10 @@ listed below. Scripted fixture runs exercise the certifier itself.
 
 | Harness | Exact version | OS | Execution mode | Observed grant profile | Target tier | Certification | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Claude Code | 2.1.312 | Linux | Joined launcher | Shell sandbox with token-directory read deny | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
-| Codex | 0.164.0 | Linux | Joined launcher | Workspace-write with scoped Git roots, guide-only token read boundary | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
-| Claude Code | 2.1.337 | Linux | Print | `claude-code-linux-sandbox-v1`: shell sandbox with token-directory read deny | MVP | Blocked by certify's cycle-2 text (0/1) | [gitlab-box evidence](evidence/m3-certify-claude-code-2.1.337.md) |
-| Codex | 0.174.0 | Linux | Headless | `codex-linux-workspace-write-v1`: workspace-write, guide-only token read boundary | MVP | Blocked by certify's join-line hold (0/2) | [gitlab-box evidence](evidence/m3-certify-codex-0.174.0.md) |
+| Claude Code | 2.1.337 | Linux | Joined launcher | Shell sandbox with token-directory read deny, uv/gh cache writes, and the narrow `robomate forge*` command exclusion for a non-GitHub origin | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Codex | 0.174.0 | Linux | Joined launcher | Workspace-write with scoped Git roots, uv/gh cache writes, guide-only token read boundary | MVP | Unverified | [Sandbox grant measurement](user-guide.md#linux-sandbox-grants) |
+| Claude Code | 2.1.337 | Linux | Print | `claude-code-linux-sandbox-v3`: shell sandbox with token-directory read deny, uv/gh cache writes, and `excludedCommands: ["robomate forge*"]` | MVP | **Certified** (3/3, 2026-12-13) | [gitlab-box evidence](evidence/m3-certify-claude-code-2.1.337.md) |
+| Codex | 0.174.0 | Linux | Headless | `codex-linux-workspace-write-v2`: workspace-write with scoped Git roots and uv/gh cache writes, guide-only token read boundary | MVP | **Certified** (3/3, 2026-12-12) | [gitlab-box evidence](evidence/m3-certify-codex-0.174.0.md) |
 | Codex | Unverified | Native Windows | Unverified | Unverified | MVP | Unverified | [Native Windows grant issue](https://github.com/RoboNater/robomate/issues/11) |
 | OpenCode | 2.4.1 | Linux | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [OpenCode 2.x observations](harness-investigation-opencode-antigravity.md), [grant measurement](https://github.com/RoboNater/robomate/issues/711) |
 | OpenCode | 2.4.2 | Linux | Headless standalone | `opencode-linux-standalone-v1`: filesystem tool token-directory deny, shell boundary guide-only | MVP | **Certified** (3/3, 2026-12-07) | [gitlab-box evidence](evidence/m3-certify-opencode-2.4.2.md) |
@@ -61,6 +61,30 @@ separately. Certification requires three valid attempts with three passes on
 the same tuple. Use `--new-batch` after correcting a counted failure, and
 preserve the earlier reports. Add versioned outcomes and evidence links to
 the table above when publishing certification.
+
+### Co-located or private GitLab hosts
+
+Claude Code's Linux sandbox proxy refuses a GitLab host that resolves to
+loopback, a link-local address or one of the machine's own interfaces, even
+when it is in `sandbox.network.allowedDomains`, so Cycle 3's `gitlab_auth`
+fails with `deny network-outbound <host>:443`. Keep `certification-probe.py`
+and a `shell-deny` canary inside the sandbox and add only the robomate-owned
+command to the settings used for the attempt:
+
+```json
+{"sandbox": {"excludedCommands": ["robomate forge*"]}}
+```
+
+Run `robomate forge auth-check --forge gitlab --host <host> --output
+certification-gitlab-auth.json` as its own top-level command in Cycle 3; the
+probe consumes that bounded record and otherwise falls back to `glab`. Chained
+commands return to the sandbox, and `denyRead` on the hub token directory stays
+in force for every sandboxed command. `robomate forge*` is the measured match
+on `2.1.337`; `robomate forge`, `robomate forge:*`, `robomate forge *` and
+`robomate` did not match. The joined-agent launcher adds this exclusion when
+the origin host is not `github.com`. The utility is a stepping stone toward
+hub-brokered forge credentials
+([#404](https://github.com/RoboNater/robomate/issues/404)).
 
 ## Hub token read controls
 

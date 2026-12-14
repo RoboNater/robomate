@@ -31,7 +31,8 @@ stays in the foreground until the run is done (or its agents are released),
 even after every launcher it started has exited, then stops the hub if it
 started it; a launcher the operator resumed by hand therefore keeps its hub.
 Agents' output goes to ``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
-``auto`` to request an offline review after shutdown.
+``auto`` for an offline review after shutdown, or ``interactive`` to run that
+review and then open its conversation for a follow-up in the same terminal.
 """
 
 from __future__ import annotations
@@ -58,6 +59,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import launcher_common as launcher_defaults  # noqa: E402
 import log_append  # noqa: E402
+from agent_hub_common.agent_dirs import agent_dir_mode  # noqa: E402
 from denise import (  # noqa: E402
     joined_settings_path,
     load_joined_settings,
@@ -147,7 +149,9 @@ COMMENTS = {
     "forge": "github or gitlab; empty lets robomate up detect it from the origin.",
     "allow_closed_issue": "Start even when the issue is closed or a merged change request "
     "closes it.",
-    "alice_harness": "claude, codex, opencode, antigravity or devin; model and effort optional.",
+    "alice_harness": "claude, codex, opencode, antigravity or devin; <agent>_model and "
+    "<agent>_effort hold only the starting model/effort (mid-run switches use "
+    "agent-launcher.py resume <agent> --model/--effort).",
     "denise_settings_from": "Denise inherits from alice, bob (default) or charlie, or none.",
     "denise_harness": "Doctor harness override: claude, codex, opencode or antigravity.",
     "denise_model": "Doctor model override. Inherits from the source when the harness matches.",
@@ -162,7 +166,10 @@ COMMENTS = {
     "syncs a uv project, none disables setup.",
     "max_resumes": "Launcher resume bounds; max_resumes = -1 is unlimited.",
     "join_window_s": "Maximum seconds for the team to join before startup fails.",
-    "post_run_mode": "off (default) or auto (offline review after shutdown).",
+    "post_run_mode": (
+        "off (default), auto (offline review after shutdown) or interactive (review, then its "
+        "follow-up in this terminal)."
+    ),
     "post_run_agent": "Saved conversation: charlie, alice or bob. Use fresh for a new review.",
     "post_run_harness": "Fresh reviewer harness (claude, codex or opencode with opt-in).",
     "post_run_model": "Optional model override for the fresh reviewer.",
@@ -384,7 +391,13 @@ def load_config(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         elif type(value) is not type(expected):
             raise ValueError(f"{key} must be a {type(expected).__name__}")
         if key in PATH_KEYS and value:
-            value = canonical_path(value, config.parent)
+            if key == "lane_tmp_root":
+                # Resolution waits for settings(), which first refuses a link
+                # that is still there when the merged value is chosen (#905);
+                # the command line may replace this value.
+                value = str(config.parent / Path(value).expanduser())
+            else:
+                value = canonical_path(value, config.parent)
         if key == "repository" and value and (config.parent / value).is_dir():
             value = canonical_path(value, config.parent)
         # An absolute run_dir is portable even when the config is moved.
@@ -422,6 +435,9 @@ def settings(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
         values["issue"] = 0
     for key in PATH_KEYS:
         if values[key]:
+            if key == "lane_tmp_root":
+                # Refuse a link before resolve() follows it; the root itself only (#905).
+                lstat_lane_tmp_root(Path(values[key]).expanduser())
             values[key] = canonical_path(values[key], Path.cwd())
     if values["run_dir"]:
         values["run_dir"] = canonical_path(values["run_dir"], Path(values["run_parent_dir"]))
@@ -476,14 +492,14 @@ def check_lane_tmp(values: Mapping[str, Any], run_id: str = "") -> None:
 
 
 def create_lane_tmp_dir(path: Path) -> None:
-    """Create one owner-only lane tmp directory, refusing any pre-existing one (#796).
+    """Create one agent-writable lane tmp directory, refusing any pre-existing one (#796).
 
     A run's directory is unique because its name carries the hub's run id, so
     anything already there belongs to someone else or to an earlier run.
     """
 
     try:
-        path.mkdir(mode=0o700)
+        path.mkdir(mode=agent_dir_mode())
     except FileExistsError:
         raise ValueError(
             f"lane tmp directory {path} already exists and is not this run's; "
@@ -493,14 +509,33 @@ def create_lane_tmp_dir(path: Path) -> None:
         path.chmod(0o700)
 
 
+def lstat_lane_tmp_root(path: Path) -> os.stat_result | None:
+    """No-follow metadata for a lane tmp root, refusing a final-component symlink (#905).
+
+    Returns ``None`` when nothing exists at ``path``. Callers that check the
+    directory type or owner reuse this metadata, so every predicate sees the same
+    object. Intermediate components are not checked (#905 triage): a real
+    directory reached through a symlinked parent passes.
+    """
+
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(
+            f"lane_tmp_root {path} is a symbolic link; name the real directory instead"
+        )
+    return info
+
+
 def check_lane_tmp_root(root: Path | None) -> None:
-    """Refuse an existing lane tmp root that is not this user's directory (#796)."""
+    """Refuse an existing lane tmp root that is a symlink or not this user's (#796, #905)."""
 
     if root is None:
         return
-    try:
-        info = root.stat()
-    except FileNotFoundError:
+    info = lstat_lane_tmp_root(root)
+    if info is None:
         return
     if not stat.S_ISDIR(info.st_mode):
         raise ValueError(f"lane_tmp_root {root} is not a directory")
@@ -530,7 +565,7 @@ def prepare_lane_tmp(run: Run) -> None:
     created = False
     if not root.exists():
         try:
-            root.mkdir(parents=True, mode=0o700)
+            root.mkdir(parents=True, mode=agent_dir_mode())
             created = True
         except FileExistsError:
             pass  # Another process created it; the ownership check below decides.
@@ -620,10 +655,8 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
             raise ValueError(f"{key} must be a finite, non-negative number of seconds")
     if values["join_window_s"] <= 0:
         raise ValueError("join_window_s must be positive")
-    if values["post_run_mode"] == "interactive":
-        raise ValueError("post_run_mode interactive is not yet implemented; use off or auto")
-    if values["post_run_mode"] not in ("off", "auto"):
-        raise ValueError("post_run_mode must be off or auto")
+    if values["post_run_mode"] not in ("off", "auto", "interactive"):
+        raise ValueError("post_run_mode must be off, auto or interactive")
     if values["post_run_agent"] not in (*AGENTS, "fresh"):
         raise ValueError("post_run_agent must be charlie, alice, bob or fresh")
     if values["post_run_agent"] != "fresh" and any(
@@ -638,7 +671,7 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
             raise ValueError(f"invalid {name}_harness {values[f'{name}_harness']!r}")
         if harness_of(values, name) == "devin" and values[f"{name}_effort"]:
             raise ValueError(f"devin has no reasoning-effort flag; leave {name}_effort empty")
-    if values["post_run_mode"] == "auto":
+    if values["post_run_mode"] in ("auto", "interactive"):
         reviewer = values["post_run_agent"]
         if reviewer == "fresh":
             selected = launcher_defaults.post_run_fresh_harness(
@@ -726,17 +759,33 @@ class IssueState:
     merged_pull_requests: tuple[MergedPullRequest, ...] = ()
 
 
-#: One read-only forge call, at most; a slower forge degrades to a warning.
+#: Each read-only forge call gets this long; a slower forge degrades to a warning.
 ISSUE_READ_TIMEOUT_S = 30.0
-#: `nodes` carries each closing PR's own state, so one GraphQL query answers both rules.
+#: `nodes` carries each closing PR's own state and `pageInfo` drives following
+#: later pages, so one GraphQL query answers both rules (#903).
 _GITHUB_ISSUE_QUERY = (
-    "query($owner:String!,$name:String!,$number:Int!){"
+    "query($owner:String!,$name:String!,$number:Int!,$cursor:String){"
     "repository(owner:$owner,name:$name){issue(number:$number){"
     "number state title "
-    "closedByPullRequestsReferences(first:20){nodes{number state url}}}}}"
+    "closedByPullRequestsReferences(first:20,after:$cursor){"
+    "pageInfo{hasNextPage endCursor}nodes{number state url}}}}}"
 )
+#: Closing references are read a page at a time; a merged PR is usually in the
+#: first. Stop after this many pages and warn rather than follow without bound.
+_GITHUB_CLOSING_PAGE_LIMIT = 20
 #: A lane name such as `j3025-i502` names the issue it was prepared for (#849).
 _LANE_ISSUE = re.compile(r"(?:^|[-_.])i(\d+)(?:$|[-_.])", re.IGNORECASE)
+
+
+def _decode_json_output(text: str) -> Any:
+    """Decode one JSON value, or the concatenated arrays `glab api --paginate` prints."""
+
+    try:
+        return json.loads(text)
+    except ValueError:
+        from agent_hub.gitlab_gate import decode_json_arrays
+
+        return decode_json_arrays(text)
 
 
 def forge_json(command: Sequence[str]) -> Any:
@@ -759,8 +808,10 @@ def forge_json(command: Sequence[str]) -> Any:
     if done.returncode != 0:
         detail = (done.stderr.strip() or done.stdout.strip() or f"exit {done.returncode}")[-500:]
         raise IssueReadError(f"{' '.join(command[:3])} failed: {detail}")
+    if not done.stdout.strip():
+        raise IssueReadError(f"{' '.join(command[:3])} returned no JSON")
     try:
-        return json.loads(done.stdout)
+        return _decode_json_output(done.stdout)
     except ValueError:
         raise IssueReadError(f"{' '.join(command[:3])} returned no JSON") from None
 
@@ -793,17 +844,50 @@ def _github_issue(payload: Any) -> dict[str, Any]:
     return issue
 
 
-def _merged_nodes(issue: Mapping[str, Any]) -> list[MergedPullRequest]:
-    """The merged closing change requests in a GitHub GraphQL issue payload."""
+def _issue_identity(issue: Mapping[str, Any]) -> tuple[int, str, bool]:
+    """The issue's number, title and closed flag from a GraphQL issue payload."""
+
+    state = str(issue.get("state") or "").upper()
+    if state not in ("OPEN", "CLOSED"):
+        raise IssueReadError(f"gh api graphql returned an unexpected issue state {state!r}")
+    number = issue.get("number")
+    title = issue.get("title")
+    if not isinstance(number, int) or not isinstance(title, str):
+        raise IssueReadError("gh api graphql returned an issue without number or title")
+    return number, title, state == "CLOSED"
+
+
+def _closing_nodes(issue: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The closing-reference nodes in a GitHub GraphQL issue payload."""
 
     refs = issue.get("closedByPullRequestsReferences")
     nodes = refs.get("nodes") if isinstance(refs, dict) else None
     if not isinstance(nodes, list):
         return []
+    return [node for node in nodes if isinstance(node, dict)]
+
+
+def _closing_page_info(issue: Mapping[str, Any]) -> tuple[bool, str]:
+    """Whether another page of closing references exists, and its cursor (#903)."""
+
+    refs = issue.get("closedByPullRequestsReferences")
+    page_info = refs.get("pageInfo") if isinstance(refs, dict) else None
+    if not isinstance(page_info, dict):
+        raise IssueReadError("gh api graphql returned closing references without pageInfo")
+    has_next = page_info.get("hasNextPage")
+    if not isinstance(has_next, bool):
+        raise IssueReadError("gh api graphql returned pageInfo without hasNextPage")
+    end_cursor = page_info.get("endCursor")
+    if has_next and (not isinstance(end_cursor, str) or not end_cursor):
+        raise IssueReadError("gh api graphql returned hasNextPage without an endCursor")
+    return has_next, end_cursor if isinstance(end_cursor, str) else ""
+
+
+def _merged_nodes(nodes: Sequence[Mapping[str, Any]]) -> list[MergedPullRequest]:
+    """The merged closing change requests among GitHub GraphQL closing nodes."""
+
     merged: list[MergedPullRequest] = []
     for node in nodes:
-        if not isinstance(node, dict):
-            continue
         state = str(node.get("state") or "").upper()
         if state != "MERGED":
             continue
@@ -818,8 +902,15 @@ def _merged_nodes(issue: Mapping[str, Any]) -> list[MergedPullRequest]:
 def _read_github_issue(
     owner: str, name: str, number: int, read_json: Callable[[Sequence[str]], Any]
 ) -> IssueState:
-    payload = read_json(
-        [
+    """Read the issue and every page of closing PRs, stopping at the first merged one."""
+
+    identity: tuple[int, str, bool] | None = None
+    merged: list[MergedPullRequest] = []
+    checked = 0
+    cursor: str | None = None
+    pages = 0
+    while True:
+        command = [
             "gh",
             "api",
             "graphql",
@@ -832,20 +923,38 @@ def _read_github_issue(
             "-F",
             f"number={number}",
         ]
-    )
-    issue = _github_issue(payload)
-    state = str(issue.get("state") or "").upper()
-    if state not in ("OPEN", "CLOSED"):
-        raise IssueReadError(f"gh api graphql returned an unexpected issue state {state!r}")
-    issue_number = issue.get("number")
-    title = issue.get("title")
-    if not isinstance(issue_number, int) or not isinstance(title, str):
-        raise IssueReadError("gh api graphql returned an issue without number or title")
+        if cursor is not None:
+            command.extend(["-f", f"cursor={cursor}"])
+        payload = read_json(command)
+        issue = _github_issue(payload)
+        pages += 1
+        if identity is None:
+            identity = _issue_identity(issue)
+        nodes = _closing_nodes(issue)
+        checked += len(nodes)
+        merged.extend(_merged_nodes(nodes))
+        if identity[2]:
+            # A closed issue is decided from its own state, as the GitLab read
+            # does by skipping closed_by; a later page cannot change the answer.
+            break
+        has_next, end_cursor = _closing_page_info(issue)
+        if merged or not has_next:
+            break
+        if pages >= _GITHUB_CLOSING_PAGE_LIMIT:
+            say(
+                f"warning: closing references for issue #{number} incomplete: "
+                f"checked the first {checked}; a merged change request may be missed"
+            )
+            break
+        cursor = end_cursor
+    if identity is None:  # the loop's first read raises IssueReadError instead
+        raise IssueReadError("gh api graphql returned no issue")
+    issue_number, title, closed = identity
     return IssueState(
         number=issue_number,
         title=title,
-        closed=state == "CLOSED",
-        merged_pull_requests=tuple(_merged_nodes(issue)),
+        closed=closed,
+        merged_pull_requests=tuple(merged),
     )
 
 
@@ -870,7 +979,9 @@ def _read_gitlab_issue(
         raise IssueReadError("glab api returned an issue without iid or title")
     merged: list[MergedPullRequest] = []
     if state == "opened":
-        closes = read_json(["glab", *project.api(f"issues/{number}/closed_by")])
+        closes = read_json(
+            ["glab", *project.api(f"issues/{number}/closed_by?per_page=100", paginate=True)]
+        )
         if not isinstance(closes, list):
             raise IssueReadError("glab api returned no closing merge requests")
         for merge_request in closes:
@@ -1153,7 +1264,7 @@ def git(*words: str) -> str:
 
 
 def private_dir(path: Path) -> Path:
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     if os.name != "nt":
         path.chmod(0o700)
     return path
@@ -1173,6 +1284,8 @@ class Run:
     agents: dict[str, subprocess.Popen[str]] = field(default_factory=dict)
     logs: list[IO[str]] = field(default_factory=list)
     run_id: str = ""
+    hub_id: str = ""
+    followed_restart: bool = False
     state_dir: Path | None = None
     status: dict[str, Any] = field(default_factory=dict)
     sandbox_overrides: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -1233,6 +1346,8 @@ def start_hub(run: Run) -> dict[str, Any]:
     if run.values["hub_port"]:
         words += ["--port", str(run.values["hub_port"])]
     stream = run.log_file("hub")
+    # The child writes this file's descriptor directly; name UTF-8 explicitly
+    # anyway so no locale default can apply if the stream is ever a pipe (#871).
     run.hub = subprocess.Popen(
         words,
         cwd=run.checkout,
@@ -1241,6 +1356,8 @@ def start_hub(run: Run) -> dict[str, Any]:
         stdout=stream,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     say(f"starting hub {run.name} (log {run.logs_dir / 'hub.log'})")
     deadline = time.monotonic() + HUB_START_TIMEOUT_S
@@ -1342,6 +1459,8 @@ def start_agents(run: Run) -> None:
         environment = operator_environment(run.checkout) | {
             log_append.RUN_LOG_ENV: str((run.logs_dir / f"{agent}.log").resolve())
         }
+        # The log file is opened as UTF-8; name the same decoding on the Popen
+        # so no locale default can apply if the stream is ever a pipe (#871).
         run.agents[agent] = subprocess.Popen(
             words,
             cwd=run.checkout,
@@ -1350,6 +1469,8 @@ def start_agents(run: Run) -> None:
             stdout=run.log_file(agent),
             stderr=subprocess.STDOUT,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         say(
             f"started {agent} ({AGENTS[agent]}, {harness_of(run.values, agent)}) "
@@ -1581,10 +1702,7 @@ def supervise(run: Run) -> int:
     # The launchers this command started are not the only ones that matter: the
     # operator may have resumed one by hand under a new launcher (#491). Keep the
     # hub up until the run itself ends, so that recovery is never cut off.
-    say(
-        "every launcher this command started has exited; keeping the hub up until the run "
-        "is done (Ctrl-C stops the hub this command started)"
-    )
+    say("every launcher this command started has exited")
     wait_for_done(run)
     return worst
 
@@ -1605,23 +1723,56 @@ def run_finished(status: Mapping[str, Any] | None) -> bool:
     return bool(agents) and all(row.get("status") == "released" for row in agents)
 
 
+def restarted_run_status(run: Run, status: dict[str, Any]) -> dict[str, Any] | None:
+    """Identify the submitted run on the same durable hub after an owned process exits."""
+
+    if not run.hub_id or not run.run_id or status.get("hub_id") != run.hub_id:
+        return None
+    workflow = status.get("workflow")
+    if isinstance(workflow, dict) and workflow.get("run_id") == run.run_id:
+        return status
+    # The hub can advance to the next run before the next poll.
+    previous = status.get("previous_run")
+    if isinstance(previous, dict) and previous.get("run_id") == run.run_id:
+        return status | {"workflow": previous | {"id": previous.get("workflow_id")}}
+    return None
+
+
 def wait_for_done(run: Run) -> None:
-    """Keep the hub up until the run is done, its agents are released, or interrupted."""
+    """Wait for the run to end or its agents to be released."""
+
+    if run.hub is None:
+        say("waiting until the run is done on the reused hub (Ctrl-C leaves it running)")
+    elif run.hub.poll() is None:
+        say("waiting until the run is done (Ctrl-C stops the hub this command started)")
 
     unreadable = 0
     while True:
-        if run.hub is not None and run.hub.poll() is not None:
-            say(f"the hub exited with {run.hub.returncode}")
-            return
+        # Read status after observing the exit so it cannot describe the old process.
+        exit_code = run.hub.poll() if run.hub is not None else None
         status = hub_status(run.checkout)
+        if exit_code is not None:
+            if status is not None:
+                status = restarted_run_status(run, status)
+                if status is None and run.followed_restart:
+                    say(
+                        f"the restarted hub no longer reports run {run.run_id}. "
+                        "Stopping this command."
+                    )
+                    return
+            if not run.followed_restart:
+                if status is None:
+                    say(f"the hub exited with {exit_code}. No restart serving this run was found.")
+                    return
+                run.followed_restart = True
+                say("waiting for the run on the restarted hub (Ctrl-C leaves it running)")
         if status is None:
-            if run.hub is None:
-                # A hub this command started is reported by its process exit; a
-                # reused one can only be noticed by its answers (r1-2 on #491).
+            if run.hub is None or run.followed_restart:
                 unreadable += 1
                 if unreadable >= UNREADABLE_LIMIT:
+                    kind = "restarted" if run.followed_restart else "reused"
                     say(
-                        "the reused hub at "
+                        f"the {kind} hub at "
                         f"{run.checkout} did not answer {UNREADABLE_LIMIT} times in a row; "
                         "leaving it as it is and stopping this command"
                     )
@@ -1690,18 +1841,17 @@ def warn_joined_workers_before_stop(run: Run) -> None:
 def stop_hub(run: Run) -> None:
     """Stop only the hub this command started, with ``robomate down``."""
 
-    if run.hub is None:
+    if run.hub is None or run.hub.poll() is not None:
         return
-    if run.hub.poll() is None:
-        warn_joined_workers_before_stop(run)
-        done = robomate(run.checkout, "down", check=False)
-        if done.returncode != 0:
-            say(f"robomate down failed: {done.stderr.strip() or done.stdout.strip()}")
-        try:
-            run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            run.hub.terminate()
-            run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
+    warn_joined_workers_before_stop(run)
+    done = robomate(run.checkout, "down", check=False)
+    if done.returncode != 0:
+        say(f"robomate down failed: {done.stderr.strip() or done.stdout.strip()}")
+    try:
+        run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        run.hub.terminate()
+        run.hub.wait(timeout=HUB_STOP_TIMEOUT_S)
     say(f"hub {run.name} stopped (exit {run.hub.returncode}); `robomate up` in {run.checkout}")
 
 
@@ -1778,7 +1928,10 @@ def print_denise_hint(
 def report(run: Run) -> bool:
     """The run's final state, where its closeout reports are, and how to consult Denise."""
 
-    status = hub_status(run.checkout) or run.status
+    fresh = hub_status(run.checkout)
+    if fresh is not None and run.hub_id and run.hub is not None and run.hub.poll() is not None:
+        fresh = restarted_run_status(run, fresh)
+    status = fresh or run.status
     run.status = status
     workflow = status.get("workflow") if isinstance(status, dict) else None
     done = isinstance(workflow, dict) and workflow.get("status") == "done"
@@ -1789,7 +1942,7 @@ def report(run: Run) -> bool:
     if run.values["lane_tmp_root"] and run_id:
         say(
             f"lane tmp directories: {Path(str(run.values['lane_tmp_root'])) / str(run_id)} "
-            "(outside the run directory; left for you to remove)"
+            "(outside the run directory; `robomate clean` removes it after the run)"
         )
     state = status.get("state_dir") if isinstance(status, dict) else None
     state_path = Path(str(state)) if state else run.state_dir
@@ -1815,6 +1968,7 @@ def report(run: Run) -> bool:
 def review_after_shutdown(run: Run) -> None:
     """Run the offline launcher in the foreground and surface its report and refusal text."""
 
+    interactive = run.values["post_run_mode"] == "interactive"
     if not run.run_id:
         say("post-run skipped because the submitted run ID is unavailable")
         return
@@ -1837,7 +1991,9 @@ def review_after_shutdown(run: Run) -> None:
     script = str(SCRIPTS / "agent-launcher.py")
     retry = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
     workflow = run.status.get("workflow")
-    if run.hub is None:
+    if run.followed_restart:
+        say("post-run skipped because the restarted hub is operator-owned. Retry after shutdown.")
+    elif run.hub is None:
         say("post-run skipped because this command reused the hub; retry after shutdown")
     elif (
         isinstance(workflow, dict)
@@ -1868,9 +2024,36 @@ def review_after_shutdown(run: Run) -> None:
             say("post-run interrupted")
         else:
             if result.returncode == 0:
+                if interactive:
+                    follow_up_after_shutdown(run)
                 return
             say(f"post-run exited with {result.returncode}")
     say("retry post-run with " + command_line(retry))
+
+
+def follow_up_after_shutdown(run: Run) -> None:
+    """Open the review's conversation in this terminal; Ctrl-C keeps the saved report."""
+
+    args = ["ask", "post-run", "--hub", str(run.checkout), "--run", str(run.run_id)]
+    script = str(SCRIPTS / "agent-launcher.py")
+    later = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
+    say("opening the post-run review follow-up in this terminal; Ctrl-C leaves the report saved")
+    try:
+        result = subprocess.run(
+            [sys.executable, script, *args],
+            cwd=run.checkout,
+            env=operator_environment(run.checkout),
+            check=False,
+        )
+    except OSError as exc:
+        say(f"could not start the follow-up: {exc}")
+    except KeyboardInterrupt:
+        say("follow-up interrupted; the post-run report is saved")
+    else:
+        if result.returncode == 0:
+            return
+        say(f"follow-up exited with {result.returncode}")
+    say("reopen the follow-up with " + command_line(later))
 
 
 def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
@@ -1905,6 +2088,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
     try:
         ensure_checkout(values, run.checkout)
         status = start_hub(run)
+        run.hub_id = str(status.get("hub_id") or "")
         refuse_live_run(status)
         for agent in AGENTS:
             path = robomate(run.checkout, "workspace", agent).stdout.strip().splitlines()[-1]
@@ -1928,14 +2112,16 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
             for agent in AGENTS:
                 print(command_line(launch_words(run, agent, interactive=True)), flush=True)
             print_denise_hint(run)
-            say("waiting until the run is done (Ctrl-C stops the hub this command started)")
             wait_for_done(run)
             code = 0
         done = report(run)
         if code == 0 and not done:
             code = 1
     except (Interrupted, KeyboardInterrupt):
-        say("interrupted; stopping the agents and the hub this command started")
+        if run.followed_restart:
+            say("interrupted, leaving the restarted hub running")
+        else:
+            say("interrupted; stopping the agents and the hub this command started")
         code = launcher_defaults.EXIT_INTERRUPTED
         interrupted = True
     finally:
@@ -1949,7 +2135,7 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
                 stream.close()
             if os.name != "nt":
                 signal.signal(signal.SIGTERM, previous)
-    if not interrupted and values["post_run_mode"] == "auto":
+    if not interrupted and values["post_run_mode"] in ("auto", "interactive"):
         review_after_shutdown(run)
     return code
 

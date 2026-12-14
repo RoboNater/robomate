@@ -15,6 +15,21 @@ it must pass, and the failure without the fix must come from the test's own
 assertion, not from an environment error. Name in the change request what was
 reverted and the failure it produced.
 
+## Minimal mutation
+
+Prefer patching the fix's behaviour out on the branch head over restoring base
+files: a restored base file also reverts unrelated changes the test depends
+on, so a failure can come from setup rather than the test's assertion. When you
+do restore base files, restore every file the tests depend on — helpers,
+fixtures and fakes too — and keep the PR head's new names and test-facing
+signatures, so the test still calls what it expects. Treat `KeyError`,
+`ImportError`, `AttributeError`, a `TypeError` on a signature, or a timeout
+from a missing parameter as inconclusive: the mutation broke the checkout, so
+run a narrower mutation instead.
+
+Inputs must reach each check: give fixtures values that exercise the check
+under mutation, so no default bypasses it.
+
 ## Scratch copy
 
 Commit the increment first, then make an absolute scratch copy of the branch
@@ -23,7 +38,10 @@ head:
 ```sh
 M=$(mktemp -d)
 git archive <sha> | tar -x -C "$M"
-git archive <base> <path> | tar -x -C "$M"   # restore each pre-fix changed file
+# Only if restoring base files (see Minimal mutation); otherwise patch the
+# fix's behaviour out in "$M". Restore every file the tests depend on —
+# helpers, fixtures and fakes too — not only the pre-fix changed files:
+git archive <base> <path> | tar -x -C "$M"
 ```
 
 Run the test from `$M` with the workspace venv, putting the copy's sources
@@ -39,8 +57,12 @@ $env:PYTHONPATH = (Get-ChildItem "$M/packages/*/src").FullName -join ';'; <works
 
 The entries come before `site-packages`, so the copy's packages win. That
 matters because the workspace venv's editable installs still point at the
-workspace; a fresh scratch copy cannot `uv sync` in the sandbox, since PyPI is
-blocked. Before the mutation run, confirm for each package the change touches
+workspace; a fresh scratch copy cannot `uv sync` in the sandbox by default,
+since PyPI is blocked. Some harnesses can widen a single command's network
+access (Claude Code auto mode did, with `pypi.org` and
+`files.pythonhosted.org` allowed), but do not rely on it: the workspace-venv
+recipe above is the default and needs no network. Before the mutation run,
+confirm for each package the change touches
 that Python loads the copy, and stop if it does not:
 
 ```sh

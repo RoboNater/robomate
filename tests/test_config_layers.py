@@ -278,7 +278,7 @@ def test_worktree_root_in_hub_config_is_an_error(tmp_path: Path) -> None:
     for hub_dir_name in ("state", ".robomate"):
         hub_cfg = _write_toml(
             tmp_path / hub_dir_name / "config.toml",
-            'worktree_root = "/tmp/illegal-root"\n',
+            'worktree_root = "/srv/illegal-root"\n',
         )
         with pytest.raises(ConfigLayerError) as exc_info:
             load_config_layers(hub_config=hub_cfg)

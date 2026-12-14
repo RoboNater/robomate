@@ -45,6 +45,28 @@ With uv's tool bin directory on `PATH` (`uv tool update-shell`), run
 The tool includes the CLI, its runtime packages, the role guides and the skills
 and can run after you remove any temporary checkout.
 
+### Windows installer preview
+
+The **Build Installer** workflow produces a seven-day test artifact for a
+selected commit, branch, or tag. The wizard displays the resolved commit and
+uses the same supported installer and optional source checkout at that commit.
+Release downloads are gated on [Windows desktop validation](https://github.com/RoboNater/robomate/issues/993).
+
+For preview testing, install MSYS2 and Git for Windows first and make Git and
+any harness CLIs available on Windows PATH. Install `curl` and `unzip` in
+MSYS2 if you need the wizard to bootstrap standalone uv. The wizard can also
+install Python 3.12 through uv and configure the harnesses it finds. Stop
+running hubs and agents before replacing an existing installation.
+
+Use the absolute path to a new or empty directory for the optional checkout.
+The corporate certificate option lets uv use Windows system trust. The uv
+bootstrap uses MSYS2 curl's trust configuration. If your proxy requires
+Windows certificate trust, install standalone uv beforehand. Git reads the
+Windows profile's Git configuration. Setup logs to
+`%LOCALAPPDATA%\robomate\setup.log` and
+offers to open it after a successful run. Open a new terminal before trying
+`robomate --help`.
+
 ## Prepare a source checkout
 
 This step is optional and only makes the first launch from a robomate checkout
@@ -63,6 +85,7 @@ Run the installer for each harness from the environment that launches it.
 robomate install codex
 robomate install claude-code
 robomate install --list
+robomate install --check-all
 ```
 
 The default user scope works across worktrees. To share the entry in a
@@ -73,6 +96,49 @@ trusted. Claude Code uses a named project approval and honors existing denies.
 For the Cline IDE, open Configure MCP Servers and set
 `CLINE_MCP_SETTINGS_PATH` to the absolute path of the file the IDE opens.
 Run the installer on that extension host.
+
+An entry written before the uv tool install can still launch robomate through a
+checkout:
+
+```
+uv run --locked --project <checkout> robomate mcp --harness <harness>
+```
+
+`robomate install <harness>` replaces that legacy pin with the portable
+`robomate mcp --harness <harness>` entry when the harness PATH resolves to the
+robomate running the command. It backs the file up first and reports what it
+replaced. Existing settings keep their values: per-tool approvals (including
+modes other than `approve`), Codex tool tables (including retired ones) and
+explicit timeouts are preserved. The install fills in a missing required
+launch, timeout or budget field and replaces a timeout value that is not a
+positive number. If PATH resolves to a different
+installation, the refusal names the expected bridge PATH: run the installer
+from the intended installation or fix the harness PATH, then retry.
+`--project <robomate-checkout>` instead asserts a specific source; omit it when
+migrating a checkout pin to the tool install.
+
+`robomate install --list` prints one verdict line per harness: `OK`, `STALE`,
+`MISSING` or `NOT DETECTED`, followed by a short cause and one fix, with
+`~`-shortened paths and the bridge source shown once at the top. The fix uses
+the scope that decides the entry, so a project entry prints `robomate install
+<harness> --scope project`; a read-only entry prints the file to edit or remove.
+When a preserved operator policy is the cause (per-tool approvals, a disabled
+server or configured tool limits), the fix names the setting and file to review
+instead, because an install leaves that policy unchanged.
+`--verbose` adds the effective scope, timeout, approval and skill detail under
+each harness, including the detected version and tier. The listing exits
+nonzero when a selected harness is stale, missing or not detected.
+
+`robomate install --check-all` checks every detected harness's entry, bridge
+source, tool catalog and input schemas, timeouts and skills in one pass. Exit
+codes are 0 when every detected harness is current, 1 when at least one is
+stale, missing or mismatched, and 2 when it cannot probe the bridge or read a
+configuration file. Undetected harnesses are reported but do not fail the
+check. `--quiet` prints nothing when the check succeeds.
+`--require <harness>[,<harness>...]` makes a named harness that is missing or
+not detected a failure. The check does not run the harness's own connection
+test (`claude mcp get robomate`, `opencode mcp list`); use that separately when
+you need to confirm the client itself can reach the bridge.
 
 The installed argv is `robomate mcp --harness <harness>`. Make the intended
 `robomate` executable available on the harness PATH. A uv tool install normally
@@ -93,12 +159,13 @@ selects the expected robomate source. The current Git worktree still selects
 the target of `--scope project`.
 
 The installer checks the source of the running stdio bridge, preserves other
-servers, and backs up changed files. Inspect `robomate install <harness> --list`
-from the intended launch directory to see its effective scope, bridge source,
-timeouts, approvals, and skills. A selected audit exits nonzero if the entry is
-missing, stale, or unverified. Run `robomate install --check-catalog` to check
-the bridge catalog and input schemas independently of client configuration.
-That check exits 0 for current, 1 for stale, and 2 when it cannot probe the bridge. Resolve any reported shadows at their source.
+servers, and backs up changed files. Inspect `robomate install <harness> --list
+--verbose` from the intended launch directory to see its effective scope,
+bridge source, timeouts, approvals, and skills. A selected audit exits nonzero
+if the entry is missing, stale, or unverified. Run `robomate install
+--check-catalog` to check the bridge catalog and input schemas independently of
+client configuration. That check exits 0 for current, 1 for stale, and 2 when
+it cannot probe the bridge. Resolve any reported shadows at their source.
 After reinstalling, start a fresh client session or reload the harness daemon
 to pick up the current config and tool list. Keep hub URLs, credentials and
 agent identities in the launch environment.
@@ -107,7 +174,15 @@ The installer links the `worker` and `alice-orchestrator` skills to the
 checkout or installed tool that serves the bridge. On native Windows it uses
 directory junctions. If linking fails, it reports the cause and copies the
 source files. Reinstall backs up stale and retired skills in the robomate state
-directory and reports their backup paths.
+directory and reports their backup paths. A skill root such as
+`~/.claude/skills` or `~/.agents/skills` can be shared by several harnesses.
+When every configured harness that discovers the root resolves to the same
+source as the bridge being installed, the installer retargets a stale link and
+names the harnesses it also serves. A sharing harness that still pins the same
+legacy checkout the selected entry is leaving counts as agreeing: the link
+follows the migration to the robomate on PATH. The installer refuses only when
+a sharing harness resolves to a different source, naming each source and the
+harness to reinstall.
 
 Project skills are local to each worktree. The installer adds their paths to
 Git's local excludes. Commit the portable MCP entry and optional join rule when
@@ -286,7 +361,8 @@ charlie_harness = "codex"
 pytest_workers = 4
 # The default: uv sync in a worktree with uv.lock at its root; "none" disables it.
 workspace_setup = "auto"
-# Optional offline review after shutdown. Use "auto" to enable it.
+# Optional offline review after shutdown. Use "auto" to enable it, or
+# "interactive" to run it and then open the reviewer follow-up in this terminal.
 post_run_mode = "off"
 # Charlie is the default; use "fresh" if Charlie uses Codex.
 post_run_agent = "charlie"
@@ -333,22 +409,27 @@ launchers exit is stranded when start-run stops the hub. start-run warns when a
 worker is still `idle` or `busy` at that stop; start each agent fresh with the
 next run. Keeping the hub past `done` is post-MVP
 ([#842](https://github.com/RoboNater/robomate/issues/842)). Restart a stopped hub with
-`robomate up` in the clone; its state is kept. After a launcher fails, the
-command prints the `agent-launcher.py resume <agent>` line to run while the
-hub is up; it does not exit on that failure while the run is unfinished, so
+`robomate up` in the clone; its state is kept. If the restarted hub is serving
+the run when start-run checks after its original hub exits, start-run waits
+for that run and leaves the restarted hub running. If the restart is not yet
+serving the run at that check, start-run reports the exit and ends its wait.
+After a launcher fails, the command prints the `agent-launcher.py resume <agent>`
+line to run while the hub is up; it does not exit on that failure while the run is unfinished, so
 resume the agent, or press Ctrl-C, which stops the agents and the hub this
 command started. A reused hub that stops answering ends the wait after a few
 unanswered status reads.
 
 For an [automatic post-run review](development/agent-recovery.md#post-run-review),
-set `post_run_mode = "auto"`. The default is `"off"`, and `"interactive"`
-is deferred to Step 3. These top-level TOML settings also appear in
+set `post_run_mode = "auto"`; for the review and its follow-up in the same
+terminal, set `"interactive"`. The default is `"off"`. These top-level TOML
+settings also appear in
 `--generate-default-config` and `--generate-config`. The CLI overrides them with
 hyphenated names such as `--post-run-agent fresh`. The settings belong to
 `start-run.py`; individual launch and resume commands do not trigger a review.
 
 | Setting | Value |
 | --- | --- |
+| `post_run_mode` | `off` (default), `auto` (review after shutdown), or `interactive` (review, then `ask post-run` in the same terminal). |
 | `post_run_agent` | `charlie` (default), `alice`, `bob`, or `fresh`. Saved reviews support Claude Code and Codex by default. |
 | `post_run_harness`, `post_run_model`, `post_run_effort` | Optional fresh-reviewer overrides. Harness choices are `claude` (or `claude-code`), `codex`, and `opencode` with opt-in. |
 | `post_run_allow_unsandboxed` | Defaults to `false`. Set to `true` to allow OpenCode or native Windows Claude Code without an OS shell sandbox. |
@@ -357,8 +438,11 @@ hyphenated names such as `--post-run-agent fresh`. The settings belong to
 | `post_run_timeout_s` | Review limit in seconds. The default `0` uses the launcher's one-hour limit. |
 
 Auto mode runs the review after the launchers exit and the hub started by
-`start-run.py` stops. Ctrl-C during the run skips the review. A failed or
-refused review leaves the run's exit code intact and prints the retry command.
+`start-run.py` stops. Interactive mode runs the same review and then opens
+`ask post-run` in the same terminal; Ctrl-C at that prompt leaves the saved
+report and prints the command to reopen it. Ctrl-C during the run skips the
+review. A failed or refused review leaves the run's exit code intact and
+prints the retry command; interactive mode does not open the follow-up.
 
 ### Asking an agent after the run
 
@@ -370,6 +454,23 @@ after the hub is stopped:
 uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
   ask bob --hub /path/to/run/scripted --fork
 ```
+
+To follow up with the agent that wrote a post-run review, use its recorded
+conversation instead of guessing an ID:
+
+```sh
+uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
+  ask post-run --hub /path/to/hub-checkout --run RUN_ID
+```
+
+`ask post-run` reads `<state>/runs/<run_id>/post-run/record.json`, opens the
+review's conversation with its hub tools off, and keeps the review's sandbox
+and token-directory deny. A review recorded with `--allow-unsandboxed` is
+followed up with the same opt-in. This follow-up has the review's forge access,
+so you can ask it to file the issues it proposed. If the record is missing or
+has no conversation ID, the command refuses and names the next step (rerun
+`post-run`, or `ask <agent> <ID>`); see
+[Following up with a review](development/agent-recovery.md#following-up-with-a-review).
 
 Hub tools are switched off for the conversation, so ask Bob to read the
 closeout reports from `<state>/runs/<run_id>/closeout/` (the report prints the
@@ -429,16 +530,17 @@ user-facing docs link back to this single statement.
 | Claude Code and Codex | Use the operator's login by default. Choose `--clean-login` for a separate per-run profile. The launcher passes selected directories, disables MCP and requests interactive permissions. Actual Claude Code shell containment on Windows depends on the installation. |
 | OpenCode 1.x (**deprecated**: kept in the code but not tested, not fixed, and not covered by acceptance runs; use OpenCode 2.x — see [OpenCode version support](#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518)) | Uses a separate per-run profile. Use `/connect` if the provider needs login. The launcher checks `opencode debug config` for enabled MCP, approves the selected external directories at the tool layer and asks for other external access. Shell commands retain OS access. Use on a trusted host. |
 | AntiGravity (`agy`) | Uses a separate per-run home; follow the sign-in prompt there. The launcher configures an empty MCP profile, review prompts and scoped workspace directories. On Linux (`agy` 1.5.18), treat it as trusted-only across **all** tools, not only the terminal sandbox: an outside-root `read_file` and a `run_command` `touch` both succeeded (`exit 0`). `agy` also rewrote `settings.json`, dropping `toolPermission` and `allowNonWorkspaceAccess` while keeping `agentMode: ""`, `colorScheme`, `enableTerminalSandbox: true`, `permissions.deny: ["mcp(*)"]` and `trustedWorkspaces`; whether the CLI or our key names cause the rewrite is not established ([#783](https://github.com/RoboNater/robomate/issues/783)). On native Windows, the sandbox blocked the outside write (`Access denied`, `exit 1`). |
-| OpenCode 2.x | An isolated doctor consultation completed on native Windows (`2.4.2`) after manual model selection and startup-file approval. The earlier `2.4.1` doctor checks on Linux and native Windows were a partial pass because OpenCode repeatedly prompted on granted run roots ([#740](https://github.com/RoboNater/robomate/issues/740)). Doctor uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with tool read and write access on the selected roots, and passes `model` via `OPENCODE_CONFIG_CONTENT`. The interactive grant is fixture-tested; its live check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783). The startup-file read can prompt for external-directory approval. Shell commands prompt and retain OS access. Use on a trusted host. |
+| OpenCode 2.x | An isolated doctor consultation completed on native Windows (`2.4.2`) after manual model selection and startup-file approval. The earlier `2.4.1` doctor checks on Linux and native Windows were a partial pass because OpenCode repeatedly prompted on granted run roots ([#740](https://github.com/RoboNater/robomate/issues/740)). Doctor uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with tool read and write access on the selected roots and read-only access to the Denise guide and the run's indexed log directory, and passes `model` via `OPENCODE_CONFIG_CONTENT`. Before launch it lists `opencode models --standalone` and refuses when the requested model is not usable in that profile or the list cannot be verified, naming the profile's sign-in step, instead of letting OpenCode fall back to another model. The interactive grant is fixture-tested; its live check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783). Shell commands prompt and retain OS access. Use on a trusted host. |
 | Devin and a doctor terminal on a worker-only host | Deferred. Run the doctor on the hub host with a supported harness. |
 
 With OpenCode 2.x, doctor passes the effort as a model variant when a model is
 specified. The variant has not yet been confirmed in an interactive session;
 that check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783).
 Other versions, or a missing model, use the default effort and print a note.
-If the opening prompt
-fails with an unavailable model, select the intended model with `/models` and
-resend the startup prompt. If the effective MCP check fails, check the OpenCode
+With no model the profile's default applies; when the requested model is not
+usable in the profile or the model list cannot be verified, doctor refuses
+before launching and prints the profile's sign-in step. If the effective MCP
+check fails, check the OpenCode
 version and the generated or managed config, or select another doctor harness.
 The required Windows CI job covers the commands with fake harnesses in
 PowerShell and Git Bash. The [M7 acceptance record](evidence/m7-20261127.md)
@@ -500,8 +602,8 @@ declared identity: `HUB_HARNESS`, `HUB_HARNESS_VERSION` (from the CLI's own
 pinned model is recorded with source `env`. Codex forwards no variable to an
 MCP server unless told, so its launch names them in `-c mcp_servers.robomate.env.*`.
 Each agent also gets an owner-only `UV_CACHE_DIR=<run_dir>/tmp/<agent>/uv-cache`
-(#285), granted to its sandbox, as is its lane tmp directory, plus the run's
-`PYTEST_XDIST_AUTO_NUM_WORKERS`.
+(#285), granted to its sandbox together with `gh`'s cache directory (#883), as
+is its lane tmp directory, plus the run's `PYTEST_XDIST_AUTO_NUM_WORKERS`.
 The launcher sets them in the harness's environment directly, with the
 host's own path spelling, so no shell needs an export line. Its launch rows
 record them, and `agent-launcher.py resume` applies them again. By default the
@@ -510,10 +612,13 @@ exported as `TMPDIR`, `TEMP` and `TMP`. Set the opt-in `lane_tmp_root` run key
 to move only that directory to `<root>/<run_id>/<agent>`, so a long run or lane
 name doesn't have to fit the socket limit; `UV_CACHE_DIR` stays in `run_dir`.
 `start-run.py` creates each per-agent directory with an exclusive create and
-mode `0700` on POSIX, refuses a root or directory another user owns or a
-pre-existing run directory, records each path in the launcher's launch rows,
-and prints `<root>/<run_id>` at the end for the operator to remove when it is
-no longer needed. On Linux, Claude Code's bridge sockets
+mode `0700` on POSIX, refuses a root that is itself a symlink (name the real
+directory instead), a root or directory another user owns, or a pre-existing
+run directory, records each path in the launcher's launch rows, and prints
+`<root>/<run_id>` at the end. Choose a root this user owns, preferably under
+your home directory rather than a shared `/tmp`. `robomate clean` removes the recorded
+per-agent directories and the empty run directory once the run has finished;
+you can also remove them yourself. On Linux, Claude Code's bridge sockets
 (`claude-http-<16 hex>.sock` and `claude-socks-<16 hex>.sock`) allow the lane
 tmp directory at most 72 bytes: `start-run.py` reports an over-long one and
 refuses it before any agent starts, and `agent-launcher.py start` and `resume`
@@ -526,13 +631,13 @@ Key run options
 | Key | Purpose |
 |---|---|
 | `repository`, `run_parent_dir`, `run_dir` | The clone is `<run_dir>/<hub_name>`; new optional `hub_name` and `hub_port` (0: first free from 8420). |
-| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses another user's root or a pre-existing run directory, records each path and prints the run's path at the end. The files are left for you to remove. |
+| `lane_tmp_root` | Optional short root for lane tmp directories: `<root>/<run_id>/<agent>`. Empty keeps `<run_dir>/tmp/<agent>`. Only the lane tmp directory moves; `UV_CACHE_DIR` stays in `run_dir`. `start-run.py` creates the directories exclusively and owner-only, refuses a symlinked root, another user's root or a pre-existing run directory, records each path and prints the run's path at the end. `robomate clean` removes the recorded directories and the empty run directory after the run finishes; you can also remove them yourself. |
 | `issue` / `work_file` | Mutually exclusive. The statement goes to `robomate submit`, with the counter text below. |
 | `account` | Required. The statement ends with `Forge comment identity account: <account>.`, which Alice uses for comment identities. |
 | `reservations` | Adds the reservations issue and counter procedure to the statement; without the key it says no issue was supplied. |
 | `forge` | Passed to `robomate up --forge`. Empty (the new default) detects the forge from the origin. |
 | `allow_closed_issue` | Default `false`. An issue run reads the issue from the forge before anything starts, prints its number and title, and refuses a closed issue or an open one a merged change request already closes. Warnings also name a run directory or hub name with a different `i<N>`. Set `true` (`--allow-closed-issue`) to start anyway; an unreadable forge only warns. |
-| `alice_*`, `bob_*`, `charlie_*` harness, model, effort | Passed to `agent-launcher.py start`. Names and roles stay fixed: Alice orchestrator, Bob implementer, Charlie reviewer. |
+| `alice_*`, `bob_*`, `charlie_*` harness, model, effort | Passed to `agent-launcher.py start`. The run TOML's `<agent>_model` and `<agent>_effort` hold only the starting model and effort; mid-run switches use `agent-launcher.py resume <agent> --model <id> [--effort <level>]` (after stopping any running supervisor), which updates both harness flags and `HUB_MODEL`/`HUB_EFFORT`/`HUB_PROVIDER` and records the new values in the session log for later plain resumes. Names and roles stay fixed: Alice orchestrator, Bob implementer, Charlie reviewer. |
 | `denise_settings_from`, `denise_*` | Defaults to Bob's settings. Choose Alice, Bob, Charlie or `none`; `none` requires an explicit `denise_harness`. Model and effort inherit only when the harness matches. Empty overrides select the harness defaults when changing harnesses. Effective settings and the log directory are saved to `runs/<run_id>/denise/settings.json`; the doctor command is printed once the team joins and again in the final report. `denise_clean_login = true` (`--denise-clean-login`) requests a separate login for Claude Code or Codex; OpenCode and AntiGravity already use one. See [Consulting Denise](#consulting-denise-about-a-run). |
 | `auto_start` | `false` prints each agent's `agent-launcher.py start ... --interactive` command, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
 | `allow_unsandboxed` | Linux only, default `[]` (repeatable CLI `--allow-unsandboxed AGENT`). Names the agent(s) (`alice`, `bob`, `charlie`) allowed to continue if sandbox preflight fails; other agents keep the refusal. Still runs the verifier, prints a loud warning at startup and in the final report, records the override in the session log, and includes `--allow-unsandboxed` in printed resume hints only for the named agent(s). See [Ubuntu 24.04 host setup](#ubuntu-2404-host-setup). |
@@ -617,18 +722,21 @@ The earlier #438 `bwrap-userns-restrict` recommendation breaks Claude Code even 
 The joined-agent launcher runs model-free checks on every Linux host before start and resume, including hosts outside Ubuntu, and refuses to launch if they fail. It requires `/usr/bin/bwrap` and nested user namespaces; a launcher already inside a sandbox may fail the probe. An operator who cannot fix the host yet can override a failing check per agent with `--allow-unsandboxed` on `agent-launcher.py start` or `resume` (or `allow_unsandboxed = ["charlie"]` / `--allow-unsandboxed charlie` on `start-run.py`). There is no global environment variable or default override, and other agents keep the refusal. Under the override the launcher still runs the verifier, prints the failure and a loud warning naming the agent(s), and records `sandbox_check: "overridden"` and `sandbox_check_failure` in `sessions/<agent>.jsonl` (also surfaced by `robomate status` and repeated by `start-run.py` at startup and in its final report). An overridden agent **will not run with proper sandboxing** (commands may run outside the harness sandbox, behind only the harness permission gate, or not at all) and **may not work at all** if the harness cannot run commands without its sandbox; Claude Code still receives `failIfUnavailable: true` by default under the override, which may stop it at startup. A later `resume` does not inherit the override and re-checks the sandbox unless `--allow-unsandboxed` is passed again. Prefer fixing the host with `scripts/host-setup/ubuntu-24.04/install-bwrap-apparmor.sh`. The nested userns probe detects the restrictive profile that Claude's startup check alone misses. Operators launching agents by hand should run the verifier themselves before launch.
 
 
-These grants were measured for **Claude Code 2.1.312** and **Codex 0.164.0**
-in the #316 run. Harness sandboxes change often; M3's `robomate certify`
+These grants were measured for **Claude Code 2.1.337** and **Codex 0.174.0**
+with **uv 0.13.7** and **gh 2.106.0** on Linux on 2026-12-07 (#395, #883); the
+token `denyRead` evidence below is from the earlier #316 measurement. Harness
+sandboxes change often; M3's `robomate certify`
 (§9.3) re-measures them, including branch creation, commit and push. Save the grants for each repository and agent in the harness configuration.
 
 For a generated worktree, run `git rev-parse --git-common-dir` there to find
 `<common>`; resolve a relative result against that working directory. A
 linked worktree's `.git` is a file, not the common directory. With a hub on
 the main checkout, `<common>` is that main checkout's `.git` directory.
-The four-root example below is for generated linked worktrees. Remote full
-clones need grants for their own Git layout.
+The git-root entries in the examples below are for generated linked worktrees,
+and the cache entries follow them. Remote full clones need grants for their
+own Git layout.
 
-**Claude Code 2.1.312 (Linux).** Add these settings (substitute the actual
+**Claude Code 2.1.337 (Linux).** Add these settings (substitute the actual
 hub token directory) to the harness settings used for the session:
 
 ```json
@@ -640,7 +748,8 @@ hub token directory) to the harness settings used for the session:
       "allowedDomains": ["github.com", "api.github.com"]
     },
     "filesystem": {
-      "denyRead": ["<root>/<hub>/token"]
+      "denyRead": ["<root>/<hub>/token"],
+      "allowWrite": ["<uv-cache>", "<gh-cache>"]
     }
   }
 }
@@ -653,6 +762,35 @@ Both hosts are needed: in this run Alice's first `gh` command with only
 and `Post https://api.github.com/graphql: not in this command's allowed_domains`;
 the same command succeeded after allowing `api.github.com`.
 
+Two cache grants are needed. `<uv-cache>` is the run's per-agent cache or,
+without one, the real path printed by `uv cache dir` (normally `~/.cache/uv` on
+Linux): without it, `uv run --no-project --with six==1.16.0` exits 2 with
+`Could not acquire lock … Read-only file system`. `<gh-cache>` is the directory
+`gh` resolves (`$XDG_CACHE_HOME/gh`, else `~/.cache/gh`): without it,
+`gh run view <id> --log-failed` exits 1 with `creating cache entry: … read-only
+file system` when the log is not cached yet. With the log already cached the
+command succeeds without the grant, so a test needs an uncached run. The
+launcher adds both grants. If a cache directory is missing on a fresh host, the
+launcher creates it before starting the sandbox; a path it cannot create, or
+that is not a directory, is omitted instead of granted, so Codex's `bwrap`
+never receives a missing writable root and the first `gh` or `uv` cache write
+still works inside Claude Code's sandbox (#953).
+
+Under auto mode this network list is a default, not a boundary: an agent can
+widen `sandbox.network.allowedDomains` for a single command without prompting
+the operator. This was seen with `api.github.com`, `pypi.org` and
+`files.pythonhosted.org`. Operators who need a hard boundary should use a mode
+where widening prompts them. Revisit this if widening is seen for hosts other
+than package indexes and the forge.
+
+A sandboxed Claude Code session can leave unreadable placeholder files under
+`.claude/`, such as `.claude/loop.md`, and a repository-wide
+`ruff format --check .` then fails reading them. Repository owners can exclude
+`.claude` in their formatter config, as this repository did in
+[PR #569](https://github.com/RoboNater/robomate/pull/569); otherwise the worker
+guides tell sandboxed agents to scope a whole-tree check to tracked files and
+say so in the result.
+
 The token `denyRead` was measured by the operator on 2.1.312: an empty tmpfs
 hides the directory inside the Bash sandbox, so opening the token fails with
 `No such file or directory`. The MCP bridge runs outside that sandbox and
@@ -660,7 +798,7 @@ still reads it; this run's Claude Code agents joined with the deny configured.
 Operator-typed `!` shell commands run outside the sandbox and cannot measure
 these restrictions. Agents never open the token themselves.
 
-**Codex 0.164.0 (Linux).** Set `workspace-write` in the session's `config.toml`.
+**Codex 0.174.0 (Linux).** Set `workspace-write` in the session's `config.toml`.
 
 ```toml
 sandbox_mode = "workspace-write"
@@ -673,14 +811,20 @@ writable_roots = [
   "<common>/refs",
   "<common>/logs",
   "<uv-cache>",
+  "<gh-cache>",
 ]
 ```
 
-Replace `<uv-cache>` with the absolute path printed by `uv cache dir`
-(normally `~/.cache/uv` on Linux). The cache is a fifth root needed for this
-repository's `uv run` checks: without it the operator measured `Could not
-acquire lock` / `Read-only file system (os error 30)` under that cache.
-The worktree itself and the harness's temporary directory are already writable.
+`<uv-cache>` is the absolute path printed by `uv cache dir` (normally
+`~/.cache/uv` on Linux); it is needed for this repository's `uv run` checks,
+where without it the operator measured `Could not acquire lock` /
+`Read-only file system (os error 30)`. `<gh-cache>` is the directory `gh`
+resolves (`$XDG_CACHE_HOME/gh`, else `~/.cache/gh`); without it,
+`gh run view <id> --log-failed` fails with `creating cache entry: … read-only
+file system` on a run whose log is not cached yet. The launcher creates a
+missing cache directory before launch and omits one it cannot create, or that
+is not a directory (#953). The worktree itself and the
+harness's temporary directory are already writable.
 Never grant `<common>` itself: that opens shared `config` and `hooks/` while
 Codex still protects the worktree's own gitdir inside it. Grant the four
 specific git paths above instead. The launcher's `workspace-write` settings
@@ -694,6 +838,51 @@ On both harnesses, create branches with
 protected git config. Agents never delete branches, local or remote; Codex
 cannot take `packed-refs.lock` under the narrow grant. Branch cleanup is an
 operator action (Step 8's `robomate clean`).
+
+### Co-located or private GitLab hosts
+
+Claude Code's Linux sandbox proxy refuses any outbound host that resolves to
+loopback, a link-local address or one of the machine's own interfaces, even
+when the host is in `sandbox.network.allowedDomains`. A GitLab host co-located
+on the same machine, or a corporate host reached through such an address,
+therefore fails a forge check with
+`deny network-outbound gitlab-box.local:443`; `robomate certify` Cycle 3 then
+reports `gitlab_auth` as failed.
+
+Keep the certification probe and its `shell-deny` canary inside the sandbox and
+exclude only the robomate-owned utility, by its narrow command prefix:
+
+```json
+{
+  "sandbox": {
+    "excludedCommands": ["robomate forge*"]
+  }
+}
+```
+
+```sh
+robomate forge auth-check --forge gitlab --host gitlab-box.local \
+  --output certification-gitlab-auth.json
+```
+
+A top-level `robomate forge ...` command runs with host network access,
+discards the raw API response, and prints and writes compact JSON such as
+`{"forge":"gitlab","host":"gitlab-box.local","ok":true}`. It exits 0 when
+authenticated, 1 when it is not, and 2 for invalid input. A chained command
+(`robomate forge ... && cat <canary>`) returns to the sandbox, and every other
+sandboxed command keeps `denyRead` on the token directory. Do not exclude raw
+`gh` or `glab`: their flags (`--body-file`, arbitrary endpoints) could reach
+paths the sandbox denies, while `robomate forge` validates the forge hostname
+and keeps `--output` inside the working directory.
+
+`"robomate forge*"` is the match measured on Claude Code `2.1.337`;
+`"robomate forge"`, `"robomate forge:*"`, `"robomate forge *"` and
+`"robomate"` did not match the standalone command, and `"robomate:*"` matched
+but is broader. The joined-agent launcher adds `"robomate forge*"` to its
+generated Claude Code settings when the checkout's origin host is not
+`github.com`; a `github.com` origin keeps the ordinary network grant and gets
+no exclusion. The utility is a stepping stone toward hub-brokered forge
+credentials ([#404](https://github.com/RoboNater/robomate/issues/404)).
 
 ### Hub token controls by harness
 
@@ -828,9 +1017,16 @@ When the hub reports a join's negotiated wait profile, `status` adds a
 `WARNING` under a launched agent whose hold is the 100 s fallback or
 negotiated below the profile for the mode its bridge reported, naming the
 effective hold, the profile maximum and the `HUB_MCP_TIMEOUT_S`, client-timeout
-and `HUB_MAX_WAIT_S` settings to check. It judges a fallback only when the
-bridge reported the launch mode: a launched agent at its full profile, a manual
-bridge, and a hub or bridge that does not report the mode stay silent.
+and `HUB_MAX_WAIT_S` settings to check. A known mode is compared directly and a
+launched agent at its full profile stays silent. A profile reported without a
+launch mode names it `unknown` instead of omitting the field. That covers both
+a manual bridge and a rejoin after a hub restart that re-advertises only the
+budget. A fallback without a declared launch mode cannot be judged, so `status`
+prints an informational `wait profile: launch mode unknown, …` line instead of
+a `WARNING`; a known negotiated mode is still compared directly. The bridge's
+`join` telemetry event records the same four fields and whether the warning
+condition held, so a post-run review can find a degraded join; a bridge that
+only reconnects after a hub restart writes no join event.
 
 `--json` carries the same facts additively: a `run` object (status, created,
 age, branch, PR/MR URL, head and approved SHAs, issue or statement source and
@@ -1053,6 +1249,44 @@ included in the run's report once its workflow has been initialized.
 
 After delivery, stop the hub with `robomate down` in its owning checkout.
 Run `robomate clean` there (or select it with `--hub`) to remove the selected
-hub's generated worktrees. Clean requires a stopped hub and refuses to remove
-dirty worktrees or unmerged work. It keeps durable hub state and run reports.
+hub's generated agent worktrees, its local `robomate/<hub>/...` branches, and
+the per-agent temporary areas its finished runs recorded. Clean requires a
+stopped hub. By default it removes a worktree whatever its state, including
+uncommitted changes, a detached HEAD or commits no remote ref reaches, and
+deletes the hub's agent branches whether or not their merge is proven. Before
+it drops work no remote ref reaches, it prints the worktree path or branch name
+and head SHA; the commits stay recoverable with `git branch <name> <sha>` until
+git's garbage collection runs.
+
+Pass `--safe` for the conservative cleanup: it refuses a worktree with
+uncommitted changes or unpushed commits and keeps a branch unless its exact tip
+is proven merged. Temp areas are still removed under `--safe`, because they
+hold scratch files, never work that needs review. Run `git fetch --all --prune`
+first either way, so remote-tracking refs reflect published work and deleted
+remote branches.
+
+The temporary areas come from the hub's session records: each compact
+`lane_tmp_dir` and per-agent `uv_cache_dir` that a launch row recorded for a
+finished run (`done` or `abandoned`), plus an empty `<lane_tmp_root>/<run_id>`
+directory those runs leave behind. Only recorded paths are considered. A
+recorded path is refused when it is, or passes through, a symlink or junction;
+is not a directory; is, contains or lies inside the hub's state, checkout, the
+current directory, a registered git worktree, or a shared user cache
+(`uv cache dir`, gh's cache); or **is or contains** the effective temp root, a
+`TMPDIR`/`TEMP`/`TMP` override, one of the platform's shared temp directories
+(`/tmp`, `/var/tmp` on POSIX; `%SystemRoot%\Temp` and the user temp directory on
+Windows), or `lane_tmp_root` itself. A directory *beneath* a temp root or
+`lane_tmp_root` is the normal per-agent area and is removed; only the root
+itself and an ancestor whose removal would take it are protected, so a
+`lane_tmp_root` under `/tmp` works. Removal never follows a symlink inside an
+area, and an ancestor replaced by a link after the launch row was written makes
+the path ineligible. An area whose launcher process is still running, or whose
+run has no manifest or is not `done`/`abandoned`, is skipped with a message, and
+every recorded area nested inside it is kept with it. The empty lane run
+directory is removed only when no recorded area beneath it was kept. Clean
+prints every path it removes.
+
+Clean never removes the current directory, a worktree holding hub state or
+credentials, another hub's worktree, a worktree locked for another reason, or a
+remote branch. It keeps durable hub state and run reports.
 Workspaces, cleanup and hub lifecycle commands are operator actions.

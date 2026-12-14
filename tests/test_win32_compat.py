@@ -462,6 +462,108 @@ async def test_normal_shutdown_kills_the_grandchild_on_collection(
     assert grandchild.exited_within(LIVENESS_S)
 
 
+def test_watch_pids_file_retries_a_read_denied_mid_write(
+    processes: _Processes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denial while reading pids.txt means "not there yet", not a failure (#902)."""
+    path = tmp_path / "pids.txt"
+    path.write_text("1234 5678", encoding="utf-8")
+    recorded: list[int] = []
+
+    # Windows process handles are not needed to check the read; record the PIDs.
+    def record(pid: int) -> Any:
+        recorded.append(pid)
+        return pid
+
+    monkeypatch.setattr(processes, "watch", record)
+    real_read_text = Path.read_text
+    denials = 0
+
+    def deny_twice(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal denials
+        if denials < 2:
+            denials += 1
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny_twice)
+    processes.watch_pids_file(path)
+    assert recorded == [1234, 5678]
+    assert denials == 2
+
+
+def test_watch_pids_file_waits_out_a_writer_that_denies_share_access(
+    processes: _Processes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer holding pids.txt open without sharing must not fail the watch (#902)."""
+    if sys.platform != "win32":  # in the body, so mypy skips the rest off Windows
+        pytest.skip("Windows share-mode semantics")
+    first, second = processes.spawn(SLEEPER).pid, processes.spawn(SLEEPER).pid
+    path = tmp_path / "pids.txt"
+    path.write_text(f"{first} {second}", encoding="utf-8")
+    kernel32, handle = _hold_without_sharing(path)
+    real_read_text = Path.read_text
+    denied = threading.Event()
+    reads = 0
+
+    def deny_while_held(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        reads += 1
+        try:
+            return real_read_text(self, *args, **kwargs)
+        except PermissionError:
+            denied.set()
+            raise
+
+    monkeypatch.setattr(Path, "read_text", deny_while_held)
+
+    def release() -> None:
+        # Deterministic opposite of a timing budget: the handle closes only
+        # after the watcher has actually met the denied read.
+        denied.wait(LIVENESS_S)
+        kernel32.CloseHandle(handle)
+
+    releaser = threading.Thread(target=release, daemon=True)
+    releaser.start()
+    try:
+        server, grandchild = processes.watch_pids_file(path)
+    finally:
+        denied.set()  # release the handle even if the watch failed before a read
+        releaser.join(LIVENESS_S)
+    assert (server.pid, grandchild.pid) == (first, second)
+    # A valid file is read on the first attempt, so two reads mean the watcher
+    # waited out a real denial instead of never meeting one.
+    assert reads >= 2
+
+
+def _hold_without_sharing(path: Path) -> tuple[Any, Any]:
+    """Hold `path` open for writing with no share mode, as a writer mid-write does.
+
+    Every other open fails with a sharing violation (EACCES to Python) until
+    `CloseHandle` is called on the returned handle.
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("Windows only")
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_write, open_existing = 0x40000000, 3
+    handle = kernel32.CreateFileW(str(path), generic_write, 0, None, open_existing, 0, None)
+    assert handle != wintypes.HANDLE(-1).value, ctypes.get_last_error()
+    return kernel32, handle
+
+
 def _readline_within(stream: IO[str]) -> str:
     """Read a line with a liveness bound; teardown's kill ends the read."""
     lines: queue.Queue[str] = queue.Queue()
@@ -539,9 +641,26 @@ class _Processes:
         return watched
 
     def watch_pids_file(self, path: Path) -> tuple[_Watched, _Watched]:
-        """Watch the server and grandchild a SERVER script reports in its PID file."""
-        wait_until_sync(path.is_file, f"{path} contains the MCP process IDs")
-        server_pid, grandchild_pid = map(int, path.read_text(encoding="utf-8").split())
+        """Watch the server and grandchild a SERVER script reports in its PID file.
+
+        The writer creates the file under a temporary name and replaces it
+        atomically, but on Windows the rename and scanners hold the name with
+        DELETE access for a moment, and Python's open() does not pass
+        FILE_SHARE_DELETE (#902), so a read can fail with PermissionError. A
+        file that is not readable and complete yet is "not there yet": keep
+        waiting until the deadline instead of failing.
+        """
+
+        def pids() -> tuple[int, int] | None:
+            try:
+                server_pid, grandchild_pid = map(int, path.read_text(encoding="utf-8").split())
+            except (OSError, ValueError):
+                return None
+            return server_pid, grandchild_pid
+
+        found = wait_until_sync(pids, f"{path} contains the MCP process IDs")
+        assert found is not None
+        server_pid, grandchild_pid = found
         return self.watch(server_pid), self.watch(grandchild_pid)
 
     def cleanup(self) -> None:

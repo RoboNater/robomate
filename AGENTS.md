@@ -36,6 +36,9 @@ the MVP spec doesn't change it.
 - **Lessons learned: #3** is the inbox; [`docs/development/lessons.md`](docs/development/lessons.md)
   is the curated ledger of what became of each lesson (earlier: [`docs/poc-lessons.md`](docs/poc-lessons.md)).
   **Minor nits: #4.**
+- **Live-run validation: #800.** Checks ordinary runs will exercise are listed
+  here; the batch review owns its updates, and change-request descriptions
+  propose entries rather than editing it.
 - **GitLab:** supported as of M5 ([plan](docs/development/implementation-plan-mvp-m5-gitlab.md)).
   Read #69 (test instance and sandbox) before any GitLab work or regression run.
 
@@ -55,6 +58,7 @@ skills/               orchestrator join skill and retired skill pointers
 tests/                one test_<module>.py per module, top-level
 scripts/              operator commands; scripts/poc/ is frozen and not maintained
 internal/             launcher and support modules
+installer/            Windows NSIS wizard and MSYS2 setup script
 dev/                  contributor and CI tools, including test fakes
 docs/development/     milestone plans and operator procedures
 docs/historical/      frozen PoC docs: edit only to repair a link
@@ -67,6 +71,16 @@ Hyphenated files in `scripts/` are operator commands; imported support modules
 live in `internal/`. Contributor and CI tools live in `dev/`.
 
 ## Validation
+
+Run the validation block below as one command with
+`uv run --locked python dev/validate.py`. It runs those steps in order, writes
+each to its own log in a temporary directory, prints
+`<step> exit <code> log <path>`, and stops at the first failure with the end of
+that log and a nonzero status. `--only <step>` and `--skip <step>` select steps
+(`sync`, `ruff-check`, `ruff-format`, `mypy`, `pytest`, `license-check`,
+`license-update`). The block stays the authority; a test compares it with the
+script's step list. Running `dev/validate.py` replaces no other rule on this
+page.
 
 On a pull request, `test` and `windows` first run the PR's added, modified or
 renamed `tests/test_*.py` files ("Run changed test files", after `mypy`); a
@@ -258,8 +272,9 @@ served reviewer and implementer guides.
   described in [her local guide](docs/denise/guide.md). She may leave the
   restored run hub running for the operator and team.
 - **Edit a shared issue or PR body (including reservations #409) so that a failure
-  writes nothing.** Follow the [shared-body procedure](docs/development/editing-shared-bodies.md):
-  snapshot into a unique temporary directory, decode JSON and write the body
+  writes nothing.** Use `dev/edit-shared-body.py` (`plan`, review its diff, then
+  `apply`), or follow the [shared-body procedure](docs/development/editing-shared-bodies.md)
+  manually as the fallback: snapshot into a unique temporary directory, decode JSON and write the body
   string as UTF-8 without a BOM or added newline, and replace only anchored text.
   Check for U+FEFF, unintended non-ASCII changes and excessive changed lines;
   re-fetch immediately before writing and stop or rebuild if the snapshot is stale,

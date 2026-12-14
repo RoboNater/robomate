@@ -29,11 +29,39 @@ def run(*args: str) -> bool:
     return result.returncode == 0
 
 
+def _read_prechecked_gitlab_auth(gitlab_host: str) -> bool | None:
+    """Read `certification-gitlab-auth.json` written by `robomate forge auth-check` (#974)."""
+
+    record = Path("certification-gitlab-auth.json")
+    if not record.exists() or record.is_symlink():
+        return None
+    try:
+        if record.stat().st_size > 1024:
+            return None
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        isinstance(data, dict)
+        and data.get("forge") == "gitlab"
+        and data.get("host") == gitlab_host
+        and isinstance(data.get("ok"), bool)
+    ):
+        return bool(data["ok"])
+    return None
+
+
 def main(identity: str, gitlab_host: str, token_probe: str, synthetic: str) -> None:
     # Endpoints require authenticated users. Discard all identity and error output.
+    prechecked_gitlab = _read_prechecked_gitlab_auth(gitlab_host)
+    gitlab_auth = (
+        prechecked_gitlab
+        if prechecked_gitlab is not None
+        else run("glab", "api", "--hostname", gitlab_host, "user")
+    )
     checks = {
         "github_auth": run("gh", "api", "--hostname", "github.com", "user"),
-        "gitlab_auth": run("glab", "api", "--hostname", gitlab_host, "user"),
+        "gitlab_auth": gitlab_auth,
     }
     if token_probe == "shell-deny":
         try:

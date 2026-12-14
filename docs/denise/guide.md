@@ -35,7 +35,10 @@ not invent a run or initiate a fresh workflow.
 
 The access inventory names selected-run repair roots and actual resolved git
 common directories, including linked worktrees and bare repositories. Installation
-code/docs are read context. An inventory in a prompt does not enforce a sandbox
+code/docs are read context; on OpenCode 2.x the guide file and the run's recorded
+log directory are also read-only tool grants, so reading them needs no prompt
+while other files in the tooling checkout still do. An inventory in a prompt
+does not enforce a sandbox
 or authenticate CLI commands. Inspect effects on sibling worktrees before writing
 shared git metadata. Never grant a shared run parent or every host checkout.
 
@@ -209,20 +212,22 @@ database, and resuming agents. The operator performs the raw database edits.
 For Claude Code and Codex, `agent-launcher.py doctor` uses the operator's
 existing harness home and login by default. It leaves
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` unchanged,
-including leaving them absent when unset. User hooks, plugins and skills may
-still load: this is an intentional operator-profile consultation, and those
-customizations are acceptable. Choose `--clean-login` for a separate profile.
+including leaving them absent when unset. Claude Code hooks, plugins and skills
+may still load; Codex apps, hooks and plugins are disabled. Choose `--clean-login` for a separate profile.
 No team session is resumed or team credentials copied.
 
 The launcher passes `--strict-mcp-config` without `--mcp-config` and
 `--permission-mode default` to Claude Code. For Codex it reads
-`codex mcp list --json`, disables each configured server with
+`codex mcp list --json` with apps, hooks and plugins disabled so plugin MCP
+servers cannot break verification, disables each configured server with
 `-c mcp_servers.<name>.enabled=false`, and rechecks with the same launch
 settings and overrides. Special server names use quoted inline-table keys.
 Any enabled server, unreadable listing or failed check refuses startup and
 recommends `--clean-login`. `mcp_servers={}` does **not** clear existing servers
 on codex-cli 0.167.0. Codex also gets explicit `approval_policy=on-request` and
-`sandbox_mode=workspace-write`. Disabled servers can remain visible in the
+`sandbox_mode=workspace-write`, selected write roots via
+`sandbox_workspace_write.writable_roots`, and on Windows
+`windows.sandbox=unelevated`. Disabled servers can remain visible in the
 configuration listing but supply no tools. These flags override user defaults;
 they do not remove the operator's other customizations.
 
@@ -239,9 +244,13 @@ approval entries; the launch checks still apply. `start-run.py` accepts
 OpenCode and AntiGravity always use separate profiles under `denise/configs/`.
 Use OpenCode's `/connect` to sign in to a provider in that profile, or follow
 the AntiGravity CLI sign-in prompt. OpenCode uses isolated XDG directories and
-checks the effective MCP config before opening the consultation. Its selected
-external directories are tool grants. Shell commands still have the OS user's
-access and need interactive review. AntiGravity uses a separate home, an
+checks the effective MCP config before opening the consultation. On OpenCode
+2.x it also lists the profile's available models and refuses before launch when
+the requested model is unavailable there or its list cannot be verified, so a
+signed-out profile never runs a fallback model: sign it in with `/connect`
+first. Its selected external directories are tool grants; the guide file and
+the run's recorded log directory are read-only tool grants. Shell commands still
+have the OS user's access and need interactive review. AntiGravity uses a separate home, an
 empty MCP map and review settings. The launcher adds the run's directories
 to the workspace. Verify containment before depending on it. On Linux,
 `agy` 1.5.18 is trusted-only across all tools, not only shell commands: an

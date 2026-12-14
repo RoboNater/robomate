@@ -2,9 +2,9 @@
 
 Short recipes for recurring test situations in `tests/`: Windows process
 identity and liveness, child environments and launcher preflights, nested
-pytest sessions, and Windows text decoding. For clocks, condition waits, holds
-and the slow-host latency probe, see
-[`testing-time-and-waits.md`](testing-time-and-waits.md).
+pytest sessions, Windows text decoding, Windows handles, appends and sockets,
+and document pins. For clocks, condition waits, holds and the slow-host
+latency probe, see [`testing-time-and-waits.md`](testing-time-and-waits.md).
 
 Each recipe states its **trigger**, a **working example** or a link to a
 current test on `main`, and the **failure it catches**.
@@ -84,7 +84,9 @@ current test on `main`, and the **failure it catches**.
   signature that `os.kill(..., SIGTERM)` (such as a test cleanup sweep) killed
   the process (#464 / PR #472, #475).
 
-## 2. Testing the real child environment
+<a id="2-testing-the-real-child-environment"></a>
+
+## 2. Testing the real path and child environment
 
 ### Assert the environment and profile the fake child receives, not only `argv`
 
@@ -141,6 +143,29 @@ current test on `main`, and the **failure it catches**.
   container / agent sandbox) may lack the host capability or fake binary for the
   new check, failing unrelated end-to-end subprocess tests (#498 / PR #550).
 
+### Don't re-root a fixture to dodge a host-path preflight
+
+- **Trigger:** a test needs a filesystem path that a launcher preflight exposes
+  as unsuitable — a length limit, or a root that must be writable — and the
+  quick fix is to move the fixture's scratch under a host root such as `/tmp`.
+- **Example:** leave the real check to one test that probes the capability and
+  skips with the reason. The shared `short_lane_tmp` fixture in
+  [`tests/conftest.py`](../../tests/conftest.py) tries `mkdtemp` under the short
+  root and calls `pytest.skip(...)` with the reason when it cannot; the real
+  socket-bind test uses it, and so does the scripted-run lane-tmp test. Every
+  other test stubs the check (the recipe above) or uses pytest's `tmp_path`.
+  Do not gate a re-root on `Path("/tmp").is_dir()`: existence is not
+  writability, and a worker sandbox mounts `/tmp` read-only. A test that names
+  such a root outside the fixture fails
+  `test_no_test_roots_scratch_at_a_hard_coded_tmp` in
+  [`tests/test_test_hygiene.py`](../../tests/test_test_hygiene.py), which scans
+  every test module's AST and reports the file and line. When a fix stubs a
+  check, list in the change request which tests still run the real one.
+- **Failure it catches:** #769's first version re-rooted a fixture with
+  `mkdtemp(dir="/tmp")` after `Path("/tmp").is_dir()`; in a Claude Code worker
+  sandbox `/tmp` is read-only, so 14 tests errored while all four required CI
+  checks were green (#889 / PR #793).
+
 ### Resolve a harness's config-directory override
 
 - **Trigger:** code or a test inspects, writes, or isolates a harness's
@@ -163,6 +188,49 @@ current test on `main`, and the **failure it catches**.
   mcp_servers.robomate.env...` create an implicit parent dict without a
   transport, which Codex rejects at startup if treated as a server entry (#485 /
   PR #535).
+
+### Set up state through the path production takes
+
+- **Trigger:** a test needs hub state a real path writes — a join, a
+  registration, a session start — and a store helper, fixture, or direct row
+  write would create only part of it.
+- **Example:** join through the `/rpc` `join` route the bridge uses, make a real
+  call, then assert what a reader shows, as
+  `test_status_activity_is_one_line_for_an_orchestrator_joined_through_the_real_join_path`
+  in [`tests/test_cli.py`](../../tests/test_cli.py) does:
+
+  ```python
+  joined = await client.post("/rpc", json=conftest.rpc("join", {"name": "alice"}))
+  assert joined.status_code == 200 and "result" in joined.json()
+  state = await client.post("/rpc", json=conftest.rpc("get_state", {}))
+  assert state.status_code == 200 and "result" in state.json()
+  ```
+- **Failure it catches:** the real join also writes an agent row with
+  `standing_role='orchestrator'`. A store shortcut that notes only the session
+  left that row out, so the test saw one `alice` activity line while
+  `robomate status --activity` listed her twice (#786 / PR #806).
+
+### Leave a derived identity variable unset in at least one case
+
+- **Trigger:** a test asserts an identity field the code should derive — an
+  agent name, hub ID, or workspace — and the test environment or fixture may
+  already supply that value.
+- **Example:** build the client from an environment without `AGENT_NAME`, then
+  let the MCP `join` tool supply the name, as
+  `test_combined_bridge_names_orchestrator_records_after_her_join` in
+  [`tests/test_worker_tools.py`](../../tests/test_worker_tools.py) does:
+
+  ```python
+  alice = WorkerHubClient(
+      WorkerSettings.unjoined(cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}),
+      http,
+  )
+  joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
+  ```
+- **Failure it catches:** with `AGENT_NAME=alice` set by the test, an assertion
+  that later telemetry records name `alice` passed even though the join never
+  updated the name. A launch without `AGENT_NAME` wrote unnamed records, which
+  `scripts/hub-report.py` counts as `skipped_lines` (#786 r1-1 / PR #806).
 
 ## 3. Nested pytest
 
@@ -306,6 +374,14 @@ current test on `main`, and the **failure it catches**.
       ...
   ```
 
+  For a stdlib-only child that must keep that encoding, launch it with
+  `python -S`, not `-I`: isolated mode implies `-E`, so it ignores
+  `PYTHONIOENCODING` and the child no longer exercises cp1252.
+  `test_cp1252_stdout_and_stdlib_only_subprocess` in
+  [`tests/test_view_agent_log.py`](../../tests/test_view_agent_log.py) runs the
+  viewer under `PYTHONIOENCODING=cp1252:strict` with `-S`, decodes its output as
+  cp1252, and asserts the result.
+
   Because a Linux-only local run with default UTF-8 streams never hits `cp1252`,
   also watch the `windows` CI job's fast **"Run changed test files"** step on
   the PR (`AGENTS.md` Validation) whenever a test touches subprocess text or
@@ -315,3 +391,182 @@ current test on `main`, and the **failure it catches**.
   and crash native Windows consoles or redirected pipes with
   `UnicodeEncodeError: 'charmap' codec can't encode character ...` (#3 body/6,
   #239 / PR #267).
+
+## 5. Windows handles, appends and sockets
+
+### Give a child's log or stderr a delete-on-close temp file after a tree kill
+
+- **Trigger:** a test captures a child's `stdout` or `stderr` in a file, then
+  kills the child's process tree (a timeout, or test teardown), and the test
+  or a fixture later deletes that file or its directory.
+- **Example:** pass a `tempfile.TemporaryFile()`'s `fileno()` as the child's
+  `stderr` and read the parent's own handle for diagnostics, as `_probe` in
+  [`packages/cli/src/robomate/mcp_probe.py`](../../packages/cli/src/robomate/mcp_probe.py)
+  does. `TemporaryFile` is delete-on-close (`O_TEMPORARY` on Windows), so the
+  OS removes it when the last handle closes, however long a terminated
+  descendant keeps its inherited copy.
+  `test_probe_terminates_tree_holding_stdout` in
+  [`tests/test_install.py`](../../tests/test_install.py) runs a descendant that
+  inherits the capture handle, kills the tree after a timeout, and checks that
+  the whole tree exits.
+- **Failure it catches:** on Windows, a descendant can still hold an inherited
+  handle briefly after a process-tree kill. A named capture file
+  (`NamedTemporaryFile(delete=False)`, `tmp_path`) that the test unlinks after
+  the kill fails with `PermissionError` (a sharing violation), and a
+  `TemporaryDirectory` cleanup can fail the same way — a test that passes on
+  Linux. The test has no file to unlink, so cleanup cannot race the tree.
+
+### Keep a listener across restarted children with `asyncio.SelectorEventLoop`
+
+- **Trigger:** a test binds one listening socket in the parent and starts,
+  hard-kills, and restarts child processes that serve that same socket — a hub
+  restart fixture, for example.
+- **Example:** run the serving child's event loop as
+  `asyncio.Runner(loop_factory=asyncio.SelectorEventLoop)`, as `serve_hub` in
+  [`tests/test_resume.py`](../../tests/test_resume.py) does for the hub killed
+  and restarted by
+  `test_killed_http_hub_recovers_held_closeout_and_worker_takeover` in the same
+  file.
+- **Failure it catches:** Windows' default `ProactorEventLoop` registers the
+  socket with the child's I/O completion port. A second child cannot register
+  the socket the first child served, and its `accept` fails with `WinError 87`
+  (invalid parameter), so the restart serves nothing. A selector loop waits on
+  the descriptor with `select()` and reuses the same socket and address
+  (PR #824).
+
+### Append whole lines across processes with an `O_APPEND` handle under a lock
+
+- **Trigger:** two processes append to one log file — `start-run.py`'s
+  redirected launcher and a hand `agent-launcher.py resume`, or a test that
+  shares a log between a child and its parent — and either can write lines
+  longer than a buffer.
+- **Example:** route every writer through `LockedLog` and `LockedLines` in
+  [`internal/log_append.py`](../../internal/log_append.py). Each opens its own
+  `O_APPEND | O_BINARY` handle to the log and holds a cross-process lock on the
+  sibling `<log>.lock` (a byte-range lock on Windows, `flock` on POSIX) while
+  it seeks to the end and writes one whole encoded line including its newline.
+  `start-run.py` puts the log path in `ROBOMATE_RUN_LOG_FILE`, and the launcher
+  wraps `stdout`/`stderr` with `install_stdout_locking()` rather than trusting
+  the redirected handle it inherited.
+  `test_the_run_log_appends_whole_lines_alongside_start_runs_writer` in
+  [`tests/test_start_run.py`](../../tests/test_start_run.py) runs both real
+  writers concurrently; every 20th line is 20,000 bytes (well over 8 KiB and
+  past `TextIOWrapper`'s buffer), and all 400 lines must stay whole.
+- **Failure it catches:** on Windows an inherited stdout handle does not carry
+  the CRT `O_APPEND` flag, and `open('a')` seeks and then writes, so concurrent
+  writers interleave and a line over the buffer splits across writes. In
+  PR #833 the concurrent test kept 203 of 400 lines on Windows while passing
+  on Linux, and a simplified stand-in writer had passed locally too. Test the
+  production writers, not a stand-in, and include a line over the buffer.
+
+### Check a Proactor listener's `fileno()`, not `is_serving()`
+
+- **Trigger:** a test asserts that a hub or another `asyncio` server keeps
+  accepting connections, or that it exits after losing its listening socket.
+- **Example:** check each listening socket's `fileno()` and treat `-1` as
+  listener loss, as `HubServer.on_tick` in
+  [`packages/hub/src/agent_hub/main.py`](../../packages/hub/src/agent_hub/main.py)
+  does on every Uvicorn tick.
+  `test_hub_exits_when_accept_error_closes_listener` in
+  [`tests/test_main.py`](../../tests/test_main.py) injects a failed `AcceptEx`
+  (`WinError 64`) into the Proactor's `accept` future and expects the hub to
+  exit with the listener-loss error.
+- **Failure it catches:** a failed `AcceptEx` makes Windows' Proactor close the
+  listening socket and schedule no further accept, while
+  `asyncio.Server.is_serving()` still returns `True`; the process stays alive
+  but unreachable (#690). A selector does not close the listener on that
+  error, so the Linux branch of the test simulates the closure through
+  `_stop_serving` before checking the same outcome.
+
+### Retry a denied read after an atomic replace, with a no-share handle in the test
+
+- **Trigger:** a test or production code reads a small state file (`hub.json`,
+  `hubs.json`, a PID file) that another process or a scanner can hold open
+  while it writes and `os.replace`s it.
+- **Example:** wrap the read or replace in `retry_sharing_violation` with a
+  bounded delay list, as `read_hub_json` and `write_hub_json` in
+  [`packages/common/src/agent_hub_common/discovery.py`](../../packages/common/src/agent_hub_common/discovery.py)
+  do (about 0.6 s in total, and no retries off Windows; #103, #114). A test
+  reader that polls, as `watch_pids_file` in
+  [`tests/test_win32_compat.py`](../../tests/test_win32_compat.py) does, treats
+  a denied read as "not there yet" and keeps waiting to its `LIVENESS_S`
+  deadline. Reproduce the denial deterministically with a no-share
+  `CreateFileW` handle and release it only after the reader has met the denial:
+  `test_watch_pids_file_waits_out_a_writer_that_denies_share_access` in
+  `tests/test_win32_compat.py` holds the handle without a share mode, waits on
+  a `threading.Event` set by the reader's own `PermissionError`, and requires
+  at least two reads. `test_hub_json_read_survives_windows_sharing_violation`
+  in [`tests/test_discovery.py`](../../tests/test_discovery.py) is cited for
+  the retrying `hub.json` reader only: it releases its handle from a timer and
+  shares all access, so copy the `watch_pids_file` test's event-driven
+  no-share release, not that one.
+- **Failure it catches:** Windows cannot replace a destination that another
+  process holds open without `FILE_SHARE_DELETE`, and Python's `open()` never
+  passes that flag. A reader that opens the file during the replace, or while
+  an antivirus or indexer holds it, gets `PermissionError` (EACCES/winerror 5)
+  although the new file is complete; Linux has no such sharing check, so the
+  test passes there. A fixed `time.sleep` or a timer-based release makes the
+  test a race; the no-share handle plus the reader's own denial event makes the
+  order deterministic.
+
+## 6. Document pins
+
+### Pin the section that carries a rule, then mutate each copy
+
+- **Trigger:** a test pins a rule in a guide or other document
+  (`tests/test_guides.py`, `tests/test_runtime_content.py`) and the pin searches
+  the whole text for a fragment. It matters most when the document may state
+  the rule in more than one place.
+- **Example:** cut the section with `section()` from
+  [`tests/doc_sections.py`](../../tests/doc_sections.py). Its `heading` is the
+  title without the hashes, and `level` optionally names the heading level. It
+  returns the text from the heading line to the next heading of the same or a
+  higher level, and raises when the heading is missing or ambiguous:
+
+  ```python
+  from doc_sections import section
+
+
+  def served_guide(
+      role: str, forge: str, heading: str | None = None, level: int | None = None
+  ) -> str:
+      text = bytes(guide_response(CHECKED_IN_GUIDES, role, forge=forge).body).decode("utf-8")
+      if heading is not None:
+          text = section(text, heading, level)
+      return " ".join(text.split())
+
+
+  submit = served_guide("reviewer", forge, "Submit `ReviewerResult`")
+  assert "Cite the CI result or the native validation command and outcome" in submit
+  ```
+
+  In a scratch copy made per [`regression-check.md`](regression-check.md),
+  change the document and re-run only the affected pin:
+
+  1. **Delete each copy of the rule on its own.** When a rule is stated twice,
+     delete the first copy, run the pin, and restore it; then delete the second
+     and run again. Each deletion must fail the pin scoped to the section it was
+     deleted from. A whole-file search passes on the surviving copy, so a green
+     run here means that copy is unpinned.
+  2. **Move required text outside the pinned section.** Move the sentence into
+     another section and confirm the pin fails on its own assertion: the text
+     still exists, but not where the rule lives. Restore it and confirm the
+     control passes.
+  3. **Place forbidden text inside and outside the section.** For a pin that
+     asserts a fragment is absent, add the text inside the section and confirm
+     the pin fails; move the same text outside the section and confirm it
+     passes. That shows the negative assertion is scoped.
+  4. **Restore and run the control.** Put the document back in the same copy and
+     run the pin again. It must pass, and each failure above must come from the
+     pin's assertion, not from a broken checkout.
+
+  State a rule once where a document allows it. When it must repeat a rule, pin
+  each copy in its own section. `section()` raises on a duplicate title, so use
+  its `level=` argument only when two headings legitimately share a title at
+  different levels.
+- **Failure it catches:** at PR #788 the #736 pins searched all of
+  `guides/reviewer.md`. The guide states the CI rule in step 4 and again under
+  `## Submit \`ReviewerResult\``, so restoring the base guides failed five pins
+  and looked like a sound mutation check, while deleting one clause at a time
+  passed six of six: the other copy satisfied every fragment. Section-scoped
+  pins fail on the deletion and the move they are meant to guard (#888).

@@ -112,6 +112,7 @@ The PoC's design is in [`docs/poc-spec.md`](docs/poc-spec.md), its run evidence 
 
 ## Documentation
 
+- [Contributing](CONTRIBUTING.md)
 - [MVP spec](docs/mvp-spec.md): goals, architecture, interfaces, and plan
 - [Milestone plans](docs/development/): [M1](docs/development/implementation-plan-mvp-m1.md)
   (done) and [M5, GitLab](docs/development/implementation-plan-mvp-m5-gitlab.md) (done)

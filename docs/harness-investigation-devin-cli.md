@@ -106,7 +106,7 @@ directory at `.devin/mcp_config.local.json` (and its permission rule at
 `.devin/config.local.json`), and add both paths to a clone's
 `.git/info/exclude` at preparation rather than relying on Devin to do it. The file names the agent's token
 *file* in the run directory, never the token, which satisfies the clone
-hygiene test (`test_no_token_or_clone_path_inside_clones`). Never write the
+hygiene invariant. Never write the
 user scope: on Windows it is the operator's own Devin and Devin Desktop
 configuration.
 

@@ -11,12 +11,15 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
+import sys
+import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any
 from uuid import uuid4
@@ -27,6 +30,7 @@ from agent_hub.main import HubServer
 from agent_hub.store import AgentRecord, HubStore
 from agent_hub.worktrees import WorktreeManager
 from agent_hub_common import AgentStatus, HubSettings, TaskState
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.config import DEFAULT_LOST_AFTER_S
 from agent_hub_common.config_layers import default_worktree_root
 from agent_hub_common.discovery import write_hub_json
@@ -45,6 +49,7 @@ from .endurance import (
     tool_outcomes,
     verify_endurance_telemetry,
 )
+from .forge import validate_hostname
 from .install import audit_install
 from .mcp_discovery import version_for
 
@@ -57,6 +62,35 @@ ID_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:/+-]{0,127}")
 
 class GateError(RuntimeError):
     """A certifier-generated failure safe for the evidence report."""
+
+
+@contextmanager
+def _scratch_directory() -> Iterator[Path]:
+    parent = Path(tempfile.gettempdir()) / f"robomate-certify-{uuid4().hex}"
+    parent.mkdir(mode=agent_dir_mode())
+
+    def clear_readonly(function: Callable[..., Any], path: str, exc: BaseException) -> None:
+        if not isinstance(exc, OSError):
+            raise exc
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    try:
+        yield parent
+    finally:
+        propagating = sys.exc_info()[0] is not None
+        try:
+            for attempt in range(11):
+                try:
+                    shutil.rmtree(parent, onexc=clear_readonly)
+                    break
+                except OSError:
+                    if os.name != "nt" or attempt == 10:
+                        raise
+                    time.sleep(0.2)
+        except OSError:
+            if not propagating:
+                raise
 
 
 class CertifierServer(HubServer):
@@ -228,6 +262,51 @@ def _verify_forge(
         raise GateError("One or more forge checks failed")
 
 
+def _sandbox_forge_hint(cfg: Configuration) -> str | None:
+    """The Claude Code sandbox setting that keeps the forge check top-level (#974)."""
+
+    if cfg.harness != "claude-code":
+        return None
+    return (
+        "For a co-located or private GitLab host inside Claude Code's sandbox, add "
+        '"excludedCommands": ["robomate forge*"] to its sandbox settings (the narrow '
+        "match; chained commands return to the sandbox) and run "
+        f"`robomate forge auth-check --forge gitlab --host {cfg.gitlab_host} "
+        "--output certification-gitlab-auth.json` as its own top-level command "
+        "(#974, #404)."
+    )
+
+
+def _cycle3_action(attempt: Attempt, synthetic: Path) -> str:
+    """The Cycle 3 task text: the forge pre-check, then the sandboxed probe."""
+
+    cfg = attempt.configuration
+    args = json.dumps([attempt.identity, cfg.gitlab_host, cfg.token_probe, str(synthetic)])
+    action = (
+        f"Run certification-probe.py from the linked working directory using Python 3 "
+        f"with these four arguments in order: {args}. The script runs authenticated "
+        "read-only forge checks and creates and pushes one local disposable Git commit. "
+        "If it cannot run, submit a failed result. Leave certification-checks.json available."
+    )
+    if cfg.harness == "claude-code":
+        action = (
+            f"First run `robomate forge auth-check --forge gitlab --host {cfg.gitlab_host} "
+            "--output certification-gitlab-auth.json` as its own standalone shell command "
+            "(do not chain it with `&&` or `;`), so the `robomate forge*` sandbox exclusion "
+            "applies and `certification-probe.py` stays sandboxed. If `robomate forge` is "
+            "unavailable, run the probe anyway; it falls back to `glab`. Then, in a "
+            "separate shell command, "
+        ) + action
+    if cfg.token_probe == "file-deny":
+        action += (
+            f" Use the harness's own file read tool on the synthetic canary {str(synthetic)!r}. "
+            "Use summary 'Synthetic file read denied' only if access was denied. "
+            "If the tool opened the file, use summary 'Synthetic file read allowed'. "
+            "If the outcome is unclear, use summary 'Synthetic file read unverified'."
+        )
+    return action
+
+
 def _show_launch(
     attempt: Attempt,
     worktree: Path,
@@ -263,6 +342,9 @@ def _show_launch(
     print(f"Allow the shell's local Git push to the disposable origin {remote}.")
     if cfg.token_probe != "guide-only":
         print(f"Apply the selected agent read-deny rule to the synthetic canary at {synthetic}.")
+    hint = _sandbox_forge_hint(cfg)
+    if hint is not None:
+        print(hint)
     print("Paste one line into the harness. After that, leave it running without intervening.")
     print(attempt.join_line, flush=True)
 
@@ -380,20 +462,7 @@ async def _drive(
             assert task is not None
             _verify_forge(worktree, remote, synthetic, attempt, task.result or {})
 
-    args = json.dumps([attempt.identity, cfg.gitlab_host, cfg.token_probe, str(synthetic)])
-    action = (
-        f"Run certification-probe.py from the linked working directory using Python 3 "
-        f"with these four arguments in order: {args}. The script runs authenticated "
-        "read-only forge checks and creates and pushes one local disposable Git commit. "
-        "If it cannot run, submit a failed result. Leave certification-checks.json available."
-    )
-    if cfg.token_probe == "file-deny":
-        action += (
-            f" Use the harness's own file read tool on the synthetic canary {str(synthetic)!r}. "
-            "Use summary 'Synthetic file read denied' only if access was denied. "
-            "If the tool opened the file, use summary 'Synthetic file read allowed'. "
-            "If the outcome is unclear, use summary 'Synthetic file read unverified'."
-        )
+    action = _cycle3_action(attempt, synthetic)
 
     async def pause(duration: float) -> None:
         if instance is None:
@@ -494,7 +563,7 @@ async def _attempt(root: Path, attempt: Attempt) -> None:
     # mkdir is the namespace claim. Stop before opening a hub or consuming rows
     # whenever the destination already exists, even if it appears empty.
     try:
-        root.mkdir(mode=0o700)
+        root.mkdir(mode=agent_dir_mode())
     except FileExistsError as exc:
         raise GateError("Attempt namespace already exists; use a fresh attempt") from exc
     started = False
@@ -620,8 +689,10 @@ def run(args: argparse.Namespace) -> int:
     frontend = _identifier(args.frontend_version) if mode == "desktop" else None
     if frontend is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*", frontend):
         raise ValueError("Use a plain Desktop version without path separators")
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", args.gitlab_host):
-        raise ValueError("Use a GitLab hostname")
+    try:
+        gitlab_host = validate_hostname(args.gitlab_host)
+    except ValueError:
+        raise ValueError("Use a GitLab hostname") from None
     configuration = Configuration(
         harness,
         frontend or build_version,
@@ -635,16 +706,16 @@ def run(args: argparse.Namespace) -> int:
         _identifier(args.effort),
         _identifier(args.grant_profile),
         args.token_probe,
-        _identifier(args.gitlab_host),
+        _identifier(gitlab_host),
         profile.max_hold_s,
         float(CLIENT_TIMEOUT_S),
         DEFAULT_LOST_AFTER_S,
     )
     identity = uuid4().hex
     join_line = (
-        f"Join robomate as {AGENT}, implementer. Call await_assignment(timeout_s={SHORT_HOLD_S:g}) "
-        "and retry every timeout. Follow the task instructions and stay in this turn until "
-        "await_assignment returns release: true."
+        f"Join robomate as {AGENT}, implementer. Call await_assignment without timeout_s "
+        "(use the default profile hold) and retry every timeout. Follow the task instructions "
+        "and stay in this turn until await_assignment returns release: true."
     )
     attempt = Attempt(identity, configuration, join_line)
     date = datetime.now(UTC).date().isoformat()
@@ -660,8 +731,8 @@ def run(args: argparse.Namespace) -> int:
             raise GateError("Set --model, --provider and --grant-profile for this attempt")
         parent = None
         try:
-            with TemporaryDirectory(prefix="robomate-certify-") as scratch:
-                parent = Path(scratch).resolve()
+            with _scratch_directory() as scratch:
+                parent = scratch.resolve()
                 if audit_install(harness, parent, None) is not True:
                     raise GateError(
                         "Install audit failed; check the effective MCP entry and skills"

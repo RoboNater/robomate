@@ -7,9 +7,12 @@ Run it from the hub's checkout (or name the hub with ``--hub``)::
 
     uv run --project <robomate checkout> python scripts/agent-launcher.py start bob \\
         --role implementer --harness claude-code [--model M] [--effort E] [--interactive]
-    uv run --project <robomate checkout> python scripts/agent-launcher.py resume bob
+    uv run --project <robomate checkout> python scripts/agent-launcher.py resume bob \\
+        [--model M] [--effort E]
     uv run --project <robomate checkout> python scripts/agent-launcher.py stop bob
     uv run --project <robomate checkout> python scripts/agent-launcher.py ask bob
+    uv run --project <robomate checkout> python scripts/agent-launcher.py ask post-run \\
+        [--hub <hub>] [--run <run_id>]
     uv run --project <robomate checkout> python scripts/agent-launcher.py doctor \\
         [--hub <hub>] [--run <run_id>] [--harness <harness>]
     uv run --project <robomate checkout> python scripts/agent-launcher.py post-run \\
@@ -43,7 +46,14 @@ workflow taken from the hub with #223's evidence when the log predates it),
 and resumes the saved conversation with a fixed continuation whose join
 instruction matches that conversation: no recorded join sends the plain join
 line, while a recorded join sends a bounded ``join(..., takeover=true)`` for
-its own seat only (#512). A headless resume also appends its whole-line output
+its own seat only (#512). Optional ``--model`` and ``--effort`` switch the
+model or reasoning effort on the same harness while keeping the saved
+conversation, updating both the harness flags and the bridge's ``HUB_MODEL`` /
+``HUB_EFFORT`` / ``HUB_PROVIDER`` environment and recording the new values on
+the ``resume`` / ``manual_resume`` row so a later plain ``resume`` keeps them
+(#263). A running supervisor checks the hub and session log before every
+automatic resume and stops instead of reverting if a switch is observed.
+A headless resume also appends its whole-line output
 to the run's recorded ``logs/<agent>.log`` beside the terminal, warning and
 continuing if that file cannot be opened or written; ``--log-file`` names the
 file only when the run recorded no log directory (#791). ``stop`` is local
@@ -56,9 +66,10 @@ row before the ``exit`` row, so a following resume keeps the takeover
 continuation (#571). ``ask`` opens a saved
 conversation interactively with its hub tools disabled; it needs no hub.
 ``--interactive`` (#222) starts or resumes without automatic resume and still
-records the session. ``doctor`` is Denise's optional entry, separate from all
-of this: it reads the selected run locally, works with the hub stopped, and
-never joins.
+records the session. ``ask post-run`` reopens the conversation a run's
+post-run review recorded, through the same hub-free path (#913).
+``doctor`` is Denise's optional entry, separate from all of this: it reads the
+selected run locally, works with the hub stopped, and never joins.
 ``post-run`` uses the same local run selection to write a headless review after
 the workflow ends. It prints the report path, and returns 124 at its time limit.
 
@@ -88,7 +99,7 @@ names them in ``-c mcp_servers.robomate.env.*``. Every start and resume also
 pins ``ROBOMATE_HUB_ID`` (and, on a remote host, ``ROBOMATE_HUB_URL`` and the
 ``ROBOMATE_TOKEN_FILE`` path) the same way for Codex; no token value goes on
 argv. ``--uv-cache-dir`` gives the
-agent an isolated ``UV_CACHE_DIR`` (#285), created owner-only and granted to the
+agent an isolated ``UV_CACHE_DIR`` (#285), created private on POSIX and granted to the
 sandbox, and ``--pytest-workers`` its ``PYTEST_XDIST_AUTO_NUM_WORKERS`` (0 clears
 an inherited one). The launch rows record them, so ``resume`` applies them again.
 ``start-run.py`` (#268) starts every agent of a scripted run this way.
@@ -117,7 +128,7 @@ import time
 import urllib.error
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -131,6 +142,7 @@ sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
 import launcher_common as common  # noqa: E402
 import log_append  # noqa: E402
+from agent_hub_common.agent_dirs import agent_dir_mode  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
 from agent_recovery import (  # noqa: E402
@@ -633,14 +645,14 @@ class Identity:
         }
 
     def prepare(self) -> None:
-        """Create the isolated uv cache owner-only and ensure the lane tmp root (#285, #769)."""
+        """Create the isolated uv cache and ensure the lane tmp root (#285, #769)."""
 
         if self.lane_tmp is not None:
-            self.lane_tmp.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self.lane_tmp.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         if self.uv_cache is None:
             return
         for directory in (self.uv_cache.parent, self.uv_cache):
-            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            directory.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         if os.name != "nt":
             self.uv_cache.chmod(0o700)
 
@@ -716,6 +728,86 @@ def default_uv_cache() -> str | None:
     return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
 
 
+def default_gh_cache() -> str | None:
+    """The cache directory ``gh`` resolves, or None when it cannot be named (#883).
+
+    ``gh`` uses ``$XDG_CACHE_HOME/gh``, else ``%LocalAppData%\\GitHub CLI`` on
+    Windows, else ``$HOME/.cache/gh``. Its last-resort ``<tempdir>/gh-cli-cache``
+    is world-writable, so this returns None instead of granting that. A relative
+    base is not a usable sandbox grant and is skipped the same way.
+    """
+
+    base: str | None = None
+    name = "gh"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    if xdg:
+        base = xdg
+    elif sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            base, name = local, "GitHub CLI"
+    if base is None:
+        home = os.environ.get("USERPROFILE") if sys.platform == "win32" else os.environ.get("HOME")
+        if home:
+            base, name = str(Path(home) / ".cache"), "gh"
+    if not base:
+        return None
+    path = Path(base) / name
+    return str(path) if path.is_absolute() else None
+
+
+def grant_directory(path: str | Path | None) -> str | None:
+    """``path`` as a sandbox write grant, only when it is an existing directory (#953).
+
+    ``grants()`` passes flags and creates no files. Codex's ``bwrap`` fails at
+    startup when a ``writable_roots`` entry does not exist, so a missing path,
+    a non-directory and an unreadable path are all omitted instead of granted.
+    """
+
+    if path is None:
+        return None
+    try:
+        return str(path) if Path(path).is_dir() else None
+    except OSError:
+        return None
+
+
+def prepare_cache_grant(path: str | Path | None) -> str | None:
+    """Create a cache directory so ``grants()`` can grant it, or omit it (#953).
+
+    A fresh host has neither ``gh``'s nor ``uv``'s cache directory. Creating
+    them before launch keeps Codex's ``bwrap`` from receiving a nonexistent
+    writable root, and lets the first ``gh`` or ``uv`` cache write work inside
+    Claude Code's sandbox, whose cache parent is read-only. A path that is not
+    a directory, or that cannot be created, is omitted so the launch proceeds
+    without that cache grant.
+    """
+
+    if path is None:
+        return None
+    candidate = Path(path)
+    try:
+        if not candidate.is_dir():
+            candidate.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return grant_directory(candidate)
+
+
+def prepare_sandbox_caches(harness: str, uv_cache: Path | None) -> None:
+    """Create the cache directories a real launch grants, before ``grants()`` (#953).
+
+    ``grants()`` stays a pure flag builder; the launch paths call this first.
+    An explicit per-agent ``uv_cache`` is prepared too, because the ask path
+    reads it from a saved row rather than from ``Identity.prepare``.
+    """
+
+    if harness not in ("claude-code", "codex"):
+        return
+    prepare_cache_grant(uv_cache if uv_cache is not None else default_uv_cache())
+    prepare_cache_grant(default_gh_cache())
+
+
 def forge_hosts(workdir: Path) -> list[str]:
     origin = git_text(workdir, "remote", "get-url", "origin") or ""
     host = urlsplit(origin).hostname if "://" in origin else None
@@ -724,6 +816,29 @@ def forge_hosts(workdir: Path) -> list[str]:
     if not host:
         return []
     return ["github.com", "api.github.com"] if host == "github.com" else [host]
+
+
+def forge_sandbox_exclusions(workdir: Path) -> list[str]:
+    """Claude Code command prefixes excluded from the sandbox for a non-GitHub forge.
+
+    A co-located or corporate GitLab host resolves to loopback, link-local or
+    one of the host's own addresses, which Claude Code's Linux sandbox refuses
+    even when the host is in ``sandbox.network.allowedDomains`` (its SSRF
+    guard, #974). ``robomate forge`` is the robomate-owned escape hatch: it
+    validates the host and keeps ``--output`` inside the working directory, so
+    excluding the narrow ``robomate forge*`` prefix leaves ``denyRead`` on the
+    token directory in force for every sandboxed command and returns chained
+    commands (``&&``, ``;``) to the sandbox. A GitHub origin (``github.com``)
+    keeps its ordinary network grant, so no exclusion is added for it. Any
+    other origin host may be self-hosted or co-located, so it gets the narrow
+    exclusion (#404). A local-path or missing origin gets no exclusion, so an
+    isolated smoke hub keeps its sandbox unchanged (#403).
+    """
+
+    hosts = forge_hosts(workdir)
+    if not hosts or hosts[0] == "github.com":
+        return []
+    return ["robomate forge*"]
 
 
 def grants(
@@ -735,13 +850,20 @@ def grants(
 ) -> list[str]:
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
-    Claude Code: its sandbox with the forge hosts and a read-deny on the hub's
-    token directory. Codex: workspace-write with network and the linked
-    worktree's own git roots plus the uv cache, never the whole common
-    directory. Other harnesses' grants are measured in M3 (§9.2): none here.
+    Claude Code: its sandbox with the forge hosts, a read-deny on the hub's
+    token directory, writes to the uv and ``gh`` caches, and, for a non-GitHub
+    origin host, the narrow ``robomate forge*`` excluded command (#974). Codex:
+    workspace-write with network and the linked worktree's own git roots plus
+    the uv and ``gh`` caches, never the whole common directory. Other
+    harnesses' grants are measured in M3 (§9.2): none here.
     An agent's own isolated ``uv_cache`` (#285) replaces the shared one and is
-    also writable inside Claude Code's sandbox. ``lane_tmp`` (#796) is writable
-    too, because it can now live outside the run directory.
+    also writable inside Claude Code's sandbox; without one both harnesses get
+    the real ``uv cache dir``. ``lane_tmp`` (#796) is writable too, because it
+    can now live outside the run directory. ``gh``'s cache is skipped when it
+    cannot be resolved. Only existing directories are granted (#953): a launch
+    path creates the cache directories with ``prepare_sandbox_caches`` first,
+    because Codex's ``bwrap`` refuses a missing ``writable_roots`` entry.
+    Windows grants are unmeasured (#883).
     """
 
     if harness == "claude-code":
@@ -749,12 +871,21 @@ def grants(
             "enabled": True,
             "network": {"allowedDomains": forge_hosts(workdir)},
         }
+        exclusions = forge_sandbox_exclusions(workdir)
+        if exclusions:
+            sandbox["excludedCommands"] = exclusions
         if sys.platform.startswith("linux"):
             sandbox["failIfUnavailable"] = True
         filesystem: dict[str, list[str]] = {}
         if token_file is not None:
             filesystem["denyRead"] = [str(token_file.parent)]
-        writable = [str(path) for path in (lane_tmp, uv_cache) if path is not None]
+        candidates = (
+            lane_tmp,
+            uv_cache,
+            None if uv_cache is not None else default_uv_cache(),
+            default_gh_cache(),
+        )
+        writable = [grant for grant in map(grant_directory, candidates) if grant is not None]
         if writable:
             filesystem["allowWrite"] = writable
         if filesystem:
@@ -768,11 +899,16 @@ def grants(
     if git_dir and common_dir and Path(git_dir) != Path(common_dir):
         common_path = Path(common_dir)
         roots += [git_dir, *(str(common_path / leaf) for leaf in ("objects", "refs", "logs"))]
-    cache = str(uv_cache) if uv_cache is not None else default_uv_cache()
-    if cache:
-        roots.append(cache)
-    if lane_tmp is not None:
-        roots.append(str(lane_tmp))
+    cache = uv_cache if uv_cache is not None else default_uv_cache()
+    roots += [
+        grant
+        for grant in (
+            grant_directory(cache),
+            grant_directory(default_gh_cache()),
+            grant_directory(lane_tmp),
+        )
+        if grant is not None
+    ]
     return [
         "-c",
         "sandbox_mode=workspace-write",
@@ -1219,9 +1355,46 @@ def stop_launcher(log: Path, agent: str, pid: int) -> int:
     )
 
 
-def terminate_recorded(pid: int, pgid: int | None) -> bool:
-    """Stop a checked orphan group, or use the legacy path for rows without one."""
+def terminate_recorded_group(agent: str, pid: int, launch: Mapping[str, Any]) -> bool:
+    """Stop the verified private group, including when its leader exits during inspection."""
 
+    marker = launch.get("group_marker")
+    try:
+        identity = common.posix_process_identity(pid)
+        if process_alive(pid) and check_recorded_process(agent, pid, launch.get("process")):
+            expected = launch.get("process_start")
+            if identity is None or (
+                "process_start" in launch
+                and (expected is None or common.boot_scoped_identity(identity) != expected)
+            ):
+                return not process_alive(pid) and common.signal_orphan_group(pid, marker)
+            if common.in_harness_group(pid, pid):
+                # Capture descendants that moved groups before their leader
+                # exits and reparents them (#879).
+                descendants = common.collect_descendants(pid)
+                if common.posix_process_identity(pid) == identity and common.in_harness_group(
+                    pid, pid
+                ):
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    else:
+                        descendants_gone = common.terminate_descendants(
+                            descendants, root_pid=pid, root_identity=identity
+                        )
+                        return descendants_gone and common.wait_descendants_gone({pid: identity})
+        return not process_alive(pid) and common.signal_orphan_group(pid, marker)
+    except OSError as exc:
+        say(f"could not signal harness process group {pid}: {exc}")
+        return False
+
+
+def terminate_recorded(pid: int) -> bool:
+    """Stop a verified PID from a legacy launch row without a job or group."""
+
+    descendants: dict[int, str] = {}
+    leader_identity: str | None = None
     try:
         if os.name == "nt":
             result = subprocess.run(
@@ -1233,35 +1406,40 @@ def terminate_recorded(pid: int, pgid: int | None) -> bool:
             )
             if result.returncode != 0:
                 return False
-        elif pgid is not None:
-            if os.getpgid(pid) != pgid or os.getsid(pid) != pgid:
-                return False
-            # Signal once while the verified leader is still present. A
-            # graceful signal could let it exit before killing its helpers.
-            os.killpg(pgid, signal.SIGKILL)
         else:
+            leader_identity = common.posix_process_identity(pid)
+            descendants = common.collect_descendants(pid)
             os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        return pgid is None
+        return True
     except (OSError, subprocess.TimeoutExpired) as exc:
         say(f"could not signal harness pid {pid}: {exc}")
         return False
     deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
     while time.monotonic() < deadline:
         if not process_alive(pid):
-            return True
+            return common.terminate_descendants(
+                descendants, root_pid=pid, root_identity=leader_identity
+            )
         time.sleep(STOP_POLL_S)
-    if os.name != "nt" and pgid is None:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            return not process_alive(pid)
-        deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
-        while time.monotonic() < deadline:
-            if not process_alive(pid):
-                return True
-            time.sleep(STOP_POLL_S)
-    return not process_alive(pid)
+    if os.name == "nt":
+        return not process_alive(pid)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        descendants_gone = common.terminate_descendants(
+            descendants, root_pid=pid, root_identity=leader_identity
+        )
+        return descendants_gone and not process_alive(pid)
+    descendants_gone = common.terminate_descendants(
+        descendants, root_pid=pid, root_identity=leader_identity
+    )
+    deadline = time.monotonic() + common.CHILD_KILL_AFTER_S
+    while time.monotonic() < deadline:
+        if not process_alive(pid):
+            return descendants_gone
+        time.sleep(STOP_POLL_S)
+    return descendants_gone and not process_alive(pid)
 
 
 def launch_conversation(rows: Sequence[Mapping[str, Any]], last: int) -> str | None:
@@ -1375,14 +1553,45 @@ def stop_orphaned(log: Path, agent: str) -> int:
         stopped = stop_recorded_job(job)
         record_orphan_stop(log, agent, rows, last, pid, already_stopped=not stopped, job=job)
         return 0
-    if not process_alive(pid):
+    pgid = launch.get("pgid") if os.name != "nt" else None
+    if pgid is not None and (type(pgid) is not int or pgid != pid):
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME,
+            "stop_unidentified",
+            f"{agent}'s recorded group {pgid!r} does not match its leader pid {pid}. "
+            "Left it alone.",
+        )
+    if pgid is not None:
+        stopped = terminate_recorded_group(agent, pid, launch)
+        gone = not stopped and not process_alive(pid) and common.harness_group_has_exited(pgid)
+    else:
+        gone = not process_alive(pid)
+        stopped = not gone and (
+            not check_recorded_process(agent, pid, launch.get("process")) or terminate_recorded(pid)
+        )
+    if gone:
         say(
             f"Nothing is running for {agent}: recorded harness pid {pid} is gone. Nothing was "
             "changed; use --confirm-stopped on resume if no exit was recorded."
         )
         return 0
-    recorded = launch.get("process")
+    if not stopped:
+        target = f"process group {pgid}" if pgid is not None else f"harness pid {pid}"
+        raise common.Stop(
+            common.EXIT_CANNOT_RESUME,
+            "stop_unconfirmed",
+            f"Could not verify and stop {agent}'s {target}; no exit row was written. "
+            "Inspect that process or group.",
+        )
+    tree = {"pgid": pgid} if pgid is not None else {"tree_root_pid": pid} if os.name == "nt" else {}
+    record_orphan_stop(log, agent, rows, last, pid, **tree)
+    return 0
+
+
+def check_recorded_process(agent: str, pid: int, recorded: object) -> bool:
     current = process_name(pid)
+    if not process_alive(pid):
+        return False
     if not isinstance(recorded, str) or not recorded:
         raise common.Stop(
             common.EXIT_CANNOT_RESUME,
@@ -1399,24 +1608,7 @@ def stop_orphaned(log: Path, agent: str) -> int:
             f"{recorded!r}; the PID may have been reused. Left it alone. Verify the process "
             "before stopping it; nothing was changed.",
         )
-    pgid = launch.get("pgid") if os.name != "nt" else None
-    if pgid is not None and (type(pgid) is not int or pgid != pid):
-        raise common.Stop(
-            common.EXIT_CANNOT_RESUME,
-            "stop_unidentified",
-            f"{agent}'s recorded group {pgid!r} does not match its leader pid {pid}. "
-            "Left it alone.",
-        )
-    if not terminate_recorded(pid, pgid):
-        raise common.Stop(
-            common.EXIT_CANNOT_RESUME,
-            "stop_unconfirmed",
-            f"Could not confirm that {agent}'s harness pid {pid} exited; no exit row was "
-            "written. Inspect that process.",
-        )
-    tree = {"pgid": pgid} if pgid is not None else {"tree_root_pid": pid} if os.name == "nt" else {}
-    record_orphan_stop(log, agent, rows, last, pid, **tree)
-    return 0
+    return True
 
 
 def record_orphan_stop(
@@ -1514,6 +1706,7 @@ class Joined(common.Launcher):
     """A terminal join outcome, raised after the child's exit row is written (r1-1 on #512)."""
     join_offset: int | None = None
     """Where the current child's bridge telemetry starts, for an interrupted scan (#534)."""
+    _last_workflow: dict[str, Any] | None = None
 
     def setup(self, args: argparse.Namespace) -> None:
         self.agent = args.agent
@@ -1522,6 +1715,7 @@ class Joined(common.Launcher):
         self.joined = False
         self.pending_stop = None
         self.join_offset = None
+        self._last_workflow = None
         self.continue_prompt = continuation(args.agent, args.role, joined=False)
 
     def resume_name(self) -> str:
@@ -1658,6 +1852,102 @@ class Joined(common.Launcher):
                     )
                     return
 
+    def hub_agent(self, workflow: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The hub's latest agent record for ``self.agent``, for workers and Alice."""
+
+        if workflow is not None and isinstance(workflow.get("agent"), dict):
+            return workflow["agent"]
+        for entry in getattr(self.reader, "last_agents", ()):
+            if isinstance(entry, dict) and entry.get("name") == self.agent:
+                return entry
+        current = getattr(self.reader, "current_agent", None)
+        return current if isinstance(current, dict) else None
+
+    def check_model_switch(self, workflow: dict[str, Any] | None) -> None:
+        """Stop before an automatic resume if this agent switched models elsewhere (#263)."""
+
+        if not self.launched:
+            return
+        agent = self.hub_agent(workflow)
+        if agent is not None:
+            activity = agent.get("activity")
+            instance = activity.get("instance") if isinstance(activity, dict) else None
+            stale = getattr(self, "start_instance", _UNSEEN)
+            if stale in (_UNSEEN, None) or instance != stale:
+                hub_harness = agent.get("harness")
+                if (
+                    isinstance(hub_harness, str)
+                    and hub_harness
+                    and hub_harness != "unknown"
+                    and hub_harness != self.harness
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"hub now records {self.agent} on harness {hub_harness!r} "
+                        f"(this supervisor launched {self.harness!r}); stopping instead of "
+                        f"reverting. Run {self.resume_name()} if a resume is still needed.",
+                    )
+                hub_model = agent.get("model")
+                hub_model_source = agent.get("model_source")
+                if (
+                    isinstance(hub_model, str)
+                    and hub_model
+                    and hub_model != "unknown"
+                    and (
+                        (self.args.model and hub_model != self.args.model)
+                        or (not self.args.model and hub_model_source == "env")
+                    )
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"hub now records {self.agent} on model {hub_model!r} "
+                        f"(this supervisor launched {self.args.model or '(default)'!r}); "
+                        f"stopping instead of reverting. Run {self.resume_name()} if a "
+                        "resume is still needed.",
+                    )
+                hub_effort = agent.get("effort")
+                hub_effort_source = agent.get("effort_source")
+                if (
+                    isinstance(hub_effort, str)
+                    and hub_effort
+                    and hub_effort != "unknown"
+                    and (
+                        (self.args.effort and hub_effort != self.args.effort)
+                        or (not self.args.effort and hub_effort_source == "env")
+                    )
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"hub now records {self.agent} with effort {hub_effort!r} "
+                        f"(this supervisor launched {self.args.effort or '(default)'!r}); "
+                        f"stopping instead of reverting. Run {self.resume_name()} if a "
+                        "resume is still needed.",
+                    )
+        for row in reversed(live_rows(self.args.sessions)):
+            if row.get("event") in LAUNCH_EVENTS and row.get("agent") == self.agent:
+                row_harness = row.get("harness")
+                row_model = str(row.get("model") or "")
+                row_effort = str(row.get("effort") or "")
+                if (
+                    (isinstance(row_harness, str) and row_harness != self.harness)
+                    or row_model != self.args.model
+                    or row_effort != self.args.effort
+                ):
+                    raise common.Stop(
+                        common.EXIT_CANNOT_RESUME,
+                        "model_switched",
+                        f"session log {self.args.sessions} now records {self.agent} with "
+                        f"harness={row_harness!r}, model={row_model!r}, effort={row_effort!r} "
+                        f"(this supervisor launched harness={self.harness!r}, "
+                        f"model={self.args.model!r}, effort={self.args.effort!r}); "
+                        f"stopping instead of reverting. Run {self.resume_name()} if a resume "
+                        "is still needed.",
+                    )
+                break
+
     def resumable(self, exit_code: int, resumes: int) -> str:
         """Raise a terminal join outcome after the loop has logged the child's exit."""
 
@@ -1666,7 +1956,10 @@ class Joined(common.Launcher):
             self.pending_stop = None
             self.log(event)
             raise stop
-        return super().resumable(exit_code, resumes)
+        decision = super().resumable(exit_code, resumes)
+        if decision == "resume":
+            self.check_model_switch(self._last_workflow)
+        return decision
 
     def manual_resume_text(self) -> str:
         """The manual resume's text, matching this recorded conversation (#512)."""
@@ -1737,6 +2030,7 @@ class Joined(common.Launcher):
             )
         if workflow is not None and workflow.get("run_id"):
             self.run_id = str(workflow["run_id"])
+        self._last_workflow = workflow
         return workflow
 
     def refresh_workflow_id_best_effort(self) -> None:
@@ -2085,23 +2379,55 @@ def run_interactive(
 
     codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
     before = codex_rollouts(codex_home) if row["harness"] == "codex" else set()
-    try:
-        child, job = common.start_harness(argv, headless=False, cwd=cwd, env=dict(env))
-    except OSError as exc:
-        raise common.Stop(
-            common.EXIT_CANNOT_RESUME, "launch_unavailable", f"Could not start the harness: {exc}"
-        ) from exc
-    tree = common.harness_tree_fields(child, job, headless=False)
-    row = row | {"launcher_pid": os.getpid(), "process": common.process_identity(child.pid)}
-    try:
-        common.log_session(log, event=event, pid=child.pid, interactive=True, **row, **tree)
+    environment = dict(env)
+    if os.name != "nt":
+        from launcher_terminal import interactive_terminal
+
+        marker = uuid.uuid4().hex
+        environment[common.HARNESS_GROUP_ENV] = marker
+        terminal_context = interactive_terminal()
+    else:
+        terminal_context = nullcontext()
+    interrupted = False
+    with terminal_context as terminal:
         try:
-            code = child.wait()
-        except KeyboardInterrupt:
-            code = child.wait()
-    finally:
-        if job is not None:
-            job.close()
+            if terminal is None:
+                child, job = common.start_harness(argv, cwd=cwd, env=environment)
+            else:
+                child, job = terminal.start(argv, cwd=cwd, env=environment), None
+        except OSError as exc:
+            raise common.Stop(
+                common.EXIT_CANNOT_RESUME,
+                "launch_unavailable",
+                f"Could not start the harness: {exc}",
+            ) from exc
+        tree = common.harness_tree_fields(child, job)
+        row = row | {"launcher_pid": os.getpid(), "process": common.process_identity(child.pid)}
+        ownership = (
+            {
+                "group_marker": marker,
+                "process_start": common.boot_scoped_identity(
+                    common.posix_process_identity(child.pid)
+                ),
+            }
+            if terminal is not None
+            else {}
+        )
+        try:
+            common.log_session(
+                log, event=event, pid=child.pid, interactive=True, **row, **tree, **ownership
+            )
+            if terminal is None:
+                try:
+                    code = child.wait()
+                except KeyboardInterrupt:
+                    code = child.wait()
+            else:
+                code = terminal.wait(child)
+                interrupted = terminal.interrupted
+        finally:
+            if job is not None:
+                job.close()
     if row["conversation_id"] is None:
         found = None
         if row["harness"] == "codex":
@@ -2123,6 +2449,11 @@ def run_interactive(
                 )
             )
     common.log_session(log, event="exit", exit_code=code, interactive=True, **row, **tree)
+    if interrupted:
+        common.log_session(
+            log, event="stop", reason="interrupted", exit_code=common.EXIT_INTERRUPTED, **row
+        )
+        return common.EXIT_INTERRUPTED
     return code
 
 
@@ -2313,6 +2644,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, args.harness)
+    prepare_sandbox_caches(args.harness, identity.uv_cache)
     granted = grants(args.harness, workdir, place.token_file, identity.uv_cache, identity.lane_tmp)
     granted += identity.bridge_flags()
     granted += hub_flags(args.harness, place)
@@ -2419,7 +2751,9 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     log = log_path(place.sessions, args.agent)
     saved = saved_settings(log, args.agent)
     harness, role = str(saved["harness"]), str(saved["role"])
-    model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+    saved_model, saved_effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
+    model = saved_model if args.model is None else args.model
+    effort = saved_effort if args.effort is None else args.effort
     recorded = saved_identity(saved, harness, model, effort)
     lane_tmp = Path(args.lane_tmp_dir).resolve() if args.lane_tmp_dir else recorded.lane_tmp
     check_lane_tmp(harness, lane_tmp)
@@ -2450,6 +2784,7 @@ def resume(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     )
     identity.prepare()
     warn_windows_sandbox(args.agent, harness)
+    prepare_sandbox_caches(harness, identity.uv_cache)
     granted = grants(harness, workdir, place.token_file, identity.uv_cache, identity.lane_tmp)
     granted += identity.bridge_flags()
     granted += hub_flags(harness, place)
@@ -2636,6 +2971,7 @@ def ask_claude_grants(
         directory.resolve().is_relative_to(token_dir) for directory in evidence_dirs
     )
     deny_path = token_file if deny_file_only else token_dir
+    prepare_sandbox_caches("claude-code", uv_cache)
     flag, raw = grants("claude-code", workdir, token_file, uv_cache)
     settings = json.loads(raw)
     sandbox = settings["sandbox"]
@@ -2653,9 +2989,138 @@ def ask_claude_grants(
     return [flag, json.dumps(settings, separators=(",", ":"))]
 
 
+def post_run_command(checkout: Path, run_id: str) -> str:
+    """The manual post-run command for this run, as a pasteable line."""
+
+    return command_line(
+        [
+            "uv",
+            "run",
+            "--locked",
+            "--project",
+            str(ROOT),
+            "python",
+            str(SCRIPTS / "agent-launcher.py"),
+            "post-run",
+            "--hub",
+            str(checkout),
+            "--run",
+            run_id,
+        ]
+    )
+
+
+def read_post_run_record(run_dir: Path, hint: str) -> tuple[Path, dict[str, Any]]:
+    """Read ``post-run/record.json`` for the review follow-up, or refuse with a next step."""
+
+    path = run_dir / "post-run" / "record.json"
+    missing = f"No post-run record at {path}. Run post-run for this run first: {hint}"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Usage(missing) from None
+    except (OSError, ValueError) as exc:
+        raise Usage(
+            f"{path} is unreadable ({exc}); rerun post-run or ask the recorded agent by hand."
+        ) from None
+    if not isinstance(raw, dict):
+        raise Usage(f"{path} does not describe a review; rerun post-run.")
+    return path, raw
+
+
+def open_asked_conversation(
+    args: argparse.Namespace,
+    extra: list[str],
+    tools: Tools,
+    *,
+    agent: str,
+    label: str,
+    harness: str,
+    conversation: str,
+    workdir: Path,
+    start_dir: Path,
+    model: str,
+    effort: str,
+    token: Path | None,
+    evidence_dirs: tuple[Path, ...],
+    uv_cache: Path | None,
+    allow_unsandboxed: bool,
+) -> int:
+    """Launch one interactive conversation with its hub tools off and its sandbox kept."""
+
+    program = program_for(tools, harness)
+    oc_v2 = harness == "opencode" and is_opencode_v2(program, os.environ, start_dir)
+    if harness == "opencode" and oc_v2 and args.fork:
+        raise Usage(
+            "OpenCode 2.x interactive CLI does not support --fork (only `opencode run --fork` "
+            "does); omit --fork or fork non-interactively first"
+        )
+    preflight = sandbox_preflight(harness, agent=agent, allow_unsandboxed=allow_unsandboxed)
+    if token is not None:
+        warn_windows_sandbox(agent, harness)
+        granted = ask_claude_grants(
+            start_dir,
+            token,
+            evidence_dirs,
+            uv_cache,
+            preflight_overridden=preflight is not None and preflight.status == "overridden",
+        )
+    else:
+        prepare_sandbox_caches(harness, uv_cache)
+        granted = grants(harness, start_dir, None, uv_cache)
+        if harness == "codex":
+            say(
+                "WARNING: Codex ask uses workspace-write grants. "
+                "The launcher does not deny reads of the hub token."
+            )
+        else:
+            say(
+                "WARNING: OpenCode ask uses interactive tool permissions without a launcher "
+                "sandbox or hub token read deny."
+            )
+    argv = interactive_resume(
+        harness,
+        program,
+        model_flags(harness, model, effort, interactive=True, opencode_v2=oc_v2),
+        granted,
+        permissions(harness, args.safe_mode),
+        extra,
+        conversation,
+        ask=True,
+        fork=args.fork,
+        opencode_v2=oc_v2,
+    )
+    env = common.launch_environment(
+        start_dir,
+        cleared_environment()
+        | (
+            opencode_environment(effort, safe=args.safe_mode, no_hub=True, model=model, v2=oc_v2)
+            if harness == "opencode"
+            else {}
+        ),
+    )
+    print(
+        f"Ask {label} ({harness}): conversation {conversation}; working directory {workdir}; "
+        f"hub tools are unavailable; permissions: "
+        f"{'safe-mode' if args.safe_mode else 'run permissions'}; harness arguments: {extra!a}.",
+        flush=True,
+    )
+    try:
+        return subprocess.call(argv, cwd=start_dir, env=env)
+    except KeyboardInterrupt:
+        return common.EXIT_INTERRUPTED
+
+
 def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Open a saved conversation with its hub tools off; no hub, no run file changes."""
 
+    if args.agent == "post-run":
+        return ask_post_run(args, extra, tools)
+    if args.run:
+        raise Usage(
+            "--run selects a run's post-run record; write `ask post-run --run RUN` for the "
+            "review follow-up, or omit --run for a saved agent conversation."
+        )
     sessions, hub = ask_location(args)
     log = log_path(sessions, args.agent)
     saved = saved_settings(log, args.agent)
@@ -2676,76 +3141,113 @@ def ask(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     workdir = Path(saved["workdir"])
     model, effort = str(saved.get("model") or ""), str(saved.get("effort") or "")
     start_dir = workdir if workdir.is_dir() else Path.cwd()
-    program = program_for(tools, harness)
-    oc_v2 = harness == "opencode" and is_opencode_v2(program, os.environ, start_dir)
-    if harness == "opencode" and oc_v2 and args.fork:
-        raise Usage(
-            "OpenCode 2.x interactive CLI does not support --fork (only `opencode run --fork` "
-            "does); omit --fork or fork non-interactively first"
-        )
-
     claude_token = (
         ask_token_file(args, sessions, hub, saved.get("hub_id"))
         if harness == "claude-code"
         else None
     )
-    preflight = sandbox_preflight(
-        harness, agent=args.agent, allow_unsandboxed=args.allow_unsandboxed
+    evidence = (
+        (sessions,)
+        if claude_token is None or claude_token[1] is None
+        else (sessions, claude_token[1])
     )
-    uv_cache = saved_identity(saved, harness, model, effort).uv_cache
-    if claude_token is not None:
-        token, state = claude_token
-        warn_windows_sandbox(args.agent, harness)
-        granted = ask_claude_grants(
-            start_dir,
-            token,
-            (sessions,) if state is None else (sessions, state),
-            uv_cache,
-            preflight_overridden=preflight is not None and preflight.status == "overridden",
-        )
-    else:
-        granted = grants(harness, start_dir, None, uv_cache)
-        if harness == "codex":
-            say(
-                "WARNING: Codex ask uses workspace-write grants. "
-                "The launcher does not deny reads of the hub token."
-            )
-        else:
-            say(
-                "WARNING: OpenCode ask uses interactive tool permissions without a launcher "
-                "sandbox or hub token read deny."
-            )
-    argv = interactive_resume(
-        harness,
-        program,
-        model_flags(harness, model, effort, interactive=True, opencode_v2=oc_v2),
-        granted,
-        permissions(harness, args.safe_mode),
+    return open_asked_conversation(
+        args,
         extra,
-        selected,
-        ask=True,
-        fork=args.fork,
-        opencode_v2=oc_v2,
+        tools,
+        agent=args.agent,
+        label=args.agent,
+        harness=harness,
+        conversation=selected,
+        workdir=workdir,
+        start_dir=start_dir,
+        model=model,
+        effort=effort,
+        token=claude_token[0] if claude_token is not None else None,
+        evidence_dirs=evidence,
+        uv_cache=saved_identity(saved, harness, model, effort).uv_cache,
+        allow_unsandboxed=args.allow_unsandboxed,
     )
-    env = common.launch_environment(
-        start_dir,
-        cleared_environment()
-        | (
-            opencode_environment(effort, safe=args.safe_mode, no_hub=True, model=model, v2=oc_v2)
-            if harness == "opencode"
-            else {}
-        ),
+
+
+def ask_post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    """Open the conversation the run's post-run review ran in, with its hub tools off."""
+
+    if args.conversation_id:
+        raise Usage(
+            "ask post-run takes no conversation ID: it reads the run's post-run/record.json. "
+            "Use `ask <agent> <ID>` for a conversation you already know."
+        )
+    if args.hub_url or args.token_file or args.sessions_dir:
+        raise Usage(
+            "ask post-run reads the selected run's record; select the hub with --hub and the "
+            "run with --run instead of --hub-url, --token-file or --sessions-dir."
+        )
+    hub, run_id, _, _ = resolve_local_hub_and_run(args, cleared_environment())
+    run_dir = (hub.state_dir / "runs" / run_id).resolve()
+    read_run_manifest(run_dir, run_id, hub.hub_id)
+    hint = post_run_command(hub.checkout, run_id)
+    record_path, record = read_post_run_record(run_dir, hint)
+    harness = record.get("harness")
+    agent = record.get("agent")
+    known_agent = isinstance(agent, str) and agent in POST_RUN_AGENTS
+    label = f"post-run reviewer ({agent})" if known_agent else "the post-run reviewer"
+    if not isinstance(harness, str) or not harness:
+        raise Usage(f"{record_path} records no harness; rerun {hint} and retry.")
+    if harness not in ASK_HARNESSES:
+        raise Usage(
+            f"The post-run review used {harness}, which has no tested launch with its hub tools "
+            f"off. Rerun `post-run --agent fresh --harness claude` (or codex), or open the "
+            "conversation by hand in a separate profile; see "
+            "docs/development/agent-recovery.md#asking-an-agent"
+        )
+    conversation = record.get("conversation_id")
+    if not isinstance(conversation, str) or not conversation:
+        note = record.get("conversation_note")
+        detail = f" ({note})" if isinstance(note, str) and note.strip() else ""
+        next_step = (
+            f"ask {agent} <ID>"
+            if known_agent
+            else "ask <agent> <ID> after rerunning post-run with a saved agent"
+        )
+        raise Usage(
+            f"The post-run record has no conversation ID{detail}. Rerun {hint} and retry, or "
+            f"find the review's exact ID and use `{next_step}`."
+        )
+    if not exact_id(harness, conversation):
+        raise Usage(
+            f"The post-run record's conversation ID {conversation!r} is not an exact {harness} "
+            f"ID. Rerun {hint}, or supply the exact ID with `ask <agent> <ID>`."
+        )
+    recorded_workdir = record.get("workdir")
+    workdir = (
+        Path(recorded_workdir).expanduser()
+        if isinstance(recorded_workdir, str) and recorded_workdir.strip()
+        else hub.checkout
     )
-    print(
-        f"Ask {args.agent} ({harness}): conversation {selected}; working directory {workdir}; "
-        f"hub tools are unavailable; permissions: "
-        f"{'safe-mode' if args.safe_mode else 'run permissions'}; harness arguments: {extra!a}.",
-        flush=True,
+    start_dir = workdir if workdir.is_dir() else hub.checkout.resolve()
+    model = record.get("model") if isinstance(record.get("model"), str) else ""
+    effort = record.get("effort") if isinstance(record.get("effort"), str) else ""
+    recorded_override = record.get("unsandboxed_override") is True or (
+        record.get("isolation") == "unsandboxed"
     )
-    try:
-        return subprocess.call(argv, cwd=start_dir, env=env)
-    except KeyboardInterrupt:
-        return common.EXIT_INTERRUPTED
+    return open_asked_conversation(
+        args,
+        extra,
+        tools,
+        agent=str(agent) if known_agent else "post-run",
+        label=label,
+        harness=harness,
+        conversation=conversation,
+        workdir=workdir,
+        start_dir=start_dir,
+        model=model,
+        effort=effort,
+        token=hub.token_file if harness == "claude-code" else None,
+        evidence_dirs=(hub.state_dir, hub.state_dir / "sessions"),
+        uv_cache=None,
+        allow_unsandboxed=args.allow_unsandboxed or recorded_override,
+    )
 
 
 def codex_mcp_off_flags(
@@ -2825,11 +3327,29 @@ def doctor_codex_mcp_flags(argv: list[str], *, environment: dict[str, str], cwd:
     )
 
 
+def doctor_grant_path(value: str | Path) -> Path:
+    """A consultation grant path; a wildcard would grant more than the named file."""
+    path = Path(value)
+    if "*" in path.as_posix() or "?" in path.as_posix():
+        raise Usage("OpenCode consultation directory grants cannot contain wildcards")
+    return path
+
+
+def v2_path_asks(action: str, path: Path) -> list[dict[str, str]]:
+    """Ask for ``action`` on a path and its descendants, after any earlier allow."""
+    pattern = path.as_posix().rstrip("/")
+    return [
+        {"action": action, "resource": pattern, "effect": "ask"},
+        {"action": action, "resource": f"{pattern}/*", "effect": "ask"},
+    ]
+
+
 def doctor_opencode_environment(
     environment: dict[str, str],
     profile: Path,
     write_roots: list[str],
     *,
+    read_grants: Sequence[str] = (),
     model: str = "",
     effort: str = "",
     v2: bool = False,
@@ -2848,11 +3368,26 @@ def doctor_opencode_environment(
 
         rules: list[dict[str, str]] = [{"action": "*", "resource": "*", "effect": "ask"}]
         for root in write_roots:
-            pattern = Path(root).as_posix().rstrip("/")
-            if "*" in pattern or "?" in pattern:
-                raise Usage("OpenCode consultation directory grants cannot contain wildcards")
+            path = doctor_grant_path(root)
             for tool in (*V2_FS_TOOLS, "external_directory"):
-                rules.extend(v2_root_allows(tool, Path(root)))
+                rules.extend(v2_root_allows(tool, path))
+        for grant in read_grants:
+            # OpenCode gates an outside file on its parent directory (#881): the
+            # external-directory resource is ``<dir>/*``. Allow that gate and
+            # the read only; edit and write still ask.
+            target = doctor_grant_path(grant)
+            gate = target if target.is_dir() else target.parent
+            rules.extend(v2_root_allows("external_directory", gate))
+            rules.extend(v2_root_allows("read", target))
+            # The grant can sit under an allowed write root, whose earlier allow
+            # would otherwise make it writable; override exactly this path.
+            for tool in ("edit", "write"):
+                rules.extend(v2_path_asks(tool, target))
+        for tool in (*V2_FS_TOOLS, "external_directory"):
+            # After every allow, so a path that traverses out of a granted root
+            # can never inherit it (#783).
+            for traversal in ("..", "../*", "*/..", "*/../*"):
+                rules.append({"action": tool, "resource": traversal, "effect": "ask"})
         content: dict[str, Any] = {
             "mcp": {"servers": {}},
             "agents": {"build": {"permissions": rules}},
@@ -2861,16 +3396,91 @@ def doctor_opencode_environment(
             content["model"] = f"{model}#{effort}" if effort and "#" not in model else model
         environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(content)
         return environment
+    # OpenCode 1.x is deprecated (#518) and keeps its existing keyed grants.
     external = {"*": "ask"}
     for root in write_roots:
-        pattern = Path(root).as_posix().rstrip("/")
-        if "*" in pattern or "?" in pattern:
-            raise Usage("OpenCode consultation directory grants cannot contain wildcards")
+        pattern = doctor_grant_path(root).as_posix().rstrip("/")
         external[pattern] = external[f"{pattern}/*"] = "allow"
     environment["OPENCODE_CONFIG_CONTENT"] = json.dumps(
         {"mcp": {}, "permission": {"*": "ask", "external_directory": external}}
     )
     return environment
+
+
+def doctor_opencode_sign_in(profile: Path, provider: str) -> str:
+    """How the operator signs Denise's isolated OpenCode profile in."""
+    return (
+        "Fix or sign in to that profile: with XDG_CONFIG_HOME="
+        f"{profile / 'config'}, XDG_DATA_HOME={profile / 'data'}, XDG_STATE_HOME="
+        f"{profile / 'state'} and XDG_CACHE_HOME={profile / 'cache'} set, run `opencode "
+        f"--standalone` and use /connect, or run `opencode auth login {provider}`; then run "
+        "doctor again."
+    )
+
+
+def verify_doctor_opencode_model(
+    program: list[str],
+    environment: dict[str, str],
+    workdir: Path,
+    model: str,
+    *,
+    profile: Path,
+    v2: bool,
+) -> None:
+    """Refuse before launch unless the per-run profile can use the requested model.
+
+    OpenCode silently falls back to an available model when the requested one
+    is not usable in the profile (#881). ``opencode models --standalone`` lists
+    the models this isolated profile can actually run, so a requested model must
+    be verified against that list before the consultation opens.
+    """
+    if not v2:
+        # 1.x is deprecated (#518); its ``models`` probe has no ``--standalone``
+        # and could consult the shared service instead of this profile.
+        return
+    wanted = model.split("#", 1)[0].strip()
+    if "/" not in wanted:
+        return
+    provider = wanted.split("/", 1)[0]
+    remedy = doctor_opencode_sign_in(profile, provider)
+    try:
+        probe = subprocess.run(
+            [*program, "models", "--standalone"],
+            cwd=workdir,
+            env=environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Usage(
+            f"could not verify that Denise's OpenCode profile {profile} can use model "
+            f"{wanted!r}: `opencode models --standalone` failed or timed out. {remedy}"
+        ) from None
+    if probe.returncode != 0:
+        raise Usage(
+            f"could not verify that Denise's OpenCode profile {profile} can use model "
+            f"{wanted!r}: `opencode models --standalone` exited {probe.returncode}. {remedy}"
+        )
+    listed = {
+        entry
+        for entry in (line.strip() for line in probe.stdout.splitlines())
+        if "/" in entry and not any(character.isspace() for character in entry)
+    }
+    if not listed:
+        raise Usage(
+            f"could not verify that Denise's OpenCode profile {profile} can use model "
+            f"{wanted!r}: `opencode models --standalone` listed no models. {remedy}"
+        )
+    if wanted in listed:
+        return
+    raise Usage(
+        f"Denise's OpenCode profile {profile} cannot use model {wanted!r}: provider "
+        f"{provider!r} is not signed in there. {remedy}"
+    )
 
 
 def verify_doctor_opencode_mcp(
@@ -2915,7 +3525,7 @@ def verify_doctor_opencode_mcp(
 
 def write_doctor_json(path: Path, contents: dict[str, Any]) -> None:
     """Replace a generated doctor profile file without exposing partial JSON."""
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as f:
@@ -3214,12 +3824,19 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     write_roots = [
         root["path"] for root in context["access_inventory"]["roots"] if root["mode"] == "write"
     ]
+    # Denise's first actions read the guide and the run's logs, which sit outside
+    # the write roots; grant those reads without granting their checkouts (#881).
+    read_grants = [
+        item["path"]
+        for item in (context["tooling"]["guide"], context["run"].get("logs_dir") or {})
+        if item.get("access") == "present" and item.get("path")
+    ]
     login = ""
     if effective_clean_login or harness in denise.ISOLATED_HARNESSES:
         # Separate homes keep authentication and MCP configuration scoped to this run.
         profile = Path(doctor_dir["configs"]) / profile_name
         doctor_dir["profile"] = str(profile)
-        profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+        profile.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         if harness == "codex":
             (profile / "config.toml").write_text(
                 "# Denise's clean doctor profile: no MCP servers or approval overrides.\n",
@@ -3236,6 +3853,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 environment,
                 profile,
                 write_roots,
+                read_grants=read_grants,
                 model=settings["model"],
                 effort=settings["effort"],
                 v2=oc_v2,
@@ -3245,7 +3863,8 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             )
             context["access_inventory"]["enforcement"] = (
                 "OpenCode 2.x ordered tool permissions with --standalone profile isolation; "
-                "shell commands require operator review and retain OS access"
+                "the Denise guide and the run's logs are read-only grants; shell commands "
+                "require operator review and retain OS access"
                 if oc_v2
                 else "OpenCode external directory tool grants; shell commands require operator "
                 "review and retain OS access"
@@ -3264,6 +3883,17 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             )
             environment.update({key: str(profile) for key in ("HOME", "USERPROFILE", "AGY_HOME")})
             login = f"Denise's AntiGravity home is {profile}. Follow the agy sign-in prompt."
+    if harness == "opencode" and settings["model"]:
+        workdir = Path(doctor_dir["workdir"])
+        workdir.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
+        verify_doctor_opencode_model(
+            program,
+            environment,
+            workdir,
+            settings["model"],
+            profile=Path(doctor_dir["profile"]),
+            v2=oc_v2,
+        )
     report = denise.render_joined(context)
     prompt = f"Read {doctor_dir['startup']} and follow the instructions in it"
     flags = model_flags(
@@ -3274,7 +3904,17 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         # No MCP server at all, and write grants only on the selected run's roots.
         argv = [*program, "-C", doctor_dir["workdir"], *flags]
         argv += ["-c", "sandbox_mode=workspace-write", "-c", "approval_policy=on-request"]
-        argv += directory_flags
+        argv += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(write_roots)]
+        argv += [
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.hooks=false",
+            "-c",
+            "features.plugins=false",
+        ]
+        if common.NATIVE_WINDOWS:
+            argv += ["-c", "windows.sandbox=unelevated"]
         argv += doctor_codex_mcp_flags(argv, environment=environment, cwd=doctor_dir["workdir"])
         argv += [prompt]
     elif harness == "claude-code":
@@ -3518,6 +4158,7 @@ def post_run_claude_argv(
     effort: str,
     conversation: str | None,
     *,
+    session_id: str,
     unsandboxed: bool,
     artifact_commands: Sequence[str],
 ) -> list[str]:
@@ -3559,15 +4200,21 @@ def post_run_claude_argv(
         )
     )
     flags = model_flags("claude-code", model, effort, interactive=False)
-    resume = ["--resume", conversation, "--fork-session"] if conversation else []
+    # A saved review keeps its resumed conversation. A fresh review takes the
+    # launcher's exact new session ID, so the follow-up can reopen it, and
+    # without --no-session-persistence it stays resumable (#913).
+    opened = (
+        ["--resume", conversation, "--fork-session"]
+        if conversation
+        else ["--session-id", session_id]
+    )
     return [
         *program,
         *flags,
-        *resume,
+        *opened,
         "--restricted",
         "--tools",
         "Bash",
-        "--no-session-persistence",
         "--strict-mcp-config",
         "--disallowedTools",
         "mcp__*",
@@ -3662,7 +4309,9 @@ def post_run_codex_argv(
     )
     resume = ["resume", conversation] if conversation else []
     flags = model_flags("codex", model, effort, interactive=False)
-    return [*base, "exec", "--ephemeral", "--json", *flags, *resume, "-"]
+    # Without --ephemeral the exec rollout is saved under CODEX_HOME, so the
+    # recorded thread ID can be reopened for the follow-up (#913).
+    return [*base, "exec", "--json", *flags, *resume, "-"]
 
 
 def post_run_opencode_argv(
@@ -3720,6 +4369,7 @@ class PostRunMessage:
     model: str | None = None
     denied_tool_calls: int = 0
     denied_commands: tuple[str, ...] = ()
+    conversation: str | None = None
 
 
 def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
@@ -3728,13 +4378,18 @@ def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
     streaming: list[str] = []
     final = ""
     model = None
+    conversation = None
     denied_tool_calls = 0
     denied_commands: list[str] = []
     for event in post_run_events(output):
         if event.get("type") == "system" and event.get("subtype") == "init":
             if isinstance(event.get("model"), str):
                 model = event["model"]
+            if isinstance(session := event.get("session_id"), str) and session:
+                conversation = session
         elif event.get("type") == "result":
+            if isinstance(session := event.get("session_id"), str) and session:
+                conversation = session
             denials = event.get("permission_denials")
             if isinstance(denials, list):
                 denied_tool_calls = len(denials)
@@ -3773,16 +4428,19 @@ def post_run_claude_message(output: BinaryIO) -> PostRunMessage:
     if streaming:
         partial.append("".join(streaming))
     return PostRunMessage(
-        final, "\n\n".join(partial), model, denied_tool_calls, tuple(denied_commands)
+        final, "\n\n".join(partial), model, denied_tool_calls, tuple(denied_commands), conversation
     )
 
 
 def post_run_codex_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, str] = {}
     completed = False
+    conversation = None
     for event in post_run_events(output):
         kind = event.get("type")
-        if kind in ("item.updated", "item.completed"):
+        if kind == "thread.started" and isinstance(thread := event.get("thread_id"), str):
+            conversation = thread
+        elif kind in ("item.updated", "item.completed"):
             item = event.get("item")
             if isinstance(item, dict) and item.get("type") == "agent_message":
                 item_id, text = item.get("id"), item.get("text")
@@ -3791,13 +4449,20 @@ def post_run_codex_message(output: BinaryIO) -> PostRunMessage:
         elif kind == "turn.completed":
             completed = True
     texts = list(messages.values())
-    return PostRunMessage(texts[-1].strip() if completed and texts else "", "\n\n".join(texts))
+    return PostRunMessage(
+        texts[-1].strip() if completed and texts else "",
+        "\n\n".join(texts),
+        conversation=conversation,
+    )
 
 
 def post_run_opencode_message(output: BinaryIO) -> PostRunMessage:
     messages: dict[str, list[str]] = {}
     failed = False
+    conversation = None
     for event in post_run_events(output):
+        if isinstance(session := event.get("sessionID"), str) and session:
+            conversation = session
         if event.get("type") == "error":
             failed = True
         elif event.get("type") == "text" and isinstance(part := event.get("part"), dict):
@@ -3805,7 +4470,11 @@ def post_run_opencode_message(output: BinaryIO) -> PostRunMessage:
             if isinstance(message_id, str) and isinstance(text, str):
                 messages.setdefault(message_id, []).append(text)
     texts = ["\n\n".join(parts) for parts in messages.values()]
-    return PostRunMessage(texts[-1].strip() if texts and not failed else "", "\n\n".join(texts))
+    return PostRunMessage(
+        texts[-1].strip() if texts and not failed else "",
+        "\n\n".join(texts),
+        conversation=conversation,
+    )
 
 
 def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
@@ -3822,8 +4491,11 @@ def stop_post_run_child(child: subprocess.Popen[bytes]) -> None:
         if child.poll() is None:
             child.kill()
     else:
+        leader_identity = common.posix_process_identity(child.pid)
+        descendants = common.collect_descendants(child.pid)
         with suppress(ProcessLookupError):
             os.killpg(child.pid, signal.SIGKILL)
+        common.terminate_descendants(descendants, root_pid=child.pid, root_identity=leader_identity)
     child.wait()
 
 
@@ -3831,6 +4503,27 @@ def write_post_run_file(path: Path, contents: str) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as stream:
         stream.write(contents.encode("utf-8"))
+
+
+def post_run_conversation_record(
+    harness: str, *, chosen: str | None, reported: str | None, saved: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """The follow-up conversation, its source, and why an unknown one is unknown (#913)."""
+
+    if chosen:
+        return chosen, "launcher", None
+    if reported:
+        return reported, "harness", None
+    if saved:
+        return saved, "saved", None
+    labels = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
+    label = labels.get(harness, harness)
+    return (
+        None,
+        None,
+        f"{label} did not report its conversation ID; find the review's session in the "
+        "harness's own session list and pass it to `agent-launcher.py ask`.",
+    )
 
 
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
@@ -3866,6 +4559,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     checkout = hub.checkout.resolve()
     workdir = checkout
     conversation = None
+    session_id = ""
     if args.agent == "fresh":
         profiles = {
             agent["name"]: {
@@ -3892,6 +4586,9 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
                 remedy += " Or pass --allow-unsandboxed if this harness requires it."
             raise Usage(f"{exc} {remedy}") from None
         model, effort = settings["model"], args.effort or settings["effort"]
+        # Claude Code takes the launcher's exact new session ID, so a fresh
+        # review's conversation is known even before the harness reports it.
+        session_id = str(uuid.uuid4()) if harness == "claude-code" else ""
     else:
         saved, conversation = post_run_session(manifest, log_path(sessions, args.agent), args.agent)
         harness = saved["harness"]
@@ -3936,6 +4633,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         argv = post_run_opencode_argv(program, env, workdir, model, effort, conversation)
         read_message = post_run_opencode_message
     else:
+        prepare_sandbox_caches("claude-code", None)
         argv = post_run_claude_argv(
             program,
             workdir,
@@ -3946,6 +4644,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             model,
             effort,
             conversation,
+            session_id=session_id,
             unsandboxed=isolation == "unsandboxed",
             artifact_commands=artifact_commands,
         )
@@ -3998,10 +4697,20 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             say("If the saved conversation is unavailable, retry with --agent fresh.")
     report_path = directory / "report.md"
     write_post_run_file(report_path, report.rstrip() + "\n")
+    conversation_id, conversation_source, conversation_note = post_run_conversation_record(
+        harness,
+        chosen=session_id,
+        reported=message.conversation,
+        saved=conversation,
+    )
     record = {
         "agent": args.agent,
         "harness": harness,
         "model": message.model or model or None,
+        "effort": effort or None,
+        "workdir": str(workdir),
+        "conversation_id": conversation_id,
+        "conversation_source": conversation_source,
         "start": started,
         "end": datetime.now(UTC).isoformat(),
         "outcome": outcome,
@@ -4011,6 +4720,8 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         "unsandboxed_override": isolation == "unsandboxed",
         **(preflight.row() if preflight is not None else {}),
     }
+    if conversation_note is not None:
+        record["conversation_note"] = conversation_note
     write_post_run_file(directory / "record.json", json.dumps(record, indent=2) + "\n")
     if message.denied_tool_calls:
         # start-run.py inherits the review child's stdout after shutdown.
@@ -4020,6 +4731,27 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             flush=True,
         )
     say(f"post-run {outcome}. Report: {report_path}")
+    if conversation_id is not None:
+        say(
+            "follow up with the reviewer: "
+            + command_line(
+                [
+                    "uv",
+                    "run",
+                    "--locked",
+                    "--project",
+                    str(ROOT),
+                    "python",
+                    str(SCRIPTS / "agent-launcher.py"),
+                    "ask",
+                    "post-run",
+                    "--hub",
+                    str(hub.checkout),
+                    "--run",
+                    run_id,
+                ]
+            )
+        )
     return code
 
 
@@ -4100,9 +4832,7 @@ def parser() -> argparse.ArgumentParser:
         default="",
         help="the harness CLI's own --version, declared to the hub as HUB_HARNESS_VERSION",
     )
-    begin.add_argument(
-        "--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR, created owner-only (#285)"
-    )
+    begin.add_argument("--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR (#285)")
     begin.add_argument(
         "--workspace-setup",
         default=common.WORKSPACE_SETUP_AUTO,
@@ -4130,6 +4860,17 @@ def parser() -> argparse.ArgumentParser:
     backoff_options(begin)
     again = commands.add_parser("resume", help="resume the saved conversation, with guards")
     again.add_argument("agent")
+    again.add_argument(
+        "--model",
+        default=None,
+        help="switch to this model on the same harness while keeping the saved conversation "
+        "(pass '' to clear a saved model)",
+    )
+    again.add_argument(
+        "--effort",
+        default=None,
+        help="switch to this reasoning effort on the same harness (pass '' to clear)",
+    )
     again.add_argument("--resume-session", help="the exact saved conversation ID")
     again.add_argument("--hub-id", help="expected hub ID when saved metadata is missing")
     again.add_argument("--workflow-id", help="expected workflow ID when saved metadata is missing")
@@ -4161,8 +4902,10 @@ def parser() -> argparse.ArgumentParser:
     )
     halt.add_argument("agent")
     hub_options(halt)
-    question = commands.add_parser("ask", help="ask a saved conversation questions; no hub")
-    question.add_argument("agent")
+    question = commands.add_parser(
+        "ask", help="ask a saved conversation, or a run's post-run reviewer, questions; no hub"
+    )
+    question.add_argument("agent", help="a saved agent, or 'post-run' for the review follow-up")
     question.add_argument("conversation_id", nargs="?")
     question.add_argument("--fork", action="store_true", help="ask in a new conversation")
     question.add_argument("--safe-mode", action="store_true")
@@ -4170,6 +4913,9 @@ def parser() -> argparse.ArgumentParser:
         "--allow-unsandboxed",
         action="store_true",
         help="Linux only: continue if sandbox preflight fails for this ask (prints a warning)",
+    )
+    question.add_argument(
+        "--run", help="the run whose post-run review to reopen (with agent 'post-run')"
     )
     hub_options(question)
     check = commands.add_parser("doctor", help="consult Denise about a run; no join, no hub")

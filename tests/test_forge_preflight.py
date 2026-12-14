@@ -598,7 +598,7 @@ async def test_github_local_origin_skips_checks() -> None:
         raise AssertionError("local origin must not call gh")
 
     checks = await github_policy_checks(
-        "/tmp/local-repo",
+        "/srv/local-repo",
         merge_method="squash",
         allow_no_ci="auto",
         runner=runner,

@@ -40,7 +40,11 @@ from agent_hub_common.discovery import (
     resolve_checkout,
     select_hub,
 )
-from agent_hub_common.waits import HTTP_MARGIN_S, declared_harness_mode
+from agent_hub_common.waits import (
+    HTTP_MARGIN_S,
+    declared_harness_mode,
+    wait_profile_record,
+)
 from agent_hub_common.workspace import IDENTITY_FILE, canonical_workspace, read_identity
 
 from .config import WorkerSettings
@@ -944,6 +948,17 @@ class WorkerHubClient:
         self.context_id = context_id
         self.standing_role = standing_role
         self._joined = True
+        # #852: the durable record of the negotiated wait profile. It names all
+        # four fields and records whether the status warning condition holds, so
+        # a post-run review can find a degraded join; an explicit join without a
+        # launch mode records it as unknown.
+        self.telemetry.emit(
+            "join",
+            **wait_profile_record(
+                res_meta.get(MetaKeys.WAIT_PROFILE),
+                launch_mode=declared_harness_mode(self.settings.environ or {}),
+            ),
+        )
         reattached_task = res_meta.get(MetaKeys.REATTACHED_TASK)
         if isinstance(reattached_task, dict) and reattached_task.get("task_id"):
             self.current_task_id = str(reattached_task["task_id"])

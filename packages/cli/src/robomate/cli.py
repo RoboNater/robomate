@@ -7,7 +7,6 @@ import errno
 import hashlib
 import json
 import logging
-import math
 import os
 import re
 import socket
@@ -1481,53 +1480,37 @@ def _listening_lines(status: dict[str, Any], agent: dict[str, Any]) -> list[str]
 
 
 def _wait_profile_lines(profile: Any, *, indent: str = "    ") -> list[str]:
-    """Warn when a launched agent's negotiated hold is below its harness profile (#775).
+    """Explain a launched agent's negotiated hold against its harness profile (#775).
 
-    A fallback is judged only when the bridge reported the mode its launch used;
-    without it the join may be a manual bridge whose short hold says nothing
-    about the profile. A known mode is compared directly, so a short
-    advertisement or hub ceiling is visible wherever the hub report is read.
+    A known mode is compared directly, so a short advertisement or hub ceiling
+    is a warning. A fallback is judged only when the bridge reported the mode
+    its launch used; without it the join may be a manual bridge or a rejoin that
+    did not re-advertise its mode, so it gets an informational line instead of a
+    warning (#852). The condition is shared with the bridge's durable join
+    record.
     """
 
     if not isinstance(profile, dict):
         return []
-    harness = profile.get("harness")
-    mode = profile.get("mode")
-    hold = profile.get("max_hold_s")
-    if (
-        not isinstance(harness, str)
-        or not harness
-        or not isinstance(mode, str)
-        or isinstance(hold, bool)
-        or not isinstance(hold, int | float)
-    ):
-        return []
-    try:
-        hold_s = float(hold)
-    except OverflowError:
-        return []
-    if not math.isfinite(hold_s):
-        return []
-    from agent_hub_common.waits import profile_wait_s
+    from agent_hub_common.waits import assess_wait_profile
 
-    intended = mode
-    if mode == "fallback":
-        launch = profile.get("launch_mode")
-        if not isinstance(launch, str) or not launch:
+    assessment = assess_wait_profile(profile)
+    shortfall = assessment.shortfall
+    if shortfall is None:
+        if assessment.unjudged_fallback_s is None:
             return []
-        intended = launch
-    if intended == "headless" and harness == "claude-code":
-        intended = "print"
-    full = profile_wait_s(harness, intended)
-    if hold_s >= full:
-        return []
-    kind = "interactive" if intended == "interactive" else "headless"
-    cause = " (fallback)" if mode == "fallback" else ""
+        return [
+            f"{indent}wait profile: launch mode unknown,"
+            f" {assessment.unjudged_fallback_s:g} s hold (fallback)"
+        ]
+    kind = "interactive" if shortfall.intended_mode == "interactive" else "headless"
+    cause = " (fallback)" if shortfall.fallback else ""
     return [
-        f"{indent}WARNING: {kind} {_printable(harness)} launch negotiated a"
-        f" {hold_s:g} s hold{cause}, below the {_printable(intended)} profile's"
-        f" {full:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and HUB_MAX_WAIT_S,"
-        f" then run robomate install {_printable(harness)}"
+        f"{indent}WARNING: {kind} {_printable(shortfall.harness)} launch negotiated a"
+        f" {shortfall.hold_s:g} s hold{cause}, below the"
+        f" {_printable(shortfall.intended_mode)} profile's"
+        f" {shortfall.profile_s:g} s; check HUB_MCP_TIMEOUT_S, the client timeout and"
+        f" HUB_MAX_WAIT_S, then run robomate install {_printable(shortfall.harness)}"
     ]
 
 
@@ -2817,10 +2800,10 @@ def _relocate(selector: str | None) -> None:
     print(f"Start it with robomate up in {hub.checkout}.")
 
 
-def _clean(selector: str | None) -> None:
+def _clean(selector: str | None, *, safe: bool = False) -> None:
     """Operator-only cleanup; serialize with startup and require a stopped hub."""
 
-    from robomate.clean import clean_worktrees, cleanup_target
+    from robomate.clean import clean_temp_areas, clean_worktrees, cleanup_target
 
     escape_unencodable_output()
     read_token_file(operator_token_path(), "operator token")
@@ -2838,7 +2821,11 @@ def _clean(selector: str | None) -> None:
                 raise RuntimeError(
                     f"{hub.label()} is running or starting; stop it with robomate down first"
                 ) from None
-        clean_worktrees(repo, hub)
+        # Temp areas hold no unmerged work, so both modes remove them before
+        # worktree cleanup, which --safe may refuse. Temp cleanup refuses any
+        # registered worktree so those guards stay in charge.
+        clean_temp_areas(repo, hub)
+        clean_worktrees(repo, hub, safe=safe)
     print(f"Cleaned {hub.label()}; hub state and runs were kept.")
 
 
@@ -3163,11 +3150,28 @@ def main() -> None:
     workspace.add_argument("--token-file", metavar="FILE", help="remote hub bearer token file")
     clean = commands.add_parser(
         "clean",
-        help="remove a stopped hub's safe agent worktrees and merged branches (operator-only)",
+        help=(
+            "remove a stopped hub's agent worktrees, local agent branches and recorded "
+            "per-agent temp areas (operator-only)"
+        ),
         description=(
-            "Remove a stopped hub's safe agent worktrees and merged branches. "
-            "First run git fetch --all --prune successfully: cleanup uses local "
-            "remote-tracking refs to check for unpushed work."
+            "Remove a stopped hub's agent worktrees, its local robomate/<hub>/... "
+            "branches, and the per-agent temp areas its finished runs recorded. By "
+            "default a worktree is removed whatever its state and a branch whatever "
+            "its merge state, after printing the path or branch name and head SHA of "
+            "any work no remote ref reaches; --safe refuses dirty or unpushed "
+            "worktrees and keeps branches without merge proof. Recorded lane tmp "
+            "directories and per-agent uv caches are removed in both modes: they hold "
+            "no unmerged work. First run git fetch --all --prune successfully: cleanup "
+            "uses local remote-tracking refs to check for unpushed work."
+        ),
+    )
+    clean.add_argument(
+        "--safe",
+        action="store_true",
+        help=(
+            "keep dirty or unpushed worktrees and branches without merge proof "
+            "(recorded temp areas are still removed)"
         ),
     )
     for command in (
@@ -3225,6 +3229,33 @@ def main() -> None:
         action="store_true",
         help="compare bridge tools and input schemas independently of client configuration",
     )
+    audit.add_argument(
+        "--check-all",
+        action="store_true",
+        help=(
+            "check every detected harness: entry, bridge, catalog, timeouts and skills. "
+            "Exits 0 when all are current, 1 when one needs attention, 2 when it cannot probe"
+        ),
+    )
+    install.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="show full audit detail under each harness",
+    )
+    install.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="with --check-all, print nothing when every harness is current",
+    )
+    install.add_argument(
+        "--require",
+        action="append",
+        default=[],
+        metavar="HARNESS[,HARNESS...]",
+        help="with --check-all, fail when a named harness is missing or not detected",
+    )
     install.add_argument(
         "--with-rules", action="store_true", help="add a scoped robomate join rule"
     )
@@ -3260,6 +3291,9 @@ def main() -> None:
     )
     certify.add_argument("--gitlab-host", default="gitlab.com", help="authenticated GitLab host")
     certify.add_argument("--new-batch", action="store_true", help="start a new three-attempt batch")
+    from .forge import add_subparser as add_forge_subparser
+
+    add_forge_subparser(commands)
     mcp = commands.add_parser("mcp", help="serve an agent's MCP tools over stdio")
     mcp.add_argument("--harness")
     mcp.add_argument(
@@ -3352,7 +3386,7 @@ def main() -> None:
                     raise ValueError("--hub-url and --token-file require --clone")
                 _workspace(args.agent, args.hub)
         elif args.command == "clean":
-            _clean(args.hub)
+            _clean(args.hub, safe=args.safe)
         elif args.command == "ls":
             _ls(args.json)
         elif args.command == "forget":
@@ -3362,10 +3396,25 @@ def main() -> None:
             from .install import run_install
             from .mcp_probe import ProbeError
 
-            if not (args.list or args.check_catalog) and args.harness is None:
-                install.error("choose a harness or pass --list or --check-catalog")
-            if (args.list or args.check_catalog) and (args.scope or args.with_rules):
+            if not (args.list or args.check_catalog or args.check_all) and args.harness is None:
+                install.error("choose a harness or pass --list, --check-all or --check-catalog")
+            if (args.list or args.check_catalog or args.check_all) and (
+                args.scope or args.with_rules
+            ):
                 install.error("audit options cannot be combined with --scope or --with-rules")
+            if args.check_all and args.harness is not None:
+                install.error("--check-all checks every harness; omit the harness argument")
+            if (args.quiet or args.require) and not args.check_all:
+                install.error("--quiet and --require go with --check-all")
+            required = tuple(
+                name
+                for item in args.require or ()
+                for name in (part.strip() for part in item.split(","))
+                if name
+            )
+            unknown = sorted(set(required) - set(HARNESSES))
+            if unknown:
+                install.error(f"unknown harness in --require: {', '.join(unknown)}")
             try:
                 exit_code = run_install(
                     args.harness,
@@ -3374,6 +3423,10 @@ def main() -> None:
                     with_rules=args.with_rules,
                     asserted=args.project,
                     catalog_only=args.check_catalog,
+                    check_all=args.check_all,
+                    verbose=args.verbose,
+                    quiet=args.quiet,
+                    required=required,
                 )
             except ProbeError as exc:
                 print(f"robomate: {exc}", file=sys.stderr)
@@ -3407,6 +3460,13 @@ def main() -> None:
             _cost(args.json, args.run_id, args.hub)
         elif args.command == "export-metrics":
             _export_metrics(args.out, args.hub)
+        elif args.command == "forge":
+            escape_unencodable_output()
+            from .forge import run as run_forge
+
+            exit_code = run_forge(args)
+            if exit_code:
+                raise SystemExit(exit_code)
         else:
             import anyio
 

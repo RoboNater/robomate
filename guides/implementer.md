@@ -49,7 +49,15 @@ change request, or merge it.
    mutation check ends with a control run in the same copy with the fix
    restored: it must pass, and the failure without the fix must come from the
    test's own assertion, not from an environment error. Name in the change
-   request what was reverted and the failure it produced.
+   request what was reverted and the failure it produced. When a fix's condition
+   combines several checks, a fix makes several changes, or a test claims to
+   cover each member of a set, mutate each part on its own (fakes included) and
+   report the matrix; a surviving mutation is an untested part. Never write an
+   assertion that cannot fail.
+   When a whole-tree format or lint check fails reading a file under `.claude/`
+   (a sandboxed Claude Code session can leave unreadable placeholders there),
+   scope the check to tracked files (for example `git ls-files '*.py' '*.pyi'`)
+   and say so in the result.
    When a test you add or change launches a subprocess, checks a process ID or
    whether a process is alive, asserts what a child process receives
    (environment, profile, config directory, a stubbed preflight), runs the
@@ -96,6 +104,30 @@ submit; the reviewer confirms it.
    by a few seconds: if it does not match the SHA you pushed, re-read it
    before reporting. At the final head, the PR description covers whatever
    the statement says the PR must describe (#297).
+
+   When the issue's triage note removed a check from merge acceptance, list
+   the check in the description under its own heading, as
+   `Proposed live-validation entry: <check>` for a check ordinary runs will
+   exercise, or `Tracked on #N: <check>` for an open operator-run issue or
+   pointer comment, and for an ordinary deferral's open tracking issue when
+   the triage note named no home. Under a live-validation heading, name the
+   repository's open live-validation issue URL until the entry is published;
+   the entry's own URL replaces it once it exists. Do not edit the
+   repository's live-validation issue yourself; the description's entry is
+   the run's proposal.
+
+   When the issue, its comments, or the statement list numbered or bulleted
+   requested items, give the change-request description one row per item,
+   including items added in comments. Each row gives where the item lives
+   (file or section), its test or pin, or why it is not in this change request
+   (an operator decision with its question id, or a follow-up issue `#N`).
+   When repository instructions have you search for copies of a shared
+   behaviour or instruction you changed — a rule, phrase, name, field,
+   constant, query or validator — list in the same description each search
+   hit you leave unchanged, with the reason. Bring the description's
+   Validation lines up to date with the final results before `submit_result`:
+   no `running` or `pending` wording remains for a check that has since
+   finished.
 
    <!-- Folded issues: #827. -->
 
@@ -153,4 +185,8 @@ Call `submit_result` with:
 
 Keep the result under 32 KiB. Link to the forge rather than embedding diffs or
 logs. Do not report `completed` until the branch is pushed, the change request
-exists, and the reported head has been read back from the forge.
+exists, and the reported head has been read back from the forge. After
+`submit_result` returns, immediately call `await_assignment()` in the foreground
+and stay there until the next assignment or `release: true` — even while forge
+CI is still running or has failed. Do not leave `await_assignment()` to watch or
+diagnose CI on your own (Alice's merge gate owns CI), and never end your turn.

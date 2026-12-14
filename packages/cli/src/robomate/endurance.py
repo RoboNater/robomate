@@ -29,18 +29,21 @@ class EnduranceError(RuntimeError):
 
 
 def _long_work_action(harness: str | None, duration_s: float) -> str:
+    # Claude Code 2.1.337 has no TaskOutput tool (#880), so every harness gets
+    # one foreground sleep with its shell-tool timeout raised above the
+    # duration. Claude Code 2.1.337 also blocks a standalone `sleep` in its
+    # Bash tool ("Blocked: standalone sleep", #952), but a foreground Python
+    # sleep was live-verified past 120 s on 2.1.337; Python 3 is already a
+    # `robomate certify` prerequisite on every platform. Claude Code runs Bash
+    # through Git Bash on Windows, where `python` works; other harnesses keep
+    # `sleep` on POSIX and the PowerShell cmdlet on Windows (#880).
     if harness == "claude-code":
-        return (
-            f"Run exactly `sleep {duration_s}` once with Bash using "
-            "run_in_background=true, then immediately call TaskOutput exactly once for that "
-            "task with block=true and a timeout higher than the sleep duration. Do not use "
-            "`wait`, Read, a polling loop, or another sleep. Call no hub MCP tool until "
-            "TaskOutput reports completion; the worker-mcp timer must keep you alive "
-            "independently."
-        )
-    command = f"sleep {duration_s:g}"
-    if os.name == "nt":
+        python = "python" if os.name == "nt" else "python3"
+        command = f'{python} -c "import time; time.sleep({duration_s:g})"'
+    elif os.name == "nt":
         command = f"Start-Sleep -Seconds {duration_s:g}"
+    else:
+        command = f"sleep {duration_s:g}"
     return (
         f"Run exactly `{command}` as one foreground shell command, setting the "
         "shell-tool timeout higher than the sleep duration. If the shell tool returns a "
@@ -379,15 +382,30 @@ async def drive_endurance(
             action = _long_work_action(expected_harness, long_work_s)
         else:
             action = extra_action or "Complete this cycle immediately."
-        hold_s = idle_hold_s if idle_hold_s is not None and cycle < cycles - 1 else worker_hold_s
+        if idle_hold_s is not None and cycle < cycles - 1:
+            hold_s = idle_hold_s
+            # The join line tells the worker to omit timeout_s, so the idle hold
+            # must name the default profile hold and not a shorter numeric value
+            # the model could anchor on instead (#969).
+            hold_instruction = (
+                f"After completion, keep looping on await_assignment without timeout_s "
+                f"(so the {hold_s:g} s default profile hold applies; do not pass a shorter "
+                "timeout_s); retry every timeout until release."
+            )
+        else:
+            hold_s = worker_hold_s
+            hold_instruction = (
+                f"After completion, keep looping on await_assignment(timeout_s={hold_s:g}); "
+                "retry every timeout until release."
+            )
         instructions = (
             f"Endurance probe cycle {cycle + 1} of {cycles}. "
             f"{action} Then call submit_result once with an ImplementerResult whose outcome is "
             f"completed, summary {result_summary if cycle == cycles - 1 else 'names this cycle'}, "
             "pr_url is "
             "https://github.com/RoboNater/robo-agents/pull/30, and head_sha is "
-            "0123456789abcdef0123456789abcdef01234567. After completion, keep looping on "
-            f"await_assignment(timeout_s={hold_s:g}); retry every timeout until release."
+            "0123456789abcdef0123456789abcdef01234567. "
+            f"{hold_instruction}"
         )
         task = store.assign_task(
             expected_agent,

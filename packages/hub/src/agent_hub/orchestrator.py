@@ -6,6 +6,7 @@ tools' schemas, live in `agent_hub_common.orchestrator_tools` (#47).
 """
 
 import logging
+import re
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from time import monotonic
@@ -45,6 +46,33 @@ OPERATOR = Caller("operator", None)
 CALLER: ContextVar[Caller | None] = ContextVar("robomate_caller", default=None)
 
 logger = logging.getLogger(__name__)
+
+# #900: Alice's review assignments had been steering the reviewer's materiality
+# judgement. The guides forbid it, and this warning catches the hub's own words.
+# The pattern matches a verdict ("is/normally/not material", "materiality as
+# before"), not the noun alone, so the neutral instruction the guide prescribes
+# ("Judge materiality from the diff...") does not warn.
+REVIEW_STEERING_RE = re.compile(
+    r"\b(?:is|are|was|were|isn't|not|normally|probably|likely|clearly|definitely|obviously)"
+    r"\s+material(?:ity)?\b"
+    r"|\b(?:non-?|im)material\b"
+    r"|\bmateriality\s+(?:as|is|was|stays|remains)\b"
+    r"|wait for (?:required )?CI",
+    re.IGNORECASE,
+)
+REVIEW_STEERING_WARNING = (
+    "the review instructions state or hint at materiality or a wait for CI; a review "
+    "assignment leaves both to the reviewer's judgement from the diff (#900). Do not "
+    "repeat the statement or hint in a later assignment."
+)
+
+
+def review_steering_warning(role: str, instructions: str) -> str | None:
+    """The warning for a review assignment that steers, or None when it does not."""
+
+    if role != "reviewer" or REVIEW_STEERING_RE.search(instructions) is None:
+        return None
+    return REVIEW_STEERING_WARNING
 
 
 class OrchestratorOps(OrchestratorTools):
@@ -158,7 +186,7 @@ class OrchestratorOps(OrchestratorTools):
         lease_min: Lease = 30,
         pr_head_sha: Sha | None = None,
     ) -> dict[str, Any]:
-        return asdict(
+        task = asdict(
             self.store.assign_task(
                 agent,
                 role,
@@ -169,6 +197,9 @@ class OrchestratorOps(OrchestratorTools):
                 source_event_id=event_id,
             )
         )
+        if warning := review_steering_warning(role, instructions):
+            task["warning"] = warning
+        return task
 
     async def check_merge_gate(self, pr_url: str, expected_head_sha: Sha) -> dict[str, Any]:
         workflow_id = self.store.refuse_while_escalated("check_merge_gate")
