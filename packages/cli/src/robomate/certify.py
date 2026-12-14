@@ -15,13 +15,16 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import uvicorn
@@ -110,19 +113,149 @@ def _identifier(value: str | None) -> str:
     return value
 
 
-def _git(cwd: Path, *args: str) -> str:
+def _git_env() -> dict[str, str]:
     # Ignore inherited Git plumbing (e.g. a caller's GIT_DIR or hooks config).
     env = {key: val for key, val in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-c", "core.hooksPath=" + os.devnull, "-C", str(cwd), *args],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         encoding="utf-8",
-        env=env,
+        env=_git_env(),
         timeout=30,
         check=True,
     ).stdout.strip()
+
+
+@contextmanager
+def _loopback_git_remote(remote: Path, token: str) -> Iterator[str]:
+    limit = 1024 * 1024
+    prefix = f"/{token}/remote.git"
+
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(30)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def respond(self, status: int, body: bytes = b"", content_type: str = "text/plain") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            if status == 413:
+                # Send the rejection before discarding in-flight bytes. Closing a
+                # socket with unread input can otherwise reset the connection.
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                deadline = monotonic() + 1
+                try:
+                    while monotonic() < deadline and self.connection.recv(65536):
+                        pass
+                except OSError:
+                    pass
+
+        def do_GET(self) -> None:
+            path = urlsplit(self.path)
+            services = {
+                "service=git-upload-pack": "upload-pack",
+                "service=git-receive-pack": "receive-pack",
+            }
+            service = services.get(path.query)
+            if path.path != prefix + "/info/refs" or service is None:
+                self.respond(404)
+                return
+            self.git(service, b"", advertise=True)
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path)
+            services = {
+                prefix + "/git-upload-pack": "upload-pack",
+                prefix + "/git-receive-pack": "receive-pack",
+            }
+            service = services.get(path.path) if not path.query else None
+            if service is None:
+                self.respond(404)
+                return
+            try:
+                transfer = self.headers.get("Transfer-Encoding", "").lower()
+                length = self.headers.get("Content-Length")
+                if transfer:
+                    if transfer != "chunked" or length is not None:
+                        raise ValueError
+                    chunks = bytearray()
+                    while True:
+                        line = self.rfile.readline(128)
+                        if not line.endswith(b"\r\n"):
+                            raise ValueError
+                        size = int(line.split(b";", 1)[0], 16)
+                        if size < 0:
+                            raise ValueError
+                        if len(chunks) + size > limit:
+                            self.respond(413)
+                            return
+                        if size == 0:
+                            if self.rfile.readline(128) != b"\r\n":
+                                raise ValueError
+                            break
+                        chunk = self.rfile.read(size)
+                        if len(chunk) != size or self.rfile.read(2) != b"\r\n":
+                            raise ValueError
+                        chunks.extend(chunk)
+                    body = bytes(chunks)
+                else:
+                    if length is None or not length.isdecimal():
+                        raise ValueError
+                    size = int(length)
+                    if size > limit:
+                        self.respond(413)
+                        return
+                    body = self.rfile.read(size)
+                    if len(body) != size:
+                        raise ValueError
+            except (ValueError, OSError):
+                self.respond(400)
+                return
+            self.git(service, body, advertise=False)
+
+        def git(self, service: str, body: bytes, *, advertise: bool) -> None:
+            command = ["git", "-c", "core.hooksPath=" + os.devnull, service, "--stateless-rpc"]
+            if advertise:
+                command.append("--advertise-refs")
+            command.append(str(remote))
+            try:
+                result = subprocess.run(
+                    command, input=body, capture_output=True, env=_git_env(), timeout=30, check=True
+                )
+            except (OSError, subprocess.SubprocessError):
+                self.respond(500)
+                return
+            output = result.stdout
+            if advertise:
+                announcement = f"# service=git-{service}\n".encode()
+                output = f"{len(announcement) + 4:04x}".encode() + announcement + b"0000" + output
+            suffix = "advertisement" if advertise else "result"
+            self.respond(200, output, f"application/x-git-{service}-{suffix}")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = False
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}{prefix}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def _prepare_repository(root: Path) -> tuple[Path, Path]:
@@ -133,8 +266,14 @@ def _prepare_repository(root: Path) -> tuple[Path, Path]:
     _git(repo, "config", "user.name", "Robomate certifier")
     _git(repo, "config", "core.hooksPath", os.devnull)
     _git(repo, "commit", "--allow-empty", "-m", "Initialize disposable certification repository")
-    _git(repo, "remote", "add", "origin", str(remote))
-    _git(repo, "push", "origin", "main")
+    origin = (
+        _loopback_git_remote(remote, uuid4().hex) if os.name == "nt" else nullcontext(str(remote))
+    )
+    with origin as origin_url:
+        _git(repo, "remote", "add", "origin", origin_url)
+        _git(repo, "push", "origin", "main")
+    if os.name == "nt":
+        _git(repo, "remote", "set-url", "origin", str(remote))
     _git(repo, "remote", "set-head", "origin", "main")
     return repo, remote
 
@@ -318,7 +457,7 @@ def _show_launch(
     info: dict[str, Any],
     telemetry: Path,
     synthetic: Path,
-    remote: Path,
+    remote: str | Path,
 ) -> None:
     cfg = attempt.configuration
     values = {
@@ -375,7 +514,7 @@ async def _drive(
     def announce() -> None:
         attempt.started = True
         attempt.evidence["Run ID"] = str(store.get_state()["workflow"]["run_id"])
-        _show_launch(attempt, worktree, info, telemetry, synthetic, remote)
+        _show_launch(attempt, worktree, info, telemetry, synthetic, info["origin"])
 
     def on_join(agent: AgentRecord) -> None:
         nonlocal instance
@@ -584,7 +723,14 @@ async def _attempt(root: Path, attempt: Attempt) -> None:
         )
         telemetry = root / "telemetry" / "worker.jsonl"
         telemetry.parent.mkdir()
-        with _isolated_config(root), socket.socket() as listener:
+        origin = (
+            _loopback_git_remote(remote, attempt.identity)
+            if os.name == "nt"
+            else nullcontext(str(remote))
+        )
+        with origin as origin_url, _isolated_config(root), socket.socket() as listener:
+            if os.name == "nt":
+                _git(repo, "remote", "set-url", "origin", origin_url)
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             port = listener.getsockname()[1]
@@ -608,7 +754,7 @@ async def _attempt(root: Path, attempt: Attempt) -> None:
                 "git_common_dir": str(common),
                 "default_branch": "main",
                 "forge": "unknown",
-                "origin": str(remote),
+                "origin": origin_url,
                 "url": url,
                 "port": port,
                 "pid": os.getpid(),

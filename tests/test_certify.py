@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import http.client
 import json
 import os
 import shutil
@@ -69,6 +70,43 @@ def arguments(**kwargs: Any) -> argparse.Namespace:
         }
         | kwargs
     )
+
+
+def test_loopback_git_remote(tmp_path: Path) -> None:
+    repo, remote = certify._prepare_repository(tmp_path)
+    with certify._loopback_git_remote(remote, "secret") as url:
+        certify._git(repo, "remote", "set-url", "origin", url)
+        certify._git(repo, "fetch", "origin")
+        certify._git(repo, "commit", "--allow-empty", "-m", "probe")
+        expected = certify._git(repo, "rev-parse", "HEAD")
+        certify._git(repo, "push", "origin", "HEAD:refs/heads/probe")
+        assert certify._git(remote, "rev-parse", "refs/heads/probe") == expected
+        with httpx.Client(trust_env=False, timeout=10) as client:
+            for path in (
+                url.replace("secret", "wrong") + "/info/refs?service=git-upload-pack",
+                url + "/bad",
+                url + "/info/refs?service=bad",
+            ):
+                assert client.get(path).status_code == 404
+            assert (
+                client.post(url + "/git-receive-pack", content=b"x" * (1024 * 1024 + 1)).status_code
+                == 413
+            )
+            assert (
+                client.post(
+                    url + "/git-receive-pack", content=iter([b"x" * (1024 * 1024 + 1)])
+                ).status_code
+                == 413
+            )
+            parsed = httpx.URL(url)
+            connection = http.client.HTTPConnection(parsed.host, parsed.port, timeout=10)
+            connection.request(
+                "POST", parsed.path + "/git-receive-pack", headers={"Transfer-Encoding": "gzip"}
+            )
+            assert connection.getresponse().status == 400
+            connection.close()
+    with pytest.raises(httpx.TransportError):
+        httpx.get(url, trust_env=False, timeout=2)
 
 
 def test_scratch_uses_agent_directory_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -566,8 +604,16 @@ async def test_real_bridge_identity_release_and_scratch_cleanup(
         info: dict[str, Any],
         telemetry: Path,
         _synthetic: Path,
-        _remote: Path,
+        _remote: str,
     ) -> None:
+        expected = info["origin"]
+        assert _remote == expected
+        assert certify._git(worktree, "remote", "get-url", "origin") == expected
+        if os.name == "nt":
+            assert expected.startswith("http://127.0.0.1:")
+            assert expected.endswith(f"/{attempt.identity}/remote.git")
+        else:
+            assert expected == str(root / "remote.git")
         launch.update(worktree=worktree, info=info, telemetry=telemetry)
         announced.set()
 
