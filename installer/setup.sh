@@ -47,10 +47,10 @@ bootstrap_uv() (
     script=$(mktemp)
     trap 'rm -f -- "$script"' EXIT
     if ! curl --proto '=https' --proto-redir '=https' -fsSL \
-        "https://astral.sh/uv/$bootstrap_uv_version/install.sh" -o "$script"; then
-        die 'Could not download uv. If your proxy requires Windows certificate trust, install standalone uv first.'
+        "https://astral.sh/uv/$bootstrap_uv_version/install.sh" -o "$script" ||
+       ! UV_INSTALL_DIR="$destination" UV_NO_MODIFY_PATH=1 sh "$script"; then
+        die 'Could not bootstrap uv. If your proxy requires Windows certificate trust, install standalone uv first.'
     fi
-    UV_INSTALL_DIR="$destination" UV_NO_MODIFY_PATH=1 sh "$script"
 )
 
 setup() {

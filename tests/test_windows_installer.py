@@ -96,6 +96,8 @@ fi
         "TEST_PYTHON": str(tmp_path / "selected python" / "python"),
         "TRACE": str(tmp_path / "calls"),
         "UV": "not-the-detected-uv",
+        "UV_PYTHON": "",
+        "UV_SYSTEM_CERTS": "",
     }
 
 
@@ -173,6 +175,35 @@ def test_corporate_setup_passes_system_trust_to_uv(setup_environment: dict[str, 
     assert result.returncode == 0, result.stdout + result.stderr
     calls = Path(setup_environment["TRACE"]).read_text(encoding="utf-8").splitlines()
     assert "UV_SYSTEM_CERTS=true" in calls
+
+
+@POSIX_BASH
+@pytest.mark.parametrize("download_fails", ["yes", "no"])
+def test_uv_bootstrap_diagnoses_a_download_or_installer_failure(
+    setup_environment: dict[str, str], tmp_path: Path, download_fails: str
+) -> None:
+    curl = tmp_path / "shims" / "curl"
+    curl.write_text(
+        """#!/bin/sh
+if [ "$DOWNLOAD_FAILS" = yes ]; then exit 1; fi
+for argument do destination=$argument; done
+printf 'exit 1\\n' > "$destination"
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    result = run_setup(
+        {
+            **setup_environment,
+            "CORP_MODE": "1",
+            "INSTALL_UV": "1",
+            "UV_TEST_VERSION": "0.12.17",
+            "DOWNLOAD_FAILS": download_fails,
+        }
+    )
+    assert result.returncode != 0
+    assert "Could not bootstrap uv" in result.stdout
+    assert "install standalone uv first" in result.stdout
 
 
 @POSIX_BASH
