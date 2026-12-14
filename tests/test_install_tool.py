@@ -492,6 +492,7 @@ def test_script_is_one_stdlib_file_with_a_pep_723_header() -> None:
     allowed = {
         "__future__",
         "argparse",
+        "ctypes",
         "json",
         "os",
         "pathlib",
@@ -608,6 +609,7 @@ def test_real_failure_reports_step_5_guidance(fakes: FakeTools) -> None:
     assert result.returncode == 1
     assert "step 5 (install) failed" in result.stderr
     assert "Stop any running hubs and agents" in result.stderr
+    assert "existing robomate install is not usable" in result.stderr
     assert "existing robomate install was not changed" not in result.stderr
     assert len(install_calls(fakes)) == 2
 
@@ -949,6 +951,57 @@ def patch_environment(monkeypatch: pytest.MonkeyPatch, fakes: FakeTools) -> None
     monkeypatch.delenv("UV", raising=False)
     for name, value in fakes.environment().items():
         monkeypatch.setenv(name, value)
+
+
+def test_running_tool_programs_match_the_environment_and_launcher_paths(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    tool_program = fakes.tools / "robomate" / "Scripts" / "python.exe"
+    launcher = fakes.bin_dir / "robomate.exe"
+    unrelated = fakes.root / "other" / "python.exe"
+    monkeypatch.setattr(
+        module,
+        "windows_process_images",
+        lambda: [(101, str(tool_program)), (102, str(launcher)), (103, str(unrelated))],
+    )
+
+    assert module.running_tool_programs(fakes.tools, fakes.bin_dir) == [
+        (101, str(tool_program)),
+        (102, str(launcher)),
+    ]
+
+
+def test_running_tool_preflight_preserves_the_existing_install(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert fakes.run("--ref", OLD_SHA).returncode == 0
+    module = _load_script()
+    patch_environment(monkeypatch, fakes)
+    monkeypatch.setattr(
+        module,
+        "running_tool_programs",
+        lambda tool_dir, bin_dir: [(1234, str(tool_dir / "robomate" / "Scripts" / "python.exe"))],
+        raising=False,
+    )
+
+    assert module.main(["--ref", NEW_SHA]) == 1
+    _, err = capsys.readouterr()
+    assert "step 5 (install) failed" in err
+    assert "robomate is running from the existing tool environment or launcher" in err
+    assert "PID 1234" in err
+    assert "Stop-Process -Id 1234" in err
+    assert len(install_calls(fakes)) == 3  # existing install, then only the new staged install
+    help_result = subprocess.run(
+        [str(fakes.bin_dir / fakes.executable_name), "--help"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert help_result.returncode == 0
 
 
 def test_a_cleanup_failure_after_a_verified_install_prints_the_result(
