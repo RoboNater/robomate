@@ -548,7 +548,17 @@ def existing_install_status(bin_dir: Path) -> str:
     executable = next((bin_dir / name for name in names if (bin_dir / name).is_file()), None)
     if executable is None:
         return "The existing robomate install is not usable: no robomate executable remains."
-    done = run([str(executable), "--help"], 5)
+    try:
+        done = subprocess.run(
+            [str(executable), "--help"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"Could not determine whether the existing robomate install is usable: {exc}."
     if done.returncode == 0:
         return "The existing robomate install still appears usable: `robomate --help` exited 0."
     return (
@@ -609,8 +619,13 @@ def run_install(ref: str, repository: str) -> None:
         programs = running_tool_programs(tool_dir, bin_dir)
         if programs:
             detail = "\n".join(
-                f"PID {pid}: {executable} (stop with: Stop-Process -Id {pid})"
-                for pid, executable in programs
+                [
+                    *(
+                        f"PID {pid}: {executable} (stop with: Stop-Process -Id {pid})"
+                        for pid, executable in programs
+                    ),
+                    UNCHANGED,
+                ]
             )
             fail(
                 5,

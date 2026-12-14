@@ -993,6 +993,7 @@ def test_running_tool_preflight_preserves_the_existing_install(
     assert "robomate is running from the existing tool environment or launcher" in err
     assert "PID 1234" in err
     assert "Stop-Process -Id 1234" in err
+    assert "existing robomate install was not changed" in err
     assert len(install_calls(fakes)) == 3  # existing install, then only the new staged install
     help_result = subprocess.run(
         [str(fakes.bin_dir / fakes.executable_name), "--help"],
