@@ -4715,6 +4715,38 @@ def doctor_briefing(run: dict[str, Path]) -> Path:
     return briefing
 
 
+@pytest.mark.parametrize("native_windows", [False, True])
+def test_doctor_codex_probe_receives_sandbox_and_feature_flags(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    native_windows: bool,
+) -> None:
+    monkeypatch.setattr(CLI.common, "NATIVE_WINDOWS", native_windows)
+    calls: list[list[str]] = []
+    original = CLI.doctor_codex_mcp_flags
+
+    def capture(argv: list[str], *, environment: dict[str, str], cwd: str) -> list[str]:
+        calls.append(argv.copy())
+        return original(argv, environment=environment, cwd=cwd)
+
+    monkeypatch.setattr(CLI, "doctor_codex_mcp_flags", capture)
+    assert (
+        invoke(
+            ["doctor", "--hub", str(area["checkout"]), "--run", RUN, "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    (probe,) = calls
+    (launch,) = launches(area)
+    assert launch["argv"][: len(probe) - 2] == probe[2:]
+    for feature in ("apps", "hooks", "plugins"):
+        assert f"features.{feature}=false" in probe
+    assert ("windows.sandbox=unelevated" in probe) == native_windows
+
+
 def no_hub() -> Any:
     return FakeHub(lambda method: pytest.fail(f"the doctor read the hub: {method}"))
 
@@ -4787,6 +4819,14 @@ def test_doctor_starts_with_the_hub_down_and_no_join_mcp_or_supervision(
             external[pattern] = external[f"{pattern}/*"] = "allow"
         assert overlay["permission"] == {"*": "ask", "external_directory": external}
         assert launch["argv"][-2] == "--prompt"
+    elif harness == "codex":
+        prefix = "sandbox_workspace_write.writable_roots="
+        (roots,) = [word for word in launch["argv"] if word.startswith(prefix)]
+        assert set(json.loads(roots[len(prefix) :])) == expected
+        assert "--add-dir" not in launch["argv"]
+        for feature in ("apps", "hooks", "plugins"):
+            assert f"features.{feature}=false" in launch["argv"]
+        assert ("windows.sandbox=unelevated" in launch["argv"]) == CLI.common.NATIVE_WINDOWS
     else:
         granted = [
             launch["argv"][i + 1] for i, word in enumerate(launch["argv"]) if word == "--add-dir"
