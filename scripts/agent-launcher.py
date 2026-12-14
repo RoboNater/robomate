@@ -3904,7 +3904,17 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         # No MCP server at all, and write grants only on the selected run's roots.
         argv = [*program, "-C", doctor_dir["workdir"], *flags]
         argv += ["-c", "sandbox_mode=workspace-write", "-c", "approval_policy=on-request"]
-        argv += directory_flags
+        argv += ["-c", "sandbox_workspace_write.writable_roots=" + json.dumps(write_roots)]
+        argv += [
+            "-c",
+            "features.apps=false",
+            "-c",
+            "features.hooks=false",
+            "-c",
+            "features.plugins=false",
+        ]
+        if common.NATIVE_WINDOWS:
+            argv += ["-c", "windows.sandbox=unelevated"]
         argv += doctor_codex_mcp_flags(argv, environment=environment, cwd=doctor_dir["workdir"])
         argv += [prompt]
     elif harness == "claude-code":
