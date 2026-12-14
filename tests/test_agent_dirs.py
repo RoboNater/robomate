@@ -21,7 +21,7 @@ def test_windows_agent_directory_dacl_is_not_protected(tmp_path: Path) -> None:
 
     path = tmp_path / "agent"
     path.mkdir(mode=agent_dirs.agent_dir_mode())
-    windll = getattr(ctypes, "WinDLL")
+    windll = ctypes.__dict__["WinDLL"]
     security = windll("advapi32", use_last_error=True)
     kernel = windll("kernel32", use_last_error=True)
     descriptor = ctypes.c_void_p()
