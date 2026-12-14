@@ -99,7 +99,7 @@ names them in ``-c mcp_servers.robomate.env.*``. Every start and resume also
 pins ``ROBOMATE_HUB_ID`` (and, on a remote host, ``ROBOMATE_HUB_URL`` and the
 ``ROBOMATE_TOKEN_FILE`` path) the same way for Codex; no token value goes on
 argv. ``--uv-cache-dir`` gives the
-agent an isolated ``UV_CACHE_DIR`` (#285), created owner-only and granted to the
+agent an isolated ``UV_CACHE_DIR`` (#285), created private on POSIX and granted to the
 sandbox, and ``--pytest-workers`` its ``PYTEST_XDIST_AUTO_NUM_WORKERS`` (0 clears
 an inherited one). The launch rows record them, so ``resume`` applies them again.
 ``start-run.py`` (#268) starts every agent of a scripted run this way.
@@ -142,6 +142,7 @@ sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
 import launcher_common as common  # noqa: E402
 import log_append  # noqa: E402
+from agent_hub_common.agent_dirs import agent_dir_mode  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
 from agent_recovery import (  # noqa: E402
@@ -644,14 +645,14 @@ class Identity:
         }
 
     def prepare(self) -> None:
-        """Create the isolated uv cache owner-only and ensure the lane tmp root (#285, #769)."""
+        """Create the isolated uv cache and ensure the lane tmp root (#285, #769)."""
 
         if self.lane_tmp is not None:
-            self.lane_tmp.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self.lane_tmp.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         if self.uv_cache is None:
             return
         for directory in (self.uv_cache.parent, self.uv_cache):
-            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            directory.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         if os.name != "nt":
             self.uv_cache.chmod(0o700)
 
@@ -3524,7 +3525,7 @@ def verify_doctor_opencode_mcp(
 
 def write_doctor_json(path: Path, contents: dict[str, Any]) -> None:
     """Replace a generated doctor profile file without exposing partial JSON."""
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=path.parent, delete=False
     ) as f:
@@ -3835,7 +3836,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         # Separate homes keep authentication and MCP configuration scoped to this run.
         profile = Path(doctor_dir["configs"]) / profile_name
         doctor_dir["profile"] = str(profile)
-        profile.mkdir(parents=True, mode=0o700, exist_ok=True)
+        profile.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         if harness == "codex":
             (profile / "config.toml").write_text(
                 "# Denise's clean doctor profile: no MCP servers or approval overrides.\n",
@@ -3884,7 +3885,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             login = f"Denise's AntiGravity home is {profile}. Follow the agy sign-in prompt."
     if harness == "opencode" and settings["model"]:
         workdir = Path(doctor_dir["workdir"])
-        workdir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        workdir.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         verify_doctor_opencode_model(
             program,
             environment,
@@ -4822,7 +4823,7 @@ def parser() -> argparse.ArgumentParser:
         help="the harness CLI's own --version, declared to the hub as HUB_HARNESS_VERSION",
     )
     begin.add_argument(
-        "--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR, created owner-only (#285)"
+        "--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR (#285)"
     )
     begin.add_argument(
         "--workspace-setup",

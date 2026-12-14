@@ -59,6 +59,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import launcher_common as launcher_defaults  # noqa: E402
 import log_append  # noqa: E402
+from agent_hub_common.agent_dirs import agent_dir_mode  # noqa: E402
 from denise import (  # noqa: E402
     joined_settings_path,
     load_joined_settings,
@@ -491,14 +492,14 @@ def check_lane_tmp(values: Mapping[str, Any], run_id: str = "") -> None:
 
 
 def create_lane_tmp_dir(path: Path) -> None:
-    """Create one owner-only lane tmp directory, refusing any pre-existing one (#796).
+    """Create one agent-writable lane tmp directory, refusing any pre-existing one (#796).
 
     A run's directory is unique because its name carries the hub's run id, so
     anything already there belongs to someone else or to an earlier run.
     """
 
     try:
-        path.mkdir(mode=0o700)
+        path.mkdir(mode=agent_dir_mode())
     except FileExistsError:
         raise ValueError(
             f"lane tmp directory {path} already exists and is not this run's; "
@@ -564,7 +565,7 @@ def prepare_lane_tmp(run: Run) -> None:
     created = False
     if not root.exists():
         try:
-            root.mkdir(parents=True, mode=0o700)
+            root.mkdir(parents=True, mode=agent_dir_mode())
             created = True
         except FileExistsError:
             pass  # Another process created it; the ownership check below decides.
@@ -1263,7 +1264,7 @@ def git(*words: str) -> str:
 
 
 def private_dir(path: Path) -> Path:
-    path.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     if os.name != "nt":
         path.chmod(0o700)
     return path

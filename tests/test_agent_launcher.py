@@ -65,6 +65,24 @@ WORKFLOW = "wf-1"
 HARNESSES = ("claude-code", "codex", "opencode", "antigravity", "devin")
 
 
+def test_identity_prepares_agent_directories_with_agent_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[Path, int]] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append((path, mode))
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    lane = tmp_path / "lane"
+    cache = tmp_path / "cache-parent" / "cache"
+    CLI.Identity("codex", lane_tmp=lane, uv_cache=cache).prepare()
+    assert calls == [(lane, 0o755), (cache.parent, 0o755), (cache, 0o755)]
+
+
 def assert_streaming_claude_argv(
     argv: list[str], *, session: str | None = None, resume: str | None = None
 ) -> None:
