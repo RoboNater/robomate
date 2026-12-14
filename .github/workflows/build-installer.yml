@@ -18,11 +18,7 @@ on:
         description: 'Robomate git source URL'
         type: string
         required: false
-<<<<<<< HEAD
         default: 'git+https://github.com/RoboNater/robomate.git'
-=======
-        default: 'git+https://github.com/RoboNater/robomate.git'
->>>>>>> ae3a258b26c78bd257cd42f80ae1b1cc32759b91
 
 permissions:
   contents: read
@@ -104,19 +100,11 @@ jobs:
             VERSION="dev-$(date +%Y%m%d)-${GITHUB_SHA::7}"
             REF="${{ github.event.inputs.robomate_ref || '' }}"
           fi
-<<<<<<< HEAD
-           SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
+          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
           echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
           echo "Building installer v${VERSION} for ref ${REF}"
-=======
-          SOURCE="${{ github.event.inputs.robomate_source || 'git+https://github.com/RoboNater/robomate.git' }}"
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "ref=$REF" >> "$GITHUB_OUTPUT"
-        echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
-        echo "Building installer v${VERSION} for ref ${REF}"
->>>>>>> ae3a258b26c78bd257cd42f80ae1b1cc32759b91
 
       - name: Install NSIS
         shell: powershell
@@ -159,3 +147,94 @@ jobs:
         with:
           files: installer/robomate-setup-${{ steps.version.outputs.version }}.exe
           generate_release_notes: true
+
+      - name: Install NSIS
+        shell: powershell
+        run: |
+          choco install nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Build installer
+        shell: cmd
+        working-directory: installer
+        run: >
+          makensis
+          /DROBOMATE_VERSION="${{ steps.version.outputs.version }}"
+          /DROBOMATE_REF="${{ steps.version.outputs.ref }}"
+          /DROBOMATE_SOURCE="${{ steps.version.outputs.source }}"
+          robomate-setup.nsi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: robomate-setup-${{ steps.version.outputs.version }}
+          path: installer/robomate-setup-${{ steps.version.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Attach to release (release event)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" \
+            "installer/robomate-setup-${{ steps.version.outputs.version }}.exe" \
+            --clobber
+
+      - name: Create release (tagged push only)
+        if: github.ref_type == 'tag' && github.event_name != 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer/robomate-setup-${{ steps.version.outputs.version }}.exe
+          generate_release_notes: true
+=======
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout wizard
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout requested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.robomate_ref || github.sha }}
+          path: release
+          persist-credentials: false
+
+      - name: Resolve release commit
+        id: release
+        shell: bash
+        run: |
+          sha=$(git -C release rev-parse --verify 'HEAD^{commit}')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git -C release cat-file -e "$sha:scripts/install-tool.py"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building for robomate commit $sha"
+
+      - name: Build installer
+        working-directory: installer
+        shell: pwsh
+        env:
+          ROBOMATE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.12.0 -y --no-progress
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          $version = $env:ROBOMATE_SHA.Substring(0, 12)
+          & $makensis /WX "/DROBOMATE_REF=$env:ROBOMATE_SHA" "/DROBOMATE_VERSION=$version" robomate-setup.nsi
+
+      - name: Upload test artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: robomate-setup-${{ steps.release.outputs.sha }}
+          path: installer/robomate-setup-*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+>>>>>>> upstream/main

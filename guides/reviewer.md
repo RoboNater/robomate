@@ -38,12 +38,32 @@ merge the change request, or rely on the implementer's summary as evidence.
    no roadmap decision or completion edit; a supplied reservations target alone
    adds no review task. When the change adds or extends a check or test over a
    set, re-run the search for that set's producers and report any producer the
-   check misses as a finding. When the assigned issue's body or comments name
-   other issues the step takes or covers (an `**Also covers:**` line, or
+   check misses as a finding. When a change adds a branch to a shared tool, or
+   an inverse operation (uninstall, remove, revert), compare the new path with
+   the original side by side: guards, wrappers, identity updates and error
+   mapping. Report a difference the new path should have carried as a finding,
+   and ask for a test with two consumers of the shared resource, one exercised
+   while the other stays configured. When the assigned issue's body or comments
+   name other issues the step takes or covers (an `**Also covers:**` line, or
    "takes #N" in a triage comment), read each of these folded issues with its
    discussion and compare them with the change-request description's
    `Closes #N` and `Part of #N: <what remains>` list (#827). Raise a finding
    for any folded issue that is missing, or marked closed but not actually met.
+   Read the change request's forge closing-issue list (`closing_issues` in a
+   merge gate reading) and raise a blocking finding for any issue there that the
+   description does not name on a `Closes #N` line: a closing keyword in prose
+   still closes it on merge.
+   Check the change-request description's item map against the issue, its
+   comments and the statement: every numbered or bulleted requested item,
+   including one added in a comment, has a row giving where it lives, its test
+   or pin, or why it is not in this change. A missing row is an unmet item. For
+   each search hit the implementer leaves unchanged, read what the copy says
+   about itself and whether an open issue or a documented procedure still uses
+   it; a reason that either check invalidates is a finding, including a copy
+   that calls itself historical while an open issue still treats it as the
+   live procedure. In the same pass, check that the description's Validation
+   lines name the final result of each check, with no `running` or `pending`
+   wording for a check that has finished.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
    repository validation, and touched entry points. Submit the verdict from
    these own checks: do not wait for the project's required CI checks by
@@ -56,9 +76,9 @@ merge the change request, or rely on the implementer's summary as evidence.
    the new head. Wait for CI only when the change is material to a platform the
    project supports but you can't run locally, and confirm from CI that the
    relevant tests ran rather than skipped using the project's documented method.
-   The reviewer judges materiality from the diff; the assignment never declares a
-   change non-material, and test code counts when it launches a subprocess or
-   exercises paths, locks or encoding. When a finding
+   The reviewer judges materiality from the diff; an assignment never states or
+   hints at a judgement in either direction, and test code counts when it
+   launches a subprocess or exercises paths, locks or encoding. When a finding
    asks the implementer to confirm something in CI, name the job or test, and
    confirm that evidence yourself at the reviewed head rather than requiring
    the implementer to wait for it. Run the full
@@ -73,7 +93,11 @@ merge the change request, or rely on the implementer's summary as evidence.
    same copy with the fix restored: it must pass, and the failure without the
    fix must come from the test's own assertion, not from an environment error. A
    regression test that passes with and without the fix is a blocking finding
-   against the issue's regression-test acceptance item.
+   against the issue's regression-test acceptance item. When a fix's condition
+   combines several checks, a fix makes several changes, or a test claims to
+   cover each member of a set, mutate each part on its own (fakes included) and
+   report the matrix; a surviving mutation is an untested part. Never write an
+   assertion that cannot fail.
    Check added or changed tests against the project's testing documentation,
    including any recipe for a test that launches a subprocess, checks a process
    ID or liveness, asserts what a child process receives, runs the project's
@@ -84,6 +108,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    Give each negative case input that is valid except for the rule under test.
    When safeguards overlap, neutralize the fallback to show the layer the test
    claims to cover.
+   When a whole-tree format or lint check fails reading a file under `.claude/`
+   (a sandboxed Claude Code session can leave unreadable placeholders there),
+   scope the check to tracked files (for example `git ls-files '*.py' '*.pyi'`)
+   and say so in the review comment and result.
    Do not alter, commit, or push production files. Record exact commands and outcomes.
 
 <!-- Progress visibility: #170. -->
@@ -110,14 +138,29 @@ report again at a cadence well inside the workflow policy's `stall_after_min`
    `Closes #N` closes the source issue, so Alice secures an open tracking issue
    URL for it through the FOLLOW-UP route before merge. Operator-only work goes
    to an `operator-run` issue; suggestions nobody agreed to pursue can stay in
-   the thread.
+   the thread. For each check the issue's triage note removed from merge
+   acceptance, check that the change-request description lists it with its
+   home: a published entry in the repository's live-validation issue, or the
+   open live-validation issue URL with the named proposal until that entry is
+   published; an open operator-run issue or its pointer comment; or an
+   ordinary deferral's open tracking issue when the triage note named no home.
+   A missing one is a finding.
 6. Post the assessment with your forge CLI's comment command, identifying
    yourself exactly as `Reviewer agent <name> on behalf of <account>`.
    Include the reviewed full SHA, verdict, findings, and tests, and whether CI
-   was pending, passed, or had already failed at submission. List the
-   statement's and the issue's
+   was pending, passed, or had already failed at submission. State the
+   materiality judgement and its reasoning in the review comment, covering the
+   changed tests: a test counts when it launches a subprocess or uses paths,
+   locks or encodings. List the statement's and the issue's
    acceptance items, each marked met, unmet (blocking), or deferred naming who
-   agreed — Alice's `log_decision` or an operator answer (#297). On re-review,
+   agreed — Alice's `log_decision` or an operator answer (#297). Mark each
+   requested item's item-map row in that checklist, and confirm the
+   description's Validation lines are current at this head. Mark an item
+   met only on evidence you checked at this head: a way you see the change could
+   break a stated requirement is reproduced, ruled out, or reported as a finding
+   (its severity decides blocking, not reporting), and a retired file the issue
+   names is read at its last version (`git log --diff-filter=D -- <path>`)
+   before you accept that its replacement covers it. On re-review,
    update the checklist rather than rewriting it. Record the comment URL per the
    forge appendix (on GitLab, build it from the note `id`) and report it as
    `review_url`.

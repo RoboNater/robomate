@@ -19,6 +19,11 @@ and merge commit:
 gh pr view <pr_url> --json headRefOid,headRefName,state,baseRefName,mergeCommit
 ```
 
+Before a report states whether the change request is open or merged, or what
+its checks show, read it again with
+`gh pr view <pr_url> --json state,mergedAt,statusCheckRollup` and give the time
+of the read.
+
 When the final merge gate invariant holds, checkpoint the event/action and run:
 
 ```text

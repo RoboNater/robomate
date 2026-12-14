@@ -232,6 +232,18 @@ class Abandonment:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelUsage:
+    harness: str
+    provider: str
+    model: str
+    effort: str
+    first_seen: str | None = None
+
+    def key(self) -> tuple[str, str, str, str]:
+        return (self.harness, self.provider, self.model, self.effort)
+
+
+@dataclass(frozen=True, slots=True)
 class RunReport:
     run_id: str
     status: str
@@ -247,6 +259,7 @@ class RunReport:
     retrospective_rows: list[Row]
     evidence: RunEvidence
     abandonment: Abandonment | None
+    agent_models: dict[str, list[ModelUsage]] = field(default_factory=dict)
 
     def abandonment_manifest(self) -> dict[str, Any]:
         abandoned = self.abandonment
@@ -322,6 +335,7 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
             (workflow_id, workflow_id),
         )
     ]
+    agent_models = _agent_model_history(connection, workflow, agents)
     return RunReport(
         validate_run_id(workflow["run_id"]),
         workflow["status"],
@@ -337,7 +351,92 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
         retrospective_rows(connection, workflow_id),
         evidence,
         abandonment,
+        agent_models,
     )
+
+
+def _profile_field(value: object) -> str:
+    return value.strip() if isinstance(value, str) and value.strip() else UNKNOWN
+
+
+def _agent_model_history(
+    connection: Connection,
+    workflow: Row,
+    agents: list[tuple[str, AgentRecord | None]],
+) -> dict[str, list[ModelUsage]]:
+    """Ordered model history per participating agent for this workflow (#263)."""
+
+    workflow_id = str(workflow["id"])
+    created = str(workflow["created"])
+    participants = {name for name, _ in agents}
+    if not participants:
+        return {}
+    pre_workflow: dict[str, ModelUsage | None] = {}
+    in_workflow: dict[str, list[ModelUsage]] = {name: [] for name in participants}
+    for row in connection.execute(
+        "SELECT kind, payload_json, workflow_id, ts FROM event"
+        " WHERE kind IN ('agent_checked_in', 'agent_released') ORDER BY id ASC"
+    ):
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        name = payload.get("agent")
+        if not isinstance(name, str) or name not in participants:
+            continue
+        row_wf = row["workflow_id"]
+        ts = row["ts"] if isinstance(row["ts"], str) and row["ts"] else None
+        if row["kind"] == "agent_released":
+            if row_wf != workflow_id and ts is not None and ts <= created:
+                pre_workflow[name] = None
+            continue
+        entry = ModelUsage(
+            _profile_field(payload.get("harness")),
+            _profile_field(payload.get("provider")),
+            _profile_field(payload.get("model")),
+            _profile_field(payload.get("effort")),
+            ts,
+        )
+        if row_wf == workflow_id:
+            in_workflow[name].append(entry)
+        elif ts is not None and ts <= created:
+            pre_workflow[name] = entry
+
+    history: dict[str, list[ModelUsage]] = {}
+    for name, agent in agents:
+        raw: list[ModelUsage] = []
+        initial = pre_workflow.get(name)
+        if initial is not None:
+            raw.append(initial)
+        raw.extend(in_workflow[name])
+        deduped: list[ModelUsage] = []
+        for entry in raw:
+            if not deduped or deduped[-1].key() != entry.key():
+                deduped.append(entry)
+        if not deduped and agent is not None:
+            fallback = ModelUsage(
+                _profile_field(agent.harness),
+                _profile_field(agent.provider),
+                _profile_field(agent.model),
+                _profile_field(agent.effort),
+            )
+            if any(part != UNKNOWN for part in fallback.key()):
+                deduped.append(fallback)
+        if deduped:
+            history[name] = deduped
+    return history
+
+
+def _format_model_usage(entry: ModelUsage) -> str:
+    parts = [part for part in (entry.harness, entry.provider, entry.model) if part != UNKNOWN]
+    line = " / ".join(parts) if parts else UNKNOWN
+    if entry.effort != UNKNOWN:
+        line += f" (effort: {entry.effort})"
+    if entry.first_seen is not None:
+        line += f" (since {entry.first_seen})"
+    return line
 
 
 def _abandoned_evidence(
@@ -464,8 +563,14 @@ def render(report: RunReport) -> str:
         out.section("Agent profiles not recorded.")
     for name, agent in report.agents:
         out.value("Agent", name)
+        history = report.agent_models.get(name, [])
         if agent is None:
             out.section("Profile not recorded.")
+            if history:
+                out.value(
+                    "Models used",
+                    "\n".join(_format_model_usage(entry) for entry in history),
+                )
             continue
         for label, value in (
             ("Standing role", agent.standing_role),
@@ -481,6 +586,11 @@ def render(report: RunReport) -> str:
         ):
             out.value(label, None if value == UNKNOWN else value)
         out.value("Capabilities", json.dumps(agent.capabilities, ensure_ascii=False))
+        if history:
+            out.value(
+                "Models used",
+                "\n".join(_format_model_usage(entry) for entry in history),
+            )
 
     out.section("## Review rounds")
     if not evidence.reviews:

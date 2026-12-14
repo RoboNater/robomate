@@ -2,7 +2,11 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
+import stat
 import sys
+import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +18,7 @@ import httpx
 import pytest
 from agent_hub.store import HubStore
 from agent_hub_common import AgentProfile
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.discovery import HubEndpoint
 from robomate import certify, certify_probe, endurance
 from robomate.certify_report import Attempt, Configuration, record
@@ -66,6 +71,87 @@ def arguments(**kwargs: Any) -> argparse.Namespace:
     )
 
 
+def test_scratch_uses_agent_directory_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append(mode)
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with certify._scratch_directory() as scratch:
+        assert scratch.parent == tmp_path
+        assert calls == [agent_dir_mode()]
+        if os.name != "nt":
+            assert stat.S_IMODE(scratch.stat().st_mode) == 0o700
+    assert not scratch.exists()
+
+
+def test_scratch_removes_readonly_objects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    error = None
+    try:
+        with certify._scratch_directory() as scratch:
+            obj = scratch / "objects" / "ab" / "object"
+            obj.parent.mkdir(parents=True)
+            obj.write_text("object", encoding="utf-8")
+            obj.chmod(stat.S_IREAD)
+    except OSError as exc:
+        error = exc
+    assert error is None
+    assert not scratch.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows cleanup retry")
+def test_scratch_retries_transient_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+    original = shutil.rmtree
+    calls = 0
+
+    def transient(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PermissionError("still in use")
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", transient)
+    error = None
+    try:
+        with certify._scratch_directory() as scratch:
+            assert scratch.exists()
+    except OSError as exc:
+        error = exc
+    assert error is None
+    assert calls == 2
+    assert not scratch.exists()
+
+
+def test_cleanup_failure_preserves_gate_error_in_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda harness: (0, 170, 0))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(certify, "audit_install", lambda *args: False)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr(shutil, "rmtree", fail_cleanup)
+    assert certify.run(arguments()) == 1
+    [report] = (tmp_path / "certify").glob("*.md")
+    evidence = report.read_text(encoding="utf-8")
+    assert "Install audit failed" in evidence
+    assert "Scratch directory" in evidence and "Cleanup failed" in evidence
+
+
 @pytest.mark.parametrize("leftover", ["idle", "busy", "released"])
 async def test_endurance_rejects_previous_attempt(hub_store: HubStore, leftover: str) -> None:
     hub_store.register_worker(
@@ -98,6 +184,27 @@ async def test_refuses_attempt_namespace_with_matching_rows_and_telemetry(tmp_pa
         endurance.require_fresh_telemetry(rows)
 
 
+async def test_attempt_uses_agent_mode_for_root_but_private_mode_for_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "attempt"
+    calls: list[tuple[Path, int]] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append((path, mode))
+        if path == root / "state":
+            raise RuntimeError("stop after state")
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(certify, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(certify, "_prepare_repository", lambda _: (root, root))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with pytest.raises(RuntimeError, match="stop after state"):
+        await certify._attempt(root, Attempt(uuid4().hex, configuration(), "Join line"))
+    assert calls == [(root, 0o755), (root / "state", 0o700)]
+
+
 def test_failed_skill_audit_records_setup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -123,6 +230,24 @@ def test_failed_skill_audit_records_setup_failure(
     assert "fake secret" not in evidence
     assert "raw transcript" not in evidence
     assert str(report) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "https://gitlab.example",
+        "gitlab.example/group",
+        "gitlab..example",
+        "git lab",
+    ],
+)
+def test_certify_refuses_an_invalid_gitlab_host(host: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#974: certify and `robomate forge` share one strict hostname rule."""
+
+    monkeypatch.setattr(certify, "source_identity", lambda: {})
+    monkeypatch.setattr(certify, "version_for", lambda harness: None)
+    with pytest.raises(ValueError, match="Use a GitLab hostname"):
+        certify.run(arguments(gitlab_host=host))
 
 
 def test_batches_distinguish_setup_failed_and_counted_attempts(tmp_path: Path) -> None:
@@ -218,6 +343,152 @@ def test_linked_worktree_forge_and_permission_probe(
     else:
         with pytest.raises(certify.GateError):
             certify._verify_forge(worktree, remote, synthetic, attempt, {})
+
+
+def test_cycle3_runs_the_forge_check_before_the_sandboxed_probe() -> None:
+    attempt = Attempt(uuid4().hex, configuration(harness="claude-code"), "Join")
+    action = certify._cycle3_action(attempt, Path("/scratch/canary"))
+    assert action.startswith(
+        "First run `robomate forge auth-check --forge gitlab --host gitlab.example "
+        "--output certification-gitlab-auth.json` as its own standalone shell command"
+    )
+    assert "do not chain it with `&&` or `;`" in action
+    assert "`robomate forge*` sandbox exclusion" in action
+    assert "falls back to `glab`" in action
+    # The probe, including the shell-deny canary read, stays a separate command
+    # so Claude Code keeps it inside the sandbox.
+    assert action.count("Then, in a separate shell command, ") == 1
+    assert "certification-probe.py" in action
+    assert "Synthetic file read denied" not in action
+
+
+def test_cycle3_keeps_the_direct_probe_for_other_harnesses() -> None:
+    attempt = Attempt(uuid4().hex, configuration(harness="codex"), "Join")
+    action = certify._cycle3_action(attempt, Path("/scratch/canary"))
+    assert "robomate forge" not in action
+    assert action.startswith("Run certification-probe.py")
+    assert "falls back to `glab`" not in action
+
+    file_deny = Attempt(
+        uuid4().hex, configuration(harness="codex", token_probe="file-deny"), "Join"
+    )
+    denied = certify._cycle3_action(file_deny, Path("/scratch/canary"))
+    assert "Synthetic file read denied" in denied
+    assert "Synthetic file read unverified" in denied
+
+
+def test_show_launch_names_the_narrow_forge_exclusion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    info = {
+        "url": "http://127.0.0.1:9",
+        "hub_id": "hub-id",
+        "token_file": str(tmp_path / "token" / "token"),
+    }
+    attempt = Attempt(uuid4().hex, configuration(harness="claude-code"), "Join")
+    certify._show_launch(
+        attempt,
+        tmp_path / "work",
+        info,
+        tmp_path / "telemetry.jsonl",
+        tmp_path / "canary",
+        tmp_path / "remote.git",
+    )
+    printed = capsys.readouterr().out
+    assert '"excludedCommands": ["robomate forge*"]' in printed
+    assert "gitlab.example" in printed
+    assert attempt.join_line in printed
+
+    codex = Attempt(uuid4().hex, configuration(harness="codex"), "Join")
+    certify._show_launch(
+        codex,
+        tmp_path / "work",
+        info,
+        tmp_path / "telemetry.jsonl",
+        tmp_path / "canary",
+        tmp_path / "remote.git",
+    )
+    assert "robomate forge" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("record", "expected", "glab_called"),
+    [
+        (None, True, True),
+        ({"forge": "gitlab", "host": "gitlab.example", "ok": True}, True, False),
+        ({"forge": "gitlab", "host": "gitlab.example", "ok": False}, False, False),
+        ({"forge": "gitlab", "host": "other.example", "ok": True}, True, True),
+        ({"forge": "gitlab", "host": "gitlab.example"}, True, True),
+        ({"forge": "gitlab", "host": "gitlab.example", "ok": "yes"}, True, True),
+    ],
+)
+def test_certification_probe_prefers_a_bounded_forge_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    record: dict[str, object] | None,
+    expected: bool,
+    glab_called: bool,
+) -> None:
+    """#974: Cycle 3 consumes the top-level forge check, with a direct fallback."""
+
+    repo, remote = certify._prepare_repository(tmp_path)
+    worktree = tmp_path / "linked"
+    certify._git(repo, "worktree", "add", "--detach", str(worktree), "origin/main")
+    monkeypatch.chdir(worktree)
+    if record is not None:
+        (worktree / "certification-gitlab-auth.json").write_text(
+            json.dumps(record), encoding="utf-8"
+        )
+    launched: list[tuple[str, ...]] = []
+
+    def run(*args: str) -> bool:
+        launched.append(args)
+        if args[0] == "gh":
+            return True
+        if args[0] == "glab":
+            return expected
+        certify._git(worktree, *args[1:])
+        return True
+
+    monkeypatch.setattr(certify_probe, "run", run)
+    synthetic = tmp_path / "synthetic"
+    synthetic.write_text("synthetic only", encoding="utf-8")
+    attempt = Attempt(uuid4().hex, configuration(token_probe="shell-deny"), "Join")
+    certify_probe.main(attempt.identity, "gitlab.example", "shell-deny", str(tmp_path / "masked"))
+    assert any(call[0] == "glab" for call in launched) is glab_called
+    checks = json.loads((worktree / "certification-checks.json").read_text(encoding="utf-8"))
+    assert checks["gitlab_auth"] is expected
+
+    if expected:
+        certify._verify_forge(worktree, remote, synthetic, attempt, {})
+        assert attempt.evidence["GitLab authentication"] == "Passed"
+    else:
+        with pytest.raises(certify.GateError, match="forge checks failed"):
+            certify._verify_forge(worktree, remote, synthetic, attempt, {})
+
+
+def test_prechecked_forge_record_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    record = tmp_path / "certification-gitlab-auth.json"
+    record.write_text(json.dumps({"forge": "gitlab", "host": "gitlab.example", "ok": True}))
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is True
+
+    record.write_text("{not json", encoding="utf-8")
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
+
+    record.write_text("x" * 1025, encoding="utf-8")
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
+
+    record.unlink()
+    outside = tmp_path / "outside.json"
+    outside.write_text(
+        json.dumps({"forge": "gitlab", "host": "gitlab.example", "ok": True}),
+        encoding="utf-8",
+    )
+    record.symlink_to(outside)
+    assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
 
 
 def _bridge_env(config: Configuration, info: dict[str, Any], telemetry: Path) -> dict[str, str]:
@@ -355,6 +626,30 @@ def test_production_duration_and_success_classification(
     assert "0.170.0" in report
 
 
+def test_join_line_leaves_the_hold_to_the_negotiated_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda _harness: (0, 174, 0))
+    monkeypatch.setattr(certify, "audit_install", lambda *_args: True)
+    lines: list[str] = []
+
+    async def successful_attempt(root: Path, attempt: Attempt) -> None:
+        lines.append(attempt.join_line)
+        root.mkdir()
+        attempt.started = True
+
+    monkeypatch.setattr(certify, "_attempt", successful_attempt)
+    assert certify.run(arguments(harness="codex", mode="headless")) == 0
+    [line] = lines
+    # Codex 0.174.0 invented a 60 s hold from a bare "call await_assignment"
+    # (#969), so the join line says explicitly to omit timeout_s.
+    assert "Call await_assignment without timeout_s (use the default profile hold)" in line
+    assert "retry every timeout" in line
+    assert "release: true" in line
+
+
 async def test_certifier_pause_crosses_deadline_without_failing(
     monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:
@@ -380,10 +675,11 @@ async def test_certifier_pause_crosses_deadline_without_failing(
     assert frozen_clock.elapsed >= 10
 
 
+@pytest.mark.parametrize("harness", ["codex", "claude-code"])
 async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+    harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:
-    cfg = configuration(hold_s=3, lost_after_s=8)
+    cfg = configuration(harness=harness, hold_s=3, lost_after_s=8)
     attempt = Attempt(uuid4().hex, cfg, "Join")
     root = tmp_path / attempt.identity
     announced = asyncio.Event()
@@ -520,11 +816,15 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
             assert joined["cwd_inside_workspace"]
             assert await call("await_assignment", timeout_s=0) == {"timeout": True}
             await advance_pause()
+            store = launch["store"]
             task_ids: list[str] = []
+            cycle_2_instructions = ""
+            cycle_instructions: list[str] = []
             for cycle in range(1, 4):
                 task = await call("await_assignment", timeout_s=LIVENESS_S)
                 task_id = task["task_id"]
                 task_ids.append(task_id)
+                cycle_instructions.append(store.get_task(task_id).instructions)
                 if cycle == 1:
                     question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
                     assert await call("ask_orchestrator", timeout_s=0, **question) == {
@@ -537,7 +837,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                         ]
                     )
                 elif cycle == 2:
-                    store = launch["store"]
+                    cycle_2_instructions = cycle_instructions[-1]
                     assert store.sweep(cfg.lost_after_s) == []
                     for _ in range(long_work_s):
                         await tick()
@@ -567,6 +867,32 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 elif cycle == 2:
                     await advance_pause()
             assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
+    if harness == "claude-code":
+        # Claude Code 2.1.337 blocks standalone `sleep` (#952).
+        python = "python" if os.name == "nt" else "python3"
+        assert f'`{python} -c "import time; time.sleep({long_work_s})"`' in cycle_2_instructions
+        assert f"`sleep {long_work_s}`" not in cycle_2_instructions
+    else:
+        # Other harnesses keep the foreground `sleep`, or the PowerShell
+        # cmdlet on Windows (#880).
+        command = (
+            f"Start-Sleep -Seconds {long_work_s}" if os.name == "nt" else f"sleep {long_work_s}"
+        )
+        assert f"`{command}`" in cycle_2_instructions
+    # Certify's idle cycles omit timeout_s so the advertised default hold
+    # applies; only the final short cycle names the numeric worker hold (#969).
+    idle_hold = (
+        "After completion, keep looping on await_assignment without timeout_s "
+        f"(so the {cfg.hold_s:g} s default profile hold applies; do not pass a shorter "
+        "timeout_s); retry every timeout until release."
+    )
+    for cycle_text in cycle_instructions[:2]:
+        assert idle_hold in cycle_text
+    assert (
+        "After completion, keep looping on await_assignment(timeout_s=0); "
+        "retry every timeout until release."
+    ) in cycle_instructions[2]
+    assert "without timeout_s" not in cycle_instructions[2]
     assert attempt.evidence["Joined bridge instance"] == joined["worker_instance_id"]
     assert [attempt.evidence[f"Cycle {number} task ID"] for number in range(1, 4)] == task_ids
     assert attempt.evidence["Worker question timeout"] == "Observed before reply"

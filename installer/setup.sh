@@ -3,7 +3,7 @@
 # Called by the NSIS installer or run standalone.
 #
 # Environment variables (set by NSIS or the caller):
-#   ROBOMATE_SOURCE   git URL or PyPI name  (default: git+https://github.com/ghcaveman/robomate.git)
+#   ROBOMATE_SOURCE   git URL or PyPI name  (default: git+https://github.com/RoboNater/robomate.git)
 #   ROBOMATE_REF      git ref to pin        (default: latest)
 #   ROBOMATE_CHECKOUT optional checkout dir for scripted runs (skipped if empty)
 #   INSTALL_UV        1 to install standalone uv if missing (default: 1)
@@ -18,7 +18,7 @@ set -euo pipefail
 
 # --- Defaults ----------------------------------------------------------------
 
-ROBOMATE_SOURCE="${ROBOMATE_SOURCE:-git+https://github.com/ghcaveman/robomate.git}"
+ROBOMATE_SOURCE="${ROBOMATE_SOURCE:-git+https://github.com/RoboNater/robomate.git}"
 ROBOMATE_REF="${ROBOMATE_REF:-latest}"
 ROBOMATE_CHECKOUT="${ROBOMATE_CHECKOUT:-}"
 INSTALL_UV="${INSTALL_UV:-1}"
@@ -111,7 +111,6 @@ fi
 if [[ -z "$UV_PATH" ]]; then
     if [[ "$INSTALL_UV" == "1" ]]; then
         log "  Installing standalone uv..."
-
         # Ensure unzip is available (needed by uv installer)
         if ! command -v unzip &>/dev/null; then
             if [[ "$PLATFORM" == "msys2" ]] && command -v pacman &>/dev/null; then
@@ -121,16 +120,12 @@ if [[ -z "$UV_PATH" ]]; then
                 die "unzip is required but not found. Install it and retry."
             fi
         fi
-
         curl -LsSf https://astral.sh/uv/install.sh | sh 2>&1 | tee -a "$LOG_FILE"
-
         # Source the env so uv is on PATH for the rest of this script
         if [[ -f "$HOME/.local/bin/env" ]]; then
-            # shellcheck disable=SC1091
             . "$HOME/.local/bin/env"
         fi
         hash -r
-
         if command -v uv &>/dev/null; then
             UV_VERSION="$(uv --version 2>&1)"
             ok "uv installed: $UV_VERSION"
@@ -159,7 +154,6 @@ else
     if [[ "$INSTALL_PYTHON" == "1" ]]; then
         log "  Installing Python $PYTHON_VERSION via uv..."
         uv python install "$PYTHON_VERSION" 2>&1 | tee -a "$LOG_FILE"
-
         PY_STATUS="$(uv python find "$PYTHON_VERSION" 2>&1)" && PY_FOUND=1 || PY_FOUND=0
         if [[ "$PY_FOUND" == "1" ]]; then
             ok "Python $PYTHON_VERSION installed: $PY_STATUS"
@@ -177,7 +171,6 @@ fi
 if [[ "$CORP_MODE" == "1" ]]; then
     separator
     log "Step 3: Corporate SSL certificates"
-
     # Auto-detect the Git for Windows CA bundle
     if [[ -z "$CORP_CA_BUNDLE" ]]; then
         for candidate in \
@@ -190,14 +183,12 @@ if [[ "$CORP_MODE" == "1" ]]; then
             fi
         done
     fi
-
     if [[ -z "$CORP_CA_BUNDLE" || ! -f "$CORP_CA_BUNDLE" ]]; then
         warn "Corporate CA bundle not found. Skipping SSL cert setup."
         warn "If you see SSL errors, copy your corporate CA bundle manually."
         record "ssl-certs" "SKIPPED: bundle not found"
     else
         log "  Using CA bundle: $CORP_CA_BUNDLE"
-
         # MSYS2 ca-bundle.crt
         MSYS2_CA="/usr/ssl/certs/ca-bundle.crt"
         if [[ -f "$MSYS2_CA" ]]; then
@@ -209,7 +200,6 @@ if [[ "$CORP_MODE" == "1" ]]; then
                 log "  $MSYS2_CA already has corporate certs"
             fi
         fi
-
         # git global config
         git config --global http.sslCAInfo "$CORP_CA_BUNDLE" 2>/dev/null || true
         ok "Corporate SSL certs configured"
@@ -250,7 +240,6 @@ if [[ "$ROBOMATE_SOURCE" == git+* ]]; then
 else
     INSTALL_SPEC="$ROBOMATE_SOURCE"
 fi
-
 log "  Source: $INSTALL_SPEC"
 
 # Check if already installed at the right version
@@ -259,7 +248,6 @@ if command -v robomate &>/dev/null; then
     CURRENT_VERSION="$(robomate --version 2>&1 || true)"
     log "  Currently installed: $CURRENT_VERSION"
 fi
-
 log "  Running: uv tool install $INSTALL_SPEC"
 if uv tool install "$INSTALL_SPEC" --force 2>&1 | tee -a "$LOG_FILE"; then
     # Refresh PATH for uv tool bin
@@ -267,10 +255,8 @@ if uv tool install "$INSTALL_SPEC" --force 2>&1 | tee -a "$LOG_FILE"; then
     if [[ -d "$UV_TOOL_BIN" ]]; then
         export PATH="$UV_TOOL_BIN:$PATH"
     fi
-    # Also try the standard location
     uv tool update-shell 2>&1 | tee -a "$LOG_FILE" || true
     hash -r
-
     if command -v robomate &>/dev/null; then
         NEW_VERSION="$(robomate --version 2>&1 || true)"
         ok "robomate installed: $NEW_VERSION"
@@ -288,10 +274,8 @@ fi
 
 separator
 log "Step 5: Configure harnesses"
-
 for harness in $HARNESSES; do
     log "  Configuring: $harness"
-
     # Map harness name to the CLI command to check if it's installed
     case "$harness" in
         claude-code)  cli_cmd="claude" ;;
@@ -300,16 +284,13 @@ for harness in $HARNESSES; do
         antigravity)  cli_cmd="agy" ;;
         *)            cli_cmd="$harness" ;;
     esac
-
     if ! command -v "$cli_cmd" &>/dev/null; then
         warn "  $harness: CLI '$cli_cmd' not found on PATH — skipping"
         record "harness:$harness" "SKIPPED: $cli_cmd not on PATH"
         continue
     fi
-
     harness_version="$("$cli_cmd" --version 2>&1 || echo "unknown")"
     log "  $harness version: $harness_version"
-
     if robomate install "$harness" 2>&1 | tee -a "$LOG_FILE"; then
         ok "  $harness configured"
         record "harness:$harness" "OK: $harness_version"
@@ -323,7 +304,6 @@ done
 
 separator
 log "Step 6: Verify installation"
-
 if robomate install --list 2>&1 | tee -a "$LOG_FILE"; then
     ok "Verification passed"
     record "verify" "OK"
@@ -338,7 +318,6 @@ if [[ -n "$ROBOMATE_CHECKOUT" ]]; then
     separator
     log "Step 7: Clone checkout for scripted runs"
     log "  Target: $ROBOMATE_CHECKOUT"
-
     if [[ -d "$ROBOMATE_CHECKOUT/.git" ]]; then
         log "  Checkout already exists — updating..."
         (cd "$ROBOMATE_CHECKOUT" && git fetch origin && git checkout "$ROBOMATE_REF") 2>&1 | tee -a "$LOG_FILE"
@@ -348,10 +327,8 @@ if [[ -n "$ROBOMATE_CHECKOUT" ]]; then
         git clone "$CLONE_URL" "$ROBOMATE_CHECKOUT" 2>&1 | tee -a "$LOG_FILE"
         (cd "$ROBOMATE_CHECKOUT" && git checkout "$ROBOMATE_REF") 2>&1 | tee -a "$LOG_FILE"
     fi
-
     log "  Syncing checkout environment..."
     (cd "$ROBOMATE_CHECKOUT" && uv sync --locked --all-packages --compile-bytecode) 2>&1 | tee -a "$LOG_FILE"
-
     if [[ -f "$ROBOMATE_CHECKOUT/pyproject.toml" ]]; then
         ok "Checkout ready at $ROBOMATE_CHECKOUT"
         record "checkout" "OK: $ROBOMATE_CHECKOUT"
@@ -369,18 +346,14 @@ separator
 separator
 log "SUMMARY"
 separator
-
 for key in uv python ssl-certs robomate verify checkout; do
     printf "  %-20s %s\n" "$key:" "${RESULTS[$key]:-n/a}" | tee -a "$LOG_FILE"
 done
-
 for harness in $HARNESSES; do
     key="harness:$harness"
     printf "  %-20s %s\n" "$harness:" "${RESULTS[$key]:-n/a}" | tee -a "$LOG_FILE"
 done
-
 separator
-
 if [[ "$ERRORS" -gt 0 ]]; then
     fail "$ERRORS error(s). Review the log at $LOG_FILE"
     exit 1

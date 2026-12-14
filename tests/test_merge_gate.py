@@ -14,6 +14,7 @@ from agent_hub.forge_preflight import run_gh as preflight_run_gh
 from agent_hub.gitlab_gate import run_glab
 from agent_hub.mcp import create_mcp
 from agent_hub.merge_gate import (
+    _REFERENCE_LIST_RE,
     Check,
     CiStatus,
     GhResult,
@@ -24,7 +25,9 @@ from agent_hub.merge_gate import (
     PrState,
     PullRequestRef,
     UnboundGitHubGate,
+    _github_closing_issues,
     classify_checks,
+    intended_closing_issues,
     run_gh,
 )
 from agent_hub.orchestrator import OrchestratorOps
@@ -66,6 +69,9 @@ async def test_orchestrator_records_github_reading_once_per_call(store: HubStore
                 assert json.loads(row["checks_json"]) == [
                     {"name": c["name"], "bucket": c["bucket"]} for c in value
                 ]
+            elif key == "closing_issues":
+                # Read from the forge on each call; no schema column stores it.
+                continue
             else:
                 assert row[key] == value
     assert rows[0]["elapsed_s"] == 10.0
@@ -86,21 +92,33 @@ async def test_github_failure_is_recorded_and_still_raised(store: HubStore) -> N
     assert "secret external text" not in str(dict(row))
 
 
+def closing_node(item: int | tuple[str, int]) -> dict[str, Any]:
+    repo, number = ("octo/sandbox", item) if isinstance(item, int) else item
+    owner, name = repo.split("/", 1)
+    return {"number": number, "repository": {"name": name, "owner": {"login": owner}}}
+
+
 def view(
     head: str = HEAD,
     mergeable: str = "MERGEABLE",
     state: str = "CLEAN",
     base: str = "main",
     pr_state: str = "OPEN",
+    body: str = "",
+    closing: Sequence[int | tuple[str, int]] = (),
+    url: str = PR,
 ) -> GhResult:
-    body = {
+    data = {
         "state": pr_state,
         "headRefOid": head,
         "baseRefName": base,
         "mergeable": mergeable,
         "mergeStateStatus": state,
+        "body": body,
+        "closingIssuesReferences": [closing_node(item) for item in closing],
+        "url": url,
     }
-    return GhResult(0, json.dumps(body), "")
+    return GhResult(0, json.dumps(data), "")
 
 
 def checks(*buckets: str) -> GhResult:
@@ -400,7 +418,7 @@ async def test_gate_after_wall_expiry_rearms_without_repeating_expiry(
     # Resumption can happen after a restart. The expiry's scope is the run.
     restarted = HubStore(store.path, detect_host_pauses=False)
     frozen_clock.install(restarted)
-    gh.responses["view"] = view(next_head)
+    gh.responses["view"] = view(next_head, url=next_pr)
     await OrchestratorOps(restarted, merge_gate).check_merge_gate(next_pr, next_head)
     watches = restarted.active_ci_watches()
     assert len(watches) == 1
@@ -471,7 +489,356 @@ async def test_a_current_clean_green_pr_passes_every_field_at_once() -> None:
     assert (report.base_ref, report.base_sha, report.main_sha) == ("main", MAIN, MAIN)
     assert report.mergeable is Mergeable.CLEAN
     assert report.elapsed_s == 0 and clock.now == 0
+    assert report.closing_issues == []
     assert gh.count("view") == 1
+
+
+# -- closing issues outside the intended `Closes` set (#897) -----------------
+
+
+async def test_a_prose_closing_keyword_outside_the_closes_set_is_refused() -> None:
+    """`resolve #465` in prose closes #465 on merge; only `Closes #660` is meant."""
+
+    gh = FakeGh(
+        view=view(
+            body="triage can resolve #465 once this merges.\n\nCloses #660",
+            closing=[465, 660],
+        )
+    )
+    merge_gate, _ = gate(gh)
+
+    with pytest.raises(MergeGateError, match="#465") as refused:
+        await merge_gate.check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes #465, which" in message
+    assert "see #465" in message and "tracked by #465" in message
+    assert "put the issue on its own plain `Closes #N` line" in message
+    assert "closing_issues: #465, #660" in message
+
+
+async def test_the_implements_opening_sentence_does_not_make_an_issue_intended() -> None:
+    """PR #715's own opening line must not smuggle #465 into the intended set."""
+
+    body = (
+        "Implements M3 Step 6 and the #465 decision, per the plan.\n"
+        "\n"
+        "triage can resolve #465 once this merges.\n"
+        "\n"
+        "Closes #660\n"
+    )
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes #465, which" in message
+
+
+async def test_a_closing_line_with_trailing_prose_is_not_intended() -> None:
+    body = "Closes #660. Triage can resolve #465 once this merges."
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes #465, #660, which" in message
+
+
+async def test_hard_wrapped_prose_does_not_make_an_issue_intended() -> None:
+    body = "triage can\nresolve #465 with the evidence.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_wrapped_fragment_filling_its_own_line_is_not_intended() -> None:
+    """A prose fragment that happens to fill a line is not a closing line."""
+
+    body = "triage can\nresolve #465.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_repeated_closing_keyword_is_allowed() -> None:
+    gh = FakeGh(view=view(body="Closes #660, closes #661", closing=[660, 661]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660, 661]
+
+
+async def test_a_plain_closes_line_matches_a_renamed_repository() -> None:
+    """The PR URL names the current repository, so a plain reference still means it."""
+
+    gh = FakeGh(
+        view=view(
+            body="Closes #660",
+            closing=[("octo/renamed-sandbox", 660)],
+            url="https://github.com/octo/renamed-sandbox/pull/7",
+        )
+    )
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_a_plain_closes_line_matches_the_origin_name() -> None:
+    """The origin path also matches when the PR URL reports a renamed repository."""
+
+    gh = FakeGh(
+        view=view(
+            body="Closes #660",
+            closing=[("octo/sandbox", 660)],
+            url="https://github.com/octo/renamed-sandbox/pull/7",
+        )
+    )
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_a_pr_url_on_another_host_is_refused() -> None:
+    gh = FakeGh(
+        view=view(url="https://ghe.example.com/octo/sandbox/pull/7"),
+    )
+
+    with pytest.raises(MergeGateError, match="another forge host"):
+        await gate(gh)[0].check(PR, HEAD)
+
+
+async def test_a_list_item_closing_line_directly_under_prose_is_intended() -> None:
+    gh = FakeGh(view=view(body="A paragraph.\n- Closes #660\n", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_a_closing_line_directly_under_a_heading_is_intended() -> None:
+    gh = FakeGh(view=view(body="## Summary\nCloses #660\n", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_trailing_spaces_are_stripped_from_a_closing_line() -> None:
+    gh = FakeGh(view=view(body="Closes #660   \n", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_a_same_owner_sibling_closing_issue_is_refused() -> None:
+    """Another repository of the same owner is not this repository."""
+
+    gh = FakeGh(view=view(body="Closes #660", closing=[660, ("octo/poc", 660)]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes octo/poc#660, which" in str(refused.value)
+
+
+async def test_a_stray_same_owner_sibling_issue_is_shown_with_its_repository() -> None:
+    gh = FakeGh(view=view(body="Closes #660", closing=[660, ("octo/poc", 465)]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes octo/poc#465, which" in str(refused.value)
+
+
+async def test_a_closing_line_after_a_list_item_is_not_intended() -> None:
+    """A wrapped bullet fragment is prose, even though a list item is structure."""
+
+    body = "- The live check is owed; triage can\n  resolve #465.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_closing_line_after_a_quote_line_is_not_intended() -> None:
+    body = "> quoted prose\nresolve #465.\n\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[465, 660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    assert "closes #465, which" in str(refused.value)
+
+
+async def test_a_closing_line_directly_under_a_label_is_not_intended() -> None:
+    body = "Issue:\nCloses #660\n"
+    gh = FakeGh(view=view(body=body, closing=[660]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes #660, which" in message
+    assert "after a blank line" in message
+
+
+async def test_consecutive_closing_lines_are_all_intended() -> None:
+    gh = FakeGh(view=view(body="Closes #660\nCloses #661\n", closing=[660, 661]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660, 661]
+
+
+def test_the_reference_list_pattern_rejects_trailing_whitespace() -> None:
+    """The parser strips refs; the pattern itself must not take a trailing run."""
+
+    assert _REFERENCE_LIST_RE.fullmatch("#660") is not None
+    assert _REFERENCE_LIST_RE.fullmatch("#660 ") is None
+    assert _REFERENCE_LIST_RE.fullmatch("#660, #661 ") is None
+
+
+async def test_closing_issues_are_reported_when_they_match_the_closes_lines() -> None:
+    gh = FakeGh(view=view(body="Closes #660", closing=[660]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+    assert report.mergeable is Mergeable.CLEAN
+
+
+async def test_a_cross_repository_closing_issue_is_not_matched_by_a_plain_number() -> None:
+    """`other/repo#660` is not the intended `#660`, even with the same number."""
+
+    gh = FakeGh(view=view(body="Closes #660", closing=[660, ("other/repo", 660)]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes other/repo#660, which" in message
+
+
+async def test_a_qualified_closes_line_matches_its_own_repository() -> None:
+    gh = FakeGh(view=view(body="Closes other/repo#660", closing=[("other/repo", 660)]))
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.closing_issues == [660]
+
+
+async def test_prose_only_and_quoted_closing_examples_are_refused_naming_both() -> None:
+    """No intended `Closes` line: the description only quotes the keywords."""
+
+    body = (
+        "The inbox policy uses `closes #3` as a warning example.\n"
+        "\n"
+        "> A quoted `resolve #465` closes it too.\n"
+    )
+    gh = FakeGh(view=view(body=body, closing=[3, 465]))
+
+    with pytest.raises(MergeGateError) as refused:
+        await gate(gh)[0].check(PR, HEAD)
+
+    message = str(refused.value)
+    assert "closes #3, #465, which" in message
+    assert message.count("#3") >= 1 and message.count("#465") >= 1
+
+
+async def test_a_fenced_closes_line_is_an_example_not_an_intended_closing() -> None:
+    body = "An example follows:\n\n```\n\nCloses #3\n\n```\n"
+    gh = FakeGh(view=view(body=body, closing=[3]))
+
+    with pytest.raises(MergeGateError, match="#3"):
+        await gate(gh)[0].check(PR, HEAD)
+
+
+def test_intended_closing_issues_reads_only_closing_keyword_lines() -> None:
+    description = (
+        "- Closes #660\n"
+        "\n"
+        "This prose can resolve #465 but does not mean to.\n"
+        "> closes #3\n"
+        "`fixes #4`\n"
+        "```\n"
+        "\n"
+        "Resolves #5\n"
+        "```\n"
+    )
+
+    assert intended_closing_issues(description) == {(None, 660)}
+
+
+def test_intended_closing_issues_accepts_only_reference_lists() -> None:
+    description = (
+        "Closes: #661, #662\n"
+        "- Fixes RoboNater/robomate#663 and #664.\n"
+        "\n"
+        "Resolved #665!\n"
+        "Closes #666. Then resolve #667.\n"
+        "Implements #668\n"
+        "Closes the loop on #669\n"
+        "\n"
+        "Closes #670, closes #671.\n"
+    )
+
+    assert intended_closing_issues(description) == {
+        (None, 661),
+        (None, 662),
+        ("robonater/robomate", 663),
+        (None, 664),
+        (None, 665),
+        (None, 670),
+        (None, 671),
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        {},
+        [{}],
+        [{"number": 1}],
+        [{"number": 1, "repository": {"name": "sandbox", "owner": {}}}],
+        [{"number": 0, "repository": {"name": "sandbox", "owner": {"login": "octo"}}}],
+    ],
+)
+def test_a_malformed_closing_issue_list_is_refused(raw: Any) -> None:
+    with pytest.raises(MergeGateError, match="closing"):
+        _github_closing_issues(raw)
+
+
+@pytest.mark.parametrize("pr_state", ["MERGED", "CLOSED"])
+async def test_a_finished_change_request_reports_closing_issues_without_refusing(
+    pr_state: str,
+) -> None:
+    """The merge already happened; the recovery read must not block WRAP-UP."""
+
+    gh = FakeGh(
+        view=view(
+            pr_state=pr_state, body="triage can resolve #465 once this merges.", closing=[465]
+        )
+    )
+
+    report = await gate(gh)[0].check(PR, HEAD)
+
+    assert report.pr_state is not PrState.OPEN
+    assert report.closing_issues == [465]
 
 
 async def test_a_base_behind_main_is_reported_even_when_it_merges_cleanly() -> None:
@@ -753,7 +1120,8 @@ async def test_gh_is_called_with_the_pr_url_and_a_bounded_compare() -> None:
         "view",
         PR,
         "--json",
-        "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit",
+        "state,headRefOid,baseRefName,mergeable,mergeStateStatus,mergeCommit,"
+        "body,closingIssuesReferences,url",
     ]
     assert gh.calls[1] == ["pr", "checks", PR, "--json", "name,bucket,link"]
     assert gh.calls[2][:3] == [
@@ -956,7 +1324,7 @@ async def test_accepted_urls_read_the_origin_repository_only(
     origin: str, url: str, number: int
 ) -> None:
     project = GitHubProject.from_origin(origin)
-    gh = FakeGh()
+    gh = FakeGh(view=view(url=url))
     merge_gate, _ = bound_gate(gh, project)
 
     report = await merge_gate.check(url, HEAD)
@@ -1111,6 +1479,7 @@ async def test_the_mcp_tool_reports_the_gate_as_plain_json(tmp_path: Path) -> No
     assert report["ci"] == "pass"
     assert report["mergeable"] == "clean"
     assert report["base_behind_main"] is True
+    assert report["closing_issues"] == []
     assert report["guidance"] == ["Assign a rebase for the approved head and check the gate again."]
     assert report["pr_state"] == "open"
     assert report["checks"] == [

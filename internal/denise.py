@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.discovery import validate_agent_name
 
 HARNESS_NAMES = {
@@ -176,7 +177,7 @@ def write_joined_settings(
 ) -> Path:
     """Persist effective Denise settings and run log directory atomically inside the run."""
     path = joined_settings_path(run_dir)
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     payload: dict[str, Any] = {
         "schema_version": JOINED_SETTINGS_SCHEMA_VERSION,
         "settings_from": str(settings.get("settings_from") or "none"),
@@ -612,7 +613,7 @@ def render_joined(context: Mapping[str, Any]) -> Path:
     """
     doctor = context["doctor"]
     for key in ("workdir", "configs", "tmp", "reports"):
-        Path(doctor[key]).mkdir(parents=True, mode=0o700, exist_ok=True)
+        Path(doctor[key]).mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     reports = Path(doctor["reports"])
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     for attempt in range(100):
@@ -631,7 +632,7 @@ def render_joined(context: Mapping[str, Any]) -> Path:
     else:
         raise OSError(f"no free report name in {reports}")
     consultation = reports.parent / "consultations" / report.stem
-    consultation.mkdir(parents=True, mode=0o700)
+    consultation.mkdir(parents=True, mode=agent_dir_mode())
     doctor["context"] = str(consultation / "context.json")
     doctor["startup"] = str(consultation / "startup.md")
     Path(doctor["context"]).write_text(json.dumps(context, indent=2) + "\n", encoding="utf-8")

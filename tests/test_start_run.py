@@ -21,7 +21,6 @@ import signal
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import tomllib
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -29,6 +28,7 @@ from typing import Any
 
 import pytest
 from conftest import reserve_port_block
+from start_run_diagnostics import failure_details
 from timing import LIVENESS_S, wait_until_sync
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +46,21 @@ def load(name: str, path: Path) -> Any:
 START = load("start_run_cli", ROOT / "scripts/start-run.py")
 HARNESS = load("mock_harness_cli", ROOT / "dev/fakes/mock-harness.py")
 APPEND = load("log_append_test", ROOT / "internal" / "log_append.py")
+
+
+def test_agent_directories_use_agent_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Path, int]] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append((path, mode))
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(START, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    START.create_lane_tmp_dir(tmp_path / "lane")
+    START.private_dir(tmp_path / "private")
+    assert calls == [(tmp_path / "lane", 0o755), (tmp_path / "private", 0o755)]
 
 
 def settings(*words: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -166,8 +181,7 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
 @pytest.mark.parametrize(
     ("config_text", "message"),
     [
-        ('post_run_mode = "on"', "post_run_mode must be off or auto"),
-        ('post_run_mode = "interactive"', "interactive is not yet implemented"),
+        ('post_run_mode = "on"', "post_run_mode must be off, auto or interactive"),
         ('post_run_agent = "unknown"', "post_run_agent"),
         ('post_run_harness = "claude"', "require fresh"),
         ('post_run_agent = "fresh"\npost_run_harness = "unknown"', "invalid post_run_harness"),
@@ -194,7 +208,7 @@ def test_post_run_invalid_config(tmp_path: Path, config_text: str, message: str)
         ("devin", False, False, True),
     ],
 )
-def test_post_run_validates_effective_review_harness_only_in_auto_mode(
+def test_post_run_validates_effective_review_harness_only_in_review_modes(
     monkeypatch: pytest.MonkeyPatch,
     agent: str,
     harness: str,
@@ -206,18 +220,19 @@ def test_post_run_validates_effective_review_harness_only_in_auto_mode(
     setting = "--post-run-harness" if agent == "fresh" else f"--{agent}-harness"
     words = ["--post-run-agent", agent, setting, harness]
     assert settings(*words)[0]["post_run_mode"] == "off"
-    auto = [*words, "--post-run-mode", "auto"]
     remedy = "post_run_harness" if agent == "fresh" else 'post_run_agent = "fresh"'
-    if needs_override or unsupported:
-        with pytest.raises(ValueError, match=remedy):
-            settings(*auto)
-    else:
-        assert settings(*auto)[0]["post_run_mode"] == "auto"
-    if unsupported:
-        with pytest.raises(ValueError, match=remedy):
-            settings(*auto, "--post-run-allow-unsandboxed")
-    elif needs_override:
-        assert settings(*auto, "--post-run-allow-unsandboxed")[0]["post_run_mode"] == "auto"
+    for mode in ("auto", "interactive"):
+        review = [*words, "--post-run-mode", mode]
+        if needs_override or unsupported:
+            with pytest.raises(ValueError, match=remedy):
+                settings(*review)
+        else:
+            assert settings(*review)[0]["post_run_mode"] == mode
+        if unsupported:
+            with pytest.raises(ValueError, match=remedy):
+                settings(*review, "--post-run-allow-unsandboxed")
+        elif needs_override:
+            assert settings(*review, "--post-run-allow-unsandboxed")[0]["post_run_mode"] == mode
 
 
 def test_post_run_fresh_without_override_uses_charlies_codex_on_windows(
@@ -694,6 +709,108 @@ def test_a_foreign_lane_tmp_root_is_reported_before_anything_starts(
     assert not run_dir.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_settings_refuse_a_symlinked_lane_tmp_root_before_resolving_it(tmp_path: Path) -> None:
+    """#905: a link present at settings time is refused for the TOML and CLI routes."""
+
+    real = (tmp_path / "real-lanes").resolve()
+    real.mkdir()
+    lane_root = tmp_path / "lanes"
+    lane_root.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        lane_values(tmp_path, lane_root)
+
+    config = write(
+        tmp_path / "run.toml",
+        f"run_dir = {json.dumps(str(tmp_path / 'run'))}\n"
+        f"lane_tmp_root = {json.dumps(str(lane_root))}\n"
+        'alice_harness = "codex"\nbob_harness = "codex"\ncharlie_harness = "codex"\n',
+    )
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        settings("--config", str(config))
+
+    # The command line replaces the file's root, so the real directory still starts.
+    values, _ = settings("--config", str(config), "--lane-tmp-root", str(real))
+    assert values["lane_tmp_root"] == str(real)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_symlinked_lane_tmp_root_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: a link planted at the configured root cannot redirect the ownership check."""
+
+    real = (tmp_path / "real-lanes").resolve()
+    real.mkdir()
+    lane_root = tmp_path / "lanes"
+    values, policy = lane_values(tmp_path, lane_root)
+    # The link appears after the settings resolved the not-yet-existing path.
+    lane_root.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+
+    with pytest.raises(ValueError, match="is a symbolic link; name the real directory"):
+        START.prepare_lane_tmp(run)
+    assert not (real / run.run_id).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_real_lane_tmp_root_still_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#905: only a symlinked root is refused; a real directory is still usable."""
+
+    lane_root = (tmp_path / "lanes").resolve()
+    lane_root.mkdir()
+    values, policy = lane_values(tmp_path, lane_root)
+    monkeypatch.setattr(START.launcher_defaults, "claude_lane_tmp_problem", lambda *a, **k: None)
+    run = START.Run(values, policy, Path(values["run_dir"]), tmp_path / "checkout", "run")
+    run.run_id = "20261206_abcdef01"
+
+    START.prepare_lane_tmp(run)
+
+    for agent in START.AGENTS:
+        assert (lane_root / run.run_id / agent).is_dir()
+
+
+def test_check_lane_tmp_root_reuses_the_no_follow_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#905: every metadata read for the root is no-follow; stat() is never used."""
+
+    root = tmp_path / "lanes"
+    root.mkdir()
+    real_stat = os.stat
+    followed: list[bool] = []
+
+    def watched(path: Any, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> Any:
+        followed.append(follow_symlinks)
+        return real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "stat", watched)
+    try:
+        START.check_lane_tmp_root(root)
+    finally:
+        monkeypatch.setattr(os, "stat", real_stat)
+
+    assert followed == [False]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_a_lane_tmp_root_under_a_symlinked_parent_is_not_checked(tmp_path: Path) -> None:
+    """#905 triage: intermediate components are not checked, only the root itself."""
+
+    real = tmp_path / "real"
+    (real / "lanes").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+
+    START.check_lane_tmp_root(tmp_path / "link" / "lanes")
+
+    # Settings passes it too and resolves the parent on the way to the run.
+    values, _ = lane_values(tmp_path, tmp_path / "link" / "lanes")
+    assert Path(values["lane_tmp_root"]) == (real / "lanes").resolve()
+
+
 # -- what a start derives -----------------------------------------------------------
 
 
@@ -838,6 +955,8 @@ def github_issue(
     state: str = "OPEN",
     title: str = "Do the work",
     pull_requests: tuple[tuple[int, str, str], ...] = (),
+    has_next: bool = False,
+    end_cursor: str | None = None,
 ) -> dict[str, Any]:
     return {
         "data": {
@@ -847,10 +966,14 @@ def github_issue(
                     "state": state,
                     "title": title,
                     "closedByPullRequestsReferences": {
+                        "pageInfo": {
+                            "hasNextPage": has_next,
+                            "endCursor": end_cursor or ("cursor-1" if has_next else None),
+                        },
                         "nodes": [
                             {"number": pr, "state": pr_state, "url": url}
                             for pr, pr_state, url in pull_requests
-                        ]
+                        ],
                     },
                 }
             }
@@ -937,8 +1060,173 @@ def test_the_github_read_names_the_issue_and_its_closing_pull_requests() -> None
     assert command[:3] == ["gh", "api", "graphql"]
     query = command[command.index("-f") + 1]
     assert "closedByPullRequestsReferences" in query
+    assert "pageInfo{hasNextPage endCursor}" in query
+    assert "after:$cursor" in query
     for field in ("owner=RoboNater", "name=robomate", "number=849"):
         assert field in command
+
+
+def test_the_github_read_follows_a_next_page_to_a_merged_closing_pr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#903: a merged PR beyond the first page is still seen and refused."""
+
+    pages = [
+        github_issue(
+            pull_requests=tuple(
+                (
+                    700 + index,
+                    "OPEN",
+                    f"https://github.com/RoboNater/robomate/pull/{700 + index}",
+                )
+                for index in range(20)
+            ),
+            has_next=True,
+            end_cursor="cursor-2",
+        ),
+        github_issue(
+            pull_requests=((77, "MERGED", "https://github.com/RoboNater/robomate/pull/77"),)
+        ),
+    ]
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        return pages[len(commands) - 1]
+
+    with pytest.raises(ValueError, match="merged change request #77"):
+        START.preflight_issue(issue_values(), read_json=read)
+
+    assert len(commands) == 2
+    assert "cursor=cursor-2" not in commands[0]
+    assert "cursor=cursor-2" in commands[1]
+    assert "issue #849: Do the work (open)" in capsys.readouterr().out
+
+
+def test_a_merged_closing_pr_on_the_first_page_stops_the_read() -> None:
+    """#903: once a merged closing PR is found, later pages are not requested."""
+
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        return github_issue(
+            pull_requests=((78, "MERGED", "https://github.com/RoboNater/robomate/pull/78"),),
+            has_next=True,
+            end_cursor="cursor-2",
+        )
+
+    state = START.read_issue_state(issue_values(), read_json=read)
+
+    assert state.merged_pull_requests == (
+        START.MergedPullRequest(78, "https://github.com/RoboNater/robomate/pull/78"),
+    )
+    assert len(commands) == 1
+
+
+def test_a_closed_issue_stops_before_a_second_page_that_would_fail() -> None:
+    """#903 r1-1: a closed issue decides from page 1; later pages are not read."""
+
+    commands: list[list[str]] = []
+
+    def read(command: Sequence[str]) -> Any:
+        commands.append(list(command))
+        if len(commands) > 1:
+            raise START.IssueReadError("gh api graphql timed out")
+        return github_issue(
+            state="CLOSED",
+            title="Already delivered",
+            pull_requests=tuple(
+                (
+                    700 + index,
+                    "OPEN",
+                    f"https://github.com/RoboNater/robomate/pull/{700 + index}",
+                )
+                for index in range(20)
+            ),
+            has_next=True,
+            end_cursor="cursor-2",
+        )
+
+    with pytest.raises(ValueError, match="issue #849 is closed"):
+        START.preflight_issue(issue_values(), read_json=read)
+
+    assert len(commands) == 1
+
+
+def test_closing_references_past_the_page_limit_warn_instead_of_starting_silently(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#903: an unread tail of closing references is reported, not ignored silently."""
+
+    monkeypatch.setattr(START, "_GITHUB_CLOSING_PAGE_LIMIT", 2)
+    page = github_issue(
+        pull_requests=((601, "OPEN", "https://github.com/RoboNater/robomate/pull/601"),),
+        has_next=True,
+        end_cursor="more",
+    )
+    calls = 0
+
+    def read(command: Sequence[str]) -> Any:
+        nonlocal calls
+        calls += 1
+        return page
+
+    START.preflight_issue(issue_values(), read_json=read)
+
+    out = capsys.readouterr().out
+    assert calls == 2
+    assert "closing references for issue #849 incomplete: checked the first 2" in out
+    assert "a merged change request may be missed" in out
+
+
+@pytest.mark.parametrize(
+    ("page_info", "detail"),
+    [
+        (None, "closing references without pageInfo"),
+        ({"hasNextPage": "yes", "endCursor": "cursor-2"}, "pageInfo without hasNextPage"),
+        ({"hasNextPage": True, "endCursor": None}, "hasNextPage without an endCursor"),
+    ],
+)
+def test_a_malformed_closing_page_info_warns_and_continues(
+    page_info: dict[str, Any] | None,
+    detail: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#903 r1-2: pageInfo that cannot drive pagination is unreadable, not empty."""
+
+    payload = github_issue()
+    refs = payload["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
+    if page_info is None:
+        del refs["pageInfo"]
+    else:
+        refs["pageInfo"] = page_info
+
+    with pytest.raises(START.IssueReadError, match=detail):
+        START.read_issue_state(issue_values(), read_json=github_reader(payload))
+
+    START.preflight_issue(issue_values(), read_json=github_reader(payload))
+    out = capsys.readouterr().out
+    assert "warning: could not check issue #849 before starting" in out
+    assert detail in out and "continuing" in out
+
+
+def test_forge_json_decodes_one_document_or_paginated_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#903: `glab api --paginate` prints one array per page, back to back."""
+
+    outputs = iter(['{"issue": 1}', '[{"iid": 1}][{"iid": 2}]', ""])
+
+    def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, next(outputs), "")
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+
+    assert START.forge_json(["glab", "api", "one"]) == {"issue": 1}
+    assert START.forge_json(["glab", "api", "two"]) == [{"iid": 1}, {"iid": 2}]
+    with pytest.raises(START.IssueReadError, match="returned no JSON"):
+        START.forge_json(["glab", "api", "three"])
 
 
 def test_a_read_failure_warns_and_continues(capsys: pytest.CaptureFixture[str]) -> None:
@@ -984,7 +1272,7 @@ def test_a_local_origin_with_an_explicit_github_forge_only_warns(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     START.preflight_issue(
-        issue_values(repository="/tmp/origin.git", forge="github"),
+        issue_values(repository="/srv/origin.git", forge="github"),
         read_json=github_reader(github_issue()),
     )
 
@@ -1012,7 +1300,7 @@ def test_the_gitlab_read_uses_glab_and_follows_a_merged_closing_mr(
     def read(command: Sequence[str]) -> Any:
         commands.append(list(command))
         endpoint = command[2]
-        if endpoint.endswith("/closed_by"):
+        if "closed_by" in endpoint:
             return [
                 {
                     "iid": 44,
@@ -1035,8 +1323,47 @@ def test_the_gitlab_read_uses_glab_and_follows_a_merged_closing_mr(
     assert "issue #12: GitLab work (open)" in capsys.readouterr().out
     assert commands[0][:2] == ["glab", "api"]
     assert commands[0][2] == "projects/group%2Fproject/issues/12"
-    assert commands[1][2] == "projects/group%2Fproject/issues/12/closed_by"
+    assert commands[1][2] == "projects/group%2Fproject/issues/12/closed_by?per_page=100"
+    assert "--paginate" in commands[1]
     assert "--hostname=gitlab.example" in commands[0]
+
+
+def test_the_gitlab_read_decodes_every_paginated_closing_merge_request_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#903: glab api --paginate prints one array per page; a merged MR on page 2 counts."""
+
+    def page(*rows: str) -> str:
+        return "[" + ",".join(rows) + "]"
+
+    issued = '{"iid":12,"state":"opened","title":"GitLab work"}'
+    closing = page(
+        '{"iid":44,"state":"opened","web_url":'
+        '"https://gitlab.example/group/project/-/merge_requests/44"}'
+    ) + page(
+        '{"iid":45,"state":"merged","web_url":'
+        '"https://gitlab.example/group/project/-/merge_requests/45"}'
+    )
+    seen: list[list[str]] = []
+
+    def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        body = closing if "closed_by" in command[2] else issued
+        return subprocess.CompletedProcess(command, 0, body, "")
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+
+    with pytest.raises(ValueError, match="merged change request #45"):
+        START.preflight_issue(
+            issue_values(
+                issue=12,
+                repository="https://gitlab.example/group/project.git",
+                forge="gitlab",
+            )
+        )
+
+    assert "--paginate" in seen[1]
+    assert "issue #12: GitLab work (open)" in capsys.readouterr().out
 
 
 def test_start_refuses_a_closed_issue_before_creating_the_run_dir(
@@ -1063,6 +1390,43 @@ def test_start_refuses_a_closed_issue_before_creating_the_run_dir(
     assert "issue #849: Already delivered (closed)" in captured.out
     assert "refusing to start a run" in captured.err
     assert not (tmp_path / "run").exists()
+
+
+# -- subprocess text decoding ----------------------------------------------------------
+
+
+def test_start_agents_names_utf8_decoding_for_a_non_ascii_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#871: a real UTF-8 child log is unaffected by the parent's cp1252 locale."""
+
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import sys\nsys.stdout.buffer.write('quote\\u201d\\n'.encode('utf-8'))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        START,
+        "launch_words",
+        lambda run, agent, *, interactive: [sys.executable, str(child)],
+    )
+    monkeypatch.setattr(START, "operator_environment", lambda checkout: dict(os.environ))
+    # Model a Windows cp1252 parent even when this test runs on a UTF-8 host.
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
+    run = START.Run(dict(START.DEFAULTS), {}, tmp_path / "run", tmp_path, "test")
+
+    START.start_agents(run)
+    try:
+        for process in run.agents.values():
+            assert process.wait(timeout=LIVENESS_S) == 0
+    finally:
+        for stream in run.logs:
+            stream.close()
+
+    for agent in START.AGENTS:
+        assert (run.logs_dir / f"{agent}.log").read_bytes() == "quote\u201d\n".encode("utf-8")
+        assert run.agents[agent].encoding == "utf-8"
+        assert run.agents[agent].errors == "replace"
 
 
 # -- end to end ----------------------------------------------------------------------
@@ -1414,91 +1778,87 @@ def test_one_start_runs_the_team_headless_to_a_done_run(
 
 def test_a_short_lane_tmp_root_moves_each_agents_tmp_and_is_recorded(
     smoke: dict[str, Any],
+    short_lane_tmp: Path,
 ) -> None:
     """#796: an over-long default lane tmp moves to <root>/<run_id>/<agent> when opted in."""
 
     root: Path = smoke["root"]
-    lane_root = Path(
-        tempfile.mkdtemp(prefix="lane-", dir=None if os.name == "nt" else "/tmp")
-    ).resolve()
+    lane_root = short_lane_tmp
     run_name = "scripted-" + "x" * 50
+    text = (
+        smoke["config"]
+        .read_text(encoding="utf-8")
+        .replace(
+            'run_dir = "scripted"',
+            f'run_dir = {json.dumps(run_name)}\nhub_name = "scripted"\n'
+            f"lane_tmp_root = {json.dumps(str(lane_root))}",
+        )
+    )
+    config = write(root / "lane-run.toml", text)
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(config),
+         "--issue", "7"],
+        cwd=root,
+        env=smoke["env"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5 * LIVENESS_S,
+    )  # fmt: skip
+
+    run_dir = root / "runs" / run_name
+    checkout = run_dir / "scripted"
+    state = run_dir / "scripted.robomate" / "scripted" / "state"
+    logs = "\n".join(
+        f"--- {path.name} ---\n{path.read_text(encoding='utf-8', errors='replace')[-3000:]}"
+        for path in sorted((run_dir / "logs").glob("*.log"))
+    )
+    assert done.returncode == 0, f"{done.stdout}\n{done.stderr}\n{logs}"
+    assert "workflow done" in done.stdout
+
+    connection = sqlite3.connect(state / "hub.db")
     try:
-        text = (
-            smoke["config"]
-            .read_text(encoding="utf-8")
-            .replace(
-                'run_dir = "scripted"',
-                f'run_dir = {json.dumps(run_name)}\nhub_name = "scripted"\n'
-                f"lane_tmp_root = {json.dumps(str(lane_root))}",
-            )
-        )
-        config = write(root / "lane-run.toml", text)
-        done = subprocess.run(
-            [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(config),
-             "--issue", "7"],
-            cwd=root,
-            env=smoke["env"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5 * LIVENESS_S,
-        )  # fmt: skip
-
-        run_dir = root / "runs" / run_name
-        checkout = run_dir / "scripted"
-        state = run_dir / "scripted.robomate" / "scripted" / "state"
-        logs = "\n".join(
-            f"--- {path.name} ---\n{path.read_text(encoding='utf-8', errors='replace')[-3000:]}"
-            for path in sorted((run_dir / "logs").glob("*.log"))
-        )
-        assert done.returncode == 0, f"{done.stdout}\n{done.stderr}\n{logs}"
-        assert "workflow done" in done.stdout
-
-        connection = sqlite3.connect(state / "hub.db")
-        try:
-            (run_id,) = connection.execute("SELECT run_id FROM workflow").fetchone()
-        finally:
-            connection.close()
-
-        # The default path really was over Claude Code's limit, so the root is doing the work.
-        for agent in START.AGENTS:
-            assert len(os.fsencode(str(run_dir / "tmp" / agent))) > 72
-
-        launched = [
-            json.loads(line)
-            for line in (root / "harness.jsonl").read_text(encoding="utf-8").splitlines()
-        ]
-        by_agent = {Path(record["cwd"]).name: record for record in launched}
-        assert sorted(by_agent) == sorted(START.AGENTS)
-        lane_dirs = set()
-        for agent, record in by_agent.items():
-            lane_tmp = Path(record["env"]["TMPDIR"])
-            assert lane_tmp == lane_root / run_id / agent
-            assert lane_tmp.is_dir()
-            lane_dirs.add(lane_tmp)
-            if os.name != "nt":
-                assert lane_tmp.stat().st_mode & 0o777 == 0o700
-                assert len(os.fsencode(str(lane_tmp))) <= 72
-            # The uv cache stays under the run directory.
-            assert Path(record["env"]["UV_CACHE_DIR"]) == run_dir / "tmp" / agent / "uv-cache"
-        assert len(lane_dirs) == len(START.AGENTS)
-
-        # Each launcher's launch row records the directory resume reuses.
-        for agent in START.AGENTS:
-            rows = [
-                json.loads(line)
-                for line in (state / "sessions" / f"{agent}.jsonl")
-                .read_text(encoding="utf-8")
-                .splitlines()
-            ]
-            start = next(row for row in rows if row["event"] == "start")
-            assert start["lane_tmp_dir"] == str(lane_root / run_id / agent)
-
-        assert f"lane tmp directories: {lane_root / run_id}" in done.stdout
-        assert checkout.is_dir()
+        (run_id,) = connection.execute("SELECT run_id FROM workflow").fetchone()
     finally:
-        shutil.rmtree(lane_root, ignore_errors=True)
+        connection.close()
+
+    # The default path really was over Claude Code's limit, so the root is doing the work.
+    for agent in START.AGENTS:
+        assert len(os.fsencode(str(run_dir / "tmp" / agent))) > 72
+
+    launched = [
+        json.loads(line)
+        for line in (root / "harness.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    by_agent = {Path(record["cwd"]).name: record for record in launched}
+    assert sorted(by_agent) == sorted(START.AGENTS)
+    lane_dirs = set()
+    for agent, record in by_agent.items():
+        lane_tmp = Path(record["env"]["TMPDIR"])
+        assert lane_tmp == lane_root / run_id / agent
+        assert lane_tmp.is_dir()
+        lane_dirs.add(lane_tmp)
+        if os.name != "nt":
+            assert lane_tmp.stat().st_mode & 0o777 == 0o700
+            assert len(os.fsencode(str(lane_tmp))) <= 72
+        # The uv cache stays under the run directory.
+        assert Path(record["env"]["UV_CACHE_DIR"]) == run_dir / "tmp" / agent / "uv-cache"
+    assert len(lane_dirs) == len(START.AGENTS)
+
+    # Each launcher's launch row records the directory resume reuses.
+    for agent in START.AGENTS:
+        rows = [
+            json.loads(line)
+            for line in (state / "sessions" / f"{agent}.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        start = next(row for row in rows if row["event"] == "start")
+        assert start["lane_tmp_dir"] == str(lane_root / run_id / agent)
+
+    assert f"lane tmp directories: {lane_root / run_id}" in done.stdout
+    assert checkout.is_dir()
 
 
 def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
@@ -1512,6 +1872,22 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
     """
 
     root: Path = smoke["root"]
+    hooks = root / "hooks"
+    shutil.copyfile(
+        Path(__file__).with_name("start_run_diagnostics.py"), hooks / "start_run_diagnostics.py"
+    )
+    # The existing sitecustomize reaches the isolated hub and the real MCP
+    # bridge subprocesses. Keep these observers scoped to this smoke test.
+    with (hooks / "sitecustomize.py").open("a", encoding="utf-8") as hook:
+        hook.write(
+            "from pathlib import Path\n"
+            "if sys.argv[1:2] == ['up']:\n"
+            "    from start_run_diagnostics import observe_hub\n"
+            "    observe_hub(Path(__file__).parent)\n"
+            "if sys.argv[1:2] == ['mcp']:\n"
+            "    from start_run_diagnostics import observe_bob_bridge\n"
+            "    observe_bob_bridge(Path(__file__).parent)\n"
+        )
     # Keep the mock Codex stand-in out of the environment: it forwards only the
     # HUB_* variables its `-c` flags name, and the short loss grace below needs
     # every live bridge to receive its heartbeat setting.
@@ -1567,7 +1943,7 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
         # After their exits the command keeps the hub up for the hand recovery.
         wait_until_sync(
             lambda: (
-                "keeping the hub up until the run is done" in output.read_text(encoding="utf-8")
+                "waiting until the run is done" in output.read_text(encoding="utf-8")
                 or started.poll() is not None
             ),
             "start-run keeps the hub after its launchers exit",
@@ -1630,6 +2006,10 @@ def test_a_hand_resumed_launcher_keeps_the_hub_up_after_the_original_ones_exit(
             exits["start-run"] = started.poll()
         diagnostics = [f"Process exit codes before cleanup (None means running): {exits}"]
         hub_state = run_dir / "scripted.robomate" / "scripted" / "state"
+        try:
+            diagnostics.append(failure_details(hooks, hub_state / "hub.db"))
+        except Exception as exc:
+            diagnostics.append(f"Heartbeat diagnostics unavailable: {exc!r}")
         for path in (
             output,
             run_dir / "logs/hub.log",
@@ -2354,9 +2734,17 @@ def test_no_auto_start_standby_warning_before_stopping_hub(
         ("auto", "done", 0, 2, None, 0),
         ("auto", "abandoned", 7, 124, None, 7),
         ("auto", "done", 0, 0, "interrupt", 130),
+        ("auto", "done", 0, 0, "interrupt after restart", 130),
         ("auto", "done", 0, 0, "reused the hub", 0),
         ("auto", "active", 0, 0, "another workflow", 1),
         ("auto", "escalated", 0, 0, "workflow is escalated", 1),
+        ("interactive", "done", 0, 0, None, 0),
+        ("interactive", "done", 0, 1, None, 0),
+        ("interactive", "abandoned", 7, 124, None, 7),
+        ("interactive", "done", 0, 0, "interrupt", 130),
+        ("interactive", "done", 0, 0, "reused the hub", 0),
+        ("interactive", "active", 0, 0, "another workflow", 1),
+        ("interactive", "escalated", 0, 0, "workflow is escalated", 1),
     ],
 )
 def test_post_run_follows_shutdown_and_preserves_run_exit(
@@ -2380,9 +2768,14 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         "import json, os, sys\n"
         "from pathlib import Path\n"
         "marker = Path('shutdown')\n"
+        "review = sys.argv[1] != 'ask'\n"
         "record = {'argv': sys.argv[1:], 'cwd': str(Path.cwd()), 'pwd': os.environ['PWD'], "
         "'selection': os.environ.get('ROBOMATE_HUB_URL'), 'shutdown': marker.read_text()}\n"
-        "Path('review.json').write_text(json.dumps(record), encoding='utf-8')\n"
+        "name = 'review.json' if review else 'followup.json'\n"
+        "Path(name).write_text(json.dumps(record), encoding='utf-8')\n"
+        "if not review:\n"
+        "    print('Follow-up opened')\n"
+        "    sys.exit(int(os.environ.get('TEST_FOLLOWUP_EXIT', '0')))\n"
         "code = int(os.environ['TEST_REVIEW_EXIT'])\n"
         "if code == 2:\n"
         "    print('launcher holds its lock', file=sys.stderr)\n"
@@ -2425,15 +2818,17 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
             run.hub = object()
         return {}
 
-    def supervise(_: Any) -> int:
-        if skip == "interrupt":
+    def supervise(run: Any) -> int:
+        if skip in ("interrupt", "interrupt after restart"):
+            run.followed_restart = skip == "interrupt after restart"
             raise KeyboardInterrupt
         return launcher_exit
 
     def stop_hub(run: Any) -> None:
         marker = run.checkout / "shutdown"
         assert marker.read_text(encoding="utf-8") == "agents stopped"
-        marker.write_text("hub stopped", encoding="utf-8")
+        if not run.followed_restart:
+            marker.write_text("hub stopped", encoding="utf-8")
 
     monkeypatch.setattr(START, "start_hub", start_hub)
     monkeypatch.setattr(START, "supervise", supervise)
@@ -2447,9 +2842,12 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
     assert START.start(values, policy) == expected
     out, err = capfd.readouterr()
     marker = checkout / "review.json"
-    if mode == "off" or skip == "interrupt":
+    if mode == "off" or skip in ("interrupt", "interrupt after restart"):
         assert not marker.exists()
         assert "post-run" not in out
+        if skip == "interrupt after restart":
+            assert "leaving the restarted hub running" in out
+            assert "stopping the agents and the hub" not in out
         return
     if skip:
         assert not marker.exists()
@@ -2476,6 +2874,20 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
             assert "WARNING: post-run review had 2 permission denials." in out
         if review_exit:
             assert f"post-run exited with {review_exit}" in out
+    followup = checkout / "followup.json"
+    if mode == "interactive" and not skip and review_exit == 0:
+        opened = json.loads(followup.read_text(encoding="utf-8"))
+        assert opened == {
+            "argv": ["ask", "post-run", "--hub", str(checkout), "--run", run_id],
+            "cwd": str(checkout),
+            "pwd": str(checkout),
+            "selection": None,
+            "shutdown": "hub stopped",
+        }
+        assert "opening the post-run review follow-up" in out
+        assert "Follow-up opened" in out
+    else:
+        assert not followup.exists()
     if skip or review_exit:
         assert "retry post-run with " in out
         assert str(review) in out
@@ -2483,6 +2895,46 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         assert "--timeout-s=42.5" in out
     else:
         assert "retry post-run" not in out
+
+
+def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#913: Ctrl-C at the interactive prompt keeps the report and names the reopen command."""
+
+    run_dir = tmp_path / "scripted run"
+    checkout = run_dir / "scripted"
+    checkout.mkdir(parents=True)
+    run_id = "20261202_12345678"
+    values, policy = settings(
+        "--post-run-mode", "interactive", "--post-run-agent", "fresh",
+        "--post-run-harness", "codex", "--repository", "unused",
+        "--run-dir", str(run_dir), "--hub-name", "scripted", "--account", "test",
+        "--issue", "913",
+    )  # fmt: skip
+    run = START.Run(values, policy, run_dir, checkout, "scripted")
+    run.run_id = run_id
+    run.hub = object()
+    run.status = {"workflow": {"run_id": run_id, "status": "done"}}
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        if argv[2] == "post-run":
+            return subprocess.CompletedProcess(argv, 0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+    START.review_after_shutdown(run)
+
+    assert len(calls) == 2
+    assert calls[0][2] == "post-run"
+    assert calls[1][:3] == [sys.executable, str(START.SCRIPTS / "agent-launcher.py"), "ask"]
+    assert calls[1][3:] == ["post-run", "--hub", str(checkout), "--run", run_id]
+    out = capsys.readouterr().out
+    assert "follow-up interrupted" in out
+    assert "reopen the follow-up with " in out
+    assert "ask" in out and "post-run" in out and "--hub" in out and run_id in out
 
 
 def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(
@@ -3148,3 +3600,108 @@ def test_down_without_launchers_ends_start_run(smoke: dict[str, Any]) -> None:
         if process.poll() is None:
             process.kill()
             process.wait()
+
+
+def test_start_run_waits_for_a_restarted_hub_without_stopping_it(smoke: dict[str, Any]) -> None:
+    root: Path = smoke["root"]
+    checkout = root / "runs" / "scripted" / "scripted"
+    output = root / "restart-start-run.out"
+    barrier = root / "join-barrier"
+    env = smoke["env"] | {
+        "MOCK_HARNESS_EXIT_AFTER_JOIN": str(barrier),
+        "MOCK_TRACE_START_RUN_DOWN": "1",
+    }
+
+    def cli(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "robomate", *args],
+            cwd=checkout,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=LIVENESS_S,
+            check=check,
+        )
+
+    def printed() -> str:
+        return output.read_text(encoding="utf-8", errors="replace")
+
+    with output.open("w", encoding="utf-8") as stream:
+        started = subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts/start-run.py"), "--config", str(smoke["config"]),
+             "--issue", "7"],
+            cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT,
+        )  # fmt: skip
+    restarted = None
+    try:
+        wait_until_sync(
+            lambda: (
+                all((barrier / agent).is_file() for agent in START.AGENTS)
+                or started.poll() is not None
+            ),
+            "the original launchers are held at the join barrier",
+            timeout_s=3 * LIVENESS_S,
+        )
+        assert started.poll() is None, printed()
+        original = json.loads(cli("status", "--json").stdout)
+        cli("down")
+        wait_until_sync(
+            lambda: "launchers still running:" in printed(),
+            "start-run observes the original hub process exit",
+        )
+
+        restart_output = root / "restart-hub.out"
+        with restart_output.open("w", encoding="utf-8") as stream:
+            restarted = subprocess.Popen(
+                [sys.executable, "-m", "robomate", "up"],
+                cwd=checkout,
+                env=env,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+            )
+        wait_until_sync(
+            lambda: (
+                " running at " in restart_output.read_text(encoding="utf-8")
+                or restarted.poll() is not None
+            ),
+            "the operator's restart is serving",
+        )
+        assert restarted.poll() is None, restart_output.read_text(encoding="utf-8")
+        replacement = json.loads(cli("status", "--json").stdout)
+        assert replacement["hub_id"] == original["hub_id"]
+        assert replacement["workflow"]["run_id"] == original["workflow"]["run_id"]
+        assert replacement["workflow"]["status"] == "active"
+
+        write(barrier / "go", "go\n")
+        message = "waiting for the run on the restarted hub (Ctrl-C leaves it running)"
+        wait_until_sync(
+            lambda: message in printed() or started.poll() is not None,
+            "start-run follows the restarted hub after its launchers exit",
+        )
+        assert message in printed(), printed()
+        assert "Ctrl-C stops the hub this command started" not in printed()
+        for agent in START.AGENTS:
+            assert f"{agent}'s launcher exited with" in printed()
+        assert started.poll() is None, printed()
+
+        cli("abandon", "--reason", "End the isolated test run")
+        assert started.wait(timeout=LIVENESS_S) == 1, printed()  # abandoned, not done
+        assert "workflow abandoned" in printed()
+        assert "test trace: start-run called robomate down" not in printed()
+        assert "hub scripted stopped" not in printed()
+        assert restarted.poll() is None
+        assert json.loads(cli("status", "--json").stdout)["workflow"]["status"] == "abandoned"
+    finally:
+        try:
+            if barrier.is_dir():
+                write(barrier / "go", "go\n")
+            if checkout.is_dir():
+                cli("down", check=False)
+        finally:
+            for process in (started, restarted):
+                if process is not None:
+                    try:
+                        process.wait(timeout=LIVENESS_S)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()

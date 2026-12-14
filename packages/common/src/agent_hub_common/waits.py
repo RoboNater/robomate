@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .config import ConfigurationError
-from .constants import MAX_HOLD_DEFAULT_S
+from .constants import MAX_HOLD_DEFAULT_S, UNKNOWN
 from .models import ModelSource
 
 MAX_WAIT_S = 1800.0
@@ -34,11 +34,31 @@ def declared_harness_mode(env: Mapping[str, str]) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class ClientTimeout:
-    """Setting within the per-server entry, with timeout units per second."""
+    """Setting within the per-server entry, with timeout units per second.
+
+    Most clients take one value at ``field``. OpenCode 2.x instead takes an
+    object there, so ``subfields`` names the keys it writes and ``call_field``
+    is the one that bounds a tool call.
+    """
 
     field: str
     units_per_second: int
     default: int | None = None
+    subfields: tuple[str, ...] = ()
+    call_field: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.subfields:
+            if self.call_field is not None:
+                raise ValueError("call_field requires subfields")
+        elif self.call_field not in self.subfields:
+            raise ValueError("call_field must name one of subfields")
+
+    @property
+    def label(self) -> str:
+        """The setting named in audit messages, for example ``timeout.execution``."""
+
+        return self.field if self.call_field is None else f"{self.field}.{self.call_field}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,11 +102,18 @@ _CODEX = HarnessProfile(
     limits="Long calls on the execution tool path need the foreground polling instruction",
 )
 _OPENCODE = HarnessProfile(
-    supported_client_range="1.x (measured on 1.19.5)",
+    supported_client_range="2.4+ (measured on 2.4.2)",
     max_hold_s=MAX_WAIT_S,
-    user_config="opencode.json[c] in the OpenCode XDG config directory",
-    project_config="opencode.json[c]",
-    timeout=ClientTimeout("timeout", 1000),
+    user_config=(
+        "opencode.json[c] in the OpenCode XDG config directory, servers under mcp.servers"
+    ),
+    project_config="opencode.json[c], servers under mcp.servers",
+    timeout=ClientTimeout(
+        "timeout",
+        1000,
+        subfields=("startup", "catalog", "execution"),
+        call_field="execution",
+    ),
     approval_controls="Named MCP tool permissions",
     bridge_grants="Read its token and identity; connect to the hub",
     agent_grants=(
@@ -94,7 +121,7 @@ _OPENCODE = HarnessProfile(
         "shell checks are best effort"
     ),
     continuation="Resume by session ID",
-    limits="2.x config schema and timeout settings are tracked separately",
+    limits="Long holds need the execution timeout and the bridge budget",
 )
 _ANTIGRAVITY = HarnessProfile(
     supported_client_range="1.x (measured on 1.5.9)",
@@ -267,3 +294,131 @@ def bridge_wait_settings(
 
 def default_wait_s(harness: str, env: Mapping[str, str]) -> float:
     return bridge_wait_settings(harness, env)[1]
+
+
+@dataclass(frozen=True, slots=True)
+class WaitProfileShortfall:
+    """A launched agent's negotiated hold is below its harness profile (#775).
+
+    ``intended_mode`` is the mode the profile is judged against: the launch mode
+    for a fallback, else the negotiated mode. ``launch_mode`` is that declared
+    mode, or ``unknown`` when the mode was known but the launch was not.
+    ``fallback`` says which of the two causes it was, and ``profile_s`` is the
+    full hold for that mode.
+    """
+
+    harness: str
+    launch_mode: str
+    intended_mode: str
+    hold_s: float
+    profile_s: float
+    fallback: bool
+
+    @property
+    def reason(self) -> str:
+        """A stable label for a durable record: ``fallback`` or ``below-profile``."""
+
+        return "fallback" if self.fallback else "below-profile"
+
+
+@dataclass(frozen=True, slots=True)
+class WaitProfileAssessment:
+    """What a negotiated profile alone can say (#775, #852).
+
+    ``shortfall`` is set when the hold is below its harness profile.
+    ``unjudged_fallback_s`` is the negotiated hold when the mode is the fallback
+    and no launch mode was declared: a manual bridge, or a rejoin after a
+    restart that did not re-advertise its mode. That case cannot be compared
+    with a profile, so ``robomate status`` reports it without a warning.
+    """
+
+    shortfall: WaitProfileShortfall | None = None
+    unjudged_fallback_s: float | None = None
+
+
+def assess_wait_profile(profile: Mapping[str, Any]) -> WaitProfileAssessment:
+    """Judge a negotiated hold against its harness profile (#775).
+
+    A fallback is judged only when the bridge declared the mode its launch used;
+    without it the join may be a manual bridge, whose short hold says nothing
+    about the profile (#852). A known negotiated mode is compared directly, so a
+    short advertisement or hub ceiling is visible wherever the report is read.
+    """
+
+    harness = profile.get("harness")
+    mode = profile.get("mode")
+    hold = profile.get("max_hold_s")
+    launch_mode = profile.get("launch_mode")
+    if not isinstance(harness, str) or not harness:
+        return WaitProfileAssessment()
+    if not isinstance(mode, str) or not mode:
+        return WaitProfileAssessment()
+    if isinstance(hold, bool) or not isinstance(hold, int | float):
+        return WaitProfileAssessment()
+    try:
+        hold_s = float(hold)
+    except OverflowError:
+        return WaitProfileAssessment()
+    if not math.isfinite(hold_s):
+        return WaitProfileAssessment()
+    declared = (
+        launch_mode
+        if isinstance(launch_mode, str) and launch_mode != UNKNOWN and valid_wait_mode(launch_mode)
+        else None
+    )
+    if mode == "fallback":
+        if declared is None:
+            return WaitProfileAssessment(unjudged_fallback_s=hold_s)
+        intended = declared
+    else:
+        intended = mode
+    if intended == "headless" and harness == "claude-code":
+        intended = "print"
+    full = profile_wait_s(harness, intended)
+    if hold_s >= full:
+        return WaitProfileAssessment()
+    return WaitProfileAssessment(
+        shortfall=WaitProfileShortfall(
+            harness, declared or UNKNOWN, intended, hold_s, full, mode == "fallback"
+        )
+    )
+
+
+def wait_profile_record(
+    profile: Mapping[str, Any] | None, *, launch_mode: str | None
+) -> dict[str, Any]:
+    """The durable join record of a negotiated profile (#852).
+
+    It always names all four negotiated fields so a post-run review can find a
+    join that could not report its launch mode. ``launch_mode`` is the literal
+    ``unknown`` when the bridge declared none: a manual bridge, or a launched
+    one that reconnected without re-advertising its mode. ``degraded`` is the
+    ``robomate status`` warning condition, judged by the same helper, so the
+    durable record and the live warning cannot disagree.
+    """
+
+    effective = dict(profile) if isinstance(profile, Mapping) else {}
+    raw_mode = effective.get("mode")
+    mode = raw_mode if isinstance(raw_mode, str) and raw_mode else UNKNOWN
+    max_hold_s = _record_seconds(effective.get("max_hold_s"))
+    client_budget_s = _record_seconds(effective.get("client_budget_s"))
+    declared = launch_mode if valid_wait_mode(launch_mode) else UNKNOWN
+    shortfall = assess_wait_profile(effective | {"launch_mode": declared}).shortfall
+    return {
+        "launch_mode": declared,
+        "mode": mode,
+        "max_hold_s": max_hold_s,
+        "client_budget_s": client_budget_s,
+        "degraded": shortfall is not None,
+        "degraded_reason": None if shortfall is None else shortfall.reason,
+    }
+
+
+def _record_seconds(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) else None

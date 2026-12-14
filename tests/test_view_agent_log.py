@@ -190,6 +190,8 @@ def test_codex_json_fixture_matches_calls_to_results() -> None:
         'CALL robomate/report_progress {"task_id": '
         '"00000000000000000000000000000000", "note": "PR opened"}',
         "ERR [robomate/report_progress] task is already completed",
+        'CALL robomate/submit_result {"task_id": "task-1"}',
+        "ERR [robomate/submit_result] commits.0: String should match pattern '^[0-9a-fA-F]{40}$'",
         "RAW 2026-12-06T06:30:55.524002Z ERROR codex_api::endpoint::responses_websocket: "
         "failed to connect to Responses WebSocket stage=Unknown",
         "TEXT Implemented #790 and opened the PR.",
@@ -204,6 +206,16 @@ def test_codex_json_fixture_matches_calls_to_results() -> None:
         for line in filtered
     )
     assert len(filtered) == len(lines) - 2
+
+
+def test_codex_json_failed_call_without_error_message_shows_result_text() -> None:
+    """#904: a rejected hub call carries its reason in result.content, error is null."""
+    lines = _render_file(FIXTURES / "codex_json.log")
+    assert (
+        "ERR [robomate/submit_result] commits.0: String should match pattern '^[0-9a-fA-F]{40}$'"
+    ) in lines
+    # A call that does carry error.message keeps today's output.
+    assert "ERR [robomate/report_progress] task is already completed" in lines
 
 
 def test_codex_text_log_followed_by_json_launch_stays_readable(tmp_path: Path) -> None:

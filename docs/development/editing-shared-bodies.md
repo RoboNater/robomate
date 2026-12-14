@@ -5,7 +5,38 @@ failed builds, accumulated newlines, Windows encoding damage and stale-copy
 overwrites (#255). Replace only exact text within its own uniquely anchored
 section; never rebuild whole sections from memory or an earlier fetch.
 
-## Prepare the body without shell encoding conversions
+## Use the repository script (first choice)
+
+`dev/edit-shared-body.py` applies this procedure in this repository: one exact
+anchored replacement, fetched and written as UTF-8 JSON through `gh api` (never
+`-q .body`, never a shell pipeline or redirection).
+
+```sh
+# Snapshot, build, check and print the diff. Writes no body.
+uv run --locked python dev/edit-shared-body.py plan \
+    --repo RoboNater/robomate --number 409 \
+    --old-file old.md --new-file new.md --max-changed-lines 2
+```
+
+`--old-file` must occur exactly once in the body, and `--max-changed-lines` is
+the reviewed scope (removed plus added lines). The plan prints its directory
+and the diff; review both, then run:
+
+```sh
+uv run --locked python dev/edit-shared-body.py apply --plan-dir <printed directory>
+```
+
+`apply` re-fetches the body and refuses a snapshot that changed since `plan`;
+otherwise it writes the candidate, re-reads the body and prints the
+verification diff. It refuses U+FEFF, non-ASCII changes outside the
+replacement, and more changed lines than allowed. A refused `apply` writes no
+body change. Pass `--kind pr` for a pull request body: it is read through the
+`issues` endpoint and written through `pulls`, as `gh pr edit` does below.
+
+The manual recipe below is the fallback when the script is unavailable, for
+example in another repository or an older checkout.
+
+## Manual fallback: prepare the body without shell encoding conversions
 
 Create a unique temporary directory (commands below). Save the following as
 `body-edit.py` inside it. This is a temporary recipe, not a repository script.

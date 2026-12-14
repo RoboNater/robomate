@@ -1,3 +1,27 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tar binary
+*.tgz binary
+*.whl binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary
+*.exe binary
+*.dll binary
+
 docs/dependency-license-facts.json text eol=lf
 docs/dependency-licenses.md text eol=lf
 guides/** text eol=lf
+
+installer/*.sh text eol=lf

@@ -476,6 +476,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         backoff_factor_s=0.01,
     )
     cycles = 0
+    instructions: list[str] = []
     launch_worker = asyncio.Event()
     assignment_timed_out = asyncio.Event()
     question_timed_out = asyncio.Event()
@@ -525,6 +526,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
                     assert assignment.get("task_id"), assignment
                     cycles += 1
                     task_id = assignment["task_id"]
+                    instructions.append(assignment["instructions"])
                     if cycles == 1:
                         assert await worker.ask_orchestrator(
                             task_id, endurance.ENDURANCE_QUESTION, timeout_s=0
@@ -605,14 +607,63 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
         "results": 3,
     }
     assert cycles == 3
+    # A non-certify caller (idle_hold_s is None) keeps naming the numeric
+    # worker hold in every cycle (#969).
+    assert len(instructions) == 3
+    for text in instructions:
+        assert (
+            "After completion, keep looping on await_assignment(timeout_s=0); "
+            "retry every timeout until release."
+        ) in text
 
 
-def test_endurance_gives_claude_code_a_supported_blocking_wait() -> None:
+def test_endurance_gives_claude_code_a_foreground_python_sleep_on_posix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Claude Code 2.1.337 blocks a standalone `sleep` in its Bash tool (#952),
+    # but a foreground Python sleep ran past 120 s live on 2.1.337 (#880).
+    monkeypatch.setattr(endurance, "os", SimpleNamespace(name="posix"))
+
     action = endurance._long_work_action("claude-code", 210.0)
 
-    assert "run_in_background=true" in action
-    assert "TaskOutput exactly once" in action
-    assert "Do not use `wait`" in action
+    assert "one foreground shell command" in action
+    assert "shell-tool timeout higher than the sleep duration" in action
+    assert '`python3 -c "import time; time.sleep(210)"`' in action
+    assert "`sleep 210`" not in action
+    assert "Start-Sleep" not in action
+    assert "TaskOutput" not in action
+    assert "run_in_background" not in action
+
+
+def test_endurance_keeps_sleep_for_other_harnesses_on_posix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(endurance, "os", SimpleNamespace(name="posix"))
+
+    for harness in (None, "codex", "opencode", "antigravity"):
+        action = endurance._long_work_action(harness, 210.0)
+        assert "`sleep 210`" in action
+        assert "python" not in action
+        assert "Start-Sleep" not in action
+
+
+def test_endurance_windows_commands_per_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Claude Code runs Bash through Git Bash on Windows, where a PowerShell
+    # cmdlet fails, so it gets `python`; other harnesses keep the PowerShell
+    # sleep (#880, #952).
+    monkeypatch.setattr(endurance, "os", SimpleNamespace(name="nt"))
+
+    claude = endurance._long_work_action("claude-code", 210.0)
+    codex = endurance._long_work_action("codex", 210.0)
+
+    assert '`python -c "import time; time.sleep(210)"`' in claude
+    assert "`sleep 210`" not in claude
+    assert "Start-Sleep" not in claude
+    assert "`Start-Sleep -Seconds 210`" in codex
+    assert "`sleep 210`" not in codex
+    assert "python" not in codex
 
 
 async def test_mock_alice_rejects_unexpected_harness(tmp_path: Path) -> None:

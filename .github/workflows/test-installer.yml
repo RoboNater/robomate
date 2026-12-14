@@ -1,0 +1,95 @@
+name: Test Installer
+
+on:
+  pull_request:
+    paths:
+      - 'installer/**'
+      - '.github/workflows/build-installer.yml'
+      - '.github/workflows/test-installer.yml'
+      - 'scripts/install-tool.py'
+
+permissions:
+  contents: read
+
+jobs:
+  installer-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.18"
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          cache: false
+
+      - name: Build wizard pinned to the tested PR merge commit
+        shell: pwsh
+        working-directory: installer
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.12.0 -y --no-progress
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          & $makensis /WX "/DROBOMATE_REF=$env:GITHUB_SHA" robomate-setup.nsi
+          if (-not (Test-Path robomate-setup-dev.exe -PathType Leaf)) {
+            throw 'NSIS did not produce the wizard.'
+          }
+
+      - name: Run setup in MSYS2 and verify the installed commit, lock and pywin32 exclusion
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $scratch = Join-Path $env:RUNNER_TEMP ('installer test ' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          $env:UV_TOOL_DIR = Join-Path $scratch 'tool environments'
+          $env:UV_TOOL_BIN_DIR = Join-Path $scratch 'tool bin'
+          $env:UV_PYTHON_INSTALL_DIR = Join-Path $scratch 'python'
+          $env:UV_CACHE_DIR = Join-Path $scratch 'uv cache'
+          $env:UV_MANAGED_PYTHON = '1'
+          $env:Path = "$env:UV_TOOL_BIN_DIR;$env:Path"
+          $env:ROBOMATE_REF = $env:GITHUB_SHA
+          $env:ROBOMATE_CHECKOUT = Join-Path $scratch 'source checkout'
+          $env:LOG_FILE = Join-Path $scratch 'setup log.txt'
+          $env:CORP_MODE = '0'
+          $env:INSTALL_UV = '0'
+
+          Copy-Item installer/setup.sh $scratch
+          Push-Location $scratch
+          try {
+            $msysEnv = Join-Path $env:MSYS2_LOCATION 'usr/bin/env.exe'
+            & $msysEnv MSYSTEM=UCRT64 MSYS2_PATH_TYPE=inherit CHERE_INVOKING=1 HARNESSES= /usr/bin/bash --login ./setup.sh
+          } finally {
+            Pop-Location
+          }
+
+          $checkoutSha = (git -C $env:ROBOMATE_CHECKOUT rev-parse HEAD).Trim()
+          if ($checkoutSha -cne $env:ROBOMATE_REF) {
+            throw "Optional checkout is $checkoutSha, expected $env:ROBOMATE_REF."
+          }
+          # Recheck the installed tool against the runner's own copy of the lock.
+          $pins = Join-Path $scratch 'runtime pins.txt'
+          uv export --locked --no-dev --no-emit-workspace --no-hashes --output-file $pins
+          $verify = @'
+          import os
+          import runpy
+          import sys
+          from pathlib import Path
+
+          source = Path(os.environ["GITHUB_WORKSPACE"])
+          helper = runpy.run_path(str(source / "scripts" / "install-tool.py"))
+          info = helper["verify"](
+              6, Path(os.environ["UV_TOOL_DIR"]), Path(os.environ["UV_TOOL_BIN_DIR"]),
+              os.environ["GITHUB_SHA"], Path(sys.argv[1]), source, Path(sys.argv[2]),
+          )
+          print(f"Verified installer commit {info['commit']}, locked runtime versions and no pywin32.")
+          '@
+          $python = Join-Path $env:UV_TOOL_DIR 'robomate/Scripts/python.exe'
+          & $python -I -c $verify $pins $scratch

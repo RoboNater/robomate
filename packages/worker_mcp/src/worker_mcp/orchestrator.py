@@ -26,6 +26,7 @@ from agent_hub_common.waits import (
     WaitAdvertisement,
     declared_harness_mode,
     default_wait_s,
+    wait_profile_record,
 )
 from mcp.server.fastmcp import FastMCP
 
@@ -296,6 +297,12 @@ class OrchestratorBridge:
         self._hub_id = hub_id if isinstance(hub_id, str) else None
         self._wait_advertisement = ad
         self.joined = True
+        # #852: the durable record of the negotiated wait profile, matching the
+        # worker bridge's join event for post-run review.
+        self.telemetry.emit(
+            "join",
+            **wait_profile_record(result.get("wait_profile"), launch_mode=self.harness_mode),
+        )
         return result
 
     async def join(

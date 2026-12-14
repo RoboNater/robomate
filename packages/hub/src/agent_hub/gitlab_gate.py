@@ -25,10 +25,13 @@ from urllib.parse import quote, urlsplit
 from agent_hub_common import SHA_HEX_40_RE
 
 from .merge_gate import (
+    _REFERENCE_RE,
+    _REPO_PATH_RE,
     POLL_INTERVAL_S,
     POLL_TIMEOUT_S,
     Check,
     CiStatus,
+    ForgeRef,
     GateReport,
     Mergeable,
     MergeGateError,
@@ -38,6 +41,8 @@ from .merge_gate import (
     _merged_sha,
     _poll_gate,
     classify_checks,
+    closing_issue_refusal,
+    unexpected_closing_issues,
 )
 from .signals import Signals
 
@@ -394,6 +399,12 @@ class GitLabGate:
             ref.api(f"merge_requests/{ref.iid}?include_diverged_commits_count=true")
         )
 
+        description = mr_data.get("description")
+        if description is None:
+            description = ""
+        if not isinstance(description, str):
+            raise GitLabGateError("glab api reported a description that is not text")
+
         raw_state = str(mr_data.get("state", "")).lower()
         pr_state = (
             PrState.OPEN
@@ -407,6 +418,19 @@ class GitLabGate:
                 "glab api reported an MR head that is not a commit SHA; check the MR on GitLab "
                 "and report persistent malformed output to the operator"
             )
+
+        project_id = mr_data.get("project_id")
+        if not isinstance(project_id, int) or isinstance(project_id, bool):
+            raise GitLabGateError("glab api did not report the MR's project_id")
+        closing_refs = await self._closing_issues(ref, project_id)
+        closing_issues = sorted({number for _, number in closing_refs})
+        if pr_state is PrState.OPEN:
+            projects = (self.project.path,)
+            unexpected = unexpected_closing_issues(closing_refs, description, projects=projects)
+            if unexpected:
+                raise GitLabGateError(
+                    closing_issue_refusal(unexpected, closing_refs, projects=projects)
+                )
 
         base_ref = str(mr_data.get("target_branch", "main"))
         detailed_merge_status = str(mr_data.get("detailed_merge_status") or "")
@@ -475,7 +499,55 @@ class GitLabGate:
             base_behind_main=base_behind_main,
             mergeable=mergeable,
             merge_state_status=merge_state_status or detailed_merge_status,
+            closing_issues=closing_issues,
         )
+
+    async def _closing_issues(self, ref: MergeRequestRef, project_id: int) -> list[ForgeRef]:
+        """Read every issue the MR closes, with its project (#897).
+
+        The list is paginated, and each entry's `references.full` keeps a
+        cross-project issue distinguishable from an intended same-project
+        `#N` (r1-4). A same-project entry maps to this project's path even when
+        its full reference names a renamed project (r2-3); a different project
+        without a full reference fails closed.
+        """
+
+        args = ref.api(f"merge_requests/{ref.iid}/closes_issues?per_page=100", paginate=True)
+        items = await self._json_list(args)
+        refs: set[ForgeRef] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                raise GitLabGateError("glab api reported a closing issue that is not an object")
+            iid = item.get("iid")
+            if not isinstance(iid, int) or isinstance(iid, bool) or iid <= 0:
+                raise GitLabGateError(
+                    "glab api reported a closing issue without an iid; an "
+                    "external-tracker entry cannot be checked against a closing line, "
+                    "so the gate cannot report the MR mergeable"
+                )
+            same_project = item.get("project_id") == project_id
+            references = item.get("references")
+            full = references.get("full") if isinstance(references, dict) else None
+            if isinstance(full, str):
+                match = _REFERENCE_RE.fullmatch(full)
+                if match is None or match["number"] != str(iid):
+                    raise GitLabGateError(
+                        "glab api reported a closing issue with a malformed full reference"
+                    )
+                path = self.project.path if same_project else match["repo"]
+            elif same_project:
+                path = self.project.path
+            else:
+                raise GitLabGateError(
+                    "glab api reported a closing issue outside this project "
+                    "without a full reference"
+                )
+            if not isinstance(path, str) or not _REPO_PATH_RE.fullmatch(path):
+                raise GitLabGateError(
+                    "glab api reported a closing issue with a malformed project path"
+                )
+            refs.add((path.lower(), iid))
+        return sorted(refs)
 
     async def _pipeline_checks(
         self, ref: MergeRequestRef, head: str, head_pipeline: Any
@@ -583,7 +655,7 @@ class GitLabGate:
         if text.startswith("{"):
             raise _failure(args, result)
         try:
-            return _decode_json_arrays(text)
+            return decode_json_arrays(text)
         except (json.JSONDecodeError, ValueError) as exc:
             raise GitLabGateError(f"{_describe(args)} printed invalid JSON") from exc
 
@@ -601,8 +673,12 @@ class UnboundGitLabGate:
         raise GitLabGateError(f"the GitLab merge gate is unavailable: {self.reason}")
 
 
-def _decode_json_arrays(text: str) -> list[Any]:
-    """Decode concatenated JSON arrays output by glab api --paginate ([...][...])."""
+def decode_json_arrays(text: str) -> list[Any]:
+    """Decode concatenated JSON arrays output by glab api --paginate ([...][...]).
+
+    Shared with the start-run issue preflight, which reads paginated closing
+    merge requests the same way (#903).
+    """
     decoder = json.JSONDecoder()
     pos = 0
     length = len(text)

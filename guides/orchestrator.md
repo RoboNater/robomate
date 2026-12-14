@@ -152,6 +152,13 @@ is unavailable, report that condition.
    `ask_user` and keep them out of worker assignments. The worker guide
    defines the isolated smoke exception for this repository's own entry points.
 
+<!-- Decider items: #886. -->
+
+An issue or comment item that names the orchestrator as its decider is routed,
+not taken: a content question goes to the implementer to propose and the
+reviewer to accept or challenge, and an operator question goes through
+`ask_user`. Alice does not decide it.
+
 <!-- Reservation decision: spec §5 IMPLEMENT / #40. Relay template baseline: #43. -->
 
 The initial implementation assignment keeps the relay baseline's shape while
@@ -287,7 +294,8 @@ completed or active phase.
 
 Keep the `delivery_id` of the event being handled. After its action finishes,
 pass it as `ack` on the next `wait_for_event(ack=<delivery_id>)`; do not ack
-before the action. A timeout is normal. While a closeout collection is open,
+before the action. A timeout is normal: immediately call `wait_for_event` again,
+and never end your turn on a timeout. While a closeout collection is open,
 `wait_for_event` returning `event: null` means call
 `get_closeout_reports(run_id)` before waiting again: collection deadline expiry
 can end the hold without queuing an event. Proceed once no worker remains `awaiting_report`; otherwise wait again
@@ -301,12 +309,18 @@ If a final event still needs acknowledgement, use
 work events from redelivery when their run ends and preserves their delivery state.
 
 <!-- Headless turn end: #115. -->
+<!-- Interactive silent stall: #396. -->
 
 In a headless runtime (`claude -p`, `codex exec`, `opencode run`, `agy -p`) the
-process exits when your turn ends. End your turn when the workflow is `done` or
-when Operator abandonment calls for exit. Never end it to wait for the operator, CI, a worker, or a background
-command: keep waiting in the foreground with `wait_for_event` or the merge
-gate. Hub waits use the effective profile; interactive Claude keeps calls under 120 s.
+process exits when your turn ends. In an interactive session, ending your turn
+leaves you silently idle at the prompt while the MCP bridge keeps heartbeating,
+stalling the run until a human intervenes. End your turn only when the workflow
+is `done`, when Operator abandonment calls for exit, or when a required hub tool
+is unavailable. Never end it to wait for the operator, CI, a worker, or a
+background command, and never reply with phrases such as "stopped holding",
+"ask me to keep waiting", or "tell me when…": keep waiting in the foreground
+with `wait_for_event` or the merge gate. Hub waits use the effective profile;
+interactive Claude keeps calls under 120 s.
 
 <!-- Codex hub-wait polling: #558. -->
 
@@ -544,21 +558,27 @@ the approval record. The typed `ReviewerResult.verdict` plus
 read native forge review state.
 
 CI belongs to the merge gate, not the review round: the merge gate owns CI and
-requires the project's required CI checks green on the approved head; a review
-assignment does not ask the reviewer to wait for CI, and reviewers do not wait
-for the project's required CI checks by default. The reviewer's comment and
-result say whether CI was pending, passed, or had already failed at
-submission; the reviewer names a check that has already failed, treats a
-failure the change causes as a blocking finding, and otherwise submits the
-verdict and leaves the failed check to the merge gate. Only when the change
-is material to a platform the project supports but the reviewer can't run
-locally may a review need CI evidence, and the reviewer confirms from CI that
-the relevant tests ran rather than skipped using the project's documented
-method; say so in the assignment. An assignment may ask for that evidence but
-never declares a change non-material: the reviewer judges materiality from the
-diff, and test code counts when it launches a subprocess or exercises paths,
-locks or encoding. A CI failure after approval takes the existing CI-REPAIR
-route and a re-review of the new head.
+requires the project's required CI checks green on the approved head. A
+REVIEW assignment carries no materiality statement in either direction, no
+hint at one ("normally material", "as before", or a parenthetical naming
+tests or subprocesses), and no instruction about waiting for CI. It asks the
+reviewer to judge materiality from the diff and to name the CI-evidence
+method it used; the neutral wording "Judge materiality from the diff and name
+the CI-evidence method you used." does not warn; test code counts when it
+launches a subprocess or exercises paths, locks or encoding. The reviewer
+decides from that judgement whether
+the change is material to a platform the project supports but the reviewer
+can't run locally; only then does a review need CI evidence, and the reviewer
+confirms from CI that the relevant tests ran rather than skipped using the
+project's documented method. Otherwise reviewers do not wait for the
+project's required CI checks by default: the reviewer's comment and result
+say whether CI was pending, passed, or had already failed at submission; the
+reviewer names a check that has already failed, treats a failure the change
+causes as a blocking finding, and otherwise submits the verdict and leaves
+the failed check to the merge gate. The hub warns when a review assignment's
+instructions mention materiality or a wait for CI: that warning means drop the
+steering from later assignments, not repeat it. A CI failure after approval
+takes the existing CI-REPAIR route and a re-review of the new head.
 
 For `changes_requested`, assign the implementer an ADDRESS task containing the
 PR URL, verified current head, acceptance criteria, and the blocking finding
@@ -569,7 +589,10 @@ follow-up issue and reference that issue in the PR rather than expanding the
 current change.
 After a completed address task, verify the current head and assign RE-REVIEW
 bound to that newest SHA. If there was a response but no commit, say so and
-review the same head.
+review the same head. A RE-REVIEW assignment follows the same rule as a
+REVIEW: no materiality statement in either direction, no hint at one, and no
+instruction about waiting for CI, even when an earlier round or the
+implementer's summary framed it that way.
 
 Apply `max_review_rounds` (default 3) exactly:
 
@@ -608,7 +631,23 @@ FOLLOW-UP route, secure an open tracking issue URL for each agreed deferral or
 operator-only item before merge, because `Closes #N` closes the source issue;
 route operator-only work to an `operator-run` issue. If the implementer
 reports the same head with no changes, the existing approval remains bound
-to that head.
+to that head. Any issue an agent files at the operator's request names who
+proposes each decision item: a content decision names the implementing worker,
+and an operator decision is written as an open question for the operator; the
+orchestrator is never named as the decider.
+
+<!-- Triage-removed checks: #887. -->
+
+A check the issue's triage note removed from merge acceptance is not a
+team-agreed deferral and needs no new tracking issue. The triage note names its
+home: an entry in the repository's live-validation issue for a check ordinary
+runs will exercise, or an open operator-run issue (or a pointer comment on one)
+for a check that needs the operator. Until the repository publishes a proposed
+live-validation entry, its home is the open live-validation issue URL together
+with the proposal's name; use the entry URL once it exists. Before merge, make
+sure the change-request description lists the check with that home. If the
+triage note names no home, route the check as an ordinary deferral; the open
+tracking issue that route secures is its home.
 
 <!-- Refused filing fallback: #366. -->
 
@@ -669,6 +708,9 @@ Route every failed term rather than weakening the invariant:
 - `pr_state == closed`: escalate.
 - `head_matches == false`: RE-REVIEW the reported `current_head_sha`, regardless
   of diff size. A forge head-match refusal is the same safe outcome.
+- the gate refuses a `closing_issues` entry the description does not name on a
+  `Closes #N` line: have the implementer reword the prose (for example
+  "see #N" or "tracked by #N") and read the gate again.
 - stale base or conflicts: REBASE.
 - `ci == pending`: call `wait_for_event()` in the foreground. Keep the
   MERGE-source event unacknowledged. The connected wait renews its delivery
@@ -769,12 +811,15 @@ Give two or three options, a one-sentence recommendation, and the exact
 worker prompt or action you will take if it is
 accepted so the operator can approve it in one word.
 
-Then keep calling `wait_for_event` until the `user_answered` event for that
-`question_id` arrives or a later event settles its wait binding. Never end the
-turn to wait for the operator, and keep waiting if the wall-time rail expires.
-That expiry is itself an escalation. Handle and
-ack other events meanwhile, but do not release workers, advance the escalated
-route, or silently expand scope.
+After `ask_user` returns, keep calling `wait_for_event` until the `user_answered`
+event for that `question_id` arrives or a later event settles its wait binding;
+a timeout is normal and means call `wait_for_event` again. Never end the turn to
+wait for the operator — in an interactive session that leaves you silently idle
+at the prompt while the bridge keeps heartbeating — and never reply with phrases
+such as "stopped holding", "ask me to keep waiting", or "tell me when…" the
+operator answers. Keep waiting if the wall-time rail expires; that expiry is
+itself an escalation. Handle and ack other events meanwhile, but do not release
+workers, advance the escalated route, or silently expand scope.
 
 If a later `task_completed` event settles a bound task-wait question and the
 remaining action is unambiguous under the existing scope and authority, call
@@ -962,11 +1007,22 @@ automatically file issues or add them to required findings.
 
 Workers' one final report is labelled `collected_before_closeout`: it predates
 the implementer's close-out task and cannot contain that task's outcomes.
-The later authoritative `CloseoutResult` supplies those dispositions. After
+The later authoritative `CloseoutResult` supplies those dispositions. Before
+you write your report's `outstanding_items`, or make any claim in it about a
+change request (that it is open, merged, or has checks pending), re-read its
+current state from the forge with your forge appendix's change-request state
+read; report what that read shows, with the time of the read. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,
-evidence required for verified). Omit credentials and transcripts; 32 KiB cap.
+evidence required for verified). An issue item routed under KICKOFF that is
+still open is listed in `outstanding_items` with its issue URL or reason,
+never reported as `none`. A check the issue's triage note removed from merge
+acceptance is listed with its home's URL: its live-validation entry, or the
+open live-validation issue URL with the named proposal until that entry is
+published; the open operator-run issue or pointer comment; or an ordinary
+deferral's open tracking issue. Never report it as `none`. Omit
+credentials and transcripts; 32 KiB cap.
 Identical retries return the same receipt; different reports are rejected.
 Your report may arrive after the worker deadline, until run finalization.
 Missing reports are recorded explicitly, not reconstructed for another author.
@@ -1011,8 +1067,9 @@ policy, and requires a completed typed `CloseoutResult` unless close-out is
 disabled. It applies `on_done` and activates any queued run. Keep the workers
 available until this succeeds. Report a compact summary listing every issue the statement
 names and every PR the run opened or merged, approved and merged SHAs, review
-URL, tests/checks, pairing and each role-policy rule, each worker's
-recorded harness/provider/model/model source, and the workflow
+URL, tests/checks, pairing and each role-policy rule, each agent's
+recorded harness/provider/model/model source (listing every model an agent ran
+on when it switched mid-run, including Alice), and the workflow
 `statement_sha256` (#296) for the operator to compare with the hash
 `robomate submit` printed and `robomate status` shows. Do not wait for
 another event before concluding: once close-out is done, your own report is

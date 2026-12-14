@@ -74,9 +74,12 @@ prompt file or run directory. An inherited `ROBOMATE_HUB_URL` or
 `ROBOMATE_TOKEN*` would override that binding, so the launcher clears them
 for every harness it starts. The sandbox grants measured in the
 [user guide](../user-guide.md#linux-sandbox-grants) are passed as flags:
-Claude Code's sandbox (`--settings` with the forge hosts and a read-deny on
-the hub's token directory) and Codex's `workspace-write` with network and the
-linked worktree's own git roots plus the uv cache. Other harnesses get no
+Claude Code's sandbox (`--settings` with the forge hosts, a read-deny on
+the hub's token directory, and write access to the uv and gh caches) and
+Codex's `workspace-write` with network, the linked worktree's own git roots,
+and the uv and gh caches. The launcher creates a missing cache directory first
+and omits one it cannot create or that is not a directory, so Codex never
+receives a missing writable root (#953). Other harnesses get no
 grants until M3 measures them (§9.2). On Linux, `start` runs the sandbox
 preflight for Claude Code and Codex and refuses to launch on failure; passing
 `--allow-unsandboxed` overrides a failure for that one agent only, still runs
@@ -210,14 +213,23 @@ workflow or agent state. When a launcher is attached (its OS lock is held),
 `stop` sends it SIGTERM, waits boundedly for the launcher's `stop` row, and
 reports the rows written. On POSIX the launcher exits 130 through its normal
 interrupt path, so the log gains the child's `exit` before the `stop`. When
-an owned headless harness exits on POSIX, the launcher cleans up descendants
-in its private process group. An orphan `stop` checks that the live harness
-matches the recorded process name and still leads the recorded group and
-session before sending immediate SIGKILL to the group. If the leader has
-already exited, `stop` leaves the group alone because it cannot verify the
-identity. An older row without a group sends SIGTERM to its verified PID,
-with SIGKILL after a grace period if needed. POSIX interactive launches keep
-the controlling terminal and use that same PID-based path.
+an owned POSIX harness exits, the launcher cleans up descendants in its private
+process group. Interactive harnesses get a private controlling terminal. The
+launcher relays terminal input and output and keeps the operator terminal's
+foreground group in place. Before signalling a live leader's group on POSIX, the stop
+path also walks parent links from the harness PID to capture descendants that
+moved into their own session or process group (such as `setsid` tool shells),
+walks again after the group kill, and sends `SIGKILL` to each remaining
+descendant only after re-checking its process identity to guard against PID
+reuse. An orphan `stop` checks that the live harness matches the recorded
+process name and start identity (when recorded) and still leads the recorded
+group and session before sending immediate SIGKILL to the group. On Linux,
+when the leader has exited, a surviving member must still be in that group
+and session and carry the recorded launch marker in its procfs environment.
+With surviving members and no such evidence, `stop` refuses group cleanup and
+writes no exit row.
+An older row without a group sends SIGTERM to its verified PID, with SIGKILL
+after a grace period if needed.
 
 On Windows, harnesses start suspended, enter a per-launch job, and then run.
 The job includes descendants of wrappers such as npm's `.cmd` scripts.
@@ -238,7 +250,7 @@ the launch's `joined` row before the `exit` row, and a following resume keeps
 the bounded takeover continuation (#571). An older launch row without that
 offset gets no `joined` row, because its telemetry cannot be told apart from
 another launch's; the resume then sends the plain join line. If there is no
-running recorded PID or job to check, `stop` reports that. A live PID may
+running recorded PID, process group or job to check, `stop` reports that. A live PID may
 have been reused if its name changed or the launch row has no process
 identity. `stop` reports this and exits 4 without signalling the PID. #176
 tracks a stronger creation identity.
@@ -409,11 +421,13 @@ MCP isolation and decisions during recovery.
 
 Use `post_run_mode = "auto"` in the [scripted run config](../user-guide.md#scripted-run-start)
 or pass `--post-run-mode auto` to have `start-run.py` request the review.
-The default is `off`. Config validation rejects `interactive` until Step 3.
-The review runs in the foreground after the team launchers exit and
-`start-run.py` stops the hub it started. Ctrl-C during the run skips the
-review. A reused hub is left running, and an escalated workflow or another
-pending workflow at shutdown also skips the review. In these cases
+The default is `off`. `post_run_mode = "interactive"` runs the same headless
+review and then opens `ask post-run` for the reviewer follow-up in the same
+terminal; Ctrl-C at that prompt leaves the saved report and prints the command
+to reopen the follow-up later. The review runs in the foreground after the
+team launchers exit and `start-run.py` stops the hub it started. Ctrl-C during
+the review skips it. A reused hub is left running, and an escalated workflow
+or another pending workflow at shutdown also skips the review. In these cases
 `start-run.py` prints the manual command to use after the hub stops and the
 selected workflow is done or abandoned.
 
@@ -449,8 +463,8 @@ refuses the review before starting Codex.
 
 For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
 `--post-run-allow-unsandboxed` when you intend to use OpenCode or native
-Windows Claude Code. In auto mode, startup validates the selected saved or
-fresh reviewer's effective harness before launching the team.
+Windows Claude Code. In `auto` and `interactive` modes, startup validates the
+selected saved or fresh reviewer's effective harness before launching the team.
 
 Use `--lessons-issue`, `--nits-issue`, or `--live-validation-issue` with an issue
 reference to include those checks. Empty settings omit their sections. The
@@ -471,6 +485,42 @@ those denials. A review with a final report and any denials records
 `completed_with_denials` and exits 0. Any recorded denials also produce a
 stdout warning, including during an automatic review.
 
+`record.json` also records `harness`, `model`, `effort`, `workdir` and the
+review's `conversation_id` with a `conversation_source`: `saved` for the
+conversation a saved review resumed, `launcher` for the exact new session the
+launcher chose for a fresh Claude Code review, or `harness` when the harness
+printed its own ID (a Codex `thread.started`, an OpenCode `sessionID`, or a
+Claude Code init or result event). Codex and OpenCode fresh reviews are
+persisted, not ephemeral, so that ID can be reopened. When a harness prints no
+ID, `conversation_id` is `null` and `conversation_note` says why and how to
+find it.
+
+### Following up with a review
+
+```sh
+uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
+    ask post-run --hub /path/to/hub-checkout --run RUN_ID [--fork] [--allow-unsandboxed]
+```
+
+`ask post-run` reads the run's `post-run/record.json` and opens the recorded
+conversation on the existing `ask` path: its hub tools are off, the review
+harness's sandbox and token-directory deny are kept, and a review recorded
+with `unsandboxed_override` (or `isolation: "unsandboxed"`) launches with the
+same opt-in without passing the flag again. The follow-up has the forge access
+the review had, so this is where the operator asks the reviewer to file the
+issues it proposed; the review itself stayed report-only. It selects the hub
+and run like `doctor` and `post-run` (from inside the run directory, or with
+`--hub` and `--run`), and needs no running hub.
+
+It refuses with a next step when there is no record (run `post-run` first),
+when the record has no conversation ID (rerun `post-run`, or ask the recorded
+agent with `ask <agent> <ID>`), when the harness has no tested launch with its
+hub tools off (use `--agent fresh --harness claude` or `codex` for the review),
+or when the recorded ID is not an exact ID for its harness. `--fork` keeps the
+review transcript, with the same OpenCode 2.x limit as `ask <agent> --fork`.
+The first review's `record.json` is used; a rerun under `post-run/rerun-*` is
+not read by this command.
+
 Claude Code gets explicit Bash permissions for the exported run artifacts,
 the Git ledger and remote-head commands in the prompt, and the GitHub CLI
 issue, PR and check reads. `gh issue view --json title,body,comments` provides
@@ -482,10 +532,13 @@ saves available report text with an incomplete heading, and exits 124.
 Exit 0 means a complete report, 1 means the harness failed to produce a final
 report, 2 means the launcher refused the request, and 130 means it was
 interrupted. An automatic review preserves the original `start-run.py`
-exit code. The launcher output remains visible, including the report path
-when available and refusals such as a standby launcher still holding its
-lock. For a failed, refused or timed-out review, `start-run.py` prints the
-manual retry command with the same review settings.
+exit code. In `interactive` mode a successful review then opens the
+`ask post-run` follow-up in the same terminal; Ctrl-C at that prompt leaves
+the report in place and prints the command to reopen it. The launcher output
+remains visible, including the report path when available and refusals such
+as a standby launcher still holding its lock. For a failed, refused or
+timed-out review, `start-run.py` prints the manual retry command with the same
+review settings and does not open the follow-up.
 
 ### Limits
 

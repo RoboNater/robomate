@@ -16,16 +16,15 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import traceback
-from collections.abc import Callable, Iterator
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Callable
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -64,6 +63,24 @@ HUB = "hub-1"
 RUN = "20261109_abcdef12"
 WORKFLOW = "wf-1"
 HARNESSES = ("claude-code", "codex", "opencode", "antigravity", "devin")
+
+
+def test_identity_prepares_agent_directories_with_agent_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[Path, int]] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append((path, mode))
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    lane = tmp_path / "lane"
+    cache = tmp_path / "cache-parent" / "cache"
+    CLI.Identity("codex", lane_tmp=lane, uv_cache=cache).prepare()
+    assert calls == [(lane, 0o755), (cache.parent, 0o755), (cache, 0o755)]
 
 
 def assert_streaming_claude_argv(
@@ -728,6 +745,37 @@ if argv[:2] == ["debug", "config"]:
         data = data[:65_536]
     sys.stdout.buffer.write(data)
     sys.exit(0)
+if argv[:1] == ["models"]:
+    data_home = os.environ.get("XDG_DATA_HOME", "")
+    config_home = os.environ.get("XDG_CONFIG_HOME", "")
+    isolated = (
+        "--standalone" in argv
+        and bool(data_home)
+        and os.path.dirname(data_home) == os.path.dirname(config_home)
+        and os.path.basename(data_home) == "data"
+        and os.path.basename(config_home) == "config"
+    )
+    probe = {
+        "argv": argv,
+        "cwd": os.getcwd(),
+        "isolated": isolated,
+        "xdg_config_home": config_home,
+        "xdg_data_home": data_home,
+    }
+    models_log = os.environ.get("FAKE_MODELS_LOG")
+    if models_log:
+        with open(models_log, "a", encoding="utf-8") as stream:
+            print(json.dumps(probe), file=stream)
+    if not isolated or os.environ.get("FAKE_OPENCODE_MODELS_EXIT"):
+        sys.exit(1)
+    raw = os.environ.get("FAKE_OPENCODE_MODELS")
+    if raw is None:
+        # A signed-in profile lists its own model; echo the one the doctor pinned.
+        overlay = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}"))
+        model = overlay.get("model") if isinstance(overlay, dict) else None
+        raw = model.split("#", 1)[0] if isinstance(model, str) else ""
+    print(raw)
+    sys.exit(0)
 if "mcp" in argv and "list" in argv and "--json" in argv:
     entries = json.loads(os.environ.get("FAKE_MCP_SERVERS", "[]"))
     if any("enabled=false" in word for word in argv) and not os.environ.get("FAKE_IGNORE_MCP_OFF"):
@@ -824,6 +872,14 @@ if report:
         print(json.dumps({"type": "text", "part": {"messageID": "msg_1", "text": report}}),
               flush=True)
     else:
+        session = os.environ.get("FAKE_CLAUDE_SESSION")
+        if session is None and "--session-id" in argv:
+            session = argv[argv.index("--session-id") + 1]
+        if session:
+            init = {"type": "system", "subtype": "init", "session_id": session}
+            if model_name := os.environ.get("FAKE_CLAUDE_MODEL"):
+                init["model"] = model_name
+            print(json.dumps(init), flush=True)
         partial = {"type": "stream_event", "event": {"type": "content_block_delta",
                    "delta": {"type": "text_delta", "text": report}}}
         print(json.dumps(partial), flush=True)
@@ -848,6 +904,13 @@ if step == "hang":
             stream.write(json.dumps(row) + "\\n")
     with open(os.environ["FAKE_PID"], "w", encoding="utf-8") as stream:
         stream.write(str(os.getpid()))
+    if terminal_result := os.environ.get("FAKE_TERMINAL_RESULT"):
+        with open("/dev/tty", encoding="utf-8") as terminal:
+            line = terminal.readline().strip()
+        with open(terminal_result, "w", encoding="utf-8") as stream:
+            json.dump({"line": line, "foreground": os.tcgetpgrp(0),
+                       "group": os.getpgrp()}, stream)
+        print(f"received {line}", flush=True)
     time.sleep(600)
 sys.exit(int(step.split(":")[1]))
 """
@@ -896,8 +959,13 @@ def area(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     fake = harness_dir / "fake harness.py"
     fake.write_text(FAKE_HARNESS, encoding="utf-8")
     monkeypatch.setenv("FAKE_LOG", str(harness_dir / "launches.jsonl"))
+    monkeypatch.setenv("FAKE_MODELS_LOG", str(harness_dir / "models.jsonl"))
     monkeypatch.setenv("FAKE_PID", str(harness_dir / "pid"))
     monkeypatch.setenv("FAKE_MARK", "kept")
+    # A real launch prepares the gh and uv cache directories it grants (#953):
+    # keep them inside the test area, never in the runner's home.
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "shared uv cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     return {
         "root": tmp_path,
         "checkout": checkout,
@@ -922,6 +990,13 @@ def use_harness(harness: str, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def launches(area: dict[str, Path]) -> list[dict[str, Any]]:
     path = area["harness_dir"] / "launches.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def models_probes(area: dict[str, Path]) -> list[dict[str, Any]]:
+    path = area["harness_dir"] / "models.jsonl"
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
@@ -1305,6 +1380,15 @@ def test_grants_are_flags_for_the_measured_harnesses(
     git(repo, "worktree", "add", "-q", "--detach", str(linked))
     common = Path(git(linked, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     own = git(linked, "rev-parse", "--absolute-git-dir")
+    # #883: gh's cache resolves through XDG_CACHE_HOME, and the shared uv cache
+    # through UV_CACHE_DIR, without a uv subprocess. #953: only existing
+    # directories are granted.
+    shared_cache = tmp_path / "shared-uv-cache"
+    shared_cache.mkdir(parents=True)
+    monkeypatch.setenv("UV_CACHE_DIR", str(shared_cache))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    gh_cache = tmp_path / "xdg-cache" / "gh"
+    gh_cache.mkdir(parents=True)
 
     words = CLI.grants("codex", linked, area["state"] / "token")
     roots = json.loads(words[-1].split("=", 1)[1])
@@ -1315,6 +1399,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
         "sandbox_workspace_write.network_access=true",
     ]
     assert roots[:4] == [own, *(str(common / leaf) for leaf in ("objects", "refs", "logs"))]
+    assert roots[4:] == [str(shared_cache), str(gh_cache)]
     assert str(common) not in roots
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -1323,6 +1408,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
     assert settings[0] == "--settings"
     assert sandbox["failIfUnavailable"] is True
     assert sandbox["filesystem"]["denyRead"] == [str(area["state"])]
+    assert sandbox["filesystem"]["allowWrite"] == [str(shared_cache), str(gh_cache)]
     assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
     monkeypatch.setattr(sys, "platform", "win32")
     windows = json.loads(CLI.grants("claude-code", area["checkout"], area["state"] / "token")[1])[
@@ -1336,13 +1422,161 @@ def test_grants_are_flags_for_the_measured_harnesses(
 
     # #796: both the moved lane tmp directory and the run's uv cache are writable.
     lane_tmp = tmp_path / "lanes" / "run" / "bob"
+    lane_tmp.mkdir(parents=True)
     cache = tmp_path / "run" / "tmp" / "bob" / "uv-cache"
+    cache.mkdir(parents=True)
     words = CLI.grants("codex", linked, area["state"] / "token", cache, lane_tmp)
     roots = json.loads(words[-1].split("=", 1)[1])
-    assert roots[-2:] == [str(cache), str(lane_tmp)]
+    assert roots[-3:] == [str(cache), str(gh_cache), str(lane_tmp)]
     settings = CLI.grants("claude-code", area["checkout"], area["state"] / "token", cache, lane_tmp)
     sandbox = json.loads(settings[1])["sandbox"]
-    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache)]
+    assert sandbox["filesystem"]["allowWrite"] == [str(lane_tmp), str(cache), str(gh_cache)]
+
+
+def test_forge_exclusion_is_narrow_and_only_for_a_non_github_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#974: a non-GitHub forge gets `robomate forge*`, with the token deny intact."""
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    repos: dict[str, Path] = {}
+    for name, origin in (
+        ("github", "https://github.com/example/target.git"),
+        ("gitlab-https", "https://gitlab-box.local/group/target.git"),
+        ("gitlab-ssh", "git@gitlab-box.local:group/target.git"),
+    ):
+        repo = tmp_path / name
+        repo.mkdir()
+        git(repo, "init", "-q")
+        git(repo, "remote", "add", "origin", origin)
+        repos[name] = repo
+
+    token = tmp_path / "token" / "token"
+    github = json.loads(CLI.grants("claude-code", repos["github"], token)[1])["sandbox"]
+    assert "excludedCommands" not in github
+    assert github["network"]["allowedDomains"] == ["github.com", "api.github.com"]
+
+    for name in ("gitlab-https", "gitlab-ssh"):
+        sandbox = json.loads(CLI.grants("claude-code", repos[name], token)[1])["sandbox"]
+        assert sandbox["excludedCommands"] == ["robomate forge*"]
+        assert sandbox["network"]["allowedDomains"] == ["gitlab-box.local"]
+        # The exclusion is command-scoped: the token-directory read deny and
+        # every other sandboxed command stay in force.
+        assert sandbox["filesystem"]["denyRead"] == [str(token.parent)]
+
+    assert CLI.forge_sandbox_exclusions(tmp_path / "not-a-repository") == []
+
+
+def test_grants_omit_paths_that_are_not_existing_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#953: a missing or non-directory grant path never reaches the sandbox."""
+
+    shared_cache = tmp_path / "missing" / "uv-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(shared_cache))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    gh_cache = tmp_path / "xdg-cache" / "gh"
+    explicit_cache = tmp_path / "explicit" / "uv-cache"
+    lane_tmp = tmp_path / "lanes" / "bob"
+
+    # Codex's bwrap fails at startup on a missing writable root, so none is passed.
+    words = CLI.grants("codex", tmp_path, None, explicit_cache, lane_tmp)
+    assert json.loads(words[-1].split("=", 1)[1]) == []
+    settings = CLI.grants("claude-code", tmp_path, None)
+    assert "filesystem" not in json.loads(settings[1])["sandbox"]
+
+    # A path that exists as a regular file is not a grantable directory either.
+    gh_cache.parent.mkdir(parents=True)
+    gh_cache.write_text("", encoding="utf-8")
+    shared_cache.mkdir(parents=True)
+    explicit_cache.mkdir(parents=True)
+    lane_tmp.mkdir(parents=True)
+    words = CLI.grants("codex", tmp_path, None, explicit_cache, lane_tmp)
+    assert json.loads(words[-1].split("=", 1)[1]) == [str(explicit_cache), str(lane_tmp)]
+    settings = CLI.grants("claude-code", tmp_path, None, explicit_cache, lane_tmp)
+    assert json.loads(settings[1])["sandbox"]["filesystem"]["allowWrite"] == [
+        str(lane_tmp),
+        str(explicit_cache),
+    ]
+
+
+def test_prepare_cache_grant_creates_missing_and_skips_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#953: pre-launch creation makes the first cache write work and never raises."""
+
+    cache = tmp_path / "xdg-cache" / "gh"
+    assert CLI.prepare_cache_grant(cache) == str(cache)
+    assert cache.is_dir()
+
+    regular_file = tmp_path / "not-a-directory"
+    regular_file.write_text("", encoding="utf-8")
+    assert CLI.prepare_cache_grant(regular_file) is None
+    assert regular_file.is_file()
+
+    blocked = tmp_path / "blocked" / "gh"
+    (tmp_path / "blocked").write_text("", encoding="utf-8")
+    assert CLI.prepare_cache_grant(blocked) is None
+    assert not (tmp_path / "blocked" / "gh").exists()
+
+    def deny(*args: object, **kwargs: object) -> None:
+        raise PermissionError("denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "mkdir", deny)
+        assert CLI.prepare_cache_grant(tmp_path / "uncreatable") is None
+
+
+def test_prepare_sandbox_caches_creates_the_granted_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#953: the launch preparation step creates the caches grants() will offer."""
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "shared-uv-cache"))
+
+    CLI.prepare_sandbox_caches("claude-code", None)
+
+    assert (tmp_path / "xdg-cache" / "gh").is_dir()
+    assert (tmp_path / "shared-uv-cache").is_dir()
+
+    # The ask path reads an explicit per-agent cache from a saved row.
+    explicit = tmp_path / "agent" / "uv-cache"
+    CLI.prepare_sandbox_caches("codex", explicit)
+    assert explicit.is_dir()
+
+    # Harnesses with no measured cache grants get no directories made for them.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "other" / "xdg-cache"))
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "other" / "uv-cache"))
+    CLI.prepare_sandbox_caches("opencode", None)
+    assert not (tmp_path / "other").exists()
+
+
+def test_gh_cache_grant_skips_an_unresolvable_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#883: resolve gh's cache as gh does, and grant nothing when it can't be named."""
+
+    uv_cache = tmp_path / "uv-cache"
+    uv_cache.mkdir()
+    monkeypatch.setenv("UV_CACHE_DIR", str(uv_cache))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert CLI.default_gh_cache() == str(tmp_path / "home" / ".cache" / "gh")
+
+    # A relative XDG_CACHE_HOME is not a usable grant, and gh's temp fallback is
+    # world-writable, so neither is granted.
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative-cache")
+    assert CLI.default_gh_cache() is None
+    words = CLI.grants("codex", tmp_path, None)
+    assert json.loads(words[-1].split("=", 1)[1]) == [str(uv_cache)]
+    settings = CLI.grants("claude-code", tmp_path, None)
+    assert json.loads(settings[1])["sandbox"]["filesystem"]["allowWrite"] == [str(uv_cache)]
+
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.delenv("HOME")
+    assert CLI.default_gh_cache() is None
 
 
 def test_launcher_main_configures_output_streams(
@@ -1383,6 +1617,12 @@ def test_windows_sandbox_warning_once_per_start_and_manual_resume(
     capsys: pytest.CaptureFixture[str],
     platform: str,
 ) -> None:
+    if sys.platform == "win32":
+        # Warm the cached kernel32 handle before monkeypatching sys.platform="linux",
+        # so Windows HarnessJob setup works even when this test runs first on an xdist worker.
+        import _robomate_win32
+
+        _robomate_win32._kernel32()
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
@@ -2814,26 +3054,6 @@ def saved_log(
     )
 
 
-@pytest.fixture
-def short_lane_tmp() -> Iterator[Path]:
-    """A short writable root for a real Unix socket bind, or a skip with the reason (#769)."""
-
-    # The boundary needs a root of at most 30 bytes. Only a few system
-    # roots are that short, and a worker sandbox can mount /tmp read-only, so
-    # probe writability rather than require it.
-    for candidate in (Path("/tmp"),):
-        if len(str(candidate)) > 30:
-            continue
-        try:
-            path = Path(tempfile.mkdtemp(prefix="lane-", dir=candidate)).resolve()
-        except OSError:
-            continue
-        yield path
-        shutil.rmtree(path, ignore_errors=True)
-        return
-    pytest.skip("no short writable temporary root; the real bind runs in CI on Linux")
-
-
 def test_claude_lane_tmp_limit_is_72_and_only_checked_for_linux_claude(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3271,6 +3491,8 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
     monkeypatch.setenv("HUB_MODEL", "an-ambient-claim")
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(area["root"] / "xdg-cache"))
+    gh_cache = str(area["root"] / "xdg-cache" / "gh")
     active = {"workflow": workflow(), "agents": [agent_row(context="c1")]}
     final = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
     hub = FakeHub(after_launches(area, active, active, final))
@@ -3337,14 +3559,16 @@ def test_start_exports_identity_uv_cache_and_workers_to_every_launch(
             roots = next(
                 word for word in launch["argv"] if word.startswith("sandbox_workspace_write.wr")
             )
-            assert json.loads(roots.split("=", 1)[1])[-1] == str(cache.resolve())
+            assert json.loads(roots.split("=", 1)[1])[-2:] == [str(cache.resolve()), gh_cache]
         else:
             assert forwarded == []
             settings = launch["argv"][launch["argv"].index("--settings") + 1]
             assert json.loads(settings)["sandbox"]["filesystem"]["allowWrite"] == [
-                str(cache.resolve())
+                str(cache.resolve()),
+                gh_cache,
             ]
     assert cache.is_dir()
+    assert (area["root"] / "xdg-cache" / "gh").is_dir()
     if os.name != "nt":
         assert cache.stat().st_mode & 0o777 == 0o700
     launch_rows = [row for row in rows(area) if row["event"] in ("start", "resume")]
@@ -3842,6 +4066,8 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cache = area["root"] / "uv cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(area["root"] / "xdg-cache"))
+    gh_cache = str(area["root"] / "xdg-cache" / "gh")
     log, conversation = save_ask_session(area, harness, uv_cache_dir=str(cache))
     before = log.read_bytes()
     for name in ("ROBOMATE_HUB_URL", "ROBOMATE_HUB_ID", "ROBOMATE_TOKEN", "ROBOMATE_TOKEN_FILE"):
@@ -3864,7 +4090,7 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
         assert sandbox.get("failIfUnavailable", False) is sys.platform.startswith("linux")
         assert sandbox["filesystem"] == {
             "denyRead": [str((area["state"] / "token").resolve())],
-            "allowWrite": [str(cache)],
+            "allowWrite": [str(cache), gh_cache],
         }
     elif harness == "codex":
         assert argv == [
@@ -3874,7 +4100,7 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
             "-c",
             "sandbox_workspace_write.network_access=true",
             "-c",
-            "sandbox_workspace_write.writable_roots=" + json.dumps([str(cache)]),
+            "sandbox_workspace_write.writable_roots=" + json.dumps([str(cache), gh_cache]),
             "-c",
             "mcp_servers.robomate.enabled=false",
             "--approve-for-me",
@@ -3887,11 +4113,40 @@ def test_ask_opens_the_saved_conversation_without_hub_tools(
             "mcp": {"robomate": {"enabled": False}}
         }
         assert "without a launcher sandbox or hub token read deny" in warning
+    if harness in ("claude-code", "codex"):
+        # #953: ask creates a fresh host's cache directories before the sandbox starts.
+        assert cache.is_dir()
+        assert Path(gh_cache).is_dir()
     for name in ("ROBOMATE_HUB_URL", "ROBOMATE_HUB_ID", "ROBOMATE_TOKEN", "ROBOMATE_TOKEN_FILE"):
         assert env[name] is None
     assert log.read_bytes() == before
     assert env["PWD"] == str(area["worktree"].resolve())
     assert env["VIRTUAL_ENV"] is None
+
+
+def test_ask_claude_grants_keep_the_token_deny_and_add_cache_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#883: cache writes must not weaken the ask path's token read-deny."""
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    token = tmp_path / "run" / "token" / "token"
+    cache = tmp_path / "uv-cache"
+
+    _, raw = CLI.ask_claude_grants(tmp_path, token, (), cache, preflight_overridden=False)
+
+    settings = json.loads(raw)
+    sandbox = settings["sandbox"]
+    assert cache.is_dir()
+    assert (tmp_path / "xdg-cache" / "gh").is_dir()
+    assert sandbox["filesystem"]["denyRead"] == [str(token.resolve().parent)]
+    assert sandbox["filesystem"]["allowWrite"] == [
+        str(cache),
+        str(tmp_path / "xdg-cache" / "gh"),
+    ]
+    assert sandbox["allowUnsandboxedCommands"] is False
+    (rule,) = settings["permissions"]["deny"]
+    assert rule.startswith("Read(//") and rule.endswith("/token/**)")
 
 
 @pytest.mark.parametrize("selection", ["hub", "sessions"])
@@ -4033,6 +4288,195 @@ def test_ask_refuses_a_harness_whose_hub_tools_cannot_be_switched_off(
     assert "would leave the hub tools live" in err
     assert "separate profile" in err
     assert "docs/development/agent-recovery.md#asking-an-agent" in err
+
+
+def write_post_run_record(
+    area: dict[str, Path], record: dict[str, Any], run_id: str = RUN
+) -> tuple[Path, Path]:
+    run_dir = _write_run_manifest(area, run_id)
+    output = run_dir / "post-run"
+    output.mkdir()
+    path = output / "record.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return run_dir, path
+
+
+@pytest.mark.parametrize(
+    ("harness", "conversation"),
+    [
+        ("claude-code", "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00011"),
+        ("codex", "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00012"),
+        ("opencode", "ses_postrun1"),
+    ],
+)
+def test_ask_post_run_matches_ask_with_the_recorded_conversation(
+    area: dict[str, Path],
+    harness: str,
+    conversation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_dir, record_path = write_post_run_record(
+        area,
+        {
+            "agent": "charlie",
+            "harness": harness,
+            "model": "recorded-model",
+            "effort": "high",
+            "workdir": str(area["worktree"]),
+            "conversation_id": conversation,
+            "conversation_source": "harness",
+            "isolation": "strict" if harness == "claude-code" else "read-only",
+            "unsandboxed_override": False,
+            "outcome": "completed",
+        },
+    )
+    record_bytes = record_path.read_bytes()
+    area["sessions"].mkdir()
+    row = {
+        "agent": "charlie",
+        "harness": harness,
+        "role": "reviewer",
+        "event": "start",
+        "timestamp": datetime.now(UTC).isoformat(),
+        "conversation_id": conversation,
+        "workdir": str(area["worktree"]),
+        "model": "recorded-model",
+        "effort": "high",
+    }
+    (area["sessions"] / "charlie.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.chdir(area["checkout"])
+
+    words = ["ask", "post-run", "--hub", str(area["checkout"]), "--run", RUN]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    assert (
+        invoke(
+            ["ask", "charlie", conversation, "--hub", str(area["checkout"])],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    follow_up, saved_ask = launches(area)
+    assert follow_up["argv"] == saved_ask["argv"]
+    assert follow_up["env"] == saved_ask["env"]
+    assert follow_up["cwd"] == saved_ask["cwd"] == str(area["worktree"].resolve())
+    argv = follow_up["argv"]
+    assert conversation in argv
+    if harness == "claude-code":
+        assert "--strict-mcp-config" in argv and "--mcp-config" not in argv
+        sandbox = json.loads(argv[argv.index("--settings") + 1])["sandbox"]
+        assert sandbox["filesystem"]["denyRead"] == [str((area["state"] / "token").resolve())]
+    elif harness == "codex":
+        assert "mcp_servers.robomate.enabled=false" in argv
+    else:
+        overlay = json.loads(follow_up["env"]["OPENCODE_CONFIG_CONTENT"])
+        assert overlay["mcp"] == {"robomate": {"enabled": False}}
+    assert record_bytes == record_path.read_bytes()
+    assert not (run_dir / "post-run" / "report.md").exists()
+
+
+def test_ask_post_run_refuses_with_the_next_step(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(area["checkout"])
+    words = ["ask", "post-run", "--hub", str(area["checkout"]), "--run", RUN]
+
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "No post-run record" in err
+    assert "post-run" in err and "--hub" in err and "--run" in err and RUN in err
+    assert str(area["checkout"]) in err
+    assert launches(area) == []
+
+    output = run_dir / "post-run"
+    output.mkdir()
+    record = output / "record.json"
+    record.write_text(
+        json.dumps(
+            {
+                "agent": "charlie",
+                "harness": "codex",
+                "conversation_id": None,
+                "conversation_source": None,
+                "conversation_note": "Codex did not report its conversation ID.",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "Codex did not report its conversation ID." in err
+    assert "rerun" in err.lower() and "ask charlie <ID>" in err
+
+    record.write_text(
+        json.dumps({"agent": "charlie", "harness": "antigravity", "conversation_id": "conv-1"}),
+        encoding="utf-8",
+    )
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "no tested launch with its hub tools off" in err
+    assert "agent-recovery.md#asking-an-agent" in err
+
+    record.write_text(
+        json.dumps({"agent": "charlie", "harness": "claude-code", "conversation_id": "not-a-uuid"}),
+        encoding="utf-8",
+    )
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    err = capsys.readouterr().err
+    assert "not an exact claude-code ID" in err
+    assert launches(area) == []
+
+    assert (
+        invoke(
+            [
+                "ask",
+                "post-run",
+                "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00013",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+            ],
+            programs=programs(area),
+        )
+        == 2
+    )
+    assert "takes no conversation ID" in capsys.readouterr().err
+
+
+def test_ask_post_run_honours_the_recorded_unsandboxed_override(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_post_run_record(
+        area,
+        {
+            "agent": "charlie",
+            "harness": "claude-code",
+            "conversation_id": "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00014",
+            "workdir": str(area["worktree"]),
+            "unsandboxed_override": True,
+            "isolation": "unsandboxed",
+        },
+    )
+    monkeypatch.chdir(area["checkout"])
+    calls: list[tuple[str, str, bool]] = []
+
+    def preflight(harness: str, *, agent: str = "", allow_unsandboxed: bool = False) -> Any:
+        calls.append((harness, agent, allow_unsandboxed))
+        return CLI.SandboxCheck(status="overridden", failure="recorded override")
+
+    monkeypatch.setattr(CLI, "sandbox_preflight", preflight)
+    words = ["ask", "post-run", "--hub", str(area["checkout"]), "--run", RUN]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    assert calls == [("claude-code", "charlie", True)]
+    granted = launches(area)[0]["argv"]
+    settings = json.loads(granted[granted.index("--settings") + 1])
+    assert settings["sandbox"]["failIfUnavailable"] is False
+
+    calls.clear()
+    assert invoke([*words, "--allow-unsandboxed"], programs=programs(area), reader=no_hub()) == 0
+    assert calls == [("claude-code", "charlie", True)]
 
 
 @pytest.mark.parametrize("interactive", [False, True])
@@ -4289,6 +4733,39 @@ def doctor_briefing(run: dict[str, Path]) -> Path:
     return briefing
 
 
+@pytest.mark.parametrize("native_windows", [False, True])
+def test_doctor_codex_probe_receives_sandbox_and_feature_flags(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    native_windows: bool,
+) -> None:
+    monkeypatch.setattr(CLI.common, "NATIVE_WINDOWS", native_windows)
+    calls: list[list[str]] = []
+    original = CLI.doctor_codex_mcp_flags
+
+    def capture(argv: list[str], *, environment: dict[str, str], cwd: str) -> list[str]:
+        calls.append(argv.copy())
+        result: list[str] = original(argv, environment=environment, cwd=cwd)
+        return result
+
+    monkeypatch.setattr(CLI, "doctor_codex_mcp_flags", capture)
+    assert (
+        invoke(
+            ["doctor", "--hub", str(area["checkout"]), "--run", RUN, "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    (probe,) = calls
+    (launch,) = launches(area)
+    assert launch["argv"][: len(probe) - 2] == probe[2:]
+    for feature in ("apps", "hooks", "plugins"):
+        assert f"features.{feature}=false" in probe
+    assert ("windows.sandbox=unelevated" in probe) == native_windows
+
+
 def no_hub() -> Any:
     return FakeHub(lambda method: pytest.fail(f"the doctor read the hub: {method}"))
 
@@ -4361,6 +4838,14 @@ def test_doctor_starts_with_the_hub_down_and_no_join_mcp_or_supervision(
             external[pattern] = external[f"{pattern}/*"] = "allow"
         assert overlay["permission"] == {"*": "ask", "external_directory": external}
         assert launch["argv"][-2] == "--prompt"
+    elif harness == "codex":
+        prefix = "sandbox_workspace_write.writable_roots="
+        (roots,) = [word for word in launch["argv"] if word.startswith(prefix)]
+        assert set(json.loads(roots[len(prefix) :])) == expected
+        assert "--add-dir" not in launch["argv"]
+        for feature in ("apps", "hooks", "plugins"):
+            assert f"features.{feature}=false" in launch["argv"]
+        assert ("windows.sandbox=unelevated" in launch["argv"]) == CLI.common.NATIVE_WINDOWS
     else:
         granted = [
             launch["argv"][i + 1] for i, word in enumerate(launch["argv"]) if word == "--add-dir"
@@ -4549,7 +5034,6 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
         "--restricted",
         "--tools",
         "Bash",
-        "--no-session-persistence",
         "--strict-mcp-config",
         "--disallowedTools",
         "mcp__*",
@@ -4592,6 +5076,11 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["agent"] == "charlie" and record["harness"] == "claude-code"
     assert record["model"] == "sonnet" and record["outcome"] == "completed"
+    assert record["conversation_id"] == POST_RUN_CONVERSATION
+    assert record["conversation_source"] == "saved"
+    assert "conversation_note" not in record
+    assert record["workdir"] == str(area["worktree"].resolve())
+    assert record["effort"] is None
     assert record["denied_tool_calls"] == 0 and record["denied_commands"] == []
     assert record["isolation"] == "strict" and record["unsandboxed_override"] is False
     assert datetime.fromisoformat(record["end"]) >= datetime.fromisoformat(record["start"])
@@ -4682,6 +5171,8 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     argv = first["argv"]
     assert argv[:4] == ["--model", "opus", "--effort", "high"]
     assert "--resume" not in argv
+    session = argv[argv.index("--session-id") + 1]
+    assert re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session)
     settings = json.loads(argv[argv.index("--settings") + 1])
     policy = settings["sandbox"]["filesystem"]
     allowed = settings["permissions"]["allow"]
@@ -4749,6 +5240,9 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert (output / "report.md").read_text(encoding="utf-8") == "First report\n"
     assert (rerun / "report.md").read_text(encoding="utf-8") == "Second report\n"
     assert (rerun / "prompt.md").read_bytes() == second["stdin"].encode("utf-8")
+    first_record = json.loads((output / "record.json").read_text(encoding="utf-8"))
+    assert first_record["conversation_id"] == session
+    assert first_record["conversation_source"] == "launcher"
 
 
 @pytest.mark.parametrize(
@@ -4862,12 +5356,14 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     assert "Re-fetch #https" not in prompt
 
 
+@pytest.mark.parametrize("reported", [False, True])
 @pytest.mark.parametrize("fresh", [False, True])
 def test_post_run_codex_with_network_and_all_mcp_disabled(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     fresh: bool,
+    reported: bool,
 ) -> None:
     run_dir = _write_run_manifest(area, RUN)
     manifest_path = run_dir / "manifest.json"
@@ -4908,6 +5404,8 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
         json.dumps([{"name": name, "enabled": True} for name in ("robomate", "external")]),
     )
     monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Codex review with café.")
+    if reported:
+        monkeypatch.setenv("FAKE_ID_LINE", ID_LINES["codex"])
     monkeypatch.chdir(run_dir)
     words = ["post-run", "--agent", "fresh", "--harness", "codex"] if fresh else ["post-run"]
     assert invoke(words, programs=programs(area), reader=no_hub()) == 0
@@ -4922,15 +5420,15 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
     assert f"permissions.{profile}.filesystem.:root=read" in argv
     assert f"permissions.{profile}.network.enabled=true" in argv
     assert all(f"mcp_servers.{name}.enabled=false" in argv for name in ("robomate", "external"))
-    assert argv[argv.index("exec") : argv.index("exec") + 7] == [
+    assert argv[argv.index("exec") : argv.index("exec") + 6] == [
         "exec",
-        "--ephemeral",
         "--json",
         "--model",
         "saved-model",
         "-c",
         "model_reasoning_effort=high",
     ]
+    assert "--ephemeral" not in argv
     assert argv[-1] == "-"
     assert (
         ("resume" in argv and POST_RUN_CONVERSATION in argv) if not fresh else "resume" not in argv
@@ -4944,6 +5442,16 @@ def test_post_run_codex_with_network_and_all_mcp_disabled(
     assert record["harness"] == "codex" and record["model"] == "saved-model"
     assert record["isolation"] == "read-only" and record["unsandboxed_override"] is False
     assert record["sandbox_check"] == "passed"
+    if reported:
+        assert record["conversation_id"] == IDS["codex"]
+        assert record["conversation_source"] == "harness"
+    elif fresh:
+        assert record["conversation_id"] is None
+        assert record["conversation_source"] is None
+        assert "Codex did not report" in record["conversation_note"]
+    else:
+        assert record["conversation_id"] == POST_RUN_CONVERSATION
+        assert record["conversation_source"] == "saved"
     warning = capsys.readouterr().err
     assert "WARNING:" in warning and "denyRead" in warning and "hub.db" in warning
 
@@ -5003,6 +5511,12 @@ def test_post_run_opencode_requires_opt_in_and_disables_all_mcp(
     record = json.loads((output / "record.json").read_text(encoding="utf-8"))
     assert record["harness"] == "opencode" and record["isolation"] == "unsandboxed"
     assert record["unsandboxed_override"] is True
+    if v2:
+        assert record["conversation_id"] == "ses_recorded"
+        assert record["conversation_source"] == "saved"
+    else:
+        assert record["conversation_id"] is None
+        assert "OpenCode did not report" in record["conversation_note"]
     assert "WARNING:" in (warning := capsys.readouterr().err) and "shell read/write" in warning
 
 
@@ -6035,6 +6549,11 @@ cli = importlib.util.module_from_spec(spec)
 sys.modules["launcher_cli"] = cli
 spec.loader.exec_module(cli)
 config = json.loads(sys.argv[2])
+if config["terminal"]:
+    import fcntl
+    import termios
+
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
 class Reader:
@@ -6054,7 +6573,7 @@ cli.check_mcp_entry = lambda harness, mode=None: None
 if config["legacy_windows"]:
     # Model an orphan from before the launcher put Windows harnesses in jobs.
     import subprocess
-    cli.common.start_harness = lambda argv, *, headless, **kw: (subprocess.Popen(argv, **kw), None)
+    cli.common.start_harness = lambda argv, **kw: (subprocess.Popen(argv, **kw), None)
 if interrupt_path := config["interrupt_path"]:
     import _thread
     import threading
@@ -6089,6 +6608,8 @@ def spawn_background_launcher(
     legacy_windows: bool = False,
     cmd_shim: bool = False,
     interrupt_path: Path | None = None,
+    terminal: int | None = None,
+    command: list[str] | None = None,
 ) -> subprocess.Popen[str]:
     """Run the real launcher in a subprocess, hanging its fake harness (#534)."""
 
@@ -6096,9 +6617,10 @@ def spawn_background_launcher(
     helper = area["root"] / "background launcher.py"
     helper.write_text(BACKGROUND_LAUNCHER, encoding="utf-8")
     config = {
-        "command": fake_command(area, cmd_shim=cmd_shim),
+        "command": command if command is not None else fake_command(area, cmd_shim=cmd_shim),
         "legacy_windows": os.name == "nt" and legacy_windows,
         "interrupt_path": str(interrupt_path) if interrupt_path is not None else None,
+        "terminal": terminal is not None,
         "hub_id": HUB,
         "workflow_id": WORKFLOW,
         "run_id": RUN,
@@ -6119,6 +6641,7 @@ def spawn_background_launcher(
             "0",
             "--read-retry-delay-s",
             "0",
+            *(["--interactive"] if terminal is not None else []),
         ],
     }
     with (area["root"] / "background-launcher.log").open("wb") as output:
@@ -6131,8 +6654,10 @@ def spawn_background_launcher(
             ],
             cwd=area["root"],
             env=os.environ | {"PYTHONIOENCODING": "utf-8"},
-            stdout=output,
+            stdin=terminal,
+            stdout=output if terminal is None else terminal,
             stderr=subprocess.PIPE,
+            start_new_session=terminal is not None,
             text=True,
             encoding="utf-8",
         )
@@ -6165,6 +6690,230 @@ def wait_for_launch(area: dict[str, Path]) -> dict[str, Any]:
 
 def stop_words(area: dict[str, Path]) -> list[str]:
     return ["stop", "bob", "--hub", str(area["checkout"])]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_stop_reports_an_empty_orphan_group(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    legacy: bool,
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux orphan and zombie liveness")
+    process = spawn_background_launcher(area, monkeypatch)
+    try:
+        start = wait_for_launch(area)
+        pid = start["pid"]
+        assert start["pgid"] == pid
+        wait_until_sync(lambda: (area["harness_dir"] / "pid").exists(), "the fake harness starts")
+        kill_background_launcher(process, start)
+        if legacy:
+            del start["group_marker"], start["process_start"]
+            journal = area["sessions"] / "bob.jsonl"
+            journal.write_text(json.dumps(start) + "\n", encoding="utf-8")
+        os.kill(pid, signal.SIGKILL)
+        wait_until_sync(lambda: not RECOVERY.process_alive(pid), "the lone group member exits")
+
+        assert CLI.main(stop_words(area), programs=programs(area)) == 0
+        report = capsys.readouterr().err
+        assert "Nothing is running" in report and "--confirm-stopped" in report
+        assert [row["event"] for row in rows(area)] == ["start"]
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+
+
+@pytest.mark.parametrize(
+    "scenario", ["leader-gone", "leader-vanishes", "stale-group", "changed-start", "null-start"]
+)
+def test_stop_checks_recorded_group_ownership(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    scenario: str,
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("group evidence uses Linux procfs")
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    descendant = area["root"] / "descendant.py"
+    descendant.write_text(
+        fake_harness.CHILD_PID_RECORD + "\nimport time\ntime.sleep(600)\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    process = spawn_background_launcher(area, monkeypatch)
+    try:
+        start = wait_for_launch(area)
+        leader = start["pid"]
+        pids = wait_until_sync(
+            lambda: pids if len(pids := live_own_pids(fake_supervision.pids)) == 2 else None,
+            "both fake processes run before the launcher is killed",
+        )
+        assert pids is not None
+        (member,) = [pid for pid in pids if pid != leader]
+        kill_background_launcher(process, start)
+
+        def kill_leader() -> None:
+            os.kill(leader, signal.SIGKILL)
+            wait_until_sync(lambda: not RECOVERY.process_alive(leader), "the group leader exits")
+            assert RECOVERY.process_alive(member)
+
+        if scenario == "leader-vanishes":
+            collect: Callable[[int], dict[int, str]] = LAUNCHER.collect_descendants
+
+            def collect_then_kill(pid: int) -> dict[int, str]:
+                descendants = collect(pid)
+                kill_leader()
+                return descendants
+
+            monkeypatch.setattr(LAUNCHER, "collect_descendants", collect_then_kill)
+        elif scenario in ("leader-gone", "stale-group"):
+            kill_leader()
+
+        if scenario == "stale-group":
+            # Model reuse with a real leaderless group under the recorded
+            # number whose member carries a different launch marker.
+            journal = area["sessions"] / "bob.jsonl"
+            journal.write_text(
+                json.dumps(start | {"group_marker": "0" * 32}) + "\n", encoding="utf-8"
+            )
+            assert (
+                CLI.main(stop_words(area), programs=programs(area)) == LAUNCHER.EXIT_CANNOT_RESUME
+            )
+            assert RECOVERY.process_alive(member)
+            assert [row["event"] for row in rows(area)] == ["start"]
+        elif scenario in ("changed-start", "null-start"):
+            # Keep the actual leader and its recorded process name. Only
+            # the recorded start identity differs from the running process.
+            journal = area["sessions"] / "bob.jsonl"
+            expected = "another-start" if scenario == "changed-start" else None
+            journal.write_text(
+                json.dumps(start | {"process_start": expected}) + "\n", encoding="utf-8"
+            )
+            assert (
+                CLI.main(stop_words(area), programs=programs(area)) == LAUNCHER.EXIT_CANNOT_RESUME
+            )
+            assert RECOVERY.process_alive(leader) and RECOVERY.process_alive(member)
+            assert [row["event"] for row in rows(area)] == ["start"]
+        else:
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+            (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
+            assert exit_row["pgid"] == start["pgid"] == leader
+            assert exit_row["stopped_by"] == "agent-launcher stop"
+            assert not RECOVERY.process_alive(member)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+
+
+def test_interactive_pty_reports_exec_failure_without_a_launch_row(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux controlling PTY probe")
+    import pty
+    import termios
+
+    master, slave = pty.openpty()
+    process = None
+    try:
+        terminal_settings = termios.tcgetattr(slave)
+        missing = area["root"] / "missing-harness"
+        process = spawn_background_launcher(
+            area, monkeypatch, terminal=slave, command=[str(missing)]
+        )
+        _, error = process.communicate(timeout=LIVENESS_S)
+        assert process.returncode == LAUNCHER.EXIT_CANNOT_RESUME
+        assert "Could not start the harness" in error and str(missing) in error
+        assert not (area["sessions"] / "bob.jsonl").exists()
+        assert termios.tcgetattr(slave) == terminal_settings
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+        os.close(slave)
+        os.close(master)
+
+
+@pytest.mark.parametrize("stop_attached", [False, True])
+def test_interactive_launcher_keeps_the_terminal_and_cleans_its_group(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    stop_attached: bool,
+) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux controlling PTY probe")
+    import pty
+    import termios
+
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    descendant = area["root"] / "descendant.py"
+    descendant.write_text(
+        "import signal, time\nsignal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        + fake_harness.CHILD_PID_RECORD
+        + "\ntime.sleep(600)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    input_record = area["root"] / "terminal.json"
+    monkeypatch.setenv("FAKE_TERMINAL_RESULT", str(input_record))
+    master, slave = pty.openpty()
+    process = None
+    try:
+        os.set_blocking(master, False)
+        terminal_settings = termios.tcgetattr(slave)
+        process = spawn_background_launcher(area, monkeypatch, terminal=slave)
+        start = wait_for_launch(area)
+        assert os.tcgetpgrp(master) == start["launcher_pid"]
+        os.write(master, b"operator input\n")
+        input_data = wait_until_sync(
+            lambda: (
+                input_record.read_text(encoding="utf-8") or None if input_record.exists() else None
+            ),
+            "the harness reads from its controlling terminal",
+        )
+        assert input_data is not None
+        assert json.loads(input_data) == {
+            "line": "operator input",
+            "foreground": start["pid"],
+            "group": start["pid"],
+        }
+        output = bytearray()
+
+        def relayed_output() -> bool:
+            with suppress(BlockingIOError):
+                output.extend(os.read(master, 4096))
+            return b"received operator input" in output
+
+        assert wait_until_sync(relayed_output, "the harness output reaches the operator terminal")
+        assert os.tcgetpgrp(master) == start["launcher_pid"]
+        assert launches(area)[0]["env"]["HUB_HARNESS_MODE"] == "interactive"
+        assert wait_until_sync(
+            lambda: len(live_own_pids(fake_supervision.pids)) == 2,
+            "the harness and its SIGHUP-ignoring descendant both run",
+        )
+        if stop_attached:
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        else:
+            os.kill(start["pid"], signal.SIGTERM)
+            assert process.wait(timeout=LIVENESS_S) == 256 - signal.SIGTERM
+        assert termios.tcgetattr(slave) == terminal_settings
+        assert wait_until_sync(
+            lambda: not live_own_pids(fake_supervision.pids), "no interactive child survives"
+        )
+        (exit_row,) = [row for row in rows(area) if row["event"] == "exit"]
+        assert exit_row["pgid"] == start["pgid"] == start["pid"]
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=LIVENESS_S)
+        os.close(slave)
+        os.close(master)
 
 
 @pytest.mark.parametrize(
@@ -6248,6 +6997,187 @@ def test_stopping_harness_cleans_up_its_descendants(
         assert exit_row["tree_root_pid"] == start["pid"]
     else:
         assert exit_row["job"] == start["job"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX setsid process-group escape (#879)")
+@pytest.mark.parametrize("how", ["attached", "orphan", "interrupt"])
+def test_stop_terminates_setsid_descendant_writing_to_file(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    how: str,
+) -> None:
+    """#879: a setsid child writing to a file stops growing and exits after stop."""
+    # Let this test's liveness assertion see a leak before the fixture sweeps it.
+    fake_supervision.liveness_s = 3 * LIVENESS_S
+    heartbeat = area["root"] / "heartbeat.log"
+    meta = area["root"] / "setsid-meta.json"
+    descendant = area["root"] / "setsid_writer.py"
+    descendant.write_text(
+        "import json, os, pathlib, signal, time\n"
+        "os.setsid()\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        + fake_harness.CHILD_PID_RECORD
+        + f"\npathlib.Path({str(meta)!r}).write_text("
+        "json.dumps({'pid': os.getpid(), 'pgid': os.getpgrp(), 'sid': os.getsid(0)}), "
+        "encoding='utf-8')\n"
+        f"heartbeat = pathlib.Path({str(heartbeat)!r})\n"
+        "while True:\n"
+        "    with heartbeat.open('a', encoding='utf-8') as stream:\n"
+        "        stream.write('tick\\n')\n"
+        "        stream.flush()\n"
+        "    time.sleep(0.02)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_POST_RUN_DESCENDANT", str(descendant))
+    process = spawn_background_launcher(area, monkeypatch)
+    start = None
+    verified = False
+    try:
+        start = wait_for_launch(area)
+        assert wait_until_sync(
+            lambda: (
+                len(live_own_pids(fake_supervision.pids)) == 2
+                and meta.is_file()
+                and meta.stat().st_size > 0
+                and heartbeat.is_file()
+                and len(heartbeat.read_text(encoding="utf-8").splitlines()) >= 2
+            ),
+            "the fake harness and its setsid heartbeat child both run",
+        )
+        child_info = json.loads(meta.read_text(encoding="utf-8"))
+        child_pid = int(child_info["pid"])
+        assert child_info["pgid"] != start["pgid"]
+        assert child_info["sid"] != start["pgid"]
+
+        if how == "attached":
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        elif how == "interrupt":
+            os.kill(start["launcher_pid"], signal.SIGINT)
+            assert process.wait(timeout=LIVENESS_S) == LAUNCHER.EXIT_INTERRUPTED
+        else:
+            kill_background_launcher(process, start)
+            assert len(live_own_pids(fake_supervision.pids)) == 2
+            assert CLI.main(stop_words(area), programs=programs(area)) == 0
+
+        size_after_stop = heartbeat.stat().st_size
+        assert wait_until_sync(
+            lambda: (
+                not RECOVERY.process_alive(child_pid) and not live_own_pids(fake_supervision.pids)
+            ),
+            f"setsid child is gone after {how}",
+        )
+        assert heartbeat.stat().st_size == size_after_stop
+        verified = True
+    finally:
+        if process.poll() is None:
+            if start is not None:
+                kill_background_launcher(process, start)
+            else:
+                process.kill()
+                process.wait(timeout=LIVENESS_S)
+        if not verified:
+            print(
+                (area["root"] / "background-launcher.log").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            )
+            if process.stderr is not None:
+                print(process.stderr.read())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant walk (#879)")
+def test_collect_and_expand_descendants_walk_tree_and_never_escape_it() -> None:
+    """#879: walks follow only verified parent links and exclude unrelated trees."""
+    snap = LAUNCHER.ProcessSnapshot
+    before = {
+        100: snap(100, 1, "proc:10"),
+        101: snap(101, 100, "proc:11"),
+        102: snap(102, 100, "proc:12"),
+        103: snap(103, 102, "proc:13"),
+        200: snap(200, 1, "proc:5"),
+        201: snap(201, 200, "proc:6"),
+    }
+    descendants = LAUNCHER.collect_descendants(100, table=before)
+    assert list(descendants.items()) == [
+        (101, "proc:11"),
+        (102, "proc:12"),
+        (103, "proc:13"),
+    ]
+    assert 100 not in descendants and 200 not in descendants and 201 not in descendants
+
+    # After group kill: 100 exited, 101 was reused by an unrelated process with a
+    # child (300), and 102 was reparented to PID 1 and spawned a new grandchild (104).
+    after = {
+        101: snap(101, 1, "proc:99"),
+        300: snap(300, 101, "proc:100"),
+        102: snap(102, 1, "proc:12"),
+        103: snap(103, 102, "proc:13"),
+        104: snap(104, 102, "proc:14"),
+        200: snap(200, 1, "proc:5"),
+    }
+    LAUNCHER.expand_descendants(descendants, root_pid=100, root_identity="proc:10", table=after)
+    assert descendants == {
+        101: "proc:11",
+        102: "proc:12",
+        103: "proc:13",
+        104: "proc:14",
+    }
+    assert 300 not in descendants
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant signalling (#879)")
+def test_signal_verified_descendants_guards_against_pid_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#879: only descendants whose live identity still matches are signalled."""
+    live = {
+        501: "proc:10",
+        502: "proc:99",
+        os.getpid(): "proc:1",
+    }
+    monkeypatch.setattr(LAUNCHER, "posix_process_identity", lambda pid: live.get(pid))
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(LAUNCHER.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+
+    sigkill = getattr(signal, "SIGKILL", 9)
+    result = LAUNCHER.signal_verified_descendants(
+        {
+            501: "proc:10",
+            502: "proc:11",
+            503: "proc:12",
+            os.getpid(): "proc:1",
+        },
+        sigkill,
+    )
+    assert result == [501]
+    assert signalled == [(501, sigkill)]
+
+
+def test_proc_stat_and_ps_line_parsers_handle_spaces_parens_and_zombies() -> None:
+    """#879: stat/ps parsers tolerate tricky comm names, exec renames, and zombies."""
+    fields_after_state = ["100"] + ["0"] * 17 + ["98765"] + ["0"] * 5
+    raw = f"1234 (my (weird) proc) S {' '.join(fields_after_state)}\n"
+    parsed = LAUNCHER._parse_proc_stat(1234, raw)
+    assert parsed == LAUNCHER.ProcessSnapshot(1234, 100, "proc:98765")
+
+    # r1-1: execve / prctl(PR_SET_NAME) changes comm without changing starttime,
+    # so the /proc identity stays stable across exec while PID reuse changes it.
+    after_exec = f"1234 (pytest) S {' '.join(fields_after_state)}\n"
+    assert LAUNCHER._parse_proc_stat(1234, after_exec) == parsed
+    reused_fields = ["100"] + ["0"] * 17 + ["98766"] + ["0"] * 5
+    reused = f"1234 (pytest) S {' '.join(reused_fields)}\n"
+    assert LAUNCHER._parse_proc_stat(1234, reused) == LAUNCHER.ProcessSnapshot(
+        1234, 100, "proc:98766"
+    )
+
+    zombie = f"1234 (defunct) Z {' '.join(fields_after_state)}\n"
+    assert LAUNCHER._parse_proc_stat(1234, zombie) is None
+
+    ps_parsed = LAUNCHER._parse_ps_line("  1234   100 Fri Dec 11 08:01:26 2026 python3\n")
+    assert ps_parsed == LAUNCHER.ProcessSnapshot(1234, 100, "ps:Fri Dec 11 08:01:26 2026:python3")
 
 
 def test_stop_stops_an_attached_launcher_and_resume_needs_no_confirmation(
@@ -7072,8 +8002,161 @@ def test_opencode_v2_doctor_grants_selected_roots(tmp_path: Path) -> None:
             assert effect(action, root.as_posix()) == "allow"
             assert effect(action, (root / "nested" / "file").as_posix()) == "allow"
         assert effect(action, (tmp_path / "outside" / "file").as_posix()) == "ask"
+        # Traversal out of a granted root must still ask (#783, #881).
+        traversal = (roots[0] / ".." / "outside" / "file").as_posix()
+        assert effect(action, traversal) == "ask"
     for command in ("hostname", "ps"):
         assert effect("bash", command) == "ask"
+
+
+def test_opencode_v2_doctor_read_grants_are_read_only(tmp_path: Path) -> None:
+    from fnmatch import fnmatchcase
+
+    workdir = tmp_path / "consultation"
+    workdir.mkdir()
+    guide = tmp_path / "robomate" / "docs" / "denise" / "guide.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# guide\n", encoding="utf-8")
+    sibling = guide.parent / "other.md"
+    sibling.write_text("# other\n", encoding="utf-8")
+    logs = tmp_path / "run" / "logs"
+    logs.mkdir(parents=True)
+    hub_log = logs / "hub.log"
+    hub_log.write_text("log\n", encoding="utf-8")
+    env = CLI.doctor_opencode_environment(
+        {},
+        tmp_path / "profile",
+        [str(workdir)],
+        read_grants=[str(guide), str(logs)],
+        v2=True,
+    )
+    rules: list[dict[str, str]] = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"][
+        "permissions"
+    ]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    # OpenCode gates an outside file on its parent directory, so that gate is
+    # granted; the read itself stays on the named guide file.
+    assert effect("external_directory", guide.parent.as_posix() + "/*") == "allow"
+    assert effect("read", guide.as_posix()) == "allow"
+    assert effect("read", sibling.as_posix()) == "ask"
+    assert effect("edit", guide.as_posix()) == "ask"
+    assert effect("write", guide.as_posix()) == "ask"
+    # The indexed logs directory is readable, not writable.
+    assert effect("external_directory", logs.as_posix() + "/*") == "allow"
+    assert effect("read", logs.as_posix()) == "allow"
+    assert effect("read", hub_log.as_posix()) == "allow"
+    assert effect("edit", hub_log.as_posix()) == "ask"
+    assert effect("write", hub_log.as_posix()) == "ask"
+    assert effect("bash", "hostname") == "ask"
+
+
+def test_opencode_v2_doctor_read_grants_stay_read_only_under_write_roots(
+    tmp_path: Path,
+) -> None:
+    from fnmatch import fnmatchcase
+
+    checkout = tmp_path / "robomate"
+    guide = checkout / "docs" / "denise" / "guide.md"
+    guide.parent.mkdir(parents=True)
+    guide.write_text("# guide\n", encoding="utf-8")
+    readme = checkout / "README.md"
+    readme.write_text("readme\n", encoding="utf-8")
+    run_dir = tmp_path / "run"
+    logs = run_dir / "logs"
+    logs.mkdir(parents=True)
+    hub_log = logs / "hub.log"
+    hub_log.write_text("log\n", encoding="utf-8")
+    env = CLI.doctor_opencode_environment(
+        {},
+        tmp_path / "profile",
+        [str(checkout), str(run_dir)],
+        read_grants=[str(guide), str(logs)],
+        v2=True,
+    )
+    rules: list[dict[str, str]] = json.loads(env["OPENCODE_CONFIG_CONTENT"])["agents"]["build"][
+        "permissions"
+    ]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    # The guide sits under a writable checkout: it stays readable, not writable.
+    assert effect("read", guide.as_posix()) == "allow"
+    assert effect("edit", guide.as_posix()) == "ask"
+    assert effect("write", guide.as_posix()) == "ask"
+    # The logs sit under the writable run directory: the same override applies.
+    assert effect("read", hub_log.as_posix()) == "allow"
+    assert effect("edit", hub_log.as_posix()) == "ask"
+    assert effect("write", hub_log.as_posix()) == "ask"
+    # The override reaches only the granted paths, not the rest of the roots.
+    assert effect("edit", readme.as_posix()) == "allow"
+    assert effect("write", (run_dir / "manifest.json").as_posix()) == "allow"
+
+
+def test_doctor_grants_the_guide_and_run_logs_read_only(
+    area: dict[str, Path], run: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fnmatch import fnmatchcase
+
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    # Nest the indexed logs under the writable run directory (r1-1 overlap).
+    logs = run["run_dir"] / "logs"
+    logs.mkdir()
+    (logs / "hub.log").write_text("log\n", encoding="utf-8")
+    CLI.denise.write_joined_settings(
+        run["run_dir"],
+        {
+            "settings_from": "none",
+            "harness": "opencode",
+            "model": "",
+            "effort": "",
+            "status": "ready",
+            "skip_reason": "",
+        },
+        logs_dir=logs,
+    )
+
+    assert (
+        invoke(
+            ["doctor", "--hub", str(area["checkout"]), "--run", RUN],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+
+    (launch,) = launches(area)
+    rules: list[dict[str, str]] = json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["agents"][
+        "build"
+    ]["permissions"]
+
+    def effect(action: str, resource: str) -> str:
+        return [
+            rule["effect"]
+            for rule in rules
+            if fnmatchcase(action, rule["action"]) and fnmatchcase(resource, rule["resource"])
+        ][-1]
+
+    guide = ROOT / "docs" / "denise" / "guide.md"
+    assert effect("external_directory", guide.parent.as_posix() + "/*") == "allow"
+    assert effect("read", guide.as_posix()) == "allow"
+    assert effect("edit", guide.as_posix()) == "ask"
+    assert effect("write", guide.as_posix()) == "ask"
+    assert effect("external_directory", logs.as_posix() + "/*") == "allow"
+    assert effect("read", (logs / "hub.log").as_posix()) == "allow"
+    assert effect("write", (logs / "hub.log").as_posix()) == "ask"
 
 
 def test_opencode_v2_doctor_mcp_verification(
@@ -7715,3 +8798,476 @@ def test_doctor_opencode_model_variant_takes_precedence_over_effort(
     settings = json.loads((doctor_briefing(run) / "context.json").read_bytes())["settings"]
     assert settings["effort"] == ""
     assert "omitting effort 'high'" in settings["effort_note"]
+
+
+def test_doctor_refuses_an_opencode_model_the_profile_cannot_use(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    # An unsigned per-run profile only lists free models, as on 2.4.2 (#881).
+    monkeypatch.setenv("FAKE_OPENCODE_MODELS", "opencode/tinsel-alpha-free")
+
+    assert (
+        invoke(
+            [
+                "doctor",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+                "--harness",
+                "opencode",
+                "--model",
+                "opencode-go/glm-5.3",
+            ],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 2
+    )
+
+    err = capsys.readouterr().err
+    assert "cannot use model 'opencode-go/glm-5.3'" in err
+    assert "/connect" in err and "opencode auth login opencode-go" in err
+    profile = run["denise"] / "configs" / "opencode"
+    assert str(profile) in err
+    (probe,) = models_probes(area)
+    assert probe["isolated"] is True
+    assert launches(area) == []
+    assert not (run["denise"] / "consultations").exists()
+
+
+def test_doctor_accepts_an_opencode_model_the_profile_lists(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    monkeypatch.setenv("FAKE_OPENCODE_MODELS", "opencode/tinsel-alpha-free\nopencode-go/glm-5.3")
+
+    assert (
+        invoke(
+            [
+                "doctor",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+                "--harness",
+                "opencode",
+                "--model",
+                "opencode-go/glm-5.3",
+            ],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    (launch,) = launches(area)
+    assert json.loads(launch["env"]["OPENCODE_CONFIG_CONTENT"])["model"] == "opencode-go/glm-5.3"
+    # The probe must run against the isolated per-run profile, not the shared
+    # service or the operator's own profile (#881 review r1-3).
+    (probe,) = models_probes(area)
+    profile = (run["denise"] / "configs" / "opencode").resolve()
+    assert probe["isolated"] is True
+    assert "--standalone" in probe["argv"]
+    assert Path(probe["cwd"]).resolve() == (run["denise"] / "workspace").resolve()
+    assert probe["xdg_config_home"] == str(profile / "config")
+    assert probe["xdg_data_home"] == str(profile / "data")
+
+
+@pytest.mark.parametrize(
+    ("failure", "detail"),
+    [("exit", "exited 1"), ("empty", "listed no models")],
+)
+def test_doctor_refuses_an_opencode_model_it_cannot_verify(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+    detail: str,
+) -> None:
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", json.dumps([]))
+    if failure == "exit":
+        monkeypatch.setenv("FAKE_OPENCODE_MODELS_EXIT", "1")
+    else:
+        monkeypatch.setenv("FAKE_OPENCODE_MODELS", "")
+
+    assert (
+        invoke(
+            [
+                "doctor",
+                "--hub",
+                str(area["checkout"]),
+                "--run",
+                RUN,
+                "--harness",
+                "opencode",
+                "--model",
+                "opencode-go/glm-5.3",
+            ],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 2
+    )
+
+    err = capsys.readouterr().err
+    assert "could not verify that Denise's OpenCode profile" in err
+    assert detail in err
+    assert "/connect" in err and "opencode auth login opencode-go" in err
+    assert launches(area) == []
+    assert not (run["denise"] / "consultations").exists()
+
+
+def test_doctor_refuses_when_the_opencode_model_probe_cannot_run(tmp_path: Path) -> None:
+    with pytest.raises(CLI.Usage, match="failed or timed out") as failure:
+        CLI.verify_doctor_opencode_model(
+            [str(tmp_path / "missing opencode")],
+            {"PATH": ""},
+            tmp_path,
+            "opencode-go/glm-5.3",
+            profile=tmp_path / "profile",
+            v2=True,
+        )
+    assert "/connect" in str(failure.value)
+
+
+@pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
+@pytest.mark.parametrize("interactive", [False, True])
+def test_resume_model_and_effort_switch_persists_and_updates_bridge_env(
+    area: dict[str, Path],
+    agent: str,
+    role: str,
+    interactive: bool,
+) -> None:
+    """`resume --model/--effort` switches model on the same conversation and persists (#263)."""
+
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00263"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=2),
+        agent=agent,
+        role=role,
+        harness="antigravity",
+        model="gemini-4-argon",
+        effort="medium",
+        harness_version="1.5.29",
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+
+    def make_reader(stop_after_one: bool = True) -> Any:
+        if role == "orchestrator":
+            orch_activity = {"holding": None, "heartbeat_age_s": None}
+            phases = (
+                [
+                    {"workflow": live, "agents": [], "orchestrator_activity": orch_activity},
+                    {
+                        "workflow": workflow("done"),
+                        "agents": [],
+                        "orchestrator_activity": orch_activity,
+                    },
+                ]
+                if stop_after_one
+                else [{"workflow": live, "agents": [], "orchestrator_activity": orch_activity}]
+            )
+            status = after_launches(area, *phases)
+        else:
+            status = after_launches(
+                area,
+                {"workflow": live, "agents": [agent_row()]},
+                {"workflow": live, "agents": [agent_row("released", context="c2")]},
+            )
+
+        def answer(method: str) -> dict[str, Any]:
+            if method == "hub.snapshot":
+                snap: dict[str, Any] = {
+                    "hub_id": HUB,
+                    "workflow": live,
+                    "tasks": [],
+                    "agents": [],
+                    "taken_at": now.isoformat(),
+                }
+                if role == "orchestrator":
+                    snap["orchestrator"] = {
+                        "attached": False,
+                        "activity": {
+                            "attached": False,
+                            "holding": False,
+                            "heartbeat_age_s": None,
+                        },
+                    }
+                return snap
+            if method == "hub.questions":
+                return {"questions": []}
+            return status(method)
+
+        return FakeOrchestratorHub(answer) if role == "orchestrator" else FakeHub(answer, agent)
+
+    common_flags = ["--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
+    if interactive:
+        common_flags.append("--interactive")
+
+    # 1. Switch model and effort on resume: updates harness flags, bridge env, and session log.
+    code = invoke(
+        ["resume", agent, "--model", "claude-opus-5-5", "--effort", "high", *common_flags],
+        programs=programs(area),
+        reader=make_reader(),
+    )
+    assert code == 0
+    (first,) = launches(area)
+    assert first["argv"][first["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert first["argv"][first["argv"].index("--effort") + 1] == "high"
+    assert conversation in first["argv"]
+    assert {key: first["env"][key] for key in IDENTITY} == {
+        "HUB_HARNESS": "antigravity",
+        "HUB_HARNESS_VERSION": "1.5.29",
+        "HUB_PROVIDER": "anthropic",
+        "HUB_MODEL": "claude-opus-5-5",
+        "HUB_EFFORT": "high",
+    }
+    log_rows = rows(area, agent)
+    start_row = next(row for row in log_rows if row["event"] == "start")
+    manual_row = next(row for row in log_rows if row["event"] == "manual_resume")
+    assert start_row["model"] == "gemini-4-argon" and start_row["effort"] == "medium"
+    assert manual_row["model"] == "claude-opus-5-5" and manual_row["effort"] == "high"
+
+    # 2. A later plain resume keeps the switched model and effort.
+    (area["harness_dir"] / "launches.jsonl").unlink()
+    code = invoke(
+        ["resume", agent, *common_flags],
+        programs=programs(area),
+        reader=make_reader(),
+    )
+    assert code == 0
+    (second,) = launches(area)
+    assert second["argv"][second["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert second["argv"][second["argv"].index("--effort") + 1] == "high"
+    assert second["env"]["HUB_MODEL"] == "claude-opus-5-5"
+    assert second["env"]["HUB_EFFORT"] == "high"
+    assert second["env"]["HUB_PROVIDER"] == "anthropic"
+
+    # 3. Passing --effort "" clears the saved effort while keeping the switched model.
+    (area["harness_dir"] / "launches.jsonl").unlink()
+    code = invoke(
+        ["resume", agent, "--effort", "", *common_flags],
+        programs=programs(area),
+        reader=make_reader(),
+    )
+    assert code == 0
+    (third,) = launches(area)
+    assert third["argv"][third["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert "--effort" not in third["argv"]
+    assert third["env"]["HUB_MODEL"] == "claude-opus-5-5"
+    assert third["env"]["HUB_EFFORT"] == ""
+
+
+def test_resume_model_switch_updates_codex_bridge_flags(area: dict[str, Path]) -> None:
+    """Codex forwards MCP env via `-c mcp_servers.robomate.env.*`: resume --model updates them."""
+
+    conversation = "0b8a51c4-6a7e-4b6f-9c55-0c0ffee00264"
+    now = datetime.now(UTC)
+    saved_log(
+        area,
+        conversation,
+        now - timedelta(minutes=10),
+        now - timedelta(minutes=2),
+        harness="codex",
+        model="gpt-5.3-codex",
+        effort="medium",
+        harness_version="0.155.1",
+    )
+    live = workflow(created=(now - timedelta(minutes=5)).isoformat())
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [agent_row()]},
+        {"workflow": live, "agents": [agent_row("released", context="c2")]},
+    )
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.snapshot":
+            return {"hub_id": HUB, "workflow": live, "tasks": [], "taken_at": now.isoformat()}
+        if method == "hub.questions":
+            return {"questions": []}
+        return status(method)
+
+    code = invoke(
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--model",
+            "gpt-5.4",
+            "--effort",
+            "high",
+            "--read-retry-delay-s",
+            "0",
+        ],
+        programs=programs(area),
+        reader=FakeHub(answer),
+    )
+    assert code == 0
+    (launch,) = launches(area)
+    argv = launch["argv"]
+    assert argv[argv.index("--model") + 1] == "gpt-5.4"
+    assert "model_reasoning_effort=high" in argv
+    assert 'mcp_servers.robomate.env.HUB_MODEL="gpt-5.4"' in argv
+    assert 'mcp_servers.robomate.env.HUB_EFFORT="high"' in argv
+    assert 'mcp_servers.robomate.env.HUB_PROVIDER="openai"' in argv
+
+
+@pytest.mark.parametrize(("agent", "role"), [("bob", "implementer"), ("alice", "orchestrator")])
+def test_supervisor_stops_instead_of_reverting_after_hub_model_switch(
+    area: dict[str, Path],
+    agent: str,
+    role: str,
+) -> None:
+    """An automatic resume must not revert to the old model once the hub records a switch (#263)."""
+
+    live = workflow()
+    started_row = {
+        **agent_row("idle", context="c1", instance="inst-1"),
+        "name": agent,
+        "harness": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "model_source": "env",
+        "effort": "medium",
+        "effort_source": "env",
+    }
+    switched_row = {
+        **agent_row("lost", context="c1", instance="inst-2"),
+        "name": agent,
+        "harness": "claude-code",
+        "model": "claude-opus-5-5",
+        "model_source": "env",
+        "effort": "medium",
+        "effort_source": "env",
+    }
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": [started_row]},
+        {"workflow": live, "agents": [switched_row]},
+    )
+    reader: Any = FakeOrchestratorHub(status) if role == "orchestrator" else FakeHub(status, agent)
+    launch_record = area["harness_dir"] / "launches.jsonl"
+    script = area["root"] / f"fake-{agent}-switch.py"
+    telemetry = area["sessions"] / f"{agent}-bridge.jsonl"
+    script.write_text(
+        f"""
+import json, os, sys
+from pathlib import Path
+with Path({str(launch_record)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
+with Path({str(telemetry)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"event": "tool_call", "tool": "join", "phase": "success"}}) + "\\n")
+sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    code = invoke(
+        [
+            *start_words(area, agent, role, "claude-code"),
+            "--model",
+            "claude-sonnet-5-5",
+            "--effort",
+            "medium",
+            "--max-resumes",
+            "3",
+            "--resume-delay-s",
+            "0",
+        ],
+        programs={"claude-code": [sys.executable, str(script)]},
+        reader=reader,
+        workspace=workspace_of(area),
+    )
+    assert code == LAUNCHER.EXIT_CANNOT_RESUME
+    assert len(launches(area)) == 1
+    stop_row = next(row for row in reversed(rows(area, agent)) if row["event"] == "stop")
+    assert stop_row["reason"] == "model_switched"
+
+
+def test_supervisor_stops_instead_of_reverting_after_session_log_switch(
+    area: dict[str, Path],
+) -> None:
+    """If the session log records a different model before auto-resume, the supervisor stops."""
+
+    live = workflow()
+    same_row = {
+        **agent_row("idle", context="c1", instance="inst-1"),
+        "harness": "claude-code",
+        "model": "claude-sonnet-5-5",
+        "model_source": "env",
+    }
+    status = after_launches(
+        area,
+        {"workflow": live, "agents": []},
+        {"workflow": live, "agents": [same_row]},
+    )
+    launch_record = area["harness_dir"] / "launches.jsonl"
+    log_file = area["sessions"] / "bob.jsonl"
+    telemetry = area["sessions"] / "bob-bridge.jsonl"
+    switched = False
+
+    def answer(method: str) -> dict[str, Any]:
+        nonlocal switched
+        if not switched and method == "hub.status" and len(launches(area)) >= 1:
+            switched = True
+            with log_file.open("a", encoding="utf-8") as out:
+                out.write(
+                    json.dumps(
+                        {
+                            "event": "manual_resume",
+                            "agent": "bob",
+                            "role": "implementer",
+                            "harness": "claude-code",
+                            "model": "claude-opus-5-5",
+                            "effort": "",
+                            "workdir": str(area["worktree"]),
+                        }
+                    )
+                    + "\n"
+                )
+        return status(method)
+
+    script = area["root"] / "fake-bob-log-switch.py"
+    script.write_text(
+        f"""
+import json, os, sys
+from pathlib import Path
+with Path({str(launch_record)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
+with Path({str(telemetry)!r}).open("a", encoding="utf-8") as out:
+    out.write(json.dumps({{"event": "tool_call", "tool": "join", "phase": "success"}}) + "\\n")
+sys.exit(1)
+""",
+        encoding="utf-8",
+    )
+    code = invoke(
+        [
+            *start_words(area, "bob", "implementer", "claude-code"),
+            "--model",
+            "claude-sonnet-5-5",
+            "--max-resumes",
+            "3",
+            "--resume-delay-s",
+            "0",
+        ],
+        programs={"claude-code": [sys.executable, str(script)]},
+        reader=FakeHub(answer),
+        workspace=workspace_of(area),
+    )
+    assert code == LAUNCHER.EXIT_CANNOT_RESUME
+    assert len(launches(area)) == 1
+    stop_row = next(row for row in reversed(rows(area)) if row["event"] == "stop")
+    assert stop_row["reason"] == "model_switched"

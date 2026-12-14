@@ -10,6 +10,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,6 +20,18 @@ from .mcp_discovery import HARNESSES, home_dir, opencode_home, user_paths
 CURRENT_SKILLS = ("worker", "alice-orchestrator")
 RETIRED_SKILLS = ("alice-relay",)
 ALL_SKILLS = (*CURRENT_SKILLS, *RETIRED_SKILLS)
+
+
+@dataclass(frozen=True)
+class SharedSkillSource:
+    """The skill source a sharing harness resolves, or why it cannot be resolved."""
+
+    path: Path | None
+    reason: str = ""
+    scope: str | None = None
+    entry: str = ""
+    effective_scope: str | None = None
+    effective_entry: str = ""
 
 
 def skill_roots(harness: str, cwd: Path, project: Path | None) -> dict[str, tuple[Path, ...]]:
@@ -125,7 +138,14 @@ def _status(path: Path, source: Path, expected: dict[Path, bytes]) -> tuple[str,
     return "mismatched copy", f"contents differ from {source}"
 
 
-def audit_skills(harness: str, cwd: Path, project: Path | None, source: Path) -> bool:
+def audit_skills(
+    harness: str,
+    cwd: Path,
+    project: Path | None,
+    source: Path,
+    *,
+    emit: Callable[[str], None] = print,
+) -> bool:
     """Audit all discovered robomate names without modifying any root."""
     source = source.resolve(strict=True)
     roots = skill_roots(harness, cwd, project)
@@ -140,15 +160,15 @@ def audit_skills(harness: str, cwd: Path, project: Path | None, source: Path) ->
             if state == "missing skill":
                 continue
             found = True
-            print(f"  skill {state}: {path}" + (f" ({detail})" if detail else ""))
+            emit(f"skill {state}: {path}" + (f" ({detail})" if detail else ""))
             ok = ok and state == "current"
         if not found:
-            print(f"  missing skill: {name} (searched {', '.join(map(str, effective))})")
+            emit(f"missing skill: {name} (searched {', '.join(map(str, effective))})")
             ok = False
     for root in effective:
         for name in RETIRED_SKILLS:
             if _present(root / name):
-                print(f"  retired skill: {root / name}")
+                emit(f"retired skill: {root / name}")
                 ok = False
     return ok
 
@@ -232,7 +252,7 @@ def install_skills(
     project: Path | None,
     source: Path,
     backup_root: Path,
-    configured: Callable[[str], bool],
+    shared_source: Callable[[str], SharedSkillSource | None],
 ) -> Iterator[tuple[bool, list[str]]]:
     """Apply selected-scope changes and undo them if configuration installation fails."""
     source = source.resolve(strict=True)
@@ -255,21 +275,62 @@ def install_skills(
                 if state not in {"current", "missing skill"}:
                     notices.append(f"skill {state} in the other scope: {path} ({detail})")
                 continue
+            retarget = False
             if state == "other-checkout link":
-                shared = [
+                sharing = [
                     client
                     for client, locations in all_roots.items()
-                    if client != harness
-                    and any(root in group for group in locations.values())
-                    and configured(client)
+                    if client != harness and any(root in group for group in locations.values())
                 ]
-                if shared:
-                    raise ValueError(
-                        f"{path} is shared by {harness} and {', '.join(shared)} and {detail}; "
-                        "select a common source or fix the conflicting scope"
+                sources = {
+                    client: resolved
+                    for client in sharing
+                    if (resolved := shared_source(client)) is not None
+                }
+                disagreeing = {
+                    client: resolved
+                    for client, resolved in sources.items()
+                    if resolved.path is None
+                    or (resolved.path / name).resolve(strict=False) != canonical
+                }
+                if disagreeing:
+                    expected_by = "; ".join(
+                        f"{client} expects an unresolved source ({resolved.reason})"
+                        if resolved.path is None
+                        else f"{client} expects {resolved.path / name}"
+                        + (f" from its {resolved.scope}-scope entry" if resolved.scope else "")
+                        for client, resolved in sources.items()
                     )
-            if state != "current" and (root == primary or state != "missing skill"):
-                actions[path] = canonical if root == primary else None
+                    first = next(iter(disagreeing))
+                    chosen = disagreeing[first]
+                    if chosen.path is None:
+                        next_step = f"fix {first}'s robomate entry so it resolves"
+                    elif (
+                        chosen.scope in {"user", "project"}
+                        and chosen.scope == chosen.effective_scope
+                    ):
+                        next_step = (
+                            f"run robomate uninstall {first} --scope {chosen.scope}, then "
+                            f"robomate install {first} --scope {chosen.scope}"
+                        )
+                    else:
+                        next_step = (
+                            f"update the robomate entry at "
+                            f"{chosen.effective_entry or chosen.entry} so it uses "
+                            f"{canonical.parent}"
+                        )
+                    raise ValueError(
+                        f"{path} is shared by {harness} and {', '.join(sources)} and "
+                        f"points to {_link_target(path)}; {harness} expects {canonical}; "
+                        f"{expected_by}; {next_step}"
+                    )
+                retarget = bool(sources)
+                if retarget:
+                    notices.append(
+                        f"skill retargeted: {path} → {canonical} (also serves {', '.join(sources)})"
+                    )
+            if state != "current" and (root == primary or retarget or state != "missing skill"):
+                actions[path] = canonical if root == primary or retarget else None
     for root in selected:
         for name in RETIRED_SKILLS:
             path = root / name
