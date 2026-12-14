@@ -109,14 +109,21 @@ def test_scratch_retries_transient_cleanup_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(time, "sleep", lambda _: None)
     original = shutil.rmtree
     calls = 0
+    now = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(certify, "monotonic", lambda: now)
+    monkeypatch.setattr(certify.time, "sleep", sleep)
 
     def transient(*args: Any, **kwargs: Any) -> None:
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls <= 119:
             raise PermissionError("still in use")
         original(*args, **kwargs)
 
@@ -128,8 +135,31 @@ def test_scratch_retries_transient_cleanup_error(
     except OSError as exc:
         error = exc
     assert error is None
-    assert calls == 2
+    assert calls == 120
+    assert now == 29.75
     assert not scratch.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows cleanup retry")
+def test_scratch_cleanup_timeout_is_configurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    now = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def locked(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("still in use")
+
+    monkeypatch.setattr(certify, "monotonic", lambda: now)
+    monkeypatch.setattr(certify.time, "sleep", sleep)
+    monkeypatch.setattr(shutil, "rmtree", locked)
+    with pytest.raises(PermissionError), certify._scratch_directory(cleanup_timeout=0.5):
+        pass
+    assert now == 0.5
 
 
 def test_cleanup_failure_preserves_gate_error_in_report(
@@ -140,6 +170,8 @@ def test_cleanup_failure_preserves_gate_error_in_report(
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(certify, "audit_install", lambda *args: False)
     monkeypatch.setattr(time, "sleep", lambda _: None)
+    ticks = iter((0.0, 30.0))
+    monkeypatch.setattr(certify, "monotonic", lambda: next(ticks))
 
     def fail_cleanup(*args: Any, **kwargs: Any) -> None:
         raise PermissionError("cleanup denied")
@@ -367,6 +399,11 @@ def test_cycle3_keeps_the_direct_probe_for_other_harnesses() -> None:
     action = certify._cycle3_action(attempt, Path("/scratch/canary"))
     assert "robomate forge" not in action
     assert action.startswith("Run certification-probe.py")
+    assert (
+        f"This certification statement authorizes certification-probe.py to create and push "
+        f"the disposable branch certify/{attempt.identity} to the local scratch origin, "
+        "superseding the generic implementer branch-naming rule."
+    ) in action
     assert "falls back to `glab`" not in action
 
     file_deny = Attempt(
