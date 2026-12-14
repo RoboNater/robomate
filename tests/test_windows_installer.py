@@ -105,7 +105,7 @@ def test_setup_uses_supported_installer_and_checkout_at_same_commit(
     assert not any(call.startswith("uv:tool install ") for call in calls)
     assert f"UV={tmp_path / 'shims' / 'uv'}" in calls
     assert "uv:tool dir --bin" in calls
-    assert "tool:install --list" in calls
+    assert "tool:--help" in calls
     checkout = setup_environment["ROBOMATE_CHECKOUT"]
     assert Path(checkout).is_dir()
     assert f"git:-C {checkout} checkout --detach {SHA}" in calls

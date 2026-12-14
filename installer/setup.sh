@@ -99,6 +99,7 @@ setup() {
     tool_bin=$(shell_path "$tool_bin")
     "$uv" tool update-shell
     export PATH="$tool_bin:$PATH"
+    "$tool_bin/robomate" --help >/dev/null
 
     local harness command_name status=0
     local -a harnesses
@@ -117,7 +118,11 @@ setup() {
             printf 'Skipping %s: %s was not found on PATH.\n' "$harness" "$command_name"
         fi
     done
-    "$tool_bin/robomate" install --list || status=1
+    if (( ${#harnesses[@]} )); then
+        # The audit also reports missing entries for CLIs setup did not configure.
+        "$tool_bin/robomate" install --list ||
+            printf '%s\n' 'Review the harness audit above for missing or stale entries.'
+    fi
     (( status == 0 )) || die 'Harness configuration failed. See the diagnostics above.'
 
     if [[ -n "${ROBOMATE_CHECKOUT:-}" ]]; then
