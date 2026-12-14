@@ -1005,6 +1005,27 @@ def test_running_tool_preflight_preserves_the_existing_install(
     assert help_result.returncode == 0
 
 
+@pytest.mark.parametrize(
+    "raised",
+    [OSError("access denied"), subprocess.TimeoutExpired(["robomate", "--help"], 10)],
+)
+def test_existing_install_status_does_not_mask_a_failed_usability_probe(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch, raised: BaseException
+) -> None:
+    module = _load_script()
+    executable = fakes.bin_dir / fakes.executable_name
+    executable.parent.mkdir(parents=True)
+    executable.write_text("placeholder", encoding="utf-8")
+
+    def fail_help(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise raised
+
+    monkeypatch.setattr(module.subprocess, "run", fail_help)
+    status = module.existing_install_status(fakes.bin_dir)
+
+    assert "Could not determine whether the existing robomate install is usable" in status
+
+
 def test_a_cleanup_failure_after_a_verified_install_prints_the_result(
     fakes: FakeTools,
     monkeypatch: pytest.MonkeyPatch,
