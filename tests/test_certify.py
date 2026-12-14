@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import os
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -64,6 +65,54 @@ def arguments(**kwargs: Any) -> argparse.Namespace:
         }
         | kwargs
     )
+
+
+def test_scratch_uses_agent_directory_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    original = Path.mkdir
+
+    def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        calls.append(mode)
+        original(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(certify.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with certify._scratch_directory() as scratch:
+        assert scratch.parent == tmp_path
+        assert calls == [certify.agent_dir_mode()]
+        if os.name != "nt":
+            assert stat.S_IMODE(scratch.stat().st_mode) == 0o700
+    assert not scratch.exists()
+
+
+def test_scratch_removes_readonly_objects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(certify.tempfile, "gettempdir", lambda: str(tmp_path))
+    with certify._scratch_directory() as scratch:
+        obj = scratch / "objects" / "ab" / "object"
+        obj.parent.mkdir(parents=True)
+        obj.write_text("object", encoding="utf-8")
+        obj.chmod(stat.S_IREAD)
+    assert not scratch.exists()
+
+
+def test_cleanup_failure_preserves_gate_error_in_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(certify, "registry_path", lambda: tmp_path / "hubs.json")
+    monkeypatch.setattr(certify, "version_for", lambda harness: (0, 170, 0))
+    monkeypatch.setattr(certify.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(certify, "audit_install", lambda *args: False)
+    monkeypatch.setattr(certify.time, "sleep", lambda _: None)
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("cleanup denied")
+
+    monkeypatch.setattr(certify.shutil, "rmtree", fail_cleanup)
+    assert certify.run(arguments()) == 1
+    [report] = (tmp_path / "certify").glob("*.md")
+    evidence = report.read_text(encoding="utf-8")
+    assert "Install audit failed" in evidence
+    assert "Scratch directory" in evidence and "Cleanup failed" in evidence
 
 
 @pytest.mark.parametrize("leftover", ["idle", "busy", "released"])
