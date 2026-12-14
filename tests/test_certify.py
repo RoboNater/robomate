@@ -91,11 +91,16 @@ def test_scratch_uses_agent_directory_mode(tmp_path: Path, monkeypatch: pytest.M
 
 def test_scratch_removes_readonly_objects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
-    with certify._scratch_directory() as scratch:
-        obj = scratch / "objects" / "ab" / "object"
-        obj.parent.mkdir(parents=True)
-        obj.write_text("object", encoding="utf-8")
-        obj.chmod(stat.S_IREAD)
+    error = None
+    try:
+        with certify._scratch_directory() as scratch:
+            obj = scratch / "objects" / "ab" / "object"
+            obj.parent.mkdir(parents=True)
+            obj.write_text("object", encoding="utf-8")
+            obj.chmod(stat.S_IREAD)
+    except OSError as exc:
+        error = exc
+    assert error is None
     assert not scratch.exists()
 
 
@@ -116,8 +121,13 @@ def test_scratch_retries_transient_cleanup_error(
         original(*args, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", transient)
-    with certify._scratch_directory() as scratch:
-        assert scratch.exists()
+    error = None
+    try:
+        with certify._scratch_directory() as scratch:
+            assert scratch.exists()
+    except OSError as exc:
+        error = exc
+    assert error is None
     assert calls == 2
     assert not scratch.exists()
 
