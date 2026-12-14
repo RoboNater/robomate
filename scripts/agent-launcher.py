@@ -4822,9 +4822,7 @@ def parser() -> argparse.ArgumentParser:
         default="",
         help="the harness CLI's own --version, declared to the hub as HUB_HARNESS_VERSION",
     )
-    begin.add_argument(
-        "--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR (#285)"
-    )
+    begin.add_argument("--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR (#285)")
     begin.add_argument(
         "--workspace-setup",
         default=common.WORKSPACE_SETUP_AUTO,
