@@ -1139,6 +1139,33 @@ def test_a_reused_parent_pid_is_not_named_as_the_starter(
     assert "unrelated.exe" not in detail
 
 
+@pytest.mark.parametrize(
+    ("parent_created", "child_created"),
+    [(None, 200), (300, None)],
+    ids=["parent-time-unknown", "child-time-unknown"],
+)
+def test_a_parent_is_still_named_when_one_creation_time_is_unknown(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    parent_created: int | None,
+    child_created: int | None,
+) -> None:
+    # Only two known times can show a reused PID, so one unknown time keeps the link.
+    module = _load_script()
+    process = module.RunningProcess
+    service = process(10, 4, str(fakes.root / "service.exe"), created=parent_created)
+    launcher = str(fakes.bin_dir / "robomate.exe")
+    monkeypatch.setattr(
+        module,
+        "windows_processes",
+        lambda: [service, process(20, 10, launcher, created=child_created)],
+    )
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    assert blockers == [module.Blocker(20, launcher, service, False)]
+
+
 def test_a_reused_parent_pid_does_not_make_robomate_an_ancestor_of_this_command(
     fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
