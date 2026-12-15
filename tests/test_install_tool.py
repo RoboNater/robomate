@@ -1050,6 +1050,17 @@ def test_a_starter_is_omitted_or_unnamed_when_it_cannot_be_read(
     assert f"PID 501: {launcher}, started by PID 500 (stop with: taskkill -F -PID 501)" in detail
 
 
+def test_this_command_is_never_listed_even_from_the_tool_interpreter(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    tool_python = str(fakes.tools / "robomate" / "Scripts" / "python.exe")
+    monkeypatch.setattr(module, "windows_processes", lambda: [process(os.getpid(), 4, tool_python)])
+
+    assert module.running_tool_programs(fakes.tools, fakes.bin_dir) == []
+
+
 def test_a_robomate_ancestor_of_this_command_is_not_offered_to_stop(
     fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
