@@ -3174,6 +3174,55 @@ def main() -> None:
             "(recorded temp areas are still removed)"
         ),
     )
+    plan = commands.add_parser(
+        "plan",
+        help="examine work fitness and perform pre-surgery decomposition (Denise)",
+        description=(
+            "Denise's fitness-for-work examination and pre-surgery check. "
+            "Evaluates whether an issue is fit for standalone single-PR duty "
+            "or requires pre-surgery decomposition into atomic tasks."
+        ),
+    )
+    plan.add_argument(
+        "issue",
+        metavar="ISSUE_OR_FILE",
+        help="Jira issue key (e.g. RTR-4697) or statement/JSON file",
+    )
+    plan.add_argument(
+        "--issue-type",
+        metavar="TYPE",
+        help="override issue type (e.g. Story, Task, Epic, Bug)",
+    )
+    plan.add_argument(
+        "--summary",
+        metavar="TEXT",
+        help="override issue summary",
+    )
+    plan.add_argument(
+        "--check-only",
+        action="store_true",
+        help="run fitness examination only, omit decomposition plan",
+    )
+    plan.add_argument(
+        "--pre-op",
+        action="store_true",
+        help="force pre-surgery decomposition check",
+    )
+    plan.add_argument(
+        "--output-tracking",
+        metavar="FILE",
+        help="write generated markdown tracking ledger to FILE",
+    )
+    plan.add_argument(
+        "--template",
+        metavar="FILE",
+        help="custom markdown template file path",
+    )
+    plan.add_argument(
+        "--json",
+        action="store_true",
+        help="emit structured JSON output",
+    )
     for command in (
         down,
         status,
@@ -3460,6 +3509,20 @@ def main() -> None:
             _cost(args.json, args.run_id, args.hub)
         elif args.command == "export-metrics":
             _export_metrics(args.out, args.hub)
+        elif args.command == "plan":
+            from .plan import run_plan_command
+
+            exit_code = run_plan_command(
+                args.issue,
+                issue_type=args.issue_type,
+                summary=args.summary,
+                check_only=args.check_only,
+                as_json=args.json,
+                output_tracking=args.output_tracking,
+                template_path=args.template,
+            )
+            if exit_code and args.check_only:
+                raise SystemExit(exit_code)
         else:
             import anyio
 

@@ -207,6 +207,34 @@ database, and resuming agents. The operator performs the raw database edits.
    and only after verifying that the old harness and launcher are stopped.
    Confirm the original conversation resumes and hand control back to Alice.
 
+## Fitness-for-work examination and pre-surgery check
+
+Denise performs pre-admission screening and surgical planning for proposed work items
+before they are submitted to the hub (`robomate plan` or `scripts/plan-story.py`):
+
+1. **Fitness-for-Work Examination (Medical Clearance):**
+   - **Epic / Feature:** Refused (`REJECTED_OUT_OF_SCOPE`). Capability-level containers
+     must be decomposed into Stories before single-PR admission.
+   - **Story:** Referred for pre-surgery decomposition (`REFERRED_PRE_SURGERY`). A Story
+     must not be submitted directly as a single PR; it must be decomposed into discrete
+     child Tasks (~300–500 LOC each).
+   - **Task / Subtask / Bug:** Assessed against the single-PR scope budget (<= 4 explicit
+     acceptance criteria, focused on <= 2 architectural domains, ~300–500 LOC). If within
+     budget, it receives `CLEARED_STANDALONE` clearance. If scope is bloated, it is referred
+     for decomposition.
+
+2. **Pre-Surgery Check (Decomposition & Pre-Op Planning):**
+   - For Stories or complex procedures, prepares a 6-stage surgical decomposition plan:
+     1. Interface & State Foundation (data structures, initial state, unblocked)
+     2. Primary Behavioral Logic (core switch/mode transitions, blocked by 1)
+     3. Variable Controls and Scaling (rotary/potentiometer inputs, clamping, blocked by 1)
+     4. Electrical & Power Lifecycle Dependencies (bus drop, restoration, blocked by 2, 3)
+     5. Consuming Subsystem Interface (visual system / bus output data packing, blocked by 2, 3)
+     6. Integration, DoD Verification, and Handoff (full test suite, smoke test handoff, blocked by 1-5)
+   - Evaluates the pre-op Definition of Ready (DoR) checklist.
+   - Formulates the post-operative Definition of Done (DoD) checklist.
+   - Generates the surgical tracking ledger markdown file (`--output-tracking <file>`).
+
 ## Authentication, evidence and reports
 
 For Claude Code and Codex, `agent-launcher.py doctor` uses the operator's
