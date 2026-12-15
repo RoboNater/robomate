@@ -1,0 +1,129 @@
+name: Tag Release
+
+# Publishes a release when a vX.Y.Z or vX.Y.Z-rc.N tag is pushed, with the
+# Windows wizard pinned to the tag's commit attached. A candidate tag gets a
+# pre-release. A tag that already has a release is left alone: a release
+# published from the UI pushes its tag too, and Publish Installer (where
+# present) handles that release. A release this workflow creates with its own
+# token starts no other workflow, so the wizard is never built twice.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      create: ${{ steps.check.outputs.create }}
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - name: Check tag and existing release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]] || {
+            echo "::error::Tag $TAG is not vX.Y.Z or vX.Y.Z-rc.N"
+            exit 1
+          }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it alone."
+            echo "create=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "create=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-rc.* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.create == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve tag commit
+        id: release
+        shell: bash
+        run: |
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$sha:scripts/install-tool.py"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Building installer for robomate commit $sha"
+
+      - name: Build installer
+        working-directory: installer
+        shell: pwsh
+        env:
+          ROBOMATE_SHA: ${{ steps.release.outputs.sha }}
+          ROBOMATE_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.12.0 -y --no-progress
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          & $makensis /WX "/DROBOMATE_REF=$env:ROBOMATE_SHA" "/DROBOMATE_VERSION=$env:ROBOMATE_VERSION" robomate-setup.nsi
+          $exe = "robomate-setup-$env:ROBOMATE_VERSION.exe"
+          if (-not (Test-Path $exe -PathType Leaf)) { throw "makensis did not produce $exe" }
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: robomate-setup-${{ needs.check.outputs.version }}
+          path: installer/robomate-setup-${{ needs.check.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: robomate-setup-${{ needs.check.outputs.version }}
+
+      - name: Create release with installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.check.outputs.prerelease }}
+          EXE: robomate-setup-${{ needs.check.outputs.version }}.exe
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$EXE" --clobber
+            exit 0
+          fi
+          flags=(--verify-tag --generate-notes --title "$TAG")
+          if [[ "$PRERELEASE" == true ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG" "${flags[@]}" "$EXE"

@@ -65,6 +65,9 @@ uses the same supported installer and optional source checkout at that commit.
 When the owner publishes a release, the **Publish Installer** workflow attaches
 `robomate-setup-<version>.exe`, built for the release tag's commit, to that
 release. It only uploads: the owner creates the tag, the release and its notes.
+Pushing a `vX.Y.Z` or `vX.Y.Z-rc.N` tag that has no release yet makes the
+**Tag Release** workflow create one, with generated notes and the installer
+attached; a candidate becomes a pre-release.
 Release downloads are gated on [Windows desktop validation](https://github.com/RoboNater/robomate/issues/993).
 
 For preview testing, install MSYS2 and Git for Windows first and make Git and
