@@ -131,6 +131,8 @@ if argv[:1] == ["--version"]:
     raise SystemExit(0)
 
 if argv[:2] == ["tool", "dir"]:
+    if config.get("fail_tool_dir") == ("bin" if "--bin" in argv else "dir"):
+        stop("error: fake tool dir failed", 2)
     if "--bin" in argv:
         value = os.environ.get("UV_TOOL_BIN_DIR") or config.get("default_bin")
     else:
@@ -503,6 +505,7 @@ def test_script_is_one_stdlib_file_with_a_pep_723_header() -> None:
         "subprocess",
         "sys",
         "tempfile",
+        "typing",
     }
     tree = ast.parse(source)
     imported: set[str] = set()
@@ -621,6 +624,49 @@ def test_step_6_failure_reports_the_uninstall_message(fakes: FakeTools) -> None:
     assert "step 6 (verify install) failed" in result.stderr
     assert "uv tool uninstall robomate" in result.stderr
     assert len(install_calls(fakes)) == 2
+
+
+@pytest.mark.parametrize(("which", "words"), [("dir", "tool dir"), ("bin", "tool dir --bin")])
+def test_a_tool_dir_failure_before_step_5_leaves_the_install_unchanged(
+    fakes: FakeTools, which: str, words: str
+) -> None:
+    fakes.set_uv(fail_tool_dir=which)
+    result = fakes.run("--ref", NEW_SHA)
+    assert result.returncode == 1
+    assert f"step 5 (install) not started: uv {words} exited 2" in result.stderr
+    assert "error: fake tool dir failed" in result.stderr
+    assert "existing robomate install was not changed" in result.stderr
+    assert "uv tool uninstall robomate" not in result.stderr
+    assert "Stop any running hubs and agents" not in result.stderr
+    assert len(install_calls(fakes)) == 1  # only the staged install ran
+
+
+@pytest.mark.parametrize("bin_query", [False, True], ids=["tool dir", "tool dir --bin"])
+def test_a_tool_dir_query_that_cannot_start_leaves_the_install_unchanged(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bin_query: bool,
+) -> None:
+    assert fakes.run("--ref", OLD_SHA).returncode == 0
+    module = _load_script()
+    patch_environment(monkeypatch, fakes)
+    real_run = module.subprocess.run
+
+    def refuse_the_query(command: list[str], **kwargs: Any) -> Any:
+        if command[1:3] == ["tool", "dir"] and ("--bin" in command) == bin_query:
+            raise PermissionError("access denied")
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", refuse_the_query)
+
+    assert module.main(["--ref", NEW_SHA]) == 1
+    _, err = capsys.readouterr()
+    assert "step 5 (install) not started: could not run " in err
+    assert "access denied" in err
+    assert err.rstrip().endswith(module.UNCHANGED)
+    assert "Stop any running hubs and agents" not in err
+    assert len(install_calls(fakes)) == 3  # existing install, then only the new staged install
 
 
 def test_temporary_directory_is_removed_after_success(fakes: FakeTools) -> None:
@@ -953,23 +999,222 @@ def patch_environment(monkeypatch: pytest.MonkeyPatch, fakes: FakeTools) -> None
         monkeypatch.setenv(name, value)
 
 
-def test_running_tool_programs_match_the_environment_and_launcher_paths(
+def held_by_a_service(module: Any, fakes: FakeTools) -> list[Any]:
+    """robomate held by a service, as `opencode serve --service` holds its bridge (#1008).
+
+    The bin directory also runs uv (this command's parent) and Claude Code,
+    neither of which is robomate.
+    """
+
+    process = module.RunningProcess
+    service = fakes.root / "opencode" / "opencode-service.exe"
+    return [
+        process(300, 4, str(service)),
+        process(301, 300, str(fakes.bin_dir / "robomate.exe")),
+        process(302, 301, str(fakes.tools / "robomate" / "Scripts" / "python.exe")),
+        process(303, 302, str(fakes.root / "python" / "python.exe")),
+        process(400, 4, str(fakes.bin_dir / "uv.exe")),
+        process(os.getpid(), 400, sys.executable),
+        process(401, 4, str(fakes.bin_dir / "claude.exe")),
+    ]
+
+
+def test_running_tool_programs_match_only_robomate_and_name_its_starter(
     fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module = _load_script()
-    tool_program = fakes.tools / "robomate" / "Scripts" / "python.exe"
-    launcher = fakes.bin_dir / "robomate.exe"
-    unrelated = fakes.root / "other" / "python.exe"
+    processes = held_by_a_service(module, fakes)
+    monkeypatch.setattr(module, "windows_processes", lambda: processes)
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    service = processes[0]
+    assert blockers == [
+        module.Blocker(301, str(fakes.bin_dir / "robomate.exe"), service, False),
+        module.Blocker(
+            302, str(fakes.tools / "robomate" / "Scripts" / "python.exe"), service, False
+        ),
+    ]
+
+
+@pytest.mark.parametrize("name", ["robomate.exe", "robomate.cmd", "robomate.bat"])
+def test_each_robomate_launcher_in_the_bin_directory_matches(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    launcher = str(fakes.bin_dir / name)
+    monkeypatch.setattr(module, "windows_processes", lambda: [process(301, 4, launcher)])
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    assert [(blocker.pid, blocker.image) for blocker in blockers] == [(301, launcher)]
+
+
+def test_a_starter_is_omitted_or_unnamed_when_it_cannot_be_read(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    launcher = str(fakes.bin_dir / "robomate.exe")
+    processes = [
+        process(301, 999, launcher),  # its parent has exited
+        process(500, 4, None),  # another user's process: no image
+        process(501, 500, launcher),
+        process(601, 602, launcher),  # reused PIDs make a cycle of robomate parents
+        process(602, 601, launcher),
+    ]
+    monkeypatch.setattr(module, "windows_processes", lambda: processes)
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    assert [(blocker.pid, blocker.starter) for blocker in blockers] == [
+        (301, None),
+        (501, processes[1]),
+        (601, None),
+        (602, None),
+    ]
+    _, detail = module.blocking_report(blockers)
+    assert f"PID 501: {launcher}, started by PID 500 (stop with: taskkill -F -PID 501)" in detail
+
+
+def test_this_command_is_never_listed_even_from_the_tool_interpreter(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    tool_python = str(fakes.tools / "robomate" / "Scripts" / "python.exe")
+    monkeypatch.setattr(module, "windows_processes", lambda: [process(os.getpid(), 4, tool_python)])
+
+    assert module.running_tool_programs(fakes.tools, fakes.bin_dir) == []
+
+
+def test_launcher_names_match_only_the_files_not_paths_under_them(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    under_launchers = [
+        str(fakes.bin_dir / name / "uv.exe")
+        for name in ("robomate.exe", "robomate.cmd", "robomate.bat")
+    ]
+    deep_tool_program = str(fakes.tools / "robomate" / "Lib" / "site-packages" / "x" / "y.exe")
     monkeypatch.setattr(
         module,
-        "windows_process_images",
-        lambda: [(101, str(tool_program)), (102, str(launcher)), (103, str(unrelated))],
+        "windows_processes",
+        lambda: [
+            *(process(301 + i, 4, path) for i, path in enumerate(under_launchers)),
+            process(400, 4, deep_tool_program),
+        ],
     )
 
-    assert module.running_tool_programs(fakes.tools, fakes.bin_dir) == [
-        (101, str(tool_program)),
-        (102, str(launcher)),
-    ]
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    assert [(blocker.pid, blocker.image) for blocker in blockers] == [(400, deep_tool_program)]
+
+
+def test_a_reused_parent_pid_is_not_named_as_the_starter(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    launcher = str(fakes.bin_dir / "robomate.exe")
+    service = process(10, 4, str(fakes.root / "service.exe"), created=100)
+    unrelated = process(11, 4, str(fakes.root / "unrelated.exe"), created=300)
+    monkeypatch.setattr(
+        module,
+        "windows_processes",
+        lambda: [
+            service,
+            process(20, 10, launcher, created=200),  # its real parent, still running
+            unrelated,
+            process(21, 11, launcher, created=200),  # PID 11 was reused after its parent exited
+        ],
+    )
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    assert [(blocker.pid, blocker.starter) for blocker in blockers] == [(20, service), (21, None)]
+    _, detail = module.blocking_report(blockers)
+    assert "unrelated.exe" not in detail
+
+
+@pytest.mark.parametrize(
+    ("parent_created", "child_created"),
+    [(None, 200), (300, None)],
+    ids=["parent-time-unknown", "child-time-unknown"],
+)
+def test_a_parent_is_still_named_when_one_creation_time_is_unknown(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    parent_created: int | None,
+    child_created: int | None,
+) -> None:
+    # Only two known times can show a reused PID, so one unknown time keeps the link.
+    module = _load_script()
+    process = module.RunningProcess
+    service = process(10, 4, str(fakes.root / "service.exe"), created=parent_created)
+    launcher = str(fakes.bin_dir / "robomate.exe")
+    monkeypatch.setattr(
+        module,
+        "windows_processes",
+        lambda: [service, process(20, 10, launcher, created=child_created)],
+    )
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+
+    assert blockers == [module.Blocker(20, launcher, service, False)]
+
+
+def test_a_reused_parent_pid_does_not_make_robomate_an_ancestor_of_this_command(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    launcher = str(fakes.bin_dir / "robomate.exe")
+    monkeypatch.setattr(
+        module,
+        "windows_processes",
+        lambda: [
+            # This command's real parent exited and robomate later took its PID.
+            process(301, 4, launcher, created=600),
+            process(os.getpid(), 301, sys.executable, created=500),
+        ],
+    )
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+    cause, detail = module.blocking_report(blockers)
+
+    assert blockers == [module.Blocker(301, launcher, None, False)]
+    assert cause == "robomate is running from the existing tool environment or launcher"
+    assert "taskkill -F -PID 301" in detail
+
+
+def test_a_robomate_ancestor_of_this_command_is_not_offered_to_stop(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    process = module.RunningProcess
+    launcher = str(fakes.bin_dir / "robomate.exe")
+    service = process(300, 4, str(fakes.root / "service.exe"))
+    monkeypatch.setattr(
+        module,
+        "windows_processes",
+        lambda: [service, process(301, 300, launcher), process(os.getpid(), 301, sys.executable)],
+    )
+
+    blockers = module.running_tool_programs(fakes.tools, fakes.bin_dir)
+    cause, detail = module.blocking_report(blockers)
+
+    assert blockers == [module.Blocker(301, launcher, service, True)]
+    assert cause == "this install command runs inside robomate"
+    assert (
+        f"PID 301: {launcher}, started by PID 300: {service.image} "
+        "(this install command runs inside it)"
+    ) in detail
+    assert "from a shell that robomate did not start" in detail
+    assert module.RESTART_STARTER in detail
+    assert "taskkill" not in detail
 
 
 def test_running_tool_preflight_preserves_the_existing_install(
@@ -980,20 +1225,28 @@ def test_running_tool_preflight_preserves_the_existing_install(
     assert fakes.run("--ref", OLD_SHA).returncode == 0
     module = _load_script()
     patch_environment(monkeypatch, fakes)
-    monkeypatch.setattr(
-        module,
-        "running_tool_programs",
-        lambda tool_dir, bin_dir: [(1234, str(tool_dir / "robomate" / "Scripts" / "python.exe"))],
-        raising=False,
-    )
+    processes = held_by_a_service(module, fakes)
+    monkeypatch.setattr(module, "windows_processes", lambda: processes)
 
     assert module.main(["--ref", NEW_SHA]) == 1
     _, err = capsys.readouterr()
-    assert "step 5 (install) failed" in err
-    assert "robomate is running from the existing tool environment or launcher" in err
-    assert "PID 1234" in err
-    assert "Stop-Process -Id 1234" in err
-    assert "existing robomate install was not changed" in err
+    service = str(fakes.root / "opencode" / "opencode-service.exe")
+    tool_python = str(fakes.tools / "robomate" / "Scripts" / "python.exe")
+    assert (
+        "step 5 (install) not started: "
+        "robomate is running from the existing tool environment or launcher"
+    ) in err
+    assert (
+        f"PID 301: {fakes.bin_dir / 'robomate.exe'}, started by PID 300: {service} "
+        "(stop with: taskkill -F -PID 301)"
+    ) in err
+    assert (
+        f"PID 302: {tool_python}, started by PID 300: {service} (stop with: taskkill -F -PID 302)"
+    ) in err
+    assert "may need restarting or reloading" in err and "`opencode reload`" in err
+    assert err.rstrip().endswith(module.UNCHANGED)
+    for absent in ("uv.exe", "claude.exe", "PID 303", "Stop-Process", "Stop any running hubs"):
+        assert absent not in err
     assert len(install_calls(fakes)) == 3  # existing install, then only the new staged install
     help_result = subprocess.run(
         [str(fakes.bin_dir / fakes.executable_name), "--help"],

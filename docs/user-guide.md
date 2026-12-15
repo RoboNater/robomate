@@ -33,9 +33,21 @@ the real install is reported so you can stop hubs and agents and run the
 command again.
 
 The same command upgrades and repairs an install. Stop hubs and agents first:
-the script does not stop or detect them, and a tool that is still running can
-make the install fail. A failure names the step, shows uv's or git's own error,
-and says whether the existing install was left alone.
+the script never stops them, and a robomate process that is still running can
+make the install fail. On Windows, just before replacing the install, the script
+checks for programs running from the robomate tool environment or its
+`robomate` launcher (other programs in uv's tool bin directory, uv included,
+don't count). If it finds any, it leaves the existing install unchanged, exits
+1 with step 5 not started, and lists each one with a `taskkill -F -PID <pid>`
+command to stop it. When the program that started it, such as an agent or a
+background service, is still running, the list names it (by PID alone when its
+path can't be read). That agent or service may need restarting or reloading
+afterwards (for OpenCode, `opencode reload`). If the install command itself runs
+inside robomate, for example in a shell that robomate started, the script
+offers no kill command for that process, since stopping it would stop the
+install too: run the command again from a shell that robomate did not start. On
+POSIX, and for anything the check can't see, a failure names the step, shows
+uv's or git's own error, and says whether the existing install was left alone.
 
 `uv tool upgrade robomate` is not the upgrade path: it does not apply the
 locked pins and does not verify the result.
