@@ -50,6 +50,9 @@ and can run after you remove any temporary checkout.
 The **Build Installer** workflow produces a seven-day test artifact for a
 selected commit, branch, or tag. The wizard displays the resolved commit and
 uses the same supported installer and optional source checkout at that commit.
+When the owner publishes a release, the **Publish Installer** workflow attaches
+`robomate-setup-<version>.exe`, built for the release tag's commit, to that
+release. It only uploads: the owner creates the tag, the release and its notes.
 Release downloads are gated on [Windows desktop validation](https://github.com/RoboNater/robomate/issues/993).
 
 For preview testing, install MSYS2 and Git for Windows first and make Git and

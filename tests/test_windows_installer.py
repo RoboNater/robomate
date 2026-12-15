@@ -1,4 +1,4 @@
-"""Regression checks for the artifact-only Windows installer."""
+"""Regression checks for the Windows installer wizard and its build and publish workflows."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SETUP = ROOT / "installer" / "setup.sh"
 WIZARD = ROOT / "installer" / "robomate-setup.nsi"
 BUILD = ROOT / ".github" / "workflows" / "build-installer.yml"
+PUBLISH = ROOT / ".github" / "workflows" / "publish-installer.yml"
 NATIVE_TEST = ROOT / ".github" / "workflows" / "test-installer.yml"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 BASH = shutil.which("bash")
@@ -332,3 +333,90 @@ def test_build_is_manual_and_only_uploads_a_short_lived_test_artifact() -> None:
     assert not re.search(r"\bgh\s+release\b", workflow)
     artifact = workflow.split("      - name: Upload test artifact", 1)[1]
     assert "retention-days: 7" in artifact
+
+
+def _job(workflow: str, name: str) -> str:
+    body = workflow.split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"\n  [\w-]+:\n", body, maxsplit=1)[0]
+
+
+def _run_blocks(workflow: str) -> list[str]:
+    return re.findall(r"(?ms)^ +run: \|\n(.*?)(?=^ {0,6}\S|\Z)", workflow)
+
+
+def test_publish_runs_only_for_a_published_release() -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    events = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert re.findall(r"(?m)^  ([\w-]+):", events) == ["release"]
+    assert re.findall(r"(?m)^    types: (.+)$", events) == ["[published]"]
+
+
+def test_publish_grants_write_only_to_the_upload_job() -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    top = workflow.split("\njobs:\n", 1)[0]
+    assert re.findall(r"(?m)^  contents:\s*(\S+)$", top) == ["read"]
+    assert "permissions:" not in _job(workflow, "build")
+    assert re.findall(r"(?m)^\s+contents:\s*(\S+)$", _job(workflow, "publish")) == ["write"]
+    assert workflow.count("persist-credentials: false") == 2
+
+
+def test_publish_pins_actions_by_commit() -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    uses = re.findall(r"uses: ([^@\s]+)@(\S+)", workflow)
+    assert {action for action, _ in uses} == {
+        "actions/checkout",
+        "actions/upload-artifact",
+        "actions/download-artifact",
+    }
+    assert all(re.fullmatch(r"[0-9a-f]{40}", ref) for _, ref in uses)
+
+
+def test_publish_pins_the_wizard_to_the_release_tags_commit() -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    build = _job(workflow, "build")
+    assert "ref: refs/tags/${{ github.event.release.tag_name }}" in build
+    resolve = build.split("      - name: Resolve release commit and version", 1)[1]
+    resolve, compile_ = resolve.split("      - name: Build installer", 1)
+    assert "git -C release rev-parse --verify 'HEAD^{commit}'" in resolve
+    assert '[[ "$sha" =~ ^[0-9a-f]{40}$ ]]' in resolve
+    assert "ROBOMATE_SHA: ${{ steps.release.outputs.sha }}" in compile_
+    assert '"/DROBOMATE_REF=$env:ROBOMATE_SHA"' in compile_
+    assert re.findall(r"choco install nsis --version=(\S+)", build) == re.findall(
+        r"choco install nsis --version=(\S+)", BUILD.read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    ("tag", "accepted"),
+    [
+        ("v0.2.0", True),
+        ("v0.10.3", True),
+        ("v0.2.0-rc.1", True),
+        ("v0.2", False),
+        ("0.2.0", False),
+        ("v0.2.0-beta", False),
+        ("v0.2.0-rc.0", False),
+        ("v01.2.0", False),
+        ("installer-v0.2.0", False),
+    ],
+)
+def test_publish_accepts_only_release_and_candidate_tags(tag: str, accepted: bool) -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    pattern = re.findall(r'\[\[ "\$TAG" =~ (\S+) \]\]', workflow)
+    assert len(pattern) == 1
+    assert (re.fullmatch(pattern[0], tag) is not None) is accepted
+
+
+def test_publish_never_creates_or_edits_a_release() -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    commands = re.findall(r"\bgh\s+release\s+(\w+)", workflow)
+    assert commands == ["upload"]
+    assert "softprops/" not in workflow
+
+
+def test_publish_keeps_release_text_out_of_scripts() -> None:
+    workflow = PUBLISH.read_text(encoding="utf-8")
+    blocks = _run_blocks(workflow)
+    assert len(blocks) == 3
+    for block in blocks:
+        assert "${{" not in block
