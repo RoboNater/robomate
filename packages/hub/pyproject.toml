@@ -1,6 +1,6 @@
 [project]
 name = "agent-hub"
-version = "0.1.0"
+version = "0.2.0"
 description = "A2A server and Alice-facing hub"
 license = "MIT"
 license-files = ["LICENSE"]

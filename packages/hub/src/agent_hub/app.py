@@ -23,6 +23,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.accounting import CallRecord
 from agent_hub_common.clock import utcnow_iso
+from agent_hub_common.compatibility import installed_version
 from agent_hub_common.discovery import repository_dir
 from agent_hub_common.startup import stage
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
@@ -242,7 +243,7 @@ def create_app(
 
     app = FastAPI(
         title="Agent Comms Hub",
-        version="0.1.0",
+        version=installed_version("agent-hub"),
         lifespan=lifespan,
         # Every route is hand-written and excluded from the schema, so the
         # generated docs would describe nothing while widening the public

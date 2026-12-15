@@ -31,6 +31,8 @@ from agent_hub_common import (
     read_token_file,
     reserve_stdout,
 )
+from agent_hub_common.compatibility import installed_version, source_revision
+from agent_hub_common.constants import UNKNOWN
 from agent_hub_common.discovery import (
     BINDING_FILENAME,
     HUB_ID_ENV,
@@ -94,8 +96,6 @@ if TYPE_CHECKING:
     from agent_hub.forge_preflight import PreflightCheck
     from agent_hub.gitlab_gate import GitLabProject
     from agent_hub.merge_gate import GitHubProject
-
-VERSION = "0.1.0"
 
 
 DEFAULT_BASE_PORT = 8420
@@ -561,7 +561,7 @@ async def _run_up(args: argparse.Namespace, repo: Repository, placement: HubPlac
             "port": port,
             "pid": os.getpid(),
             "started_at": datetime.now(UTC).isoformat(),
-            "robomate_version": VERSION,
+            "robomate_version": installed_version("robomate-cli"),
         }
 
         def started() -> None:
@@ -2914,8 +2914,36 @@ async def _mcp(args: argparse.Namespace, stdout: Any) -> None:
     )
 
 
+class _ShowVersion(argparse.Action):
+    """Resolve the commit only for --version, never from the caller's checkout."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        package = Path(__file__).resolve().parent
+        root = next(
+            (
+                parent
+                for parent in package.parents
+                if package == parent / "packages/cli/src/robomate"
+            ),
+            None,
+        )
+        revision = source_revision(root)
+        suffix = "" if revision == UNKNOWN else f" ({revision})"
+        print(f"robomate {installed_version('robomate-cli')}{suffix}")
+        parser.exit()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="robomate")
+    parser.add_argument(
+        "--version", action=_ShowVersion, nargs=0, help="show version and known commit"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     up = commands.add_parser("up", help="run this checkout's hub in the foreground")
     up.add_argument(
