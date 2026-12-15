@@ -17,10 +17,28 @@ Run one command, the same on POSIX and Windows:
 uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
 ```
 
-It installs the tip of `main`, prints the full commit SHA it installed, and
-verifies the result. Pass `--ref <sha|branch|tag>` to install a reviewed
-revision, or `--repository <url|path>` for a fork. From a checkout, run
-`uv run --no-project scripts/install-tool.py`.
+The script selects the highest final `vX.Y.Z` tag by number, ignoring release
+candidates. Until a final tag exists it announces that it will install `main`.
+It prints the chosen ref and full commit and verifies the result. Run
+`robomate --version` anywhere to see the version and commit when known.
+
+Append `--ref main` for the newest code, or `--ref <sha|branch|tag>` for a
+full commit SHA, branch or tag. Use `--repository <url|path>` for a fork.
+From a checkout, run `uv run --no-project scripts/install-tool.py`. The URL
+above always fetches the script from `main`, so it must continue to install
+older releases.
+
+Without `--ref`, the installer leaves a newer installation unchanged. It also
+stops if it cannot verify that the installed version is no higher and the
+installed commit is the target or its ancestor. A build from `main` can be
+ahead even at the same version. Choose `--ref main` to stay current or, for
+example, `--ref v0.2.0` to move explicitly to that release.
+
+**Before downgrading**, stop hubs and agents and back up hub state. The
+installer changes only the tool. It never rolls back a hub database. If newer
+code has upgraded the schema beyond what the older hub supports, that hub
+refuses to start. Reinstall the compatible newer code or restore a matching
+pre-upgrade backup while stopped. Restoring loses changes since the backup.
 
 The script exports the revision's locked runtime pins and applies them to the
 tool environment, so the installed versions are the ones the dependency license

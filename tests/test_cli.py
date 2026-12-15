@@ -14,10 +14,12 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import urllib.request
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
 
@@ -688,6 +690,7 @@ def test_up_down_reuse_and_duplicate(repository: tuple[Path, dict[str, str]]) ->
     try:
         info = await_hub(root, first)
         assert info["hub_id"]
+        assert info["robomate_version"] == version("robomate-cli")
         # A new hub keeps its state beside its agent worktrees, not in the checkout
         # (spec §4), and its token alone in a directory of its own (spec §12).
         namespace = root.parent / "repo.robomate" / "repo"
@@ -6537,3 +6540,23 @@ def test_status_names_an_unjudged_fallback_without_a_warning(
     assert "WARNING:" not in output
     line = "    wait profile: launch mode unknown, 100 s hold (fallback)"
     assert (line in output) is noted
+
+
+def test_workspace_versions_match() -> None:
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    for pattern in project["tool"]["uv"]["workspace"]["members"]:
+        for member in root.glob(pattern):
+            metadata = tomllib.loads((member / "pyproject.toml").read_text(encoding="utf-8"))
+            assert metadata["project"]["version"] == project["project"]["version"], member
+
+
+def test_version_outside_checkout(tmp_path: Path) -> None:
+    result = _run_cli([CLI, "--version"], cwd=tmp_path, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    expected = f"robomate {version('robomate-cli')}"
+    root = Path(__file__).resolve().parents[1]
+    if (root / ".git").exists():
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, encoding="utf-8")
+        expected += f" ({sha.strip()})"
+    assert result.stdout.strip() == expected

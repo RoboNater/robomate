@@ -11,9 +11,11 @@ The same command works on POSIX and Windows:
 
 Options:
 
-    --ref <sha|branch|tag>   Revision to install (default: main).
+    --ref <sha|branch|tag>   Choose explicitly, including a downgrade.
     --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
 
+By default choose the highest final vX.Y.Z tag, falling back to main before
+the first release. Refuse possible downgrades unless --ref is explicit.
 A revision other than a full 40-character commit SHA is resolved as a branch,
 then as a tag. The install is first staged in a temporary tool directory and
 verified there, so a failure never touches the existing robomate tool. The real
@@ -40,7 +42,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 PROG = "install-tool.py"
-DEFAULT_REF = "main"
 DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
 MINIMUM_UV = (0, 12, 18)
 
@@ -270,6 +271,20 @@ def ls_remote(git: str, repository: str, kind: str, *patterns: str) -> list[tupl
         if sha and name:
             refs.append((name, sha))
     return refs
+
+
+def default_revision(git: str, repository: str) -> tuple[str, str]:
+    tags = dict(ls_remote(git, repository, "--tags"))
+    finals = {
+        tuple(map(int, match.groups())): name
+        for name in tags
+        if (match := re.fullmatch(r"refs/tags/v([0-9]+)\.([0-9]+)\.([0-9]+)", name))
+    }
+    if not finals:
+        print("No final release tags found. Installing main.")
+        return "main", resolve_ref(git, repository, "main")
+    name = finals[max(finals)]
+    return name.removeprefix("refs/tags/"), tags.get(name + "^{}", tags[name])
 
 
 def resolve_ref(git: str, repository: str, ref: str) -> str:
@@ -729,12 +744,70 @@ def on_path(directory: Path) -> bool:
     return any(entry and os.path.normcase(os.path.realpath(entry)) == target for entry in entries)
 
 
-def run_install(ref: str, repository: str) -> None:
+def is_ancestor(git: str, source: Path, commit: str, sha: str) -> bool:
+    # Pin export fetched only the target commit. Fetch its history for ancestry,
+    # including installs from main with an identical version.
+    for args in (
+        ["fetch", "--unshallow", "--no-tags", "origin", sha],
+        ["merge-base", "--is-ancestor", commit, sha],
+    ):
+        if run([git, *args], 5, cwd=source, not_started=True).returncode:
+            return False
+    return True
+
+
+def guard_upgrade(git: str, source: Path, tool_dir: Path, ref: str, target: dict[str, str]) -> None:
+    """Allow unattended replacement only when the installed build precedes the target."""
+    if not (tool_dir / "robomate").exists():
+        return
+
+    # The existing tool may predate --version. Read its isolated metadata without
+    # importing robomate or writing bytecode into the installation.
+    probe = """
+import importlib.metadata, json
+tool = importlib.metadata.distribution("robomate")
+commit = json.loads(tool.read_text("direct_url.json"))["vcs_info"]["commit_id"]
+print(tool.version, commit)
+"""
+    try:
+        python = tool_python(5, tool_dir)
+        done = run([str(python), "-IB", "-c", probe], 5)
+        installed = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+) ([0-9a-fA-F]{40})", done.stdout.strip())
+    except Failure:
+        installed = None
+    reason = "could not verify the installed version and commit"
+    if (
+        installed
+        and done.returncode == 0
+        and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", target["version"])
+    ):
+        version, commit = installed.groups()
+        sha = target["commit"]
+        reason = f"installed robomate {version} ({commit}) may be newer than {ref} ({sha})"
+        current = tuple(map(int, version.split(".")))
+        requested = tuple(map(int, target["version"].split(".")))
+        if current <= requested and (
+            commit.lower() == sha.lower() or is_ancestor(git, source, commit, sha)
+        ):
+            return
+
+    choice = "Use --ref main for newest code"
+    if ref != "main":
+        choice += f" or --ref {ref} to explicitly install {ref}"
+    fail(5, reason, f"Refusing a possible downgrade. {choice}.", not_started=True)
+
+
+def run_install(ref: str | None, repository: str) -> None:
     git = find_git()
     uv = find_uv()
     require_uv_version(uv)
     location = repository_location(repository)
-    sha = resolve_ref(git, location, ref)
+    automatic = ref is None
+    if ref is None:
+        ref, sha = default_revision(git, location)
+    else:
+        sha = resolve_ref(git, location, ref)
+    print(f"Ref: {ref}")
     print(f"Installing robomate {sha} from {location}", flush=True)
 
     scratch = Path(tempfile.mkdtemp(prefix=f"{PROG}-"))
@@ -745,9 +818,11 @@ def run_install(ref: str, repository: str) -> None:
         staged_tools = scratch / "staged-tools"
         staged_bin = scratch / "staged-bin"
         install(uv, 4, location, sha, constraints, excludes, staged_tools, staged_bin)
-        verify(4, staged_tools, staged_bin, sha, constraints, source, scratch)
+        target = verify(4, staged_tools, staged_bin, sha, constraints, source, scratch)
 
         tool_dir, bin_dir = uv_tool_dirs(uv)
+        if automatic:
+            guard_upgrade(git, source, tool_dir, ref, target)
         blockers = running_tool_programs(tool_dir, bin_dir)
         if blockers:
             cause, detail = blocking_report(blockers)
@@ -809,8 +884,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--ref",
-        default=DEFAULT_REF,
-        help="revision to install: a full commit SHA, a branch, or a tag (default: main)",
+        help="explicit full commit SHA, branch or tag (allows downgrades). Default: highest "
+        "final vX.Y.Z tag, ignoring candidates, or main if none. Use --ref main for newest code.",
     )
     parser.add_argument(
         "--repository",

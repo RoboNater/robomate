@@ -1,6 +1,6 @@
 [project]
 name = "robomate-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Operator CLI for per-repository robomate hubs"
 license = "MIT"
 license-files = ["LICENSE"]
