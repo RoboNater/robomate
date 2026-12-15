@@ -28,6 +28,14 @@ from timing import LIVENESS_S, wait_until_sync
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "install-tool.py"
 
+# Read DEFAULT_REPOSITORY from the script so tests stay in sync when the fork URL changes.
+_spec = importlib.util.spec_from_file_location("_install_tool_constants", SCRIPT)
+assert _spec is not None and _spec.loader is not None
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+DEFAULT_REPOSITORY: str = _mod.DEFAULT_REPOSITORY
+del _spec, _mod
+
 NEW_SHA = "9ab35b3ee6b01e47b395689cea0a6ae0a9f4ef1f"
 OLD_SHA = "6808405efae6f164a1e90da14784f260bfe29f32"
 TAG_OBJECT = "a" * 40
@@ -492,6 +500,7 @@ def test_script_is_one_stdlib_file_with_a_pep_723_header() -> None:
     allowed = {
         "__future__",
         "argparse",
+        "ctypes",
         "json",
         "os",
         "pathlib",
@@ -545,9 +554,7 @@ def test_usage_error_exits_2(fakes: FakeTools) -> None:
 def test_success_prints_version_commit_and_executable(fakes: FakeTools) -> None:
     result = fakes.run("--ref", NEW_SHA)
     assert result.returncode == 0, result.stderr
-    assert (
-        f"Installing robomate {NEW_SHA} from https://github.com/RoboNater/robomate" in result.stdout
-    )
+    assert f"Installing robomate {NEW_SHA} from {DEFAULT_REPOSITORY}" in result.stdout
     assert "robomate 0.1.0" in result.stdout
     assert f"Commit: {NEW_SHA}" in result.stdout
     assert f"Executable: {fakes.bin_dir / fakes.executable_name}" in result.stdout
@@ -586,7 +593,7 @@ def test_both_installs_never_pass_force_and_carry_excludes_and_pins(fakes: FakeT
             call["files"]["--excludes"]["path"],
             "--constraints",
             call["files"]["--constraints"]["path"],
-            f"git+https://github.com/RoboNater/robomate@{NEW_SHA}",
+            f"git+{DEFAULT_REPOSITORY}@{NEW_SHA}",
         ]
 
 
@@ -608,6 +615,7 @@ def test_real_failure_reports_step_5_guidance(fakes: FakeTools) -> None:
     assert result.returncode == 1
     assert "step 5 (install) failed" in result.stderr
     assert "Stop any running hubs and agents" in result.stderr
+    assert "existing robomate install is not usable" in result.stderr
     assert "existing robomate install was not changed" not in result.stderr
     assert len(install_calls(fakes)) == 2
 
@@ -688,7 +696,7 @@ def test_branch_is_resolved_with_ls_remote_heads(fakes: FakeTools) -> None:
     assert remote[0]["argv"] == [
         "ls-remote",
         "--heads",
-        "https://github.com/RoboNater/robomate",
+        DEFAULT_REPOSITORY,
         "refs/heads/main",
     ]
     assert install_source(fakes).endswith(f"@{NEW_SHA}")
@@ -705,7 +713,7 @@ def test_annotated_tag_uses_the_peeled_commit(fakes: FakeTools) -> None:
     assert remote[1]["argv"] == [
         "ls-remote",
         "--tags",
-        "https://github.com/RoboNater/robomate",
+        DEFAULT_REPOSITORY,
     ]
     assert install_source(fakes).endswith(f"@{NEW_SHA}")
     assert TAG_OBJECT not in install_source(fakes)
@@ -949,6 +957,79 @@ def patch_environment(monkeypatch: pytest.MonkeyPatch, fakes: FakeTools) -> None
     monkeypatch.delenv("UV", raising=False)
     for name, value in fakes.environment().items():
         monkeypatch.setenv(name, value)
+
+
+def test_running_tool_programs_match_the_environment_and_launcher_paths(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load_script()
+    tool_program = fakes.tools / "robomate" / "Scripts" / "python.exe"
+    launcher = fakes.bin_dir / "robomate.exe"
+    unrelated = fakes.root / "other" / "python.exe"
+    monkeypatch.setattr(
+        module,
+        "windows_process_images",
+        lambda: [(101, str(tool_program)), (102, str(launcher)), (103, str(unrelated))],
+    )
+
+    assert module.running_tool_programs(fakes.tools, fakes.bin_dir) == [
+        (101, str(tool_program)),
+        (102, str(launcher)),
+    ]
+
+
+def test_running_tool_preflight_preserves_the_existing_install(
+    fakes: FakeTools,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert fakes.run("--ref", OLD_SHA).returncode == 0
+    module = _load_script()
+    patch_environment(monkeypatch, fakes)
+    monkeypatch.setattr(
+        module,
+        "running_tool_programs",
+        lambda tool_dir, bin_dir: [(1234, str(tool_dir / "robomate" / "Scripts" / "python.exe"))],
+        raising=False,
+    )
+
+    assert module.main(["--ref", NEW_SHA]) == 1
+    _, err = capsys.readouterr()
+    assert "step 5 (install) failed" in err
+    assert "robomate is running from the existing tool environment or launcher" in err
+    assert "PID 1234" in err
+    assert "Stop-Process -Id 1234" in err
+    assert "existing robomate install was not changed" in err
+    assert len(install_calls(fakes)) == 3  # existing install, then only the new staged install
+    help_result = subprocess.run(
+        [str(fakes.bin_dir / fakes.executable_name), "--help"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert help_result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [OSError("access denied"), subprocess.TimeoutExpired(["robomate", "--help"], 10)],
+)
+def test_existing_install_status_does_not_mask_a_failed_usability_probe(
+    fakes: FakeTools, monkeypatch: pytest.MonkeyPatch, raised: BaseException
+) -> None:
+    module = _load_script()
+    executable = fakes.bin_dir / fakes.executable_name
+    executable.parent.mkdir(parents=True)
+    executable.write_text("placeholder", encoding="utf-8")
+
+    def fail_help(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise raised
+
+    monkeypatch.setattr(module.subprocess, "run", fail_help)
+    status = module.existing_install_status(fakes.bin_dir)
+
+    assert "Could not determine whether the existing robomate install is usable" in status
 
 
 def test_a_cleanup_failure_after_a_verified_install_prints_the_result(
