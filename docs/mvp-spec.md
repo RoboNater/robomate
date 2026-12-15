@@ -79,6 +79,11 @@ Install or upgrade robomate once per machine with one command that applies the
 revision's locked runtime pins, excludes pywin32 on every platform and verifies
 the tool environment:
 `uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py`.
+The script from `main` must support older releases. It prints the selected
+ref and commit, choosing the highest numeric final `vX.Y.Z` tag by default,
+ignoring candidates and announcing a fallback to `main` if none exists.
+It refuses possible downgrades unless given an explicit `--ref` (use
+`--ref main` for newest code). Installation never downgrades hub databases.
 [Tool install and upgrade](user-guide.md#install-robomate-as-a-tool)
 
 ```sh
