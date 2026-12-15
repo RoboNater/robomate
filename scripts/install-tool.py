@@ -204,6 +204,7 @@ def run(
     *,
     env: dict[str, str] | None = None,
     cwd: Path | None = None,
+    not_started: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -216,7 +217,7 @@ def run(
             check=False,
         )
     except OSError as exc:
-        fail(step, f"could not run {command[0]}: {exc}")
+        fail(step, f"could not run {command[0]}: {exc}", not_started=not_started)
 
 
 def uv_environment(overrides: dict[str, str] | None = None) -> dict[str, str]:
@@ -451,7 +452,7 @@ def uv_tool_dirs(uv: str) -> tuple[Path, Path]:
 
     dirs: list[Path] = []
     for command in ([uv, "tool", "dir"], [uv, "tool", "dir", "--bin"]):
-        done = run(command, 5, env=uv_environment())
+        done = run(command, 5, env=uv_environment(), not_started=True)
         if done.returncode != 0:
             words = " ".join(command[1:])
             fail(5, f"uv {words} exited {done.returncode}", output_of(done), not_started=True)
@@ -459,12 +460,18 @@ def uv_tool_dirs(uv: str) -> tuple[Path, Path]:
     return dirs[0], dirs[1]
 
 
-def is_in_tool_location(executable: str, locations: tuple[Path, ...]) -> bool:
-    """Return whether an executable is under a tool environment or launcher directory."""
+def normalized(path: str | Path) -> str:
+    """A path in the form two spellings of the same file compare equal in."""
 
-    candidate = os.path.normcase(os.path.realpath(executable))
+    return os.path.normcase(os.path.realpath(path))
+
+
+def is_in_tool_location(executable: str, locations: tuple[Path, ...]) -> bool:
+    """Return whether an executable is the location itself or anywhere under it."""
+
+    candidate = normalized(executable)
     for location in locations:
-        root = os.path.normcase(os.path.realpath(location))
+        root = normalized(location)
         try:
             if os.path.commonpath((candidate, root)) == root:
                 return True
@@ -475,11 +482,13 @@ def is_in_tool_location(executable: str, locations: tuple[Path, ...]) -> bool:
 
 
 class RunningProcess(NamedTuple):
-    """One process in the snapshot; ``image`` is None when it cannot be read."""
+    """One process in the snapshot; ``image`` and ``created`` are None when unreadable."""
 
     pid: int
     parent: int
     image: str | None
+    created: int | None = None
+    """Creation time as a Windows FILETIME count, to validate the parent link."""
 
 
 class Blocker(NamedTuple):
@@ -535,6 +544,9 @@ def windows_processes() -> list[RunningProcess]:
         ctypes.POINTER(wintypes.DWORD),
     ]
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    filetime = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, filetime, filetime, filetime, filetime]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
@@ -543,6 +555,7 @@ def windows_processes() -> list[RunningProcess]:
         return []
     processes: list[RunningProcess] = []
     path = ctypes.create_unicode_buffer(32768)
+    times = [wintypes.FILETIME() for _ in range(4)]
     try:
         entry = ProcessEntry()
         entry.dwSize = ctypes.sizeof(entry)
@@ -550,6 +563,7 @@ def windows_processes() -> list[RunningProcess]:
         while more:
             pid = int(entry.th32ProcessID)
             image = None
+            created = None
             if pid:
                 process = kernel32.OpenProcess(process_query_limited_information, False, pid)
                 if process:
@@ -559,9 +573,12 @@ def windows_processes() -> list[RunningProcess]:
                             process, 0, path, ctypes.byref(size)
                         ):
                             image = path.value
+                        if kernel32.GetProcessTimes(process, *map(ctypes.byref, times)):
+                            created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
                     finally:
                         kernel32.CloseHandle(process)
-            processes.append(RunningProcess(pid, int(entry.th32ParentProcessID), image))
+            parent = int(entry.th32ParentProcessID)
+            processes.append(RunningProcess(pid, parent, image, created))
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
@@ -571,30 +588,49 @@ def windows_processes() -> list[RunningProcess]:
 def running_tool_programs(tool_dir: Path, bin_dir: Path) -> list[Blocker]:
     """Return the Windows robomate programs running from the current tool install.
 
-    Only the ``<tool_dir>/robomate`` environment and robomate's own launchers
-    count: the bin directory also holds uv and other tools. Each one names the
-    nearest running ancestor that is not robomate, which an agent or service
-    usually is. A robomate program among this command's own ancestors is
-    marked, because stopping it would stop this command too.
+    Only the ``<tool_dir>/robomate`` environment and robomate's own launcher
+    files count: the bin directory also holds uv and other tools. Each one
+    names the nearest running ancestor that is not robomate, which an agent or
+    service usually is. A robomate program among this command's own ancestors
+    is marked, because stopping it would stop this command too.
     """
 
     processes = windows_processes()
     by_pid = {process.pid: process for process in processes}
-    locations = (tool_dir / "robomate", *(bin_dir / name for name in ROBOMATE_LAUNCHERS))
+    environment = (tool_dir / "robomate",)
+    launchers = {normalized(bin_dir / name) for name in ROBOMATE_LAUNCHERS}
 
     def is_robomate(process: RunningProcess) -> bool:
-        return process.image is not None and is_in_tool_location(process.image, locations)
+        if process.image is None:
+            return False
+        # The environment is a tree; a launcher is one file, never a directory.
+        return normalized(process.image) in launchers or is_in_tool_location(
+            process.image, environment
+        )
+
+    def parent_of(process: RunningProcess) -> RunningProcess | None:
+        # A recorded parent may have exited and its PID been reused by a later
+        # process: a parent created after its child is not the real one.
+        parent = by_pid.get(process.parent)
+        if parent is None or not parent.pid:
+            return None
+        stale = (
+            parent.created is not None
+            and process.created is not None
+            and parent.created > process.created
+        )
+        return None if stale else parent
 
     def ancestors(process: RunningProcess) -> list[RunningProcess]:
-        # A recorded parent may have exited and its PID been reused, so a cycle
-        # is possible: stop at the first PID seen twice.
+        # Unreadable creation times cannot rule out reuse, so also stop at the
+        # first PID seen twice.
         chain: list[RunningProcess] = []
         seen = {process.pid}
-        parent = by_pid.get(process.parent)
-        while parent is not None and parent.pid and parent.pid not in seen:
+        parent = parent_of(process)
+        while parent is not None and parent.pid not in seen:
             chain.append(parent)
             seen.add(parent.pid)
-            parent = by_pid.get(parent.parent)
+            parent = parent_of(parent)
         return chain
 
     own = by_pid.get(os.getpid())
@@ -617,21 +653,21 @@ def blocking_report(blockers: list[Blocker]) -> tuple[str, str]:
     lines = []
     for blocker in blockers:
         line = f"PID {blocker.pid}: {blocker.image}"
-        if blocker.ancestor:
-            lines.append(f"{line} (this install command runs inside it)")
-            continue
         starter = blocker.starter
         if starter is not None:
             line += f", started by PID {starter.pid}"
             line += f": {starter.image}" if starter.image else ""
-        lines.append(f"{line} (stop with: taskkill -F -PID {blocker.pid})")
+        if blocker.ancestor:
+            # Stopping it would stop this command: no kill command for it.
+            lines.append(f"{line} (this install command runs inside it)")
+        else:
+            lines.append(f"{line} (stop with: taskkill -F -PID {blocker.pid})")
     if any(blocker.ancestor for blocker in blockers):
         cause = "this install command runs inside robomate"
         lines.append("Run the install command again from a shell that robomate did not start.")
     else:
         cause = "robomate is running from the existing tool environment or launcher"
-    if not all(blocker.ancestor for blocker in blockers):
-        lines.append(RESTART_STARTER)
+    lines.append(RESTART_STARTER)
     return cause, "\n".join(lines)
 
 
