@@ -7,12 +7,12 @@
 
 The same command works on POSIX and Windows:
 
-    uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
+    uv run --no-project https://raw.githubusercontent.com/ghcaveman/robomate/main/scripts/install-tool.py
 
 Options:
 
     --ref <sha|branch|tag>   Revision to install (default: main).
-    --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
+    --repository <url|path>  Git source (default: https://github.com/ghcaveman/robomate).
 
 A revision other than a full 40-character commit SHA is resolved as a branch,
 then as a tag. The install is first staged in a temporary tool directory and
@@ -41,7 +41,7 @@ from typing import NamedTuple
 
 PROG = "install-tool.py"
 DEFAULT_REF = "main"
-DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
+DEFAULT_REPOSITORY = "https://github.com/ghcaveman/robomate"
 MINIMUM_UV = (0, 12, 18)
 
 # uv reads these from the caller's environment; the flags this script passes

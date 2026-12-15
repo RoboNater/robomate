@@ -284,6 +284,24 @@ CREATE TABLE IF NOT EXISTS call_log (
     finished TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS token_accounting (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    workflow_id TEXT,
+    task_id TEXT,
+    actor TEXT NOT NULL,
+    model TEXT,
+    input_tokens INTEGER DEFAULT 0,
+    output_tokens INTEGER DEFAULT 0,
+    reasoning_tokens INTEGER DEFAULT 0,
+    cache_read_tokens INTEGER DEFAULT 0,
+    cache_write_tokens INTEGER DEFAULT 0,
+    estimated_credits REAL DEFAULT 0.0,
+    consecutive_failures INTEGER DEFAULT 0,
+    duration_ms INTEGER DEFAULT 0,
+    ts TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gate_reading (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
@@ -540,6 +558,8 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         ):
             if column not in workflow_columns:
                 connection.execute(f"ALTER TABLE workflow ADD COLUMN {column} TEXT")
+        # v36: token_accounting for cost tracking.
+        connection.execute(_canonical_tables()["token_accounting"])
 
     # v8 (#59). Outside the transaction above: the rebuild needs its own
     # connection, because `PRAGMA foreign_keys` is a no-op inside one. The
@@ -1070,16 +1090,18 @@ def _rebuild_drifted_tables(path: Path) -> None:
         connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute("BEGIN IMMEDIATE")
         try:
-            if _rebuild_all(connection):
-                # Dropping a table drops its indexes with it.
-                for statement in _index_statements():
-                    connection.execute(statement)
-                violations = connection.execute("PRAGMA foreign_key_check").fetchall()
-                if violations:
-                    raise MigrationError(
-                        f"rebuilding {', '.join(REBUILT_TABLES)} left "
-                        f"{len(violations)} foreign key violation(s)"
-                    )
+            _rebuild_all(connection)
+            # Ensure every declared index exists, whether or not a table was
+            # rebuilt: migrations that add tables (e.g. token_accounting) or
+            # schema versions that change the index set must converge here.
+            for statement in _index_statements():
+                connection.execute(statement)
+            violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+            if violations:
+                raise MigrationError(
+                    f"rebuilding {', '.join(REBUILT_TABLES)} left "
+                    f"{len(violations)} foreign key violation(s)"
+                )
             connection.execute("COMMIT")
         except BaseException:
             connection.execute("ROLLBACK")
