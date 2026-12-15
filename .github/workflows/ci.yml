@@ -195,20 +195,22 @@ jobs:
               if ($mcp.HasExited) { throw "robomate mcp exited with code $($mcp.ExitCode)" }
               $runningLog = Join-Path $scratch.FullName running.log
               $code = Invoke-ExpectedFailure $head $headSource $runningLog
-              if ($code -eq 1) {
-                if (-not (Select-String -Path $runningLog -SimpleMatch 'step 5 (install) failed' -Quiet)) {
-                  throw 'the blocked upgrade did not name step 5'
-                }
-                $running = 'failed in step 5 while robomate mcp ran; the rerun after it ended succeeded'
-                $mcp.StandardInput.Close()
-                if (-not $mcp.WaitForExit(10000)) { $mcp.Kill($true); $mcp.WaitForExit() }
-                $mcp = $null
-                Install-WithScript $head $headSource
-              } elseif ($code -ne 0) {
-                throw "the upgrade exited $code while robomate mcp ran"
-              } else {
-                $running = 'succeeded while robomate mcp ran'
+              if ($code -ne 1) {
+                throw "the upgrade exited $code while robomate mcp ran, not 1"
               }
+              if (-not (Select-String -Path $runningLog -SimpleMatch 'step 5 (install) failed' -Quiet)) {
+                throw 'the blocked upgrade did not name step 5'
+              }
+              if (-not (Select-String -Path $runningLog -SimpleMatch 'Stop-Process -Id' -Quiet)) {
+                throw 'the blocked upgrade did not identify how to stop the running program'
+              }
+              & (Get-ToolExecutable) --help | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'the blocked upgrade broke robomate --help' }
+              $mcp.StandardInput.Close()
+              if (-not $mcp.WaitForExit(10000)) { $mcp.Kill($true); $mcp.WaitForExit() }
+              $mcp = $null
+              Install-WithScript $head $headSource
+              $running = 'was blocked before step 5 while robomate mcp ran; robomate --help survived and the rerun succeeded'
               Assert-Installed $head
             } finally {
               if ($null -ne $mcp -and -not $mcp.HasExited) {

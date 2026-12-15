@@ -26,6 +26,7 @@ temporary directory that cannot be removed is reported on stderr.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -439,6 +440,134 @@ def uv_tool_dirs(uv: str) -> tuple[Path, Path]:
     return tool_dir, Path(done.stdout.strip()).resolve()
 
 
+def is_in_tool_location(executable: str, locations: tuple[Path, ...]) -> bool:
+    """Return whether an executable is under a tool environment or launcher directory."""
+
+    candidate = os.path.normcase(os.path.realpath(executable))
+    for location in locations:
+        root = os.path.normcase(os.path.realpath(location))
+        try:
+            if os.path.commonpath((candidate, root)) == root:
+                return True
+        except ValueError:
+            # Different Windows drives cannot share a common path.
+            continue
+    return False
+
+
+def windows_process_images() -> list[tuple[int, str]]:
+    """Read accessible process image paths without relying on PowerShell or WMIC."""
+
+    if os.name != "nt":
+        return []
+
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    th32cs_snapprocess = 0x00000002
+    invalid_handle_value = ctypes.c_void_p(-1).value
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
+    if snapshot == invalid_handle_value:
+        return []
+    images: list[tuple[int, str]] = []
+    try:
+        entry = ProcessEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            pid = int(entry.th32ProcessID)
+            if pid and pid != os.getpid():
+                process = kernel32.OpenProcess(process_query_limited_information, False, pid)
+                if process:
+                    try:
+                        path = ctypes.create_unicode_buffer(32768)
+                        size = wintypes.DWORD(len(path))
+                        if kernel32.QueryFullProcessImageNameW(
+                            process, 0, path, ctypes.byref(size)
+                        ):
+                            images.append((pid, path.value))
+                    finally:
+                        kernel32.CloseHandle(process)
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return images
+
+
+def running_tool_programs(tool_dir: Path, bin_dir: Path) -> list[tuple[int, str]]:
+    """Return accessible Windows programs running from the current tool install."""
+
+    locations = (tool_dir / "robomate", bin_dir)
+    return [
+        (pid, executable)
+        for pid, executable in windows_process_images()
+        if is_in_tool_location(executable, locations)
+    ]
+
+
+def existing_install_status(bin_dir: Path) -> str:
+    """Describe whether the current launcher can still run after a failed upgrade."""
+
+    names = ("robomate.exe", "robomate.cmd", "robomate.bat", "robomate")
+    if os.name != "nt":
+        names = ("robomate",)
+    executable = next((bin_dir / name for name in names if (bin_dir / name).is_file()), None)
+    if executable is None:
+        return "The existing robomate install is not usable: no robomate executable remains."
+    try:
+        done = subprocess.run(
+            [str(executable), "--help"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"Could not determine whether the existing robomate install is usable: {exc}."
+    if done.returncode == 0:
+        return "The existing robomate install still appears usable: `robomate --help` exited 0."
+    return (
+        "The existing robomate install is not usable: "
+        f"`robomate --help` exited {done.returncode}"
+        + (f": {output_of(done)}" if output_of(done) else ".")
+    )
+
+
 def remove_scratch(scratch: Path) -> str | None:
     """Remove the temporary directory, clearing Windows' read-only Git objects."""
 
@@ -486,8 +615,29 @@ def run_install(ref: str, repository: str) -> None:
         install(uv, 4, location, sha, constraints, excludes, staged_tools, staged_bin)
         verify(4, staged_tools, staged_bin, sha, constraints, source, scratch)
 
-        install(uv, 5, location, sha, constraints, excludes)
         tool_dir, bin_dir = uv_tool_dirs(uv)
+        programs = running_tool_programs(tool_dir, bin_dir)
+        if programs:
+            detail = "\n".join(
+                [
+                    *(
+                        f"PID {pid}: {executable} (stop with: Stop-Process -Id {pid})"
+                        for pid, executable in programs
+                    ),
+                    UNCHANGED,
+                ]
+            )
+            fail(
+                5,
+                "robomate is running from the existing tool environment or launcher",
+                detail,
+            )
+        try:
+            install(uv, 5, location, sha, constraints, excludes)
+        except Failure as failure:
+            status = existing_install_status(bin_dir)
+            failure.detail = "\n".join(part for part in (failure.detail, status) if part)
+            raise
         info = verify(6, tool_dir, bin_dir, sha, constraints, source, scratch)
     except BaseException:
         leftover = remove_scratch(scratch)
