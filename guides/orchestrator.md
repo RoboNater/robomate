@@ -353,6 +353,9 @@ Handle events as follows:
   below, then acknowledge the delivery. The event cannot source new work.
 - `work_submitted`: start the oldest queued run when no run is live. Confirm the
   new live run before using its event as an assignment source.
+- `agent_replaced`: the operator fenced the old worker session. Reconcile
+  `old_task_id` and `new_task_id` with `get_state`, including any earlier failure
+  event. Do not re-route or duplicate the handed-over task. Acknowledge the event.
 - `agent_checked_in`: check `payload.bridge_compatibility` before re-evaluating
   pairing. Tell the operator about a version warning. A matching result
   fingerprint permits assignment under the usual rules. If compatibility is

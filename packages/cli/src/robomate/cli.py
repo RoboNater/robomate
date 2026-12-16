@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -2511,6 +2512,54 @@ def _inbox(as_json: bool, selector: str | None) -> None:
         print(line)
 
 
+def _replace_agent(args: argparse.Namespace) -> None:
+    """Commit the handoff before optionally starting a fresh launcher."""
+    escape_unencodable_output()
+    endpoint, hub = _connect(args.hub)
+    if args.relaunch and (hub is None or not args.relaunch.is_file()):
+        raise ValueError("--relaunch requires a local hub and a path to agent-launcher.py")
+    params = {"agent": args.agent, "model": args.model}
+    if args.harness is not None:
+        params["harness"] = args.harness
+    result = _rpc(
+        endpoint.url,
+        endpoint.token,
+        "hub.replace_agent",
+        operator_token=read_token_file(operator_token_path(), "operator token"),
+        params=params,
+    )
+    profile = result["new_profile"]
+    print(
+        f"Reserved task {result['new_task_id']} for {args.agent} "
+        f"on {_printable(profile['harness'])} / {_printable(profile['model'])}. "
+        "The previous session is fenced. Stop its process before using the worktree.",
+        flush=True,
+    )
+    if args.relaunch:
+        assert hub is not None
+        code = subprocess.call(
+            [
+                sys.executable,
+                str(args.relaunch),
+                "start",
+                args.agent,
+                "--role",
+                result["standing_role"],
+                "--harness",
+                profile["harness"],
+                "--model",
+                profile["model"],
+                "--hub",
+                str(hub.checkout),
+            ]
+        )
+        if code:
+            raise RuntimeError(
+                f"launcher exited with code {code} after replacement. Check robomate status "
+                "before retrying the launcher"
+            )
+
+
 def _answer(question_id: int, text: str | None, option: int | None, selector: str | None) -> None:
     """Answer one open question with the operator credential (#130)."""
 
@@ -3083,6 +3132,19 @@ def main() -> None:
     inbox.add_argument("--json", action="store_true")
     abandon = commands.add_parser("abandon", help="end the selected hub's live run")
     abandon.add_argument("--reason", metavar="TEXT", help="record the reason in the run report")
+    agent = commands.add_parser("agent", help="manage a worker seat")
+    replace_agent = agent.add_subparsers(dest="operation", required=True).add_parser(
+        "replace", help="fence a worker and hand its task to a new profile (operator-only)"
+    )
+    replace_agent.add_argument("agent")
+    replace_agent.add_argument("--model", required=True)
+    replace_agent.add_argument("--harness", help="default to the worker's current harness")
+    replace_agent.add_argument(
+        "--relaunch",
+        type=Path,
+        metavar="PATH",
+        help="after stopping the old process, start a fresh session via this agent-launcher.py",
+    )
     answer = commands.add_parser("answer", help="answer a question from robomate inbox")
     answer.add_argument("question_id", type=int, metavar="id")
     answer.add_argument("text", nargs="?", help="the answer; quote it")
@@ -3155,6 +3217,7 @@ def main() -> None:
         abandon,
         log_cmd,
         inbox,
+        replace_agent,
         answer,
         submit,
         relocate,
@@ -3335,6 +3398,8 @@ def main() -> None:
             )
         elif args.command == "inbox":
             _inbox(args.json, args.hub)
+        elif args.command == "agent":
+            _replace_agent(args)
         elif args.command == "answer":
             _answer(args.question_id, args.text, args.option, args.hub)
         elif args.command == "submit":
