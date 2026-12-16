@@ -24,6 +24,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v37 widens event.kind for agent_replaced and stores the pending handoff (#907).
 # v36 is #814's `agent.bridge_source_json`, the joining bridge's reported
 # source identity beside the hub's own revision.
 # v35 is #502's worker-wait operator question binding.
@@ -62,7 +63,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 
 
 class DatabaseVersionError(RuntimeError):
@@ -182,6 +183,7 @@ CREATE TABLE IF NOT EXISTS agent (
     last_heartbeat TEXT NOT NULL DEFAULT '',
     last_progress_at TEXT,
     current_task_id TEXT,{_AGENT_SQL}
+    replacement_json TEXT,
     FOREIGN KEY (current_task_id) REFERENCES task(id) ON DELETE SET NULL
 );
 
@@ -517,6 +519,8 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         _migrate_workspace_path_and_kind(connection)
         _migrate_workflow_branch(connection)
         _migrate_bridge_source(connection)
+        if "replacement_json" not in _columns(connection, "agent"):
+            connection.execute("ALTER TABLE agent ADD COLUMN replacement_json TEXT")
         for table in (
             "closeout_collection",
             "closeout_expected",
