@@ -85,13 +85,13 @@ show the setup details by default. The rebuilt success and failure cases
 verified the visible diagnostics and the Finish log action. The test VM was
 powered off for review.
 
-Installer builds remain manual and produce workflow artifacts. Enabling
-release publishing pinned to the released commit remains open in
-[#993](https://github.com/RoboNater/robomate/issues/993), with a draft
-implementation in [#1011](https://github.com/RoboNater/robomate/pull/1011).
-Publishing awaits the operator's decision on the Defender investigation
-[#1018](https://github.com/RoboNater/robomate/issues/1018) and private-CA
-verification [#1019](https://github.com/RoboNater/robomate/issues/1019).
+In operator question 1, answered on 2026-12-16 at 17:56 UTC, the operator
+accepted the Defender investigation [#1018](https://github.com/RoboNater/robomate/issues/1018)
+and private-CA verification [#1019](https://github.com/RoboNater/robomate/issues/1019)
+as follow-ups. Installer builds remain manual and produce workflow artifacts.
+The operator kept [#993](https://github.com/RoboNater/robomate/issues/993) open
+for a separate team PR to add pinned tag and release publishing. That PR may
+reuse work from draft [#1011](https://github.com/RoboNater/robomate/pull/1011).
 
 Native Windows validation passed all seven steps of
 `uv run --locked python dev/validate.py`, with 3,958 tests passing and 53
