@@ -1047,7 +1047,7 @@ async def test_operator_replaces_worker_in_own_worktree(tmp_path: Path, terminal
         payload = rpc("hub.replace_agent", params)
         for headers in ({}, CALLER_HEADERS, {OPERATOR_HEADER: TOKEN}):
             refused = await client.post("/rpc", json=payload, headers=headers)
-            assert refused.json()["error"]["code"] == OPERATOR_REQUIRED
+            assert refused.json().get("error", {}).get("code") == OPERATOR_REQUIRED
             assert store.agent_by_name("bob") == before
         response = await client.post(
             "/rpc", json=payload, headers={OPERATOR_HEADER: "operator-secret"}
