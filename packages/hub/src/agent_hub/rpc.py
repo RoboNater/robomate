@@ -339,6 +339,21 @@ class RpcDispatcher:
 
             run_id = validate_run_id(params["run_id"]) if "run_id" in params else None
             return {"markdown": self.ops.store.read_run_report(run_id)}
+        if method == "hub.replace_agent":
+            require_operator(headers, self.operator_token)
+            audit.actor, audit.session = "operator", None
+            params = payload.get("params")
+            if (
+                not isinstance(params, dict)
+                or not {"agent", "model"} <= params.keys() <= {"agent", "model", "harness"}
+                or any(not isinstance(value, str) for value in params.values())
+            ):
+                raise RpcError(
+                    INVALID_PARAMS, "hub.replace_agent takes agent, model and optional harness"
+                )
+            return self.ops.store.replace_agent(
+                params["agent"], params["model"], params.get("harness")
+            )
         if method == "hub.abandon":
             require_operator(headers, self.operator_token)
             audit.actor, audit.session = "operator", None

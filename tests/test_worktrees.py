@@ -738,7 +738,7 @@ def test_migration_from_v24_leaves_workspace_path_and_kind_null(
 
 def test_wire_schema_version_stays_1() -> None:
     assert WIRE_SCHEMA_VERSION == 1
-    assert SCHEMA_VERSION == 36
+    assert SCHEMA_VERSION == 37
 
 
 async def test_explicit_join_revalidates_identity_for_join_name(tmp_path: Path) -> None:
@@ -1017,3 +1017,97 @@ def test_migration_from_v25_leaves_branch_null(tmp_path: Path) -> None:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         row = connection.execute("SELECT branch FROM workflow WHERE id = 'wf'").fetchone()
         assert row["branch"] is None
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+async def test_operator_replaces_worker_in_own_worktree(tmp_path: Path, terminal: bool) -> None:
+    from agent_hub.rpc import OPERATOR_HEADER, OPERATOR_REQUIRED
+    from agent_hub.store import ConflictError
+
+    app, store, _, _, _ = _hub_app_with_repo(tmp_path)
+    first = await _send_join(app, instance="old", profile=CODEX_PROFILE)
+    path = first.json()["result"]["metadata"][MetaKeys.WORKSPACE_PATH]
+    task = store.assign_task("bob", "implementer", "Implement", "Keep this", pr_head_sha="a" * 40)
+    if terminal:
+        store.set_task_state(task.id, TaskState.FAILED, "partial progress")
+    before = store.agent_by_name("bob")
+    profile = OPENCODE_PROFILE if terminal else CODEX_PROFILE | {MetaKeys.MODEL: "new"}
+    params = {"agent": "bob", "model": profile[MetaKeys.MODEL]}
+    if terminal:
+        params["harness"] = "opencode"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as client,
+    ):
+        app.state.rpc.operator_token = "operator-secret"
+        payload = rpc("hub.replace_agent", params)
+        for headers in ({}, CALLER_HEADERS, {OPERATOR_HEADER: TOKEN}):
+            refused = await client.post("/rpc", json=payload, headers=headers)
+            assert refused.json()["error"]["code"] == OPERATOR_REQUIRED
+            assert store.agent_by_name("bob") == before
+        response = await client.post(
+            "/rpc", json=payload, headers={OPERATOR_HEADER: "operator-secret"}
+        )
+        assert "result" in response.json(), response.text
+        new_id = response.json()["result"]["new_task_id"]
+    assert (new_id != task.id) == terminal
+    assert not store.heartbeat("bob", "old", new_id)
+    held = store.agent_by_name("bob")
+    assert held and held.current_task_id == new_id and not held.worker_instance_id
+    while (event := store.lease_next_event()) is not None:
+        if event.kind == "agent_replaced":
+            break
+        store.ack_event(event.delivery_id)
+    assert event and event.workflow_id == task.workflow_id
+    assert event.payload["old_task_id"] == task.id and event.payload["new_task_id"] == new_id
+    assert event.payload["old_profile"]["model"] == CODEX_PROFILE[MetaKeys.MODEL]
+    assert event.payload["new_profile"]["model"] == profile[MetaKeys.MODEL]
+    with pytest.raises(ConflictError, match="control event"):
+        store.assign_task("bob", "implementer", "Duplicate", "No", source_event_id=event.id)
+    if terminal:
+        # A correction while fenced must not revive the old instance.
+        store.replace_agent("bob", params["model"], params["harness"])
+        held = store.agent_by_name("bob")
+        assert held and held.current_task_id == new_id
+    else:
+        (store.path.parent / "config.toml").write_text(
+            '[agents.bob]\nmodel = "stale-pin"\n', encoding="utf-8"
+        )
+    stale = await _send_join(app, instance="old", takeover=True, path=path, profile=profile)
+    assert stale.status_code == 409
+    for cwd, identity in (
+        (str(tmp_path), profile),
+        (path, CODEX_PROFILE),
+        (path, profile | {MetaKeys.MODEL: "third"}),
+        (path, profile | {MetaKeys.MODEL_SOURCE: "declared"}),
+        (path, profile | {MetaKeys.HARNESS: "other"}),
+        (path, profile | {MetaKeys.STANDING_ROLE: "reviewer"}),
+    ):
+        denied = await _send_join(app, instance="wrong", path=cwd, profile=identity, takeover=True)
+        assert denied.status_code == 409 and denied.json()["error"]["message"].startswith(
+            "takeover refused:"
+        )
+        assert store.agent_by_name("bob") == held
+    joined = await _send_join(app, instance="new", path=path, profile=profile)
+    assert joined.status_code == 200, joined.text
+    work = joined.json()["result"]["metadata"][MetaKeys.REATTACHED_TASK]
+    assert work["task_id"] == new_id and work["state"] == TaskState.WORKING.value
+    assert work["branch"] == task.branch and task.branch
+    assert work["pr_head_sha"] == task.pr_head_sha
+    assert work["run_id"] == task.run_id and work["statement_sha256"] == task.statement_sha256
+    assert work["role"] == task.role and task.instructions in work["instructions"]
+    if terminal:
+        assert task.id in work["instructions"] and "partial progress" in work["instructions"]
+        assert str(task.branch) in work["instructions"]
+    current = store.agent_by_name("bob")
+    assert current and current.model == profile[MetaKeys.MODEL]
+    report = store.read_run_report()
+    assert CODEX_PROFILE[MetaKeys.MODEL] in report and profile[MetaKeys.MODEL] in report
+    assert store.heartbeat("bob", "new", new_id)
+    assert not store.heartbeat("bob", "old", new_id)
+    refused = await _send_join(app, instance="old", takeover=True, path=path, profile=CODEX_PROFILE)
+    assert refused.status_code == 409

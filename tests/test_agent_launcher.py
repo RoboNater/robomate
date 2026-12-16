@@ -9271,3 +9271,74 @@ sys.exit(1)
     assert len(launches(area)) == 1
     stop_row = next(row for row in reversed(rows(area)) if row["event"] == "stop")
     assert stop_row["reason"] == "model_switched"
+
+
+def test_operator_relaunch_uses_launcher_profile(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robomate import cli
+
+    hub = discovery.LocalHub(
+        area["checkout"], {"hub_id": HUB}, area["state"], area["state"] / "token"
+    )
+    endpoint = discovery.HubEndpoint("http://localhost:9", "bridge")
+
+    def connect(selector: str) -> tuple[discovery.HubEndpoint, discovery.LocalHub]:
+        assert selector == "selected"
+        return endpoint, hub
+
+    def replace(
+        url: str, token: str, method: str, *, operator_token: str, params: dict[str, str]
+    ) -> dict[str, Any]:
+        assert (url, token, method, operator_token) == (
+            endpoint.url,
+            "bridge",
+            "hub.replace_agent",
+            "operator",
+        )
+        assert params == {"agent": "bob", "harness": "claude-code", "model": "new-model"}
+        return {"new_task_id": "next", "standing_role": "implementer", "new_profile": params}
+
+    launcher = ROOT / "scripts/agent-launcher.py"
+
+    def launch(argv: list[str]) -> int:
+        assert argv[:4] == [sys.executable, str(launcher), "start", "bob"]
+        active = {"workflow": workflow(), "agents": [agent_row("busy")]}
+        released = {"workflow": workflow(), "agents": [agent_row("released")]}
+        return invoke(
+            argv[2:],
+            programs=programs(area),
+            reader=FakeHub(after_launches(area, active, released)),
+            workspace=workspace_of(area),
+        )
+
+    monkeypatch.setenv("HUB_MODEL", "old-model")
+    monkeypatch.setattr(cli, "_connect", connect)
+    monkeypatch.setattr(cli, "_rpc", replace)
+    monkeypatch.setattr(cli, "operator_token_path", lambda: area["root"] / "operator")
+    monkeypatch.setattr(cli, "read_token_file", lambda *args: "operator")
+    monkeypatch.setattr(subprocess, "call", launch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "robomate",
+            "agent",
+            "replace",
+            "bob",
+            "--hub",
+            "selected",
+            "--harness",
+            "claude-code",
+            "--model",
+            "new-model",
+            "--relaunch",
+            str(launcher),
+        ],
+    )
+    cli.main()
+    (child,) = launches(area)
+    assert child["env"]["HUB_MODEL"] == "new-model"
+    assert child["env"]["HUB_HARNESS"] == "claude-code"
+    assert Path(child["cwd"]) == area["worktree"]
+    assert any(row.get("model") == "new-model" for row in rows(area))

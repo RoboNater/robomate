@@ -469,9 +469,11 @@ unjoined session can call besides `whoami`. Its description is the install-free 
   re-registration that would inherit an open task is refused with `takeover refused:` unless
   the claimant's reported workspace and launcher-supplied `harness`, `provider` and
   `env`-sourced `model` match the held row (#510); `harness_version`, `effort` and
-  `capabilities` are not compared. The operator path to a different harness is
-  `release_agent` followed by a fresh join. Release cancels any open task held by the
-  worker and clears its assignment. The replacement joins as idle and can take new work.
+  `capabilities` are not compared. To keep the work when switching models or
+  harnesses, the operator uses `robomate agent replace` (§8). On this one join the
+  requested profile takes precedence over model pins, and the new launcher can report
+  a different provider. Update stale pins before subsequent resumes. To cancel the
+  assignment, Alice can use `release_agent`. A fresh join after release starts idle.
 - **Profile** (observational, as in PoC §3): `harness`, `harness_version`, `provider`,
   `model`, `effort`, each with a source (`declared` / `install` / `env` / `unknown`, DB
   schema v21), plus
@@ -1226,6 +1228,23 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `withdraw_question(question_id, reason, event_id)` | orchestrator | Closes the asking session's bound question on a later matching completion or check-in event. The hub records the withdrawal without granting operator authority. Resume remains explicit. |
 | `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` |
 | `robomate answer <id> <text>` / `--option N` | operator (CLI, not MCP) | **new** (#130): answers one question through `hub.answer` with the operator credential and prints a confirmation; `robomate status` shows the open-question count |
+| `robomate agent replace <agent> --model <id> [--harness <h>] [--hub <name>]` | operator (CLI only) | `hub.replace_agent` fences a worker's session and reserves its live-run task for a fresh join from its worktree (#907). |
+
+Stop the predecessor before letting another process write to the worktree.
+Fencing rejects hub calls but cannot stop local edits. The harness defaults to
+the last one recorded. Start the worker with the same standing role and the
+requested launcher model (`HUB_MODEL`). A plain join returns `reattached_task`.
+For a local hub with the old launcher stopped, append
+`--relaunch /path/to/robomate/scripts/agent-launcher.py` to run the launcher's
+`start` command in the foreground. This starts a fresh conversation. If startup
+fails, check `robomate status` and retry the launcher while the task is still open.
+The normal lost-worker and lease deadlines apply.
+
+The hub queues `agent_replaced` for Alice with both profiles and task IDs.
+A terminal task gets a successor with the prior instructions and a continuation
+note on the same branch. The replacement event cannot source new work.
+The next matching check-in consumes the reservation and records actual model
+usage. Finishing the task also clears any unused reservation.
 
 `agent_released` is a hub-only event record (#20). `release_agent` and the
 `on_done: release` sweep write one record in the same transaction for each agent whose

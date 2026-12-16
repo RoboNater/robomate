@@ -91,6 +91,7 @@ class TaskState(StrEnum):
 
 class EventKind(StrEnum):
     AGENT_CHECKED_IN = "agent_checked_in"
+    AGENT_REPLACED = "agent_replaced"
     TASK_PROGRESS = "task_progress"
     TASK_COMPLETED = "task_completed"
     TASK_FAILED = "task_failed"
