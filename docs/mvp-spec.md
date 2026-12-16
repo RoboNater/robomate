@@ -1241,8 +1241,11 @@ fails, check `robomate status` and retry the launcher while the task is still op
 The normal lost-worker and lease deadlines apply.
 
 The hub queues `agent_replaced` for Alice with both profiles and task IDs.
-A terminal task gets a successor with the prior instructions and a continuation
-note on the same branch. The replacement event cannot source new work.
+The worker must have a task in the live run. Check its latest task before
+replacing it. An open task keeps its ID. A failed, canceled or completed task
+gets a successor with the prior instructions and a continuation note on the
+same branch. This can repeat a completed review or close-out, so use replacement
+only when the work should continue. The replacement event cannot source new work.
 The next matching check-in consumes the reservation and records actual model
 usage. Finishing the task also clears any unused reservation.
 

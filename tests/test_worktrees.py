@@ -1111,3 +1111,18 @@ async def test_operator_replaces_worker_in_own_worktree(tmp_path: Path, terminal
     assert not store.heartbeat("bob", "old", new_id)
     refused = await _send_join(app, instance="old", takeover=True, path=path, profile=CODEX_PROFILE)
     assert refused.status_code == 409
+
+
+async def test_cancel_clears_pending_worker_replacement(tmp_path: Path) -> None:
+    app, store, _, _, _ = _hub_app_with_repo(tmp_path)
+    first = await _send_join(app, instance="old", profile=CODEX_PROFILE)
+    path = first.json()["result"]["metadata"][MetaKeys.WORKSPACE_PATH]
+    task = store.assign_task("bob", "implementer", "Implement", "Work")
+    store.replace_agent("bob", "other-model")
+    store.cancel_task(task.id)
+
+    joined = await _send_join(app, instance="fresh", path=path, profile=CODEX_PROFILE)
+    assert joined.status_code == 200, joined.text
+    assert MetaKeys.REATTACHED_TASK not in joined.json()["result"]["metadata"]
+    agent = store.agent_by_name("bob")
+    assert agent and agent.status is AgentStatus.IDLE and agent.current_task_id is None
