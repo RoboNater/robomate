@@ -18,15 +18,21 @@ All code references reflect `main` at the base of this branch.
 
 Per the triage constraint on [#876](https://github.com/RoboNater/robomate/issues/876#issuecomment-7557605618),
 this investigation **did not read, copy, or move any real operator credentials**.
-All live harness checks ran in freshly created, isolated scratch directories
-using either empty homes or synthetic throwaway API keys. Checks requiring a
-real signed-in account (including OAuth refresh-token rotation and desktop vs.
-headless Linux keyring behaviour) are tracked in [#1015](https://github.com/RoboNater/robomate/issues/1015).
+All live OpenCode 2.x checks ran in freshly created, isolated scratch
+directories using empty homes or synthetic throwaway API keys. For AntiGravity
+(`agy 1.5.31` on native Windows), pointing `HOME`, `USERPROFILE`, `AGY_HOME`,
+`APPDATA`, `LOCALAPPDATA`, and `XDG_*` at an empty scratch directory still
+exercised the operator's existing Windows Credential Manager login through
+`agy` itself (`agy login --status` and `agy models` made authenticated calls);
+no credential material was read, printed, or copied by the investigation.
+Cross-OS checks requiring real signed-in accounts (including OpenCode 2.x
+API-key and OAuth refresh-token rotation and desktop vs. headless Linux / macOS
+`agy` keyring behaviour) are tracked in [#1015](https://github.com/RoboNater/robomate/issues/1015).
 
 | Finding area | Verification method | Environment / version |
 | --- | --- | --- |
-| OpenCode 2.x storage paths, `opencode.db` schema, legacy `auth.json` migration, scoped `auth export` / `auth import`, non-interactive `auth logout`, API-key env vars, config/MCP isolation | **Checked live** (scratch homes + synthetic API keys only) | `opencode v2.4.2`, native Windows (`Microsoft Windows NT 10.0.26300.0`) |
-| AntiGravity (`agy`) CLI flags, `login --status`, `models`, `mcp list`, `plugins list` under isolated `HOME`/`USERPROFILE`/`AGY_HOME` | **Checked live** (empty scratch home; status/exit-code check only, no credential files read or copied) | `agy 1.5.31`, native Windows (`Microsoft Windows NT 10.0.26300.0`) |
+| OpenCode 2.x storage paths, `opencode.db` schema, legacy `auth.json` migration, scoped `auth export` / `auth import`, non-interactive `auth logout`, API-key env vars, config/MCP isolation | **Checked live** (empty scratch homes + synthetic throwaway API keys only) | `opencode v2.4.2`, native Windows (`Microsoft Windows NT 10.0.26300.0`) |
+| AntiGravity (`agy`) CLI flags, `login --status`, `models`, `mcp list`, `plugins list` under isolated `HOME`/`USERPROFILE`/`AGY_HOME` | **Checked live** (empty scratch home; `agy` itself exercised the operator's existing Windows Credential Manager login for `login --status` and `models`; no credential material was read, printed, or copied by the investigation; cross-OS confirmation tracked in [#1015](https://github.com/RoboNater/robomate/issues/1015) check 3) | `agy 1.5.31`, native Windows (`Microsoft Windows NT 10.0.26300.0`) |
 | Windows non-elevated symlink creation | **Checked live** (scratch directory) | Native Windows (`Microsoft Windows NT 10.0.26300.0`) |
 | Doctor profile layout, `ISOLATED_HARNESSES`, `#881` model preflight, `post-run`, `ask`, `robomate clean`, `closeout_export`, `hub-report`, `agent_dir_mode()` | **Code inspection** | `main` (`internal/denise.py`, `scripts/agent-launcher.py`, `scripts/start-run.py`, `packages/cli/src/robomate/clean.py`, `packages/common/src/agent_hub_common/agent_dirs.py`) |
 | OpenCode Linux/macOS default paths, `agy` macOS Keychain / Linux D-Bus Secret Service / headless Linux & WSL fallback / `AGY_ADC_AUTH` | **Documentation only** | Upstream OpenCode / AntiGravity docs (live checks deferred to [#1015](https://github.com/RoboNater/robomate/issues/1015)) |
@@ -149,7 +155,7 @@ a run directory.
 | --- | --- | --- | --- |
 | **OpenCode 2.x default DB** | `$XDG_DATA_HOME/opencode/opencode.db` (`~/.local/share/opencode/opencode.db`) | `$XDG_DATA_HOME/opencode/opencode.db` (`~/.local/share/opencode/opencode.db`) | `$XDG_DATA_HOME/opencode/opencode.db` (`%USERPROFILE%\.local\share\opencode\opencode.db`, verified live) |
 | **AntiGravity auth store** | D-Bus Secret Service (`libsecret`); fails/loops on headless hosts without D-Bus (docs only) | Apple Keychain (docs only) | Windows Credential Manager (verified live: works inside isolated `HOME`/`AGY_HOME`) |
-| **Ephemeral private dir for OpenCode shared DB** | `$XDG_RUNTIME_DIR/robomate-doctor/<id>` (mode `0700`; **tmpfs in RAM**, never hits SSD or disk backups) with fallback to `tempfile.mkdtemp` (`0700`) | `tempfile.mkdtemp` under `$TMPDIR` (per-user `/var/folders/...`, mode `0700`) | Per-consultation dir under `%LOCALAPPDATA%\Temp\robomate-doctor-<id>` (inherits `%LOCALAPPDATA%` user-private ACL) + explicit owner-only NTFS DACL verification |
+| **Ephemeral private dir for OpenCode shared DB** | `$XDG_RUNTIME_DIR/robomate-doctor-<id>` (mode `0700`; **tmpfs in RAM**, avoiding normal disk/SSD writes unless swapped or hibernated; encrypted or disabled swap closes that gap) with fallback to `tempfile.mkdtemp(prefix="robomate-doctor-")` (`0700`) | `tempfile.mkdtemp(prefix="robomate-doctor-")` under `$TMPDIR` (per-user `/var/folders/...`, mode `0700`) | Per-consultation dir under `%LOCALAPPDATA%\Temp\robomate-doctor-<id>` (inherits `%LOCALAPPDATA%` user-private ACL) + explicit owner-only NTFS DACL verification |
 | **Directory & file permissions** | `0700` dirs, `0600` files (`agent_dir_mode()` returns `0o700`) | `0700` dirs, `0600` files (`agent_dir_mode()` returns `0o700`) | `agent_dir_mode()` returns `0o777` to preserve inherited NTFS ACLs (`packages/common/src/agent_hub_common/agent_dirs.py:6`). If `state_dir` sits outside `%USERPROFILE%` (e.g. a shared drive path), inherited ACLs may grant `BUILTIN\Users` read access; placing the ephemeral DB under `%LOCALAPPDATA%\Temp` and tightening its DACL avoids this. |
 
 ### 1.4 Refreshed Token Propagation
@@ -209,9 +215,10 @@ before the TUI starts.
    `--no-warning-on-shared-credentials` is not set), refuse without copying and
    name both `--no-warning-on-shared-credentials` and `--clean-login`.
 2. **On decline (`N`, Enter, or EOF):** **Do not copy any credentials.** Exit
-   cleanly (`0` or non-zero usage exit — recommend exiting cleanly with a
-   one-line message) telling the operator to re-run with `--clean-login` to
-   start an unauthenticated profile (and sign in via `/connect` or
+   cleanly with exit code `0` (declining a consent prompt is an intentional
+   operator cancellation, not a usage error) and print a one-line message
+   telling the operator to re-run with `--clean-login` to start an
+   unauthenticated profile (and sign in via `/connect` or
    `opencode auth login`). Never copy first and delete on decline.
 3. **AntiGravity notice (no file copy):** When `agy login --status` succeeds on
    a keyring-backed host, no credential file is copied; print a one-line
@@ -257,8 +264,11 @@ Match the existing `--[no-]clean-login` / `denise_clean_login` convention in
     "consented_at": "2026-12-16T02:50:00+00:00"
   }
   ```
-  Never record secret values, raw export JSON, or credential IDs in
-  `context.json` or `settings.json`.
+  Never record secret values, raw export JSON, or credential IDs in durable
+  run records (`context.json` or `settings.json`). (Only the ephemeral
+  pending-cleanup marker in §3.3 stores `credential_ids` so exit/crash cleanup
+  can run `opencode auth logout`, and that marker is deleted once cleanup
+  completes.)
 - **`runs/<run_id>/denise/reports/<id>.md`:** Add a one-line header bullet in
   the report skeleton written by `render_joined()` (`internal/denise.py:624`):
   `- Credentials: shared (<provider>, ephemeral; prompt accepted | skipped)` or
@@ -275,10 +285,12 @@ Keep `runs/<run_id>/denise/configs/opencode/` for non-secret config (`config/`,
 consultation in a **per-consultation user-private ephemeral directory outside
 `runs/<run_id>/`**:
 
-- **Linux:** `$XDG_RUNTIME_DIR/robomate-doctor/<consultation-id>` (mode `0700`,
-  backed by **tmpfs in RAM** on systemd hosts — never written to SSD blocks or
-  filesystem backups; falls back to `tempfile.mkdtemp(prefix="robomate-doctor-")`
-  mode `0700` if `XDG_RUNTIME_DIR` is unset).
+- **Linux:** `$XDG_RUNTIME_DIR/robomate-doctor-<consultation-id>` (mode `0700`,
+  backed by **tmpfs in RAM** on systemd hosts — avoiding normal SSD writes and
+  filesystem backups unless pages are swapped out or the host hibernates;
+  encrypted or disabled swap closes that gap; falls back to
+  `tempfile.mkdtemp(prefix="robomate-doctor-")` mode `0700` if `XDG_RUNTIME_DIR`
+  is unset).
 - **macOS:** `tempfile.mkdtemp(prefix="robomate-doctor-")` under `$TMPDIR`
   (per-user `/var/folders/...`, mode `0700`).
 - **Windows:** `%LOCALAPPDATA%\Temp\robomate-doctor-<consultation-id>`
@@ -312,26 +324,42 @@ on Windows):
 ### 3.3 `SIGKILL`, crash, power loss, or host reboot
 
 Before importing any credential, write a mode-`0600` pending-cleanup marker
-file at `runs/<run_id>/denise/configs/opencode/.shared-credentials.json`
-containing **only metadata** (never any secret value):
+file **outside `run_dir`** — directly alongside the ephemeral directory in the
+user-private runtime/temp root (for example
+`$XDG_RUNTIME_DIR/robomate-doctor-<consultation-id>.cleanup.json` on Linux, or
+`%LOCALAPPDATA%\Temp\robomate-doctor-<consultation-id>.cleanup.json` on
+Windows) — containing **only metadata** (never any secret value; `credential_ids`
+is stored here solely for non-interactive `opencode auth logout` and deleted
+with the marker):
 
 ```json
 {
   "schema_version": 1,
   "pid": 12345,
-  "ephemeral_dir": "/run/user/1000/robomate-doctor/20261216T025000Z-00",
+  "ephemeral_dir": "/run/user/1000/robomate-doctor-20261216T025000Z-00",
   "integration_id": "openai",
   "credential_ids": ["cred_..."],
   "created_at": "2026-12-16T02:50:00+00:00"
 }
 ```
 
-Add a shared sweep helper that scans `runs/*/denise/configs/opencode/.shared-credentials.json`
-under the selected hub's `state_dir`, checks whether `pid` is still alive
-(using the launcher's existing liveness checks so an active doctor session is
-never disrupted), and for any dead PID removes `ephemeral_dir` (validating that
-the path is a non-symlink directory under the expected runtime/temp prefix) and
-then unlinks the marker. Call this sweep at three places:
+Keeping the marker outside `runs/<run_id>/` prevents a later Denise
+consultation (which receives write access to `run_dir`, §3.6) from tampering
+with `ephemeral_dir` to redirect `rmtree`. In addition, the shared sweep helper
+must validate every marker target before deletion:
+
+- `ephemeral_dir` is a **direct child** of the expected user-private runtime or
+  temp root (never a nested or arbitrary path under `/tmp`),
+- its basename matches `robomate-doctor-*` and matches the marker's own
+  `<basename>.cleanup.json` stem,
+- neither the root nor the target is a symlink or junction, and
+- the directory is owned by the current OS user.
+
+The sweep scans `<runtime_or_temp_root>/robomate-doctor-*.cleanup.json`, checks
+whether `pid` is still alive (using the launcher's existing liveness checks so
+an active doctor session is never disrupted), and for any dead PID removes the
+validated `ephemeral_dir` and unlinks the marker. Call this sweep at three
+places:
 
 1. **Start of `agent-launcher.py doctor`** (before launching a new session).
 2. **Start of `agent-launcher.py post-run`** (before launching the post-run
@@ -365,9 +393,10 @@ console.
 - **SSDs (wear leveling / TRIM) and Copy-on-Write filesystems (Btrfs, ZFS,
   APFS):** unlinking or even overwriting a file does not guarantee physical
   erasure of old flash blocks or CoW extents. Using `$XDG_RUNTIME_DIR` (tmpfs
-  in RAM) on Linux avoids disk writes altogether; on macOS/Windows, full-disk
-  encryption (FileVault / BitLocker) is the primary defense against offline
-  media recovery.
+  in RAM) on Linux avoids normal disk writes unless pages are swapped out or
+  the host hibernates (encrypted or disabled swap closes that gap); on
+  macOS/Windows, full-disk encryption (FileVault / BitLocker) is the primary
+  defense against offline media recovery.
 - **Backups and snapshots:** Time Machine, Windows Volume Shadow Copy (VSS),
   ZFS/Btrfs periodic snapshots, or cloud-synced folders can capture a file that
   lives inside `runs/<run_id>/`. Moving the ephemeral DB out of `runs/<run_id>/`
@@ -429,10 +458,10 @@ console.
 | --- | --- |
 | **Default behaviour** | Reuse the operator's login by default (matching Claude Code and Codex): OpenCode 2.x uses scoped `auth export \| import` into an ephemeral per-consultation data dir; AntiGravity uses the OS keyring directly (verified live on Windows) with an `agy login --status` preflight check. |
 | **Opt-out to clean profile** | `--clean-login` (or `denise_clean_login = true`) skips OpenCode 2.x credential sharing and starts an unauthenticated profile. Document that `--clean-login` does not isolate `agy`'s OS keyring on keyring-backed hosts. |
-| **OpenCode 2.x sharing mechanism** | `opencode auth export --standalone <provider>` (or all integrations when `--model` is omitted) piped over stdin to `opencode auth import --standalone` in an ephemeral `XDG_DATA_HOME` outside `runs/<run_id>/` (`$XDG_RUNTIME_DIR/robomate-doctor/<id>` on Linux; user-private temp dir on macOS/Windows). Never write tokens back to the operator's main profile. |
-| **Consent flow** | Launcher-side notice + `y/N` prompt on interactive TTY **before** copying any OpenCode credential. Decline exits cleanly without copying. Secondary awareness line in `startup.md`. Informational one-line notice (no copy prompt) for `agy` keyring reuse. |
+| **OpenCode 2.x sharing mechanism** | `opencode auth export --standalone <provider>` (or all integrations when `--model` is omitted) piped over stdin to `opencode auth import --standalone` in an ephemeral `XDG_DATA_HOME` outside `runs/<run_id>/` (`$XDG_RUNTIME_DIR/robomate-doctor-<id>` on Linux; user-private temp dir on macOS/Windows). Never write tokens back to the operator's main profile. |
+| **Consent flow** | Launcher-side notice + `y/N` prompt on interactive TTY **before** copying any OpenCode credential. Decline exits cleanly (`0`) without copying. Secondary awareness line in `startup.md`. Informational one-line notice (no copy prompt) for `agy` keyring reuse. |
 | **Consent opt-out flags** | `doctor`: `--no-warning-on-shared-credentials` / `--warning-on-shared-credentials`. `start-run.py`: `--denise-no-warning-on-shared-credentials` / TOML `denise_no_warning_on_shared_credentials = false` (default `false`). Persisted in `denise/settings.json`; audit metadata in `context.json` and `reports/<id>.md`. |
-| **Cleanup & crash recovery** | `try ... finally` + `SIGINT`/`SIGTERM`/`SIGBREAK` handler runs best-effort `opencode auth logout --standalone <integrationID> <cred_id>`, removes the ephemeral `XDG_DATA_HOME`, and unlinks `.shared-credentials.json`. Stale markers (dead PIDs only) are swept at `doctor` startup, `post-run` startup, and `robomate clean`. |
+| **Cleanup & crash recovery** | `try ... finally` + `SIGINT`/`SIGTERM`/`SIGBREAK` handler runs best-effort `opencode auth logout --standalone <integrationID> <cred_id>`, removes the ephemeral `XDG_DATA_HOME`, and unlinks `robomate-doctor-<id>.cleanup.json`. Stale markers (outside `run_dir`, dead PIDs only, strict direct-child `robomate-doctor-*` + owner + non-symlink validation) are swept at `doctor` startup, `post-run` startup, and `robomate clean`. |
 | **Pre-launch auth checks** | Keep `#881`'s `verify_doctor_opencode_model()` after import; add `agy login --status` preflight for AntiGravity. |
 
 ---
@@ -443,7 +472,7 @@ console.
 | --- | --- | --- |
 | **Copied token remains valid server-side after a crash or exfiltration** | None of the target providers support minting an independently revocable child token from an existing CLI login (§3.4). | Accepted because the alternative is manual `/connect` on every run, which caused silent free-model fallbacks (#783/#881). Reduced by scoping export to one provider, using tmpfs (`$XDG_RUNTIME_DIR`) on Linux, deleting on exit, and sweeping stale markers. Operators with strict separation needs can pass `--clean-login` or use a dedicated API key with lower spend limits. |
 | **Same-UID processes (including running team agents) can read the ephemeral DB during the consultation** | Unsandboxed harnesses and read-all sandboxes running as the same OS user share POSIX UID / Windows user token access. | Accepted as an inherent property of single-user local execution (the operator's main `~/.local/share/opencode/opencode.db` is already readable by the same UID). Reduced by keeping the copy ephemeral and deleting it at exit. |
-| **SSD wear leveling, CoW filesystems, and host backups/snapshots** | Deleting a file on an SSD or Btrfs/ZFS/APFS volume does not physically zero old blocks; snapshots or backups taken mid-session can capture a disk-backed file. | On Linux, `$XDG_RUNTIME_DIR` (tmpfs) avoids disk writes entirely. On macOS/Windows, accepted under the host's full-disk encryption (FileVault/BitLocker) and excluded from `runs/<id>/` backups by storing the DB in OS temp. |
+| **SSD wear leveling, CoW filesystems, swap/hibernation, and host backups/snapshots** | Deleting a file on an SSD or Btrfs/ZFS/APFS volume does not physically zero old blocks; snapshots or backups taken mid-session can capture a disk-backed file; even tmpfs pages can be written to disk if swapped out or hibernated. | On Linux, `$XDG_RUNTIME_DIR` (tmpfs) avoids normal disk writes (encrypted or disabled swap closes the swap/hibernation gap). On macOS/Windows, accepted under the host's full-disk encryption (FileVault/BitLocker) and excluded from `runs/<id>/` backups by storing the DB in OS temp. |
 | **Rotating OAuth refresh tokens (OpenCode 2.x)** | If a provider uses RFC 9700 single-use refresh tokens and rotates during a consultation, discarding the ephemeral DB without write-back invalidates the operator's main login; writing back is unsafe. | Accepted pending live verification in [#1015](https://github.com/RoboNater/robomate/issues/1015). Operators can use API-key auth or `--clean-login` for any provider confirmed to use rotating OAuth refresh tokens. |
 | **Model non-compliance with the `startup.md` awareness note** | A language model can ignore instructions in `startup.md` or be influenced by prompt injection in logs/issues. | Accepted because the `startup.md` note is **not** the consent gate or security boundary: the launcher enforces consent before copying, and credentials live outside Denise's granted `run_dir` write root. |
 | **Windows NTFS ACL inheritance** | If `%LOCALAPPDATA%\Temp` or a custom `TEMP` points to a shared directory with permissive ACLs, another local user could read the ephemeral DB. | Mitigated by applying an explicit owner-only NTFS DACL in [#1014](https://github.com/RoboNater/robomate/issues/1014) and verifying it live on a non-`%USERPROFILE%` drive in [#1015](https://github.com/RoboNater/robomate/issues/1015). |
