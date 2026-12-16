@@ -52,6 +52,7 @@ OutFile "robomate-setup-${ROBOMATE_VERSION}.exe"
 Unicode true
 RequestExecutionLevel user
 SetCompressor /SOLID zlib
+ShowInstDetails show
 
 ;---------------------------------------------------------------------------
 ; Modern UI 2
@@ -93,20 +94,17 @@ Var envDialog
 Var envLabel
 
 Function envDetectPage
+    !insertmacro MUI_HEADER_TEXT "Environment Detection" "Review the prerequisites and the version to install."
     nsDialogs::Create 1018
     Pop $envDialog
     ${If} $envDialog == error
         Abort
     ${EndIf}
 
-    ; --- Build detection summary ---
-    StrCpy $1 "Environment Detection$\r$\n"
-    StrCpy $1 "$1==============================$\r$\n$\r$\n"
-
     ${If} $MSYS2_DIR != ""
-        StrCpy $1 "$1[OK]  MSYS2 found: $MSYS2_DIR$\r$\n"
+        StrCpy $1 "[OK]  MSYS2 found: $MSYS2_DIR$\r$\n"
     ${Else}
-        StrCpy $1 "$1[!!]  MSYS2 not found.$\r$\n"
+        StrCpy $1 "[!!]  MSYS2 not found.$\r$\n"
         StrCpy $1 "$1      Install MSYS2 from https://www.msys2.org/$\r$\n"
         StrCpy $1 "$1      Then re-run this installer.$\r$\n"
     ${EndIf}
@@ -198,28 +196,24 @@ Var checkoutCheck
 Var checkoutInput
 
 Function optionsPage
+    !insertmacro MUI_HEADER_TEXT "Installation Options" "Choose any optional settings before installing."
     nsDialogs::Create 1018
     Pop $optDialog
     ${If} $optDialog == error
         Abort
     ${EndIf}
 
-    ${NSD_CreateLabel} 0 0 100% 24u "Installation Options"
-    Pop $0
-    CreateFont $1 "Segoe UI" 11 700
-    SendMessage $0 ${WM_SETFONT} $1 1
-
-    ${NSD_CreateCheckbox} 0 32u 100% 12u "Use Windows certificate trust for uv (corporate proxies)"
+    ${NSD_CreateCheckbox} 0 8u 100% 12u "Use Windows certificate trust for uv (corporate proxies)"
     Pop $corpCheck
     ${NSD_SetState} $corpCheck $CORP_MODE
 
-    ${NSD_CreateCheckbox} 0 52u 100% 12u "Clone a checkout for scripted runs (start-run.py, agent-launcher.py)"
+    ${NSD_CreateCheckbox} 0 28u 100% 12u "Clone a checkout for scripted runs (start-run.py, agent-launcher.py)"
     Pop $checkoutCheck
 
-    ${NSD_CreateLabel} 20u 68u 60u 12u "Checkout path:"
+    ${NSD_CreateLabel} 20u 44u 60u 12u "Checkout path:"
     Pop $0
 
-    ${NSD_CreateText} 80u 66u 220u 14u "$PROFILE\robomate"
+    ${NSD_CreateText} 80u 42u 220u 14u "$PROFILE\robomate"
     Pop $checkoutInput
     ${If} $CHECKOUT_DIR != ""
         ${NSD_SetState} $checkoutCheck ${BST_CHECKED}
@@ -302,7 +296,7 @@ Section "Install" SecInstall
     Pop $SETUP_EXIT
     ${If} $SETUP_EXIT != 0
         SetErrorLevel 1
-        Abort "Setup failed ($SETUP_EXIT). See the details and $SETUP_LOG."
+        Abort "Setup failed ($SETUP_EXIT). See the details and setup.log."
     ${EndIf}
 SectionEnd
 
