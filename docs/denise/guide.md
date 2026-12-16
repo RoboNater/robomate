@@ -243,7 +243,9 @@ approval entries; the launch checks still apply. `start-run.py` accepts
 
 OpenCode and AntiGravity always use separate profiles under `denise/configs/`.
 Use OpenCode's `/connect` to sign in to a provider in that profile, or follow
-the AntiGravity CLI sign-in prompt. OpenCode uses isolated XDG directories and
+the AntiGravity CLI sign-in prompt (see the
+[shared-credentials investigation](../development/doctor-shared-credentials.md)
+for the planned credential-reuse, consent, and cleanup design). OpenCode uses isolated XDG directories and
 checks the effective MCP config before opening the consultation. On OpenCode
 2.x it also lists the profile's available models and refuses before launch when
 the requested model is unavailable there or its list cannot be verified, so a
