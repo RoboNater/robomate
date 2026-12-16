@@ -10,7 +10,7 @@ Windows `2.56.1.windows.2`, with an empty uv and robomate baseline.
 | Build | Installer SHA-256 | Manual run |
 | --- | --- | --- |
 | `e8dc4c8036eb48efb7634ac2609846d6091aaf44` | `c44e627aaee5630f0937b01a688e293215f894cccfce5dcc5f8bd123b1b24134` | [49724075917](https://github.com/RoboNater/robomate/actions/runs/49724075917) |
-| `c6a434b19d26aaf581eafa628ea5d6de5e52180d` | `c668935bf561c197a9eba9142e0c53cec772b947bbe011430fc21e5548bd116` | [49806470476](https://github.com/RoboNater/robomate/actions/runs/49806470476) |
+| `c6a434b19d26aaf581eafa628ea5d6de5e52180d` | `c668935bf561c197a9eba9142e0c53cec772b947bbbe011430fc21e5548bd116` | [49806470476](https://github.com/RoboNater/robomate/actions/runs/49806470476) |
 
 Raw evidence paths below are relative to the local preparation folder's
 `guest-output/bob/`. `setup.log` comes from the standard user's
