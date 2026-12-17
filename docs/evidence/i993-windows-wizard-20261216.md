@@ -65,6 +65,12 @@ check. The affected branch is isolated and powered off at
 evidence is in `07-options/01-fixture.png` and `07-options/defender-events.txt`.
 [Second incident on #1018](https://github.com/RoboNater/robomate/issues/1018#issuecomment-7773799568)
 
+The private-CA test was completed on 2026-12-17 with a TLS-intercepting proxy
+and Defender-safe launches. With the CA trusted by Windows, the wizard
+succeeded with the certificate option on and failed with it off. It also
+failed with the option on when the CA was not trusted. See
+[the #1019 record](i1019-windows-private-ca-20261217.md).
+
 In the first real-harness branch, Claude Code `2.1.345`, Codex `0.178.0`,
 OpenCode `2.5.1` and Antigravity `1.5.32` each returned their version with
 exit 0. The preflight `robomate install --list` was interrupted before it
