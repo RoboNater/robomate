@@ -173,7 +173,8 @@ inline.
 Run the first block as the user who ran the wizard, in PowerShell. Skip any
 item you had, or still need, for other reasons: uv and its Python installs and
 cache may serve other tools, and a real corporate machine needs its CA and
-proxy settings.
+proxy settings. If `setup.log` has no `Installed Python 3.12` line, setup used
+a Python you already had, so skip `uv python uninstall`.
 
 ```powershell
 # robomate: harness entries, then the tool
@@ -182,17 +183,10 @@ uv tool uninstall robomate
 
 # uv's Python 3.12 and download cache, if nothing else uses them
 uv python uninstall 3.12
-$pythons = uv python list --only-installed --managed-python
-if ($LASTEXITCODE -eq 0 -and -not $pythons -and (Test-Path "$env:APPDATA\uv\python")) {
-    Remove-Item -Recurse -Force "$env:APPDATA\uv\python"
-}
 uv cache clean
-foreach ($d in "$env:APPDATA\uv\tools", "$env:APPDATA\uv", "$env:LOCALAPPDATA\uv") {
-    if ((Test-Path $d) -and -not (Get-ChildItem -Force $d)) { Remove-Item $d }
-}
 
-# the setup log
-Remove-Item -Recurse "$env:LOCALAPPDATA\robomate"
+# the setup log only: robomate keeps its list of hubs in the same folder
+Remove-Item "$env:LOCALAPPDATA\robomate\setup.log"
 
 # the PATH entry that setup added, if you don't use uv from this folder
 $bin = "$env:USERPROFILE\.local\bin"
@@ -217,17 +211,25 @@ certutil -delstore Root <thumbprint>
 Sign out and in again so that new programs see the changed variables. The
 wizard's certificate option itself leaves nothing to undo.
 
-**What stays.** uv itself, including its `uv-receipt.json` in
-`%LOCALAPPDATA%\uv` if its own installer put one there. The block keeps uv's
-Python folder if it still holds a Python, the other uv folders if they hold
-anything, and `.gitconfig` if it has any content.
+**What stays.** The block deletes no folder, because these folders can hold
+things that this install did not create. Expect to find:
+
+- uv itself, and `uv-receipt.json` in `%LOCALAPPDATA%\uv` if uv's own installer
+  put one there.
+- `%APPDATA%\uv\python` with uv's bookkeeping files (`.gitignore`, `.lock`,
+  `.temp`), and any other Python versions.
+- `%LOCALAPPDATA%\robomate`, which also holds robomate's list of hubs
+  (`hubs.json`) if you have run one.
+- `.gitconfig`, if it has any content.
 
 **Verified as published.** The first block, copied unchanged from this page,
 was run in a desktop PowerShell window on a branch of `bob-clean-installed`
-with the CA, proxy variables and Git setting added. Robomate, uv's Python and
-its folders, the cache, the setup log, the PATH entry, the proxy variables and
-`.gitconfig` were gone. Only uv and its receipt stayed. The CA was then removed
-(`1019-undo-published/`, snapshot `bob-1019-undo-published`, `1dc468a2`).
+with the CA, proxy variables and Git setting added. Marker files stood in for
+another Python in `%APPDATA%\uv\python` and for `hubs.json`. Robomate, its
+Python 3.12, the cache, the setup log, the PATH entry, the proxy variables and
+the empty `.gitconfig` were gone. Both markers and the items listed above
+stayed. The CA was then removed (`1019-undo-published-2/`, snapshot
+`bob-1019-undo-published-2`, `3ac963a6`).
 
 **Verified in T1.** T1 used helper scripts that differed from the block above:
 they deleted the whole `%APPDATA%\uv` and `%LOCALAPPDATA%\uv` folders, and ran
