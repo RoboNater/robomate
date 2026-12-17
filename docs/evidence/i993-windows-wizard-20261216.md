@@ -53,6 +53,10 @@ unverified. The independent desktop-terminal attempt recorded a running
 Defender service and no detection/remediation events in that branch in
 `05-held-mcp-retry/defender-retry.txt`. [Follow-up #1018](https://github.com/RoboNater/robomate/issues/1018), [Microsoft's event descriptions](https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-microsoft-defender-antivirus)
 
+#1018 later traced all three detections to the Run-dialog (Win+R) launch
+line of the fixture scripts, not to robomate. See
+[the #1018 investigation record](i1018-defender-suspclickfix-20261216.md).
+
 The attempt to add a guest-local HTTPS index for the private-CA test also
 recorded `Behavior:Win32/SuspClickFix.G2`. The loopback endpoint did not
 become ready. Certificate import and wizard launch were after that readiness
