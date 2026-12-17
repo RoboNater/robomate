@@ -34,28 +34,50 @@ of each other. Reserve changes to them separately in
 ## Test a candidate
 
 The owner tags the tested merge commit as `vX.Y.Z-rc.N`, starting at
-`v0.2.0-rc.1`. For example, with `SHA` set to the reviewed commit, run
-`git tag -a v0.2.0-rc.1 "$SHA" -m "0.2.0 candidate 1"` and
-`git push origin refs/tags/v0.2.0-rc.1`.
+`v0.3.0-rc.1` for version 0.3.0. For example, with `SHA` set to the
+reviewed commit, run `git tag -a v0.3.0-rc.1 "$SHA" -m "0.3.0 candidate 1"`
+and `git push origin refs/tags/v0.3.0-rc.1`.
 
-On Linux and native Windows, append `--ref v0.2.0-rc.1` to the install
+**Tag Release** builds the Windows wizard from the new candidate tag's commit
+and creates a GitHub pre-release with `robomate-setup-0.3.0-rc.1.exe` attached.
+It leaves an existing release alone. GitHub suppresses workflow runs for
+release events from the workflow's own `GITHUB_TOKEN`, so Publish Installer
+doesn't build the wizard again.
+
+On Linux and native Windows, append `--ref v0.3.0-rc.1` to the install
 command. Test a clean install and an upgrade from the previous release (or
 a pre-release installation for the first release). Check the printed ref,
 `robomate --version` and the full commit. Complete an ordinary robomate run
-on the candidate. If a fix is needed, merge it and test a new candidate
-with the next N. **Never move or reuse a published tag.**
+on the candidate.
+
+On Windows, also download the candidate wizard from the pre-release and test
+a clean install and an upgrade with it. Check `robomate --version` in a new
+terminal after each and verify the full commit. Compare the downloaded
+wizard's SHA-256 (`Get-FileHash -Algorithm SHA256 <installer.exe>`) with
+the hash in the Tag Release build log. Record the run URL, resolved commit
+and both hashes in the candidate evidence.
+
+If a fix is needed, merge it and test a new candidate with the next N.
+**Never move or reuse a published tag.**
 
 ## Tag and announce
 
-The owner tags the exact passing candidate commit without rebuilding or
-bumping. For example, run `git tag -a v0.2.0 'v0.2.0-rc.1^{commit}' -m "0.2.0"`
-and `git push origin refs/tags/v0.2.0`. Candidates and finals both report
+The owner tags the exact passing candidate commit without a version bump.
+For example, run `git tag -a v0.3.0 'v0.3.0-rc.1^{commit}' -m "0.3.0"`
+and `git push origin refs/tags/v0.3.0`. Candidates and finals both report
 `X.Y.Z`. Use the commit to identify the build and the installer's ref to
 distinguish tags on that same commit.
 
-Publish the GitHub release with the notes and upgrade steps. Run the documented
-command without `--ref` in a clean tool directory and verify it selects the
-highest final version and its commit (`v0.2.0` for the first release).
+The owner publishes the GitHub release from the existing final tag with the
+notes and upgrade steps. **Publish Installer** builds and attaches
+`robomate-setup-0.3.0.exe` from the same commit. Download it, compare its
+SHA-256 with the Publish Installer build log, and record the final wizard's
+SHA-256 with the run URL and commit in the release evidence. Keep both the
+candidate and final wizard hashes, since they are separate builds with
+different version labels.
+
+Run the documented command without `--ref` in a clean tool directory and
+verify it selects the highest final version and its commit.
 
 ## Patch an older line
 
@@ -64,6 +86,8 @@ branch from that line's latest final tag, for example
 `git switch -c release/0.2 v0.2.0`. Cherry-pick the merged fix with
 `git cherry-pick -x <fix-sha>` on a topic branch based on it and target the
 maintenance branch for review. Prepare, test and publish the next patch there
-using the same procedure. Retire the maintenance branch after release. If a
-higher minor exists, verify the patch with an explicit `--ref` and confirm
-the default still picks the higher line.
+using the same procedure. On a line that predates the publishing workflows,
+such as `v0.2.x`, the owner publishes releases manually and they have no wizard.
+Retire the maintenance branch after release. If a higher minor exists,
+verify the patch with an explicit `--ref` and confirm the default still picks
+the higher line.

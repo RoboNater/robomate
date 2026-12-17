@@ -77,21 +77,30 @@ and can run after you remove any temporary checkout.
 
 ### Windows installer preview
 
-The **Build Installer** workflow produces a seven-day test artifact for a
-selected commit, branch, or tag. The wizard displays the resolved commit and
-uses the same supported installer and optional source checkout at that commit.
-Release downloads are gated on [Windows desktop validation](https://github.com/RoboNater/robomate/issues/993).
+Download `robomate-setup-<version>.exe` from the intended version's **Assets**
+on [GitHub Releases](https://github.com/RoboNater/robomate/releases). The
+`v0.2.0` release predates wizard publishing. A version ending in `-rc.N` is
+a release candidate. The **Build Installer** workflow also produces a
+seven-day test artifact for a selected commit, branch, or tag. The wizard
+displays the resolved commit and uses the supported installer and optional
+source checkout at that commit.
 
-For preview testing, install MSYS2 and Git for Windows first and make Git and
+The wizard is unsigned. Windows SmartScreen may display **Windows protected
+your PC** when you open the download. Check that the file came from the
+intended robomate release before choosing **More info** and **Run anyway**,
+if your Windows policy allows it.
+
+Install MSYS2 and Git for Windows first and make Git and
 any harness CLIs available on Windows PATH. Install `curl` and `unzip` in
 MSYS2 if you need the wizard to bootstrap standalone uv. The wizard can also
 install Python 3.12 through uv and configure the harnesses it finds. Stop
 running hubs and agents before replacing an existing installation.
 
 Use the absolute path to a new or empty directory for the optional checkout.
-The corporate certificate option lets uv use Windows system trust during
-setup. It doesn't cover the uv bootstrap or Git. If your proxy requires
-Windows certificate trust:
+The corporate certificate option lets uv trust certificates in the Windows
+certificate store during setup. This is for HTTPS connections through a
+corporate proxy. Git and the uv bootstrap have their own trust configuration.
+If your proxy requires Windows certificate trust:
 
 - Install standalone uv beforehand. The bootstrap uses MSYS2 curl's own trust
   configuration.
