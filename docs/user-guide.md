@@ -89,10 +89,20 @@ install Python 3.12 through uv and configure the harnesses it finds. Stop
 running hubs and agents before replacing an existing installation.
 
 Use the absolute path to a new or empty directory for the optional checkout.
-The corporate certificate option lets uv use Windows system trust. The uv
-bootstrap uses MSYS2 curl's trust configuration. If your proxy requires
-Windows certificate trust, install standalone uv beforehand. Git reads the
-Windows profile's Git configuration. Setup logs to
+The corporate certificate option lets uv use Windows system trust during
+setup. It doesn't cover the uv bootstrap or Git. If your proxy requires
+Windows certificate trust:
+
+- Install standalone uv beforehand. The bootstrap uses MSYS2 curl's own trust
+  configuration.
+- Check that `git config --get http.sslBackend` prints `schannel`. If it
+  doesn't, run `git config --global http.sslBackend schannel`, or point Git's
+  `http.sslCAInfo` at your CA bundle. Otherwise setup stops at the Git fetch
+  with `unable to get local issuer certificate`.
+- If programs need `HTTPS_PROXY` to reach the proxy, set it as a user
+  environment variable before opening the wizard.
+
+Setup logs to
 `%LOCALAPPDATA%\robomate\setup.log` and
 offers to open it after a successful run. Open a new terminal before trying
 `robomate --help`.
