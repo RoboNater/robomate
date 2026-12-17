@@ -21,7 +21,8 @@ started under a PowerShell whose Run-dialog line itself runs a script
 - The wizard path an end user follows (desktop shortcut, Explorer parent) ran
   its uv and Python install work with no detection.
 
-The trigger is established and was reproduced in 8 of 8 detected cases.
+The trigger is established and was reproduced in 9 of 9 detected cases,
+including the unmodified #993 line (A0).
 A safe recipe for scripted guest fixtures is [below](#safe-recipe-for-scripted-guest-fixtures).
 
 ## Environment
@@ -62,6 +63,14 @@ uv-managed `python.exe -c "import time; time.sleep(170)"` instead.
 `Case-NonPython.ps1` runs `ping -n 80 127.0.0.1`, `uv --version` and
 `git --version`.
 
+Case A0 instead runs the unmodified #993 `bob-harnesses\Hold-TestMcp.ps1`
+with the original #993 line. That script writes to the fixed path
+`\\VBOXSVR\robomate993-output\bob\05-held-mcp`. To keep it from overwriting
+the #993 evidence, A0's branch pointed its `robomate993-output` share at the
+fresh host directory `guest-output/bob/1018-A0-original-line/share/` before
+boot. The powered-off current state was mapped back afterwards. A0's process
+chain comes from the 4688 events.
+
 Local launches used a copy placed in `C:\Users\Robomate993\bob-1018\` with
 `guestcontrol copyto` before the launch. Scripts and host drivers are in
 `guest-input/bob-1018/` of the local #993 preparation folder. Raw evidence is
@@ -81,7 +90,8 @@ tool's `uv\tools\robomate\Scripts\python.exe`.
 
 | Case | Launch method and command line | Parent chain of the script's PowerShell (from `chain-powershell.txt` / 4688) | Events 1116/1117, intelligence | End snapshot | Result |
 | --- | --- | --- | --- | --- | --- |
-| A | Run dialog: `powershell -NoProfile -NoExit -ExecutionPolicy Bypass -File "\\VBOXSVR\robomate993-input\bob-1018\Case.ps1" -Case …` (the #993 line) | `explorer.exe` → `powershell.exe`; MCP: → `robomate.exe` → `Scripts\python.exe` → base `python.exe` | 6 / 4, first 22:46:41, 1 s after the MCP started; `1.467.24.0` | `8e2125e4` | **Detected.** MCP and `--help` Python removed; MCP gone within 12 s. `1018-A-runbox-bypass-unc/` |
+| A0 | Run dialog, the original #993 line unchanged: `powershell -NoProfile -NoExit -ExecutionPolicy Bypass -File "\\VBOXSVR\robomate993-input\bob-harnesses\Hold-TestMcp.ps1"` | `explorer.exe` → `powershell.exe` → `robomate.exe mcp` / `robomate.exe --help` → `Scripts\python.exe` → base `python.exe` (4688) | 6 / 4, first 02:39:07, 1 s after the MCP started; `1.467.24.0` | `edb58cbc` | **Detected**, as in #993 incident 1. The script's own `mcp-before.txt` stops before "MCP is alive", and `mcp-after.txt` reads `MCP PID 1332 exited with 0`, the same pattern as the #993 files. `1018-A0-original-line/` (pre/post and the script's output under `share/bob/`) |
+| A | Instrumented recreation of A0: the same Run-dialog line running `Case.ps1` instead: `powershell -NoProfile -NoExit -ExecutionPolicy Bypass -File "\\VBOXSVR\robomate993-input\bob-1018\Case.ps1" -Case …` | `explorer.exe` → `powershell.exe`; MCP: → `robomate.exe` → `Scripts\python.exe` → base `python.exe` | 6 / 4, first 22:46:41, 1 s after the MCP started; `1.467.24.0` | `8e2125e4` | **Detected.** MCP and `--help` Python removed; MCP gone within 12 s. `1018-A-runbox-bypass-unc/` |
 | B | Run dialog: as A without `-ExecutionPolicy Bypass` | `explorer.exe` → `powershell.exe` (script refused) | 0 / 0; `1.467.24.0` | `129bd728` | Not a trigger test: RemoteSigned refused the unsigned UNC script ("not digitally signed"), so no Python started. `1018-B-runbox-nobypass-unc/02-end.png` |
 | C1 | Run dialog: `powershell -NoProfile -NoExit -ExecutionPolicy Bypass -File "C:\Users\Robomate993\bob-1018\Case.ps1" -Case …` | as A | 7 / 4, first 23:11:54; `1.467.24.0` | `026c7200` | **Detected.** A local path does not avoid it. `1018-C1-runbox-bypass-local/` |
 | C2 | Run dialog: as C1 without `-ExecutionPolicy Bypass` | as A | 6 / 4, first 23:16:58; `1.467.24.0` | `db8c04d8` | **Detected.** `Bypass` is not needed. `1018-C2-runbox-nobypass-local/` |
@@ -116,7 +126,7 @@ evidence was collected after a hard power-off and reboot of the same disk
 **Established** (reproduced in this guest at intelligence `1.467.24.0`):
 
 1. Defender detects and removes Python under a PowerShell started from the
-   Run dialog whose line runs a script with `-File` (A, C1, C2, F1, G, H, L)
+   Run dialog whose line runs a script with `-File` (A0, A, C1, C2, F1, G, H, L)
    or a command with `-Command` (J). It does so within about one second of
    Python starting, including for a single short `robomate --help` (G).
 2. The trigger needs the Run dialog. The same command line from a desktop
@@ -134,7 +144,7 @@ evidence was collected after a hard power-off and reboot of the same disk
 **Re-reading the #993 incidents** with this result (from the #993 Codex
 session log):
 
-- Incident 1 (13:41 UTC) used the A line.
+- Incident 1 (13:41 UTC) used the A0 line, which reproduced it unchanged.
 - Incidents 2 (14:15) and 3 (14:30) were Run-dialog launches of a **local**
   script **without** `Bypass`:
   `powershell -NoProfile -NoExit -File "C:\Users\Robomate993\Run-TrustWizard.ps1"` and
@@ -208,8 +218,12 @@ Exclusions or disabling protection are never the fix.
 None. The detection follows the launch context chosen by the test harness:
 plain CPython (case H) is treated the same as robomate, and the same robomate
 commands are clean outside that context. No robomate process-launch pattern is
-involved, so no follow-up issue is needed. The installer and publishing
-workflows were not changed.
+involved. The installer and publishing workflows were not changed.
+
+The fixture-side follow-up is tracked in
+[#1022](https://github.com/RoboNater/robomate/issues/1022): applying the safe
+recipe to the #1019 fixture and to the operator-held preparation guides, plus
+the open questions above.
 
 ## Constraints kept
 
@@ -221,6 +235,7 @@ workflows were not changed.
   snapshots and `bob-real-harness-prerequisites` were only restored from,
   never modified. The powered-off #993 current state was kept first as
   `bob-i993-final-state` (`a2310471`). Each case's end state is a new
-  `bob-1018-*` snapshot.
+  `bob-1018-*` snapshot. A0's branch alone used a redirected output share, as
+  described under Method.
 - All VM control ran on the host under the normal account. The VM is powered
   off.
