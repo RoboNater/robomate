@@ -35,6 +35,7 @@ def test_routes_owner_publications_and_candidate_pushes_to_separate_workflows() 
         "  push:\n    tags:\n      - 'v*-rc.*'"
     )
     assert "if: github.event.created" in _job(candidate, "check")
+    assert re.findall(r"(?m)^    needs: (.+)$", _job(publish, "publish")) == ["build"]
 
     # GitHub suppresses release events caused by its workflow token. A
     # user publishing from an existing tag emits only the release trigger.

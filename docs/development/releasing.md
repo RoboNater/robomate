@@ -86,6 +86,8 @@ branch from that line's latest final tag, for example
 `git switch -c release/0.2 v0.2.0`. Cherry-pick the merged fix with
 `git cherry-pick -x <fix-sha>` on a topic branch based on it and target the
 maintenance branch for review. Prepare, test and publish the next patch there
-using the same procedure. Retire the maintenance branch after release. If a
-higher minor exists, verify the patch with an explicit `--ref` and confirm
-the default still picks the higher line.
+using the same procedure. On a line that predates the publishing workflows,
+such as `v0.2.x`, the owner publishes releases manually and they have no wizard.
+Retire the maintenance branch after release. If a higher minor exists,
+verify the patch with an explicit `--ref` and confirm the default still picks
+the higher line.
