@@ -88,7 +88,7 @@ and events), and `state-*.txt`. Times are UTC.
 
 | Case | Setup | Final page and `setup.log` | Proxy log | Defender 1116/1117; intelligence before → after | End snapshot |
 | --- | --- | --- | --- | --- | --- |
-| **T1** success, `1019-T1-success/` | uv `0.12.18`, CA trusted, Git schannel, box **on** | **Completing robomate Setup** (Finish). `Setup completed for robomate 3ccb88d9…` | All handshakes completed; all responses 200 (table above) | 0; `1.437.1.0` → `1.467.39.0` at 12:36:15, before the wizard opened at 12:40:32 | `bob-1019-T1-success-undone` (`95c59f4d`), after the undo |
+| **T1** success, `1019-T1-success/` | uv `0.12.18`, CA trusted, Git schannel, box **on** | **Completing robomate Setup** (Finish). `Setup completed for robomate 3ccb88d9…` | All handshakes completed; all responses 200 (table above) | 0; `1.437.1.0` → `1.467.39.0` at 12:36:15, before the wizard opened at 12:40:32. `post.txt` caught Defender restarting; see [below](#defender-status-in-t1) | `bob-1019-T1-success-undone` (`95c59f4d`), after the undo |
 | **T2** box off, `1019-T2-checkbox-off/` | As T1, box **off** | **Installation Aborted**, `Setup failed (1)`. uv: `invalid peer certificate: UnknownIssuer` | uv rejected `releases.astral.sh` and `github.com` (`unknown ca`); no response served | 0; `1.437.1.0` → `1.467.39.0` at 12:54:57, before the wizard at 12:59:16 | `bob-1019-T2-checkbox-off` (`269c6e7c`) |
 | **T3** CA untrusted, `1019-T3-ca-untrusted/` | As T1 without the CA, box **on** | **Installation Aborted**, `Setup failed (1)`. Log confirms system trust was on, then `invalid peer certificate: UnknownIssuer` | As T2 | 0; `1.437.1.0` → `1.467.39.0` at 13:05:25, before the wizard at 13:09:27 | `bob-1019-T3-ca-untrusted` (`459be4cb`) |
 | **T1g** Git without Windows trust (extra), `1019-T1g-git-openssl/` | As T1 with the user's Git set to `http.sslBackend=openssl`, box **on** | **Installation Aborted**. `install-tool.py: step 3 (export pins) failed: git fetch --depth 1 exited 128`, `unable to get local issuer certificate (20)` | uv's Python and `install-tool.py` requests 200; then no Git request was served | 0; `1.437.1.0` → `1.467.39.0` at 13:15:32, before the wizard at 13:19:41 | `bob-1019-T1g-git-openssl` (`0c2b103a`) |
@@ -114,6 +114,34 @@ as a completed handshake with no request, so the rejection is in `setup.log`.
   so it kept `1.437.1.0`. In each case Windows then updated itself to
   `1.467.39.0` at the times shown.
 
+### Defender status in T1
+
+T1's `post.txt` (12:49:36) does **not** show Defender active. It reports the
+service, antivirus, real-time protection and behavior monitoring as `False`,
+with blank intelligence versions. An earlier read, after the terminal check,
+wrote to the same file and was overwritten, so no status capture from right
+after the wizard survives.
+
+T1's event log, read later from its end snapshot, explains the `False` values
+(`1019-T1-defender-timeline/defender-timeline.txt`):
+
+| Time | Event |
+| --- | --- |
+| 12:36:15 | Intelligence updated to `1.467.39.0` (event 2000) |
+| 12:38:05 | Defender service running after the reboot |
+| 12:40:32 to 12:46:25 | Wizard, new-terminal check and state read |
+| 12:47:44 to 12:49:16 | Undo scripts and final probe |
+| 12:49:45 | Defender service stopped and restarted, then again at 12:49:58, while Windows installed Defender platform `4.18.26110.10` |
+
+The service ran without a stop from 12:38:05 to 12:49:45, which covers the
+wizard, the terminal check and the undo. From 12:33 to 12:51 the log has no
+1116 or 1117 and no event for real-time protection being disabled (5001). Two
+5004 events at 12:49:38 and 12:49:41 changed the network inspection setting
+and changed it back, just before the restart. This is event-log
+evidence, not a status reading from those minutes. The reviewer's independent
+T1 has such readings: protection was active after the wizard and after cleanup,
+with zero 1116/1117 (`guest-output/charlie/1019-T1/`).
+
 ## Defender-safe launches (#1022)
 
 Every fixture followed the
@@ -127,8 +155,10 @@ from `bob-clean-installed`.)
 
 No guest fixture launch caused a 1116 or 1117 event. T1's desktop terminal ran
 Python on `1.467.39.0`, which is newer than the version that detected the
-Run-dialog launches in #1018 (`1.467.24.0`). Defender stayed enabled; no
-exclusion or setting was changed or proposed.
+Run-dialog launches in #1018 (`1.467.24.0`). Every status capture shows
+protection active except T1's last one, taken during a Defender platform
+upgrade ([above](#defender-status-in-t1)). The fixtures never disabled
+Defender, and no exclusion or setting was changed or proposed.
 
 **One host event, not from a guest launch.** At 12:04:26 Defender on the
 *host* logged 1116 (then 1117, Remove) for `Trojan:Win32/Ceprolad.A`. It
@@ -152,7 +182,14 @@ uv tool uninstall robomate
 
 # uv's Python 3.12 and download cache, if nothing else uses them
 uv python uninstall 3.12
+$pythons = uv python list --only-installed --managed-python
+if ($LASTEXITCODE -eq 0 -and -not $pythons -and (Test-Path "$env:APPDATA\uv\python")) {
+    Remove-Item -Recurse -Force "$env:APPDATA\uv\python"
+}
 uv cache clean
+foreach ($d in "$env:APPDATA\uv\tools", "$env:APPDATA\uv", "$env:LOCALAPPDATA\uv") {
+    if ((Test-Path $d) -and -not (Get-ChildItem -Force $d)) { Remove-Item $d }
+}
 
 # the setup log
 Remove-Item -Recurse "$env:LOCALAPPDATA\robomate"
@@ -167,6 +204,8 @@ $key.SetValue('Path', $new, $key.GetValueKind('Path')); $key.Close()
 # proxy variables and the Git setting, if you added them for this
 foreach ($n in 'HTTPS_PROXY', 'HTTP_PROXY') { [Environment]::SetEnvironmentVariable($n, $null, 'User') }
 git config --global --unset http.sslBackend
+$gitconfig = "$env:USERPROFILE\.gitconfig"
+if ((Test-Path $gitconfig) -and (Get-Item $gitconfig).Length -eq 0) { Remove-Item $gitconfig }
 ```
 
 Then remove the CA from an elevated PowerShell, by its thumbprint:
@@ -178,18 +217,29 @@ certutil -delstore Root <thumbprint>
 Sign out and in again so that new programs see the changed variables. The
 wizard's certificate option itself leaves nothing to undo.
 
-**Verified.** In T1, `state-3-after-undo.txt` matches `state-0-before.txt`
-except for its timestamp and an empty uv cache that the first state check had
-created. The CA, proxy variables, Git setting, PATH entry, robomate, uv's
-Python and the setup log were gone, and the probe failed with
-`SEC_E_UNTRUSTED_ROOT` again. The script also removed the empty `uv` folders in
-`%APPDATA%` and `%LOCALAPPDATA%` and the empty `.gitconfig`. T1 ran
-`robomate uninstall` without `--all`, which robomate refused. The corrected
-script was then run in full on a branch of `bob-clean-installed`, with the same
-clean result (`1019-undo-check/`, snapshot `7d1f0dc4`). No harness was
-installed in the guest, so removing real harness entries was not exercised.
-The VM was rolled back to `bob-1019-uv-preinstalled` and is powered off, and
-the proxy is stopped.
+**What stays.** uv itself, including its `uv-receipt.json` in
+`%LOCALAPPDATA%\uv` if its own installer put one there. The block keeps uv's
+Python folder if it still holds a Python, the other uv folders if they hold
+anything, and `.gitconfig` if it has any content.
+
+**Verified as published.** The first block, copied unchanged from this page,
+was run in a desktop PowerShell window on a branch of `bob-clean-installed`
+with the CA, proxy variables and Git setting added. Robomate, uv's Python and
+its folders, the cache, the setup log, the PATH entry, the proxy variables and
+`.gitconfig` were gone. Only uv and its receipt stayed. The CA was then removed
+(`1019-undo-published/`, snapshot `bob-1019-undo-published`, `1dc468a2`).
+
+**Verified in T1.** T1 used helper scripts that differed from the block above:
+they deleted the whole `%APPDATA%\uv` and `%LOCALAPPDATA%\uv` folders, and ran
+`robomate uninstall` without `--all`, which robomate refused.
+`state-3-after-undo.txt` matches `state-0-before.txt` except for the timestamp
+and a uv cache folder that the first state check had created, and the probe
+failed with `SEC_E_UNTRUSTED_ROOT` again. The helper with `--all` was also run
+on its own branch (`1019-undo-check/`, snapshot `7d1f0dc4`).
+
+No harness was installed in the guest, so removing real harness entries was
+not exercised. The VM was rolled back to `bob-1019-uv-preinstalled` and is
+powered off, and the proxy is stopped.
 
 ## What is established, a hypothesis or unknown
 
