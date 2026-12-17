@@ -84,7 +84,7 @@ def test_builds_event_commit_with_manual_workflows_nsis_pin(name: str) -> None:
         (CANDIDATE, "needs.check.outputs.version", "needs.check.outputs.version"),
     ],
 )
-def test_hands_off_the_versioned_wizard(name: str, build_version: str, publish_version: str) -> None:
+def test_hands_off_versioned_wizard(name: str, build_version: str, publish_version: str) -> None:
     workflow = _workflow(name)
     build = _job(workflow, "build")
     publish = _job(workflow, "publish")
