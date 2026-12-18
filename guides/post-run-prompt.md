@@ -77,8 +77,9 @@ runs with the evidence available.
 When checking a candidate Robomate lesson against the ledger, read the local
 remote-tracking main branch with `${ledger_command}`.
 
-The listed run evidence directories are available to the review. Where the
-harness uses a shell sandbox, its read and write denials still apply inside
+The listed run evidence directories are available to the review, except that a
+legacy top-level state hub log may stay outside the working directories. Where
+the harness uses a shell sandbox, its read and write denials still apply inside
 them: run state and the checkout stay read-only, and any configured token or
 database read denial still applies. If a read or search is denied, use the
 evidence you can read and record any remaining gap below.

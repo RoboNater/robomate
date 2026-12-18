@@ -5212,9 +5212,10 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "`gh run view`",
         "`gh issue list --search` or `gh search issues`",
         "GitHub Actions step-log\ndownloads are outside the post-run review scope",
-        "The listed run evidence directories are available to the review. "
-        "Where the\nharness uses a shell sandbox, its read and write denials "
-        "still apply inside\nthem",
+        "The listed run evidence directories are available to the review, "
+        "except that a\nlegacy top-level state hub log may stay outside the "
+        "working directories. Where\nthe harness uses a shell sandbox, its read "
+        "and write denials still apply inside\nthem",
         "Evidence line for the batch review",
         "verify whether that exact",
         "Run `git ls-remote --heads origin` without adding\narguments",
@@ -5387,16 +5388,18 @@ def _covered(path: Path, roots: list[Path]) -> bool:
 
 @pytest.mark.parametrize("layout", ["modern", "legacy"])
 @pytest.mark.parametrize("external_sessions", [False, True])
+@pytest.mark.parametrize("top_level_hub_log", [False, True])
 def test_post_run_claude_argv_adds_evidence_directories(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     layout: str,
     external_sessions: bool,
+    top_level_hub_log: bool,
 ) -> None:
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
     root = tmp_path / "evidence"
-    checkout = root / "checkout"
+    checkout = (root / "checkout").resolve()
     checkout.mkdir(parents=True)
     git(checkout, "init", "-q")
     git(checkout, "remote", "add", "origin", "https://github.com/example/target.git")
@@ -5423,8 +5426,11 @@ def test_post_run_claude_argv_adds_evidence_directories(
     logs_dir.mkdir()
     for name in ("hub.log", "alice.log", "bob.log", "charlie.log"):
         (logs_dir / name).write_text("log line\n", encoding="utf-8")
-    (state / "logs").mkdir(parents=True, exist_ok=True)
-    (state / "logs" / "hub.log").write_text("hub log\n", encoding="utf-8")
+    if top_level_hub_log:
+        (state / "hub.log").write_text("legacy hub log\n", encoding="utf-8")
+    else:
+        (state / "logs").mkdir(parents=True, exist_ok=True)
+        (state / "logs" / "hub.log").write_text("hub log\n", encoding="utf-8")
     sessions = (root / "external-sessions" if external_sessions else state / "sessions").resolve()
     sessions.mkdir(parents=True)
     for agent in ("alice", "bob", "charlie"):
@@ -5488,7 +5494,10 @@ def test_post_run_claude_argv_adds_evidence_directories(
         # Legacy state holds the token, so add its evidence subdirectories only.
         assert state not in add_roots
         assert (state / "runs").resolve() in add_roots
-        assert (state / "logs").resolve() in add_roots
+        if top_level_hub_log:
+            assert not _covered(state / "hub.log", add_roots)
+        else:
+            assert (state / "logs").resolve() in add_roots
     if external_sessions:
         assert sessions in add_roots
     else:
@@ -5500,6 +5509,11 @@ def test_post_run_claude_argv_adds_evidence_directories(
     evidence_dirs = {
         path.resolve() if path.is_dir() else path.resolve().parent for path in prompt_paths
     }
+    if layout == "legacy" and top_level_hub_log:
+        # The legacy top-level hub log's directory is the token directory.
+        assert state in evidence_dirs
+        assert not _covered(state / "hub.log", add_roots)
+        evidence_dirs.remove(state)
     for directory in evidence_dirs:
         assert _covered(directory, add_roots), directory
     cat_commands = [
@@ -5518,6 +5532,8 @@ def test_post_run_claude_argv_adds_evidence_directories(
         for path in prompt_paths
         if path.suffix == ".log" or path.name.endswith(".jsonl")
     }
+    if layout == "legacy" and top_level_hub_log:
+        query_paths.discard((state / "hub.log").resolve())
     assert query_paths
     for path in query_paths:
         assert _covered(path, add_roots), path
@@ -5529,7 +5545,7 @@ def test_post_run_claude_argv_adds_evidence_directories(
         *(str(state / f"hub.db{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
     ]
     git_common = CLI.git_text(workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    assert filesystem["denyWrite"] == list(
+    expected_deny_write = list(
         dict.fromkeys(
             [
                 str(workdir),
@@ -5540,8 +5556,32 @@ def test_post_run_claude_argv_adds_evidence_directories(
             ]
         )
     )
-    assert str(state) in filesystem["denyWrite"]
-    assert str(logs_dir) in filesystem["denyWrite"]
+    if external_sessions:
+        expected_deny_write.append(str(sessions))
+    assert filesystem["denyWrite"] == expected_deny_write
+    for add_root in add_roots:
+        assert any(
+            add_root == Path(rule).resolve() or add_root.is_relative_to(Path(rule).resolve())
+            for rule in filesystem["denyWrite"]
+        ), add_root
+
+
+def test_post_run_evidence_dirs_skips_token_directory_and_ancestors(tmp_path: Path) -> None:
+    hub = tmp_path / "hub"
+    state = hub / "state"
+    state.mkdir(parents=True)
+    token_file = hub / "token" / "token"
+    token_file.parent.mkdir(parents=True)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    direct = CLI.post_run_evidence_dirs(state, token_file, logs_dir, token_file.parent)
+    assert token_file.parent.resolve() not in direct
+    ancestor = CLI.post_run_evidence_dirs(state, token_file, logs_dir, hub)
+    assert hub.resolve() not in ancestor
+    assert token_file.parent.resolve() not in ancestor
+    assert not _covered(token_file, ancestor)
+    assert state.resolve() in ancestor
+    assert logs_dir.resolve() in ancestor
 
 
 @pytest.mark.parametrize("reported", [False, True])

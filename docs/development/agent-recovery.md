@@ -458,9 +458,12 @@ use is a **prompt instruction**. Forge credential scopes remain in effect.
 | AntiGravity or Devin | Use `--agent fresh --harness codex` or choose another supported harness. |
 
 For Claude Code, the launcher adds the listed run evidence directories to its
-working directories with `--add-dir`, never the token directory. The sandbox
-`denyRead` (token and `hub.db*`) and `denyWrite` rules remain in force inside
-them.
+working directories with `--add-dir`, never the token directory or an ancestor
+of it. In the legacy layout where the token file shares the state directory, a
+top-level `<state>/hub.log` stays outside the working directories rather than
+exposing the state directory. The sandbox `denyRead` (token and `hub.db*`) and
+`denyWrite` rules remain in force inside the added directories, including an
+external sessions directory.
 
 Codex needs named permission profiles and startup configuration probing. If
 managed settings would substitute a different security policy, the launcher
