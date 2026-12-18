@@ -10,9 +10,10 @@ Prefer plain, single commands. Avoid pipes, command substitution and compound
 commands when you can get the same evidence with one command. On GitHub use
 `gh issue view` or `gh pr view` with `--json` and include `comments` when
 you need the discussion. Use `gh pr diff` for the changes and `gh pr checks`
-or `gh run view` for check status. GitHub Actions step-log downloads are
-outside the post-run review scope. If a conclusion depends on step output,
-record the missing evidence and report any job status separately.
+or `gh run view` for check status. For a low-cost duplicate search, use
+`gh issue list --search` or `gh search issues`. GitHub Actions step-log
+downloads are outside the post-run review scope. If a conclusion depends on
+step output, record the missing evidence and report any job status separately.
 
 ## Run evidence
 
@@ -76,9 +77,12 @@ runs with the evidence available.
 When checking a candidate Robomate lesson against the ledger, read the local
 remote-tracking main branch with `${ledger_command}`.
 
-The sandbox may deny searches of the listed run logs or `git grep` on
-`origin/main`. If a search is denied, use the exported evidence and record any
-remaining gap below.
+The listed run evidence directories are available to the review, except that a
+legacy top-level state hub log may stay outside the working directories. Where
+the harness uses a shell sandbox, its read and write denials still apply inside
+them: run state and the checkout stay read-only, and any configured token or
+database read denial still applies. If a read or search is denied, use the
+evidence you can read and record any remaining gap below.
 
 ${optional_sections}
 

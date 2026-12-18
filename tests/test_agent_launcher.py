@@ -5030,7 +5030,8 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     args = launch["argv"]
     assert args[:5] == ["--model", "sonnet", "--resume", POST_RUN_CONVERSATION, "--fork-session"]
     settings_index = args.index("--settings")
-    assert args[5:settings_index] == [
+    directory_start = args.index("--add-dir")
+    assert args[5:directory_start] == [
         "--restricted",
         "--tools",
         "Bash",
@@ -5186,10 +5187,12 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert set(allowed) == {
         *(f"Bash({command})" for command in evidence_commands),
         "Bash(gh issue view *)",
+        "Bash(gh issue list *)",
         "Bash(gh pr view *)",
         "Bash(gh pr checks *)",
         "Bash(gh pr diff *)",
         "Bash(gh run view *)",
+        "Bash(gh search issues *)",
     }
     assert "Bash(gh api *)" not in allowed
     for command in evidence_commands:
@@ -5207,8 +5210,12 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "Prefer plain, single commands",
         "`gh pr diff`",
         "`gh run view`",
-        "GitHub Actions step-log downloads are\noutside the post-run review scope",
-        "The sandbox may deny searches of the listed run logs or `git grep` on\n`origin/main`",
+        "`gh issue list --search` or `gh search issues`",
+        "GitHub Actions step-log\ndownloads are outside the post-run review scope",
+        "The listed run evidence directories are available to the review, "
+        "except that a\nlegacy top-level state hub log may stay outside the "
+        "working directories. Where\nthe harness uses a shell sandbox, its read "
+        "and write denials still apply inside\nthem",
         "Evidence line for the batch review",
         "verify whether that exact",
         "Run `git ls-remote --heads origin` without adding\narguments",
@@ -5354,6 +5361,232 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     assert "Re-fetch https://github.com/RoboNater/robomate/issues/800 and check" in prompt
     assert "##3" not in prompt
     assert "Re-fetch #https" not in prompt
+
+
+def _prompt_evidence_paths(prompt: str, root: Path) -> set[Path]:
+    paths: set[Path] = set()
+    root_forms = sorted({str(root), root.as_posix()}, key=len, reverse=True)
+    for line in prompt.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("cat -- "):
+            command = shlex.split(stripped)
+            assert command[:2] == ["cat", "--"]
+            paths.add(Path(command[2]))
+            continue
+        for form in root_forms:
+            for match in re.finditer(re.escape(form) + r"[^\n,()]*", line):
+                raw = match.group(0).rstrip()
+                if raw:
+                    paths.add(Path(raw))
+    return paths
+
+
+def _covered(path: Path, roots: list[Path]) -> bool:
+    path = path.resolve()
+    return any(path == root or path.is_relative_to(root) for root in roots)
+
+
+@pytest.mark.parametrize("layout", ["modern", "legacy"])
+@pytest.mark.parametrize("external_sessions", [False, True])
+@pytest.mark.parametrize("top_level_hub_log", [False, True])
+def test_post_run_claude_argv_adds_evidence_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    external_sessions: bool,
+    top_level_hub_log: bool,
+) -> None:
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    root = tmp_path / "evidence"
+    checkout = (root / "checkout").resolve()
+    checkout.mkdir(parents=True)
+    git(checkout, "init", "-q")
+    git(checkout, "remote", "add", "origin", "https://github.com/example/target.git")
+    workdir = checkout
+    if layout == "modern":
+        state = (root / "hub" / "state").resolve()
+        token_file = (root / "hub" / "token" / "token").resolve()
+    else:
+        state = (root / "legacy" / ".robomate").resolve()
+        token_file = (state / "token").resolve()
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("secret-token-value\n", encoding="utf-8")
+    run_dir = state / "runs" / RUN
+    closeout = run_dir / "closeout"
+    closeout.mkdir(parents=True)
+    for path in (
+        run_dir / "manifest.json",
+        run_dir / "report.md",
+        closeout / "index.json",
+        closeout / "report-0001.md",
+    ):
+        path.write_text("{}\n", encoding="utf-8")
+    logs_dir = (root / "launcher-logs").resolve()
+    logs_dir.mkdir()
+    for name in ("hub.log", "alice.log", "bob.log", "charlie.log"):
+        (logs_dir / name).write_text("log line\n", encoding="utf-8")
+    if top_level_hub_log:
+        (state / "hub.log").write_text("legacy hub log\n", encoding="utf-8")
+    else:
+        (state / "logs").mkdir(parents=True, exist_ok=True)
+        (state / "logs" / "hub.log").write_text("hub log\n", encoding="utf-8")
+    sessions = (root / "external-sessions" if external_sessions else state / "sessions").resolve()
+    sessions.mkdir(parents=True)
+    for agent in ("alice", "bob", "charlie"):
+        (sessions / f"{agent}.jsonl").write_text("{}\n", encoding="utf-8")
+        (sessions / f"{agent}-bridge.jsonl").write_text("{}\n", encoding="utf-8")
+    CLI.denise.write_joined_settings(run_dir, {}, logs_dir=logs_dir)
+    manifest = {
+        "run_id": RUN,
+        "workflow_id": f"wf-{RUN}",
+        "status": "done",
+        "hub": {
+            "hub_id": HUB,
+            "name": "hub",
+            "checkout": str(checkout),
+            "origin": "https://github.com/example/target.git",
+            "forge": "github",
+            "url": "http://127.0.0.1:9",
+        },
+        "agents": [
+            {"name": "alice", "harness": "codex"},
+            {"name": "bob", "harness": "codex"},
+            {"name": "charlie", "harness": "claude-code"},
+        ],
+    }
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    artifact_commands = CLI.post_run_artifact_commands(run_dir)
+    args = argparse.Namespace(
+        sessions_dir=str(sessions) if external_sessions else None,
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+    prompt, prompt_logs_dir = CLI.post_run_prompt(args, manifest, run_dir, artifact_commands)
+    assert prompt_logs_dir == logs_dir
+    argv = CLI.post_run_claude_argv(
+        ["claude"],
+        workdir,
+        checkout,
+        state,
+        token_file,
+        prompt_logs_dir,
+        sessions,
+        "sonnet",
+        "",
+        None,
+        session_id="launcher-session",
+        unsandboxed=False,
+        artifact_commands=artifact_commands,
+    )
+    add_dirs = [Path(argv[index + 1]) for index, word in enumerate(argv) if word == "--add-dir"]
+    assert len(add_dirs) == len(set(add_dirs))
+    add_roots = [path.resolve() for path in add_dirs]
+    assert logs_dir in add_roots
+    token_dir = token_file.parent
+    assert token_dir not in add_roots
+    assert not _covered(token_file, add_roots)
+    if layout == "modern":
+        assert state in add_roots
+    else:
+        # Legacy state holds the token, so add its evidence subdirectories only.
+        assert state not in add_roots
+        assert (state / "runs").resolve() in add_roots
+        if top_level_hub_log:
+            assert not _covered(state / "hub.log", add_roots)
+        else:
+            assert (state / "logs").resolve() in add_roots
+    if external_sessions:
+        assert sessions in add_roots
+    else:
+        assert _covered(sessions, add_roots)
+
+    prompt_paths = _prompt_evidence_paths(prompt, root)
+    assert prompt_paths
+    assert all(token_file != path.resolve() for path in prompt_paths)
+    evidence_dirs = {
+        path.resolve() if path.is_dir() else path.resolve().parent for path in prompt_paths
+    }
+    if layout == "legacy" and top_level_hub_log:
+        # The legacy top-level hub log's directory is the token directory.
+        assert state in evidence_dirs
+        assert not _covered(state / "hub.log", add_roots)
+        evidence_dirs.remove(state)
+    for directory in evidence_dirs:
+        assert _covered(directory, add_roots), directory
+    cat_commands = [
+        line.strip() for line in prompt.splitlines() if line.strip().startswith("cat -- ")
+    ]
+    assert cat_commands
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    allowed = set(settings["permissions"]["allow"])
+    for command in cat_commands:
+        path = Path(shlex.split(command)[2])
+        assert _covered(path, add_roots)
+        assert f"Bash({command})" in allowed
+    # Structured jq queries target the launcher logs and session bridge logs.
+    query_paths = {
+        path.resolve()
+        for path in prompt_paths
+        if path.suffix == ".log" or path.name.endswith(".jsonl")
+    }
+    if layout == "legacy" and top_level_hub_log:
+        query_paths.discard((state / "hub.log").resolve())
+    assert query_paths
+    for path in query_paths:
+        assert _covered(path, add_roots), path
+
+    filesystem = settings["sandbox"]["filesystem"]
+    token_deny = token_file if token_file.parent == state else token_file.parent
+    assert filesystem["denyRead"] == [
+        str(token_deny),
+        *(str(state / f"hub.db{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
+    ]
+    git_common = CLI.git_text(workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    expected_deny_write = list(
+        dict.fromkeys(
+            [
+                str(workdir),
+                str(checkout),
+                str(state),
+                str(logs_dir),
+                *([git_common] if git_common else []),
+            ]
+        )
+    )
+    if external_sessions:
+        expected_deny_write.append(str(sessions))
+    assert filesystem["denyWrite"] == expected_deny_write
+    for add_root in add_roots:
+        assert any(
+            add_root == Path(rule).resolve() or add_root.is_relative_to(Path(rule).resolve())
+            for rule in filesystem["denyWrite"]
+        ), add_root
+
+
+def test_post_run_evidence_dirs_skips_token_directory_and_ancestors(tmp_path: Path) -> None:
+    hub = tmp_path / "hub"
+    state = hub / "state"
+    state.mkdir(parents=True)
+    token_file = hub / "token" / "token"
+    token_file.parent.mkdir(parents=True)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    direct = CLI.post_run_evidence_dirs(state, token_file, logs_dir, token_file.parent)
+    assert token_file.parent.resolve() not in direct
+    inside = (token_file.parent / "sub").resolve()
+    inside_dirs = CLI.post_run_evidence_dirs(state, token_file, logs_dir, inside)
+    assert inside not in inside_dirs
+    assert token_file.parent.resolve() not in inside_dirs
+    assert not _covered(inside, inside_dirs)
+    ancestor = CLI.post_run_evidence_dirs(state, token_file, logs_dir, hub)
+    assert hub.resolve() not in ancestor
+    assert token_file.parent.resolve() not in ancestor
+    assert not _covered(token_file, ancestor)
+    assert state.resolve() in ancestor
+    assert logs_dir.resolve() in ancestor
 
 
 @pytest.mark.parametrize("reported", [False, True])

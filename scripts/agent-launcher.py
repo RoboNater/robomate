@@ -4022,6 +4022,53 @@ def post_run_artifact_commands(run_dir: Path) -> list[str]:
     ]
 
 
+def post_run_hub_log(state_dir: Path) -> Path:
+    """The hub log path the post-run prompt lists."""
+    hub_log = state_dir / "logs" / "hub.log"
+    if not hub_log.is_file() and (state_dir / "hub.log").is_file():
+        hub_log = state_dir / "hub.log"
+    return hub_log
+
+
+def post_run_evidence_dirs(
+    state: Path,
+    token_file: Path,
+    logs_dir: Path,
+    sessions_dir: Path,
+) -> list[Path]:
+    """Evidence directories the post-run prompt lists, for Claude Code --add-dir.
+
+    The legacy layout stores the token file inside the hub state directory, so
+    add the narrower evidence subdirectories instead of the state directory
+    itself; a legacy top-level hub log stays outside the added directories
+    because its directory is the token directory. Never add the token
+    directory, an ancestor of it, or (when it is separate from the evidence
+    state) a directory inside it.
+    """
+    state = state.resolve()
+    token_dir = token_file.resolve().parent
+    shared_state = state == token_dir or token_dir.is_relative_to(state)
+    candidates = [state / "runs", post_run_hub_log(state).parent] if shared_state else [state]
+    candidates.append(logs_dir.resolve())
+    evidence: list[Path] = []
+
+    def add(candidate: Path) -> None:
+        resolved = candidate.resolve()
+        if token_dir.is_relative_to(resolved) or (
+            not shared_state and resolved.is_relative_to(token_dir)
+        ):
+            return
+        if resolved not in evidence:
+            evidence.append(resolved)
+
+    for candidate in candidates:
+        add(candidate)
+    sessions = sessions_dir.resolve()
+    if not any(sessions == root or sessions.is_relative_to(root) for root in evidence):
+        add(sessions)
+    return evidence
+
+
 def post_run_prompt(
     args: argparse.Namespace,
     manifest: Mapping[str, Any],
@@ -4059,9 +4106,7 @@ def post_run_prompt(
         f"- {agent}: {sessions / (agent + '.jsonl')}, {sessions / (agent + '-bridge.jsonl')}"
         for agent in agents
     )
-    hub_log = state_dir / "logs" / "hub.log"
-    if not hub_log.is_file() and (state_dir / "hub.log").is_file():
-        hub_log = state_dir / "hub.log"
+    hub_log = post_run_hub_log(state_dir)
     optional = []
     if args.lessons_issue:
         lessons = issue_reference(args.lessons_issue)
@@ -4154,6 +4199,7 @@ def post_run_claude_argv(
     state: Path,
     token_file: Path,
     logs_dir: Path,
+    sessions_dir: Path,
     model: str,
     effort: str,
     conversation: str | None,
@@ -4164,6 +4210,7 @@ def post_run_claude_argv(
 ) -> list[str]:
     # Legacy state stores the token beside the evidence, so deny that file only.
     token_deny = token_file if token_file.parent == state else token_file.parent
+    evidence_dirs = post_run_evidence_dirs(state, token_file, logs_dir, sessions_dir)
     settings_flag, raw = grants("claude-code", checkout, token_file)
     settings = json.loads(raw)
     settings["permissions"] = {
@@ -4172,10 +4219,12 @@ def post_run_claude_argv(
             f"Bash({POST_RUN_LEDGER})",
             f"Bash({POST_RUN_REMOTE_HEADS})",
             "Bash(gh issue view *)",
+            "Bash(gh issue list *)",
             "Bash(gh pr view *)",
             "Bash(gh pr checks *)",
             "Bash(gh pr diff *)",
             "Bash(gh run view *)",
+            "Bash(gh search issues *)",
         ]
     }
     sandbox = settings["sandbox"]
@@ -4188,18 +4237,23 @@ def post_run_claude_argv(
         *(str(state / f"hub.db{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
     ]
     git_common = git_text(workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    filesystem["denyWrite"] = list(
-        dict.fromkeys(
-            [
-                str(workdir),
-                str(checkout),
-                str(state),
-                str(logs_dir),
-                *([git_common] if git_common else []),
-            ]
-        )
-    )
+    deny_write = [
+        str(workdir),
+        str(checkout),
+        str(state),
+        str(logs_dir),
+        *([git_common] if git_common else []),
+    ]
+    # --add-dir is also Claude Code's write-root mechanism, so deny writes to
+    # any added evidence directory not already covered by the existing rules.
+    for directory in evidence_dirs:
+        if not any(directory.is_relative_to(Path(root)) for root in deny_write):
+            deny_write.append(str(directory))
+    filesystem["denyWrite"] = list(dict.fromkeys(deny_write))
     flags = model_flags("claude-code", model, effort, interactive=False)
+    directory_flags = [
+        word for directory in evidence_dirs for word in ("--add-dir", str(directory))
+    ]
     # A saved review keeps its resumed conversation. A fresh review takes the
     # launcher's exact new session ID, so the follow-up can reopen it, and
     # without --no-session-persistence it stays resumable (#913).
@@ -4220,6 +4274,7 @@ def post_run_claude_argv(
         "mcp__*",
         "--permission-mode",
         "dontAsk",
+        *directory_flags,
         settings_flag,
         json.dumps(settings, separators=(",", ":")),
         "--output-format",
@@ -4641,6 +4696,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             hub.state_dir.resolve(),
             hub.token_file.resolve(),
             logs_dir,
+            sessions,
             model,
             effort,
             conversation,
