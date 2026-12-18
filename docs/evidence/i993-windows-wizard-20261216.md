@@ -1,5 +1,8 @@
 # Windows installer desktop validation for #993
 
+See the [v0.3.0-rc.1 release candidate record](i993-release-candidate-20261217.md)
+for the published installer, checksum, and clean install and upgrade checks.
+
 The runs used VirtualBox 7.2.6 and Windows Server 2025 Standard Evaluation
 with Desktop Experience, build `10.0.26100.32230`, on
 `robomate-i993-server2025-clean`. The wizard ran in the interactive desktop
