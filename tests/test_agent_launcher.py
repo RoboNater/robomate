@@ -5576,6 +5576,11 @@ def test_post_run_evidence_dirs_skips_token_directory_and_ancestors(tmp_path: Pa
     logs_dir.mkdir()
     direct = CLI.post_run_evidence_dirs(state, token_file, logs_dir, token_file.parent)
     assert token_file.parent.resolve() not in direct
+    inside = (token_file.parent / "sub").resolve()
+    inside_dirs = CLI.post_run_evidence_dirs(state, token_file, logs_dir, inside)
+    assert inside not in inside_dirs
+    assert token_file.parent.resolve() not in inside_dirs
+    assert not _covered(inside, inside_dirs)
     ancestor = CLI.post_run_evidence_dirs(state, token_file, logs_dir, hub)
     assert hub.resolve() not in ancestor
     assert token_file.parent.resolve() not in ancestor

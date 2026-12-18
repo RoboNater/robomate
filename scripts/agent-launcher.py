@@ -4054,10 +4054,8 @@ def post_run_evidence_dirs(
 
     def add(candidate: Path) -> None:
         resolved = candidate.resolve()
-        if (
-            resolved == token_dir
-            or token_dir.is_relative_to(resolved)
-            or (not shared_state and resolved.is_relative_to(token_dir))
+        if token_dir.is_relative_to(resolved) or (
+            not shared_state and resolved.is_relative_to(token_dir)
         ):
             return
         if resolved not in evidence:
