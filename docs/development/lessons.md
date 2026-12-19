@@ -625,3 +625,4 @@ environments, nested pytest and Windows text decoding, and
 [triage-20261211_7f3dc52f]: https://github.com/RoboNater/robomate/pull/947
 [triage-20261219_954c04a5]: https://github.com/RoboNater/robomate/pull/1049
 [triage-20261219_409ec7b3]: https://github.com/RoboNater/robomate/pull/1052
+[triage-20261219_b896b45d]: https://github.com/RoboNater/robomate/pull/1054
