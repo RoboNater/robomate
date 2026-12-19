@@ -1180,6 +1180,63 @@ a private directory or per-user ACL, and review the contents before sharing.
 Deleting an exported file or run directory leaves the stored data in `hub.db`
 and the hub will respect the deletion once export completed.
 
+### Archiving completed `start-run.py` runs
+
+`scripts/archive-run.py` collects the evidence from one `start-run.py` run
+directory or from each immediate subdirectory of a run parent. It uses Python
+3.12 or later. In batch mode it skips the `post-run-reports` directory itself.
+It makes one new archive directory per source directory and includes every
+finished workflow in that source hub. Use a destination outside the source tree.
+Existing archives are left in place. Wait for `start-run.py` to exit if you want
+to capture the post-run review it launches after shutdown.
+
+```sh
+python3 scripts/archive-run.py --run-dir ~/rbm-runs/my-run --output ~/rbm-archive
+python3 scripts/archive-run.py --runs-root ~/rbm-runs --output ~/rbm-archive \
+  --extras ~/rbm-archive-inputs
+```
+
+The archive includes launcher and service logs, launcher records and bridge
+telemetry, a checked SQLite backup of the hub, and each run's statement,
+manifest, final report, closeout, post-run review and Denise records when present.
+It also looks for separately filed post-run reports and receipts under the
+source's sibling `post-run-reports` directory. Use `--post-run-reports` for a
+different location. It leaves out the checkout, worktrees, temporary areas,
+locks, and hub credentials.
+
+The collector looks up each recorded conversation in the local harness store.
+Use `--claude-home`, `--codex-home`, `--opencode-db`, or `--agy-store` when a
+run used a different store. It copies matching Claude and Codex files and the
+matching AntiGravity conversation database and brain files. OpenCode sessions
+are exported as per-conversation JSON from the local database. The archive is
+for offline inspection. The files can contain private prompts, tool output and
+repository data, so keep the archive under a private directory or per-user ACL.
+
+Read `inventory.json` for run IDs, change request links and commit SHAs,
+transcripts that were collected or missing, and the supplemental files included.
+If a source hub has an unfinished workflow or a core file fails to copy, the
+command reports an error, leaves that archive unpublished, and continues the
+batch. Missing transcripts are recorded in the inventory and the other evidence
+is still collected.
+
+To include original launch TOMLs, custom inputs, exports from remote harness
+stores or forge evidence, place the files you want under
+`<extras>/<run-directory-name>/` and pass `--extras <extras>` when collecting.
+For a follow-up pass, give an operator or agent the inventory and this instruction:
+
+> For each run, locate the original `start-run.py` TOML and custom input files
+> where they are available. Use the recorded PR or MR and approved head to find
+> the matching CI run, then save its job summary and any relevant logs or
+> artifacts. Match missing harness transcripts by exact conversation ID. If an
+> older post-run review has no saved ID, use its prompt, harness and start and
+> end times to identify a unique match. Put the evidence under a supplemental
+> folder named for the source run directory. Record the source and any items
+> that are missing or expired in a short note. Leave out login files and shared
+> harness profiles.
+
+Supplemental files found later can be kept alongside the archive or collected
+into a new archive destination with `--extras`.
+
 ### Abandoning a live run
 
 Run `robomate abandon --reason "Reason for stopping" --hub HUB` with the
