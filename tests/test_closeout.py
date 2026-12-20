@@ -682,6 +682,7 @@ async def test_accounted_shared_worker_submission(
             {"id": 1, "result": {"structuredContent": result, "content": []}}, 80
         )
         await alice.flush_accounting()
+        app.state.accounting.flush()
         with database(hub_store.path) as connection:
             rows = connection.execute(
                 "SELECT boundary, actor, tool, bytes_in, bytes_out FROM call_log"

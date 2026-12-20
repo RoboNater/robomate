@@ -748,6 +748,51 @@ def test_the_rebuild_keeps_the_autoincrement_high_water_mark(tmp_path: Path, ver
     assert store.log_decision("After", "the rebuild", key="k-1", actor="alice", session=None) == 101
 
 
+def test_migration_from_v38_adds_call_log_workflow_started_index_and_preserves_rows(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "v38_hub.db"
+    _legacy_database(path, 38)
+    started = "2026-12-01T00:00:00.000Z"
+    finished = "2026-12-01T00:00:01.000Z"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO workflow (id, run_id, goal, status, created)"
+            " VALUES ('wf', '20261201_deadbeef', 'goal', 'done', ?)",
+            (started,),
+        )
+        connection.execute(
+            "INSERT INTO call_log (boundary, actor, tool, outcome, bytes_in, bytes_out,"
+            " workflow_id, started, finished)"
+            " VALUES ('a2a', 'bob', 'heartbeat', 'ok', 10, 20, 'wf', ?, ?)",
+            (started, finished),
+        )
+
+    initialize_database(path)
+    initialize_database(path)
+
+    with database(path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        rows = connection.execute(
+            "SELECT boundary, actor, tool, outcome, bytes_in, bytes_out, workflow_id,"
+            " started, finished FROM call_log"
+        ).fetchall()
+        index = connection.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index'"
+            " AND name = 'idx_call_log_workflow_started'"
+        ).fetchone()
+        columns = [
+            row["name"]
+            for row in connection.execute("PRAGMA index_info(idx_call_log_workflow_started)")
+        ]
+    assert version == SCHEMA_VERSION
+    assert [tuple(row) for row in rows] == [
+        ("a2a", "bob", "heartbeat", "ok", 10, 20, "wf", started, finished)
+    ]
+    assert index is not None
+    assert columns == ["workflow_id", "started"]
+
+
 def test_migration_from_v9_adds_an_empty_call_log_and_keeps_existing_rows(
     tmp_path: Path,
 ) -> None:

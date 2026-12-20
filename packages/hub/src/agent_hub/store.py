@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from sqlite3 import Connection, Row
 from time import monotonic
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 from uuid import uuid4
 
 from agent_hub_common import (
@@ -103,6 +103,7 @@ CLOCK_JUMP_TOLERANCE_S = 5.0
 TERMINAL_STATES = (TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED)
 _TERMINAL_REPLY = object()
 _CURRENT_WORKFLOW = object()
+_UNSET_WORKFLOW_ID = object()
 OPEN_STATES = (TaskState.SUBMITTED, TaskState.WORKING, TaskState.INPUT_REQUIRED)
 # A hub runs one live workflow at a time; `queued` waits behind it (M2 Step 3).
 LIVE_STATUSES = (WorkflowStatus.ACTIVE, WorkflowStatus.PAUSED, WorkflowStatus.ESCALATED)
@@ -1002,6 +1003,11 @@ class HubStore:
     _sweep_sample: tuple[datetime, float] | None = field(default=None, init=False)
     _sweep_lost_after_s: float | None = field(default=None, init=False)
     _resume_grace_until: float = field(default=0.0, init=False)
+    # Cached workflow attribution for call accounting (#23), invalidated on
+    # every workflow status or row change that can move the live/newest run.
+    _attributed_workflow_id: str | None | object = field(
+        default=_UNSET_WORKFLOW_ID, init=False, repr=False
+    )
 
     # In-memory recovery pacing, scoped to the worker instance and task (#434).
     _redeliveries: dict[tuple[str, str], tuple[str, int, str]] = field(
@@ -1092,6 +1098,33 @@ class HubStore:
             " ORDER BY rowid DESC LIMIT 1",
         ).fetchone()
         return row
+
+    def attributed_workflow_id(self) -> str | None:
+        """The live workflow, else the most recent one, for call attribution.
+
+        Cached in memory for the request path (#23); every workflow mutation
+        invalidates it so the next call resolves fresh.
+        """
+
+        cached = self._attributed_workflow_id
+        if cached is not _UNSET_WORKFLOW_ID:
+            return cast(str | None, cached)
+        with database(self.path) as connection:
+            # Sequential workflows (M2 Step 3): attribute to the live run,
+            # else the most recent one; calls before any run have none.
+            # Durable insertion order (#209): `created` can step backwards.
+            row = connection.execute(
+                "SELECT id FROM workflow"
+                f" ORDER BY CASE WHEN status IN ({_LIVE_STATUS_SQL}) THEN 0 ELSE 1 END,"
+                f" CASE WHEN status IN ({_LIVE_STATUS_SQL}) THEN rowid ELSE -rowid END"
+                " LIMIT 1"
+            ).fetchone()
+        value = None if row is None else str(row["id"])
+        self._attributed_workflow_id = value
+        return value
+
+    def _invalidate_attributed_workflow_id(self) -> None:
+        self._attributed_workflow_id = _UNSET_WORKFLOW_ID
 
     def _unique_run_id(self, connection: Connection, now: datetime) -> str:
         """A `<YYYYMMDD>_<8 hex>` run ID not used by any workflow on this hub."""
@@ -1234,6 +1267,7 @@ class HubStore:
         (r1-5), so a queued run never lands without its event.
         """
 
+        self._invalidate_attributed_workflow_id()
         requested_policy = _validated_workflow_policy(policy)
         encoded_policy = json.dumps(requested_policy, sort_keys=True)
         now = self._now()
@@ -2438,6 +2472,7 @@ class HubStore:
         queued run when one waits, and applies `on_done`: `release` releases
         workers when the queue is empty, `standby` keeps them joined (M2 Step 3).
         """
+        self._invalidate_attributed_workflow_id()
         if status == WorkflowStatus.ESCALATED:
             raise ValueError(
                 "set_workflow_status cannot escalate; call ask_user, which escalates "
@@ -2620,6 +2655,7 @@ class HubStore:
         from .closeout_export import export_run
         from .run_report import validate_run_id
 
+        self._invalidate_attributed_workflow_id()
         run_id = validate_run_id(run_id)
         reason = "not supplied" if reason is None else reason
         if not reason.strip():
@@ -2803,6 +2839,7 @@ class HubStore:
         open ones, and still leaves a decision row naming who asked it.
         """
 
+        self._invalidate_attributed_workflow_id()
         for label, value in (("question", question), ("options", options)):
             size = _json_size_bytes(value)
             if size > MAX_MESSAGE_PART_BYTES:

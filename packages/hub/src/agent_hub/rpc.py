@@ -248,7 +248,16 @@ class RpcDispatcher:
             self._audit(audit, f"error {code}")
             return _error(request_id, code, message)
         self._audit(audit, "ok")
+        if _is_terminal_transition(payload):
+            self._flush_accounting()
         return {"jsonrpc": "2.0", "id": request_id, "result": to_jsonable_python(result)}
+
+    def _flush_accounting(self) -> None:
+        """Write buffered call_log rows when a run reaches a terminal status (#23)."""
+
+        if self.accounting is None or not self.accounting.enabled:
+            return
+        self.accounting.flush()
 
     def _audit(self, audit: _Audit, outcome: str) -> None:
         method = audit.method if audit.method is not None else "invalid"
@@ -1123,6 +1132,20 @@ class RpcDispatcher:
         self.orchestrator = replace(current, last_seen=now)
         self.ops.store.note_orchestrator_session(actor, session)
         return self.orchestrator
+
+
+def _is_terminal_transition(payload: Any) -> bool:
+    """Whether this RPC moves a workflow to `done` or `abandoned` (#23)."""
+
+    if not isinstance(payload, dict):
+        return False
+    method = payload.get("method")
+    if method == "hub.abandon":
+        return True
+    if method != "set_workflow_status":
+        return False
+    params = payload.get("params")
+    return isinstance(params, dict) and params.get("status") in ("done", "abandoned")
 
 
 def _valid_id(request_id: Any) -> bool:
