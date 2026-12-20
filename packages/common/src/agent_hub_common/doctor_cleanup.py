@@ -26,10 +26,11 @@ def _windows_security(path: Path, action: str) -> bool:
     # creation, including on Python 3.12 where mkdir ignores mode on Windows.
     script = r"""
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $path = $env:ROBOMATE_DOCTOR_PRIVATE_PATH
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 if ($env:ROBOMATE_DOCTOR_PRIVATE_ACTION -eq 'create') {
-    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security = [System.Security.AccessControl.DirectorySecurity]::new()
     $security.SetOwner($user)
     $security.SetAccessRuleProtection($true, $false)
     $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
@@ -37,37 +38,47 @@ if ($env:ROBOMATE_DOCTOR_PRIVATE_ACTION -eq 'create') {
     $security.AddAccessRule($rule)
     [System.IO.Directory]::CreateDirectory($path, $security) | Out-Null
 }
-$acl = Get-Acl -LiteralPath $path
-if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $user) { exit 1 }
+if ([System.IO.Directory]::Exists($path)) {
+    $acl = [System.IO.Directory]::GetAccessControl($path)
+} else {
+    $acl = [System.IO.File]::GetAccessControl($path)
+}
+if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $user) { exit 2 }
 if ($env:ROBOMATE_DOCTOR_PRIVATE_ACTION -eq 'create') {
     $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
     if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
-        $rules[0].IdentityReference -ne $user) { exit 1 }
+        $rules[0].IdentityReference -ne $user) { exit 2 }
 }
 """
     executable = (
         Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
         / "System32/WindowsPowerShell/v1.0/powershell.exe"
     )
+    # PowerShell 7's module path can contain modules incompatible with 5.1.
+    environment = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    environment.update(
+        ROBOMATE_DOCTOR_PRIVATE_PATH=str(path), ROBOMATE_DOCTOR_PRIVATE_ACTION=action
+    )
     try:
-        return (
-            subprocess.run(
-                [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
-                env={
-                    **os.environ,
-                    "ROBOMATE_DOCTOR_PRIVATE_PATH": str(path),
-                    "ROBOMATE_DOCTOR_PRIVATE_ACTION": action,
-                },
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=15,
-                check=False,
-            ).returncode
-            == 0
+        result = subprocess.run(
+            [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    except subprocess.TimeoutExpired:
+        raise OSError("Windows PowerShell timed out checking the directory ACL") from None
+    if result.returncode in (0, 2):
+        return result.returncode == 0
+    detail = " ".join(result.stderr.split())[:400]
+    raise OSError(
+        f"Windows PowerShell ACL check exited {result.returncode}: {detail or 'no detail'}"
+    )
 
 
 def _plain_path(info: os.stat_result, *, directory: bool) -> bool:
@@ -180,8 +191,11 @@ def sweep_pending() -> None:
         for marker in root.glob(f"{PREFIX}*{MARKER_SUFFIX}"):
             try:
                 _sweep_marker(root, marker)
-            except (OSError, ValueError, RecursionError):
-                print(f"Warning: could not clear doctor cleanup marker {marker}", file=sys.stderr)
+            except (OSError, ValueError, RecursionError) as exc:
+                print(
+                    f"Warning: could not clear doctor cleanup marker {marker}: {exc}",
+                    file=sys.stderr,
+                )
 
 
 def _sweep_marker(root: Path, marker: Path) -> None:

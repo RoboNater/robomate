@@ -10328,3 +10328,51 @@ def test_doctor_cleans_up_after_partial_import(
     assert not launches(area)
     assert not list(temporary.iterdir())
     assert "Could not share the OpenCode login" in capsys.readouterr().err
+
+
+def test_shared_doctor_terminates_its_live_child_on_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = getattr(sys, "_base_executable", sys.executable)
+    started = tmp_path / "started"
+    words = [
+        executable,
+        "-c",
+        "import pathlib, sys, threading\n"
+        "pathlib.Path(sys.argv[1]).touch()\n"
+        "threading.Event().wait()\n",
+        str(started),
+    ]
+    original_popen = subprocess.Popen
+    launched: list[subprocess.Popen[bytes]] = []
+
+    def open_child(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = original_popen(argv, **kwargs)
+        if argv == words:
+            launched.append(child)
+            original_wait = child.wait
+            interrupted = False
+
+            def wait(timeout: float | None = None) -> int:
+                nonlocal interrupted
+                if not interrupted:
+                    interrupted = True
+                    wait_until_sync(started.is_file, "the doctor child started")
+                    assert child.poll() is None
+                    raise CLI.DoctorInterrupted(signal.SIGTERM)
+                return original_wait(timeout)
+
+            monkeypatch.setattr(child, "wait", wait)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", open_child)
+    try:
+        with pytest.raises(CLI.DoctorInterrupted):
+            CLI.call_shared_doctor(words, str(tmp_path), dict(os.environ))
+        assert len(launched) == 1
+        assert launched[0].poll() is not None
+    finally:
+        for child in launched:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=LIVENESS_S)

@@ -3806,8 +3806,8 @@ def doctor_shared_data(
     credentials: list[tuple[str, str]] = []
     try:
         doctor_cleanup.create_pending(data, provider)
-    except OSError:
-        raise Usage(f"Could not prepare private OpenCode login storage at {data}.") from None
+    except OSError as exc:
+        raise Usage(f"Could not prepare private OpenCode login storage at {data}: {exc}") from None
     try:
         environment["XDG_DATA_HOME"] = str(data)
         try:

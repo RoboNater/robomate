@@ -1563,14 +1563,27 @@ def test_doctor_sweep_preserves_live_or_untrusted_paths(
     if case != "live":
         monkeypatch.setattr(doctor_cleanup, "process_alive", lambda _: False)
     if case == "foreign":
-        monkeypatch.setattr(doctor_cleanup, "_owned", lambda path, _: path != target)
+        if os.name == "nt":
+            monkeypatch.setattr(doctor_cleanup, "_windows_security", lambda path, _: path != target)
+        else:
+            # The marker is ours, while the target has a different uid.
+            uid = os.getuid()
+            owners = iter((uid, uid + 1))
+            monkeypatch.setattr(os, "getuid", lambda: next(owners, uid))
+    remove_attempts: list[Path] = []
+    monkeypatch.setattr(doctor_cleanup, "remove_pending", remove_attempts.append)
     doctor_cleanup.sweep_pending()
+    assert remove_attempts == []
     assert marker.is_file()
     assert evidence.is_file()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows ACLs")
-def test_doctor_private_storage_has_only_the_current_users_acl(tmp_path: Path) -> None:
+def test_doctor_private_storage_has_only_the_current_users_acl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PowerShell 7 contributes its own module directories to this variable.
+    monkeypatch.setenv("PSModulePath", str(tmp_path / "PowerShell/7/Modules"))
     data = tmp_path / "robomate-doctor-private"
     doctor_cleanup.create_pending(data, None)
     # Independently read both ACLs from Windows while the marker exists.
@@ -1592,7 +1605,10 @@ foreach ($path in @($env:TEST_DOCTOR_DATA, ($env:TEST_DOCTOR_DATA + '.cleanup.js
 """
     result = subprocess.run(
         [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
-        env={**os.environ, "TEST_DOCTOR_DATA": str(data)},
+        env={
+            **{key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"},
+            "TEST_DOCTOR_DATA": str(data),
+        },
         encoding="utf-8",
         capture_output=True,
         check=False,
@@ -1639,3 +1655,37 @@ def test_doctor_keeps_pending_marker_when_removal_fails(
     doctor_cleanup.remove_pending(data)
     assert not data.exists()
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("action", ["create", "owner"])
+def test_doctor_windows_acl_subprocess_drops_newer_powershell_module_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setenv("PSModulePath", str(tmp_path / "PowerShell/7/Modules"))
+    observed: list[dict[str, str]] = []
+
+    def run(
+        argv: list[str], *, env: dict[str, str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        observed.append(env)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    path = tmp_path / "login"
+    assert doctor_cleanup._windows_security(path, action)
+    assert len(observed) == 1
+    assert "PSMODULEPATH" not in {key.upper() for key in observed[0]}
+    assert observed[0]["ROBOMATE_DOCTOR_PRIVATE_PATH"] == str(path)
+    assert observed[0]["ROBOMATE_DOCTOR_PRIVATE_ACTION"] == action
+
+
+def test_doctor_windows_acl_failure_includes_the_process_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["stderr"] == subprocess.PIPE
+        return subprocess.CompletedProcess(argv, 1, "", "Synthetic ACL failure")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(OSError, match="exited 1: Synthetic ACL failure"):
+        doctor_cleanup._windows_security(tmp_path, "create")
