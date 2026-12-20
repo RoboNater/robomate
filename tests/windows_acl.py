@@ -76,27 +76,48 @@ def windows_dacl_sddl(path: Path) -> str:
         kernel32.LocalFree(p_sd)
 
 
-def sddl_trustees(sddl: str) -> set[str]:
-    """Extract trustee SIDs / abbreviations from an SDDL DACL string."""
+def sddl_aces(sddl: str) -> list[list[str]]:
+    """Parse ACE tuples from an SDDL DACL string."""
     aces = re.findall(r"\(([^()]+)\)", sddl)
     assert aces, f"Expected at least one ACE in SDDL: {sddl}"
-    return {ace.split(";")[5] for ace in aces}
+    return [ace.split(";") for ace in aces]
+
+
+def sddl_trustees(sddl: str) -> set[str]:
+    """Extract trustee SIDs / abbreviations from an SDDL DACL string."""
+    return {parts[5] for parts in sddl_aces(sddl)}
 
 
 def assert_windows_dacl_inherits(path: Path) -> None:
-    """Assert *path* keeps inherited NTFS ACLs rather than an OWNER RIGHTS-only DACL."""
+    """Assert *path* keeps inherited NTFS ACLs rather than setting a protected 0o700 DACL.
+
+    Under pytest's `tmp_path`, `getbasetemp()` itself calls `mkdir(mode=0o700)`,
+    so inherited ACEs on CI runners can still list SY/BA/OW, but every ACE is
+    marked `ID` (INHERITED_ACE) and the DACL is not `D:P` (SE_DACL_PROTECTED).
+    """
     sddl = windows_dacl_sddl(path)
     assert not sddl.startswith("D:P"), f"Expected non-protected DACL on {path}: {sddl}"
-    trustees = sddl_trustees(sddl)
-    assert not (trustees <= OWNER_ONLY_TRUSTEES), (
-        f"Expected inherited user/group ACEs on {path}, got OWNER RIGHTS-only: {sddl}"
+    aces = sddl_aces(sddl)
+    assert all("ID" in parts[1] for parts in aces), (
+        f"Expected only inherited (ID) ACEs on {path}, got explicit ACEs: {sddl}"
     )
 
 
 def assert_windows_dacl_owner_only(path: Path) -> None:
-    """Assert *path* has a protected OWNER RIGHTS-only DACL (mode 0o700 boundary)."""
+    """Assert *path* enforces a mode-0o700 OWNER RIGHTS-only DACL boundary.
+
+    Directories created with `mode=0o700` on Python 3.12.4+ Windows have a
+    protected DACL (`D:P`) with only SY/BA/OW trustees; files inside them
+    inherit that trustee set from the protected parent directory.
+    """
     sddl = windows_dacl_sddl(path)
-    assert sddl.startswith("D:P"), f"Expected protected DACL on {path}: {sddl}"
+    if path.is_dir():
+        assert sddl.startswith("D:P"), f"Expected protected DACL on {path}: {sddl}"
+    else:
+        parent_sddl = windows_dacl_sddl(path.parent)
+        assert parent_sddl.startswith("D:P"), (
+            f"Expected protected DACL on parent of {path}: {parent_sddl}"
+        )
     trustees = sddl_trustees(sddl)
     assert trustees <= OWNER_ONLY_TRUSTEES, (
         f"Unexpected trustees on private boundary {path}: {sddl}"
