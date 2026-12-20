@@ -1561,6 +1561,9 @@ def test_doctor_sweep_preserves_live_or_untrusted_paths(
         ),
         encoding="utf-8",
     )
+    if sys.platform == "win32":
+        # Elevated tokens may give Python-created files a different default owner.
+        assert doctor_cleanup._windows_security(marker, "marker")
     if case != "live":
         monkeypatch.setattr(doctor_cleanup, "process_alive", lambda _: False)
     if case == "foreign":
