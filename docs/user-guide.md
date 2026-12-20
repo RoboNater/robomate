@@ -435,9 +435,14 @@ to the run directory's name and appears in branch names
 agents' worktrees beside the clone, in `<hub_name>.robomate/<hub_name>/`. An
 existing clone is reused only if its origin is `repository`; a live hub of
 that clone is reused and left running, and a hub with a live or queued run is
-refused. Each agent's launcher writes to `<run_dir>/logs/<agent>.log` (view or
-follow it with `python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`), and
-the hub's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
+refused. Each headless agent's launcher captures output in
+`<run_dir>/logs/<agent>.log` (view or follow it with
+`python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`). The
+interactive commands printed with `auto_start = false` append launcher
+diagnostics to that file while the harness output stays on the terminal. Both
+modes use `sessions/<agent>.jsonl` and `sessions/<agent>-bridge.jsonl` for
+[session and bridge evidence](development/agent-recovery.md#starting-under-the-launcher).
+The hub launcher's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
 appends its whole-line output to the same agent log, using the log directory
 the run's Denise settings record, while still printing it; a tiny
 `<agent>.log.lock` beside it coordinates whole-line appends with

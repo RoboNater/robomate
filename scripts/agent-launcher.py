@@ -66,7 +66,9 @@ row before the ``exit`` row, so a following resume keeps the takeover
 continuation (#571). ``ask`` opens a saved
 conversation interactively with its hub tools disabled; it needs no hub.
 ``--interactive`` (#222) starts or resumes without automatic resume and still
-records the session. ``ask post-run`` reopens the conversation a run's
+records the session. Interactive harness output stays attached to the terminal.
+On ``start``, ``--launcher-log`` appends launcher diagnostics alongside it.
+``ask post-run`` reopens the conversation a run's
 post-run review recorded, through the same hub-free path (#913).
 ``doctor`` is Denise's optional entry, separate from all of this: it reads the
 selected run locally, works with the hub stopped, and never joins.
@@ -127,8 +129,8 @@ import threading
 import time
 import urllib.error
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -254,12 +256,10 @@ def say(message: str) -> None:
 class RunLog:
     """Whole-line appends to a run's ``logs/<agent>.log`` beside the terminal (#791).
 
-    ``start-run.py`` sends each launcher's output to that file, but a hand
-    ``resume`` is not started by it, so its output would only reach the
-    operator's terminal. The same append a redirected launcher writes is kept
-    here through ``log_append.LockedLog``: one complete line per acquisition of
-    the log's cross-process lock, so an append-mode writer in ``start-run.py``
-    cannot split or interleave within a line.
+    Headless ``start-run.py`` launches redirect output to that file. A hand
+    ``resume`` or ``start --launcher-log`` uses this append handle beside the
+    terminal. ``log_append.LockedLog`` writes one whole line per acquisition of
+    the same cross-process lock the redirected launcher uses.
     """
 
     def __init__(self, path: Path, log: log_append.LockedLog) -> None:
@@ -348,7 +348,7 @@ class RunLogTee:
 
 @contextmanager
 def appended_output(run_log: RunLog | None) -> Iterator[None]:
-    """Also append this launcher's stderr to ``run_log`` while it runs (#791)."""
+    """Also append this launcher's stderr to ``run_log`` while it runs."""
 
     if run_log is None:
         yield
@@ -2417,6 +2417,7 @@ def run_interactive(
             common.log_session(
                 log, event=event, pid=child.pid, interactive=True, **row, **tree, **ownership
             )
+            say(f"{row['agent']} {event} ({row['harness']}) pid {child.pid}; session log {log}")
             if terminal is None:
                 try:
                     code = child.wait()
@@ -2449,6 +2450,7 @@ def run_interactive(
                 )
             )
     common.log_session(log, event="exit", exit_code=code, interactive=True, **row, **tree)
+    say(f"{row['agent']} interactive {row['harness']} exited with code {code}")
     if interrupted:
         common.log_session(
             log, event="stop", reason="interrupted", exit_code=common.EXIT_INTERRUPTED, **row
@@ -4030,6 +4032,43 @@ def post_run_hub_log(state_dir: Path) -> Path:
     return hub_log
 
 
+def post_run_files(paths: Iterable[Path]) -> str:
+    """List the evidence files present on this host when the prompt is generated."""
+
+    available = []
+    for path in paths:
+        with suppress(OSError):
+            if path.is_file():
+                available.append(str(path))
+    return ", ".join(available) or "Unavailable."
+
+
+def post_run_agent_evidence(
+    agents: Iterable[str], logs_dir: Path, sessions: Path
+) -> tuple[str, str]:
+    launcher_logs = []
+    session_logs = []
+    for agent in agents:
+        launcher = post_run_files(
+            logs_dir / f"{agent}{suffix}" for suffix in (".log", ".out.log", ".err.log")
+        )
+        launcher_logs.append(f"- {agent}: {launcher}")
+        earlier = [
+            path
+            for path in sorted(sessions.glob(f"{agent}.[0-9]*.jsonl"))
+            if path.stem.rsplit(".", 1)[-1].isdigit()
+        ]
+        launcher_session = post_run_files([log_path(sessions, agent), *earlier])
+        bridge = post_run_files([sessions / f"{agent}-bridge.jsonl"])
+        session_logs.extend(
+            (
+                f"- {agent} launcher session: {launcher_session}",
+                f"- {agent} bridge telemetry: {bridge}",
+            )
+        )
+    return "\n".join(launcher_logs), "\n".join(session_logs)
+
+
 def post_run_evidence_dirs(
     state: Path,
     token_file: Path,
@@ -4100,12 +4139,8 @@ def post_run_prompt(
             with suppress(ValueError):
                 validate_agent_name(name)
                 agents[name] = None
-    agent_logs = "\n".join(f"- {logs_dir / (agent + '.log')}" for agent in agents)
     sessions = Path(args.sessions_dir).resolve() if args.sessions_dir else state_dir / "sessions"
-    agent_sessions = "\n".join(
-        f"- {agent}: {sessions / (agent + '.jsonl')}, {sessions / (agent + '-bridge.jsonl')}"
-        for agent in agents
-    )
+    agent_logs, agent_sessions = post_run_agent_evidence(agents, logs_dir, sessions)
     hub_log = post_run_hub_log(state_dir)
     optional = []
     if args.lessons_issue:
@@ -4173,8 +4208,8 @@ def post_run_prompt(
         ),
         "ledger_command": POST_RUN_LEDGER,
         "remote_heads_command": POST_RUN_REMOTE_HEADS,
-        "hub_log": hub_log,
-        "launcher_hub_log": logs_dir / "hub.log",
+        "hub_log": post_run_files([hub_log]),
+        "launcher_hub_log": post_run_files([logs_dir / "hub.log"]),
         "agent_logs": agent_logs,
         "agent_sessions": agent_sessions,
         "sessions_dir": sessions,
@@ -4890,6 +4925,9 @@ def parser() -> argparse.ArgumentParser:
     )
     begin.add_argument("--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR (#285)")
     begin.add_argument(
+        "--launcher-log", type=Path, help="also append launcher diagnostics to this file"
+    )
+    begin.add_argument(
         "--workspace-setup",
         default=common.WORKSPACE_SETUP_AUTO,
         help="shell command to prepare the worktree before launch; 'auto' (the default, "
@@ -5091,23 +5129,26 @@ def main(
     common.safe_output_streams()
     log_append.install_stdout_locking()
     tools = Tools(programs or {}, reader, workspace or robomate_workspace)
-    try:
-        args, extra = parse(sys.argv[1:] if argv is None else argv)
-        action = {
-            "start": start,
-            "resume": resume,
-            "stop": stop_agent,
-            "ask": ask,
-            "doctor": doctor,
-            "post-run": post_run,
-        }[args.action]
-        return action(args, extra, tools)
-    except Usage as exc:
-        say(str(exc))
-        return 2
-    except common.Stop as stop:
-        say(str(stop))
-        return stop.code
+    with ExitStack() as stack:
+        try:
+            args, extra = parse(sys.argv[1:] if argv is None else argv)
+            if args.action == "start" and args.launcher_log is not None:
+                stack.enter_context(appended_output(RunLog.open(args.launcher_log, args.agent)))
+            action = {
+                "start": start,
+                "resume": resume,
+                "stop": stop_agent,
+                "ask": ask,
+                "doctor": doctor,
+                "post-run": post_run,
+            }[args.action]
+            return action(args, extra, tools)
+        except Usage as exc:
+            say(str(exc))
+            return 2
+        except common.Stop as stop:
+            say(str(stop))
+            return stop.code
 
 
 if __name__ == "__main__":
