@@ -261,7 +261,75 @@ def database_uri(path: PurePath) -> str:
     return path.as_uri() + "?mode=ro"
 
 
-def filter_snapshot_to_run(snapshot: dict[str, Any], run_id: str) -> dict[str, Any]:
+def workflow_finish_time(
+    workflow: Mapping[str, Any],
+    decisions: Iterable[Mapping[str, Any]],
+    now: datetime,
+) -> datetime:
+    """When a workflow ended, or `now` while it is still live."""
+
+    status = workflow.get("status")
+    if status == "abandoned":
+        return parse_ts(workflow.get("abandoned_at")) or now
+    if status == "done":
+        workflow_id = workflow.get("id")
+        closing = [
+            parse_ts(decision.get("ts"))
+            for decision in decisions
+            if decision.get("workflow_id") == workflow_id
+            and decision.get("rationale") == "Workflow status set to done"
+        ]
+        moment = next((item for item in reversed(closing) if item is not None), None)
+        if moment is not None:
+            return moment
+        for key in ("delivery_verified_at", "abandoned_at"):
+            moment = parse_ts(workflow.get(key))
+            if moment is not None:
+                return moment
+        decision_times = [
+            parse_ts(decision.get("ts"))
+            for decision in decisions
+            if decision.get("workflow_id") == workflow_id
+        ]
+        return max((item for item in decision_times if item is not None), default=now)
+    return now
+
+
+def run_scope_window(
+    workflow: Mapping[str, Any],
+    workflows: list[Mapping[str, Any]],
+    decisions: Iterable[Mapping[str, Any]],
+    now: datetime,
+) -> Interval | None:
+    """The run's time window: workflow.created, or the previous run's end when later.
+
+    Scope starts at creation so a queued run keeps its pre-activation joins and
+    worker setup; a later previous run's finish keeps the prior run's tail out.
+    """
+
+    decision_list = list(decisions)
+    start = parse_ts(workflow.get("created"))
+    current_id = workflow.get("id")
+    index = next(
+        (i for i, item in enumerate(workflows) if item.get("id") == current_id),
+        None,
+    )
+    if index is not None:
+        for previous in workflows[:index]:
+            previous_end = workflow_finish_time(previous, decision_list, now)
+            if start is None or previous_end > start:
+                start = previous_end
+    end = workflow_finish_time(workflow, decision_list, now)
+    if start is None:
+        return None
+    if end < start:
+        end = start
+    return (start, end)
+
+
+def filter_snapshot_to_run(
+    snapshot: dict[str, Any], run_id: str, *, now: datetime | None = None
+) -> dict[str, Any]:
     """Keep only the tables and rows belonging to one workflow run."""
 
     workflows = snapshot.get("workflow", [])
@@ -274,13 +342,23 @@ def filter_snapshot_to_run(snapshot: dict[str, Any], run_id: str) -> dict[str, A
     if match is None:
         raise UnknownRunError(f"no workflow with run_id {run_id!r} in this hub")
     workflow_id = match["id"]
+    window = run_scope_window(
+        match, workflows, snapshot.get("decision", []), now or datetime.now(UTC)
+    )
+    snapshot["run_window"] = window
     snapshot["workflow"] = [match]
     tasks = [row for row in snapshot.get("task", []) if row.get("workflow_id") == workflow_id]
     snapshot["task"] = tasks
     task_ids = {row["id"] for row in tasks}
-    snapshot["event"] = [
-        row for row in snapshot.get("event", []) if row.get("workflow_id") == workflow_id
-    ]
+    events = []
+    for row in snapshot.get("event", []):
+        if row.get("workflow_id") == workflow_id:
+            events.append(row)
+        elif row.get("workflow_id") is None and row.get("kind") == "agent_checked_in":
+            moment = parse_ts(row.get("ts"))
+            if window is not None and moment is not None and window[0] <= moment <= window[1]:
+                events.append(row)
+    snapshot["event"] = events
     snapshot["decision"] = [
         row for row in snapshot.get("decision", []) if row.get("workflow_id") == workflow_id
     ]
@@ -301,7 +379,9 @@ def filter_snapshot_to_run(snapshot: dict[str, Any], run_id: str) -> dict[str, A
     return snapshot
 
 
-def read_database(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
+def read_database(
+    path: Path, *, run_id: str | None = None, now: datetime | None = None
+) -> dict[str, Any]:
     """One consistent read-only snapshot of the tables the report needs.
 
     `mode=ro` refuses every write, and the URI comes from `Path.as_uri`, which
@@ -331,16 +411,18 @@ def read_database(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
                 "gate_reading",
                 "stall_episode",
             ):
-                snapshot[table] = (
-                    [dict(row) for row in connection.execute(f"SELECT * FROM {table}")]
-                    if table in tables
-                    else []
-                )
+                if table in tables:
+                    order = " ORDER BY rowid" if table == "workflow" else ""
+                    snapshot[table] = [
+                        dict(row) for row in connection.execute(f"SELECT * FROM {table}{order}")
+                    ]
+                else:
+                    snapshot[table] = []
             snapshot["has_call_log"] = "call_log" in tables
         finally:
             connection.execute("ROLLBACK")
     if run_id is not None:
-        filter_snapshot_to_run(snapshot, run_id)
+        filter_snapshot_to_run(snapshot, run_id, now=now)
     return snapshot
 
 
@@ -1195,31 +1277,6 @@ def stall_figures(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return stalls
 
 
-def run_time_window(
-    workflow: Mapping[str, Any],
-    decisions: Iterable[Mapping[str, Any]],
-    now: datetime,
-) -> Interval | None:
-    """The run's active/queued-start to finish window used to scope worker telemetry."""
-
-    start = parse_ts(workflow.get("activated_at")) or parse_ts(workflow.get("created"))
-    if start is None:
-        return None
-    end: datetime | None = now
-    if workflow.get("status") == "abandoned":
-        end = parse_ts(workflow.get("abandoned_at")) or now
-    elif workflow.get("status") == "done":
-        closing = [
-            parse_ts(decision.get("ts"))
-            for decision in decisions
-            if decision.get("rationale") == "Workflow status set to done"
-        ]
-        end = next((moment for moment in reversed(closing) if moment is not None), now)
-    if end is None or end < start:
-        end = start
-    return (start, end)
-
-
 def tool_figures(snapshot: Mapping[str, Any], telemetry: Telemetry) -> list[dict[str, Any]]:
     """Per (actor, boundary, tool) calls and bytes from call_log, with worker telemetry."""
 
@@ -1381,7 +1438,7 @@ def add_call_bytes(target: dict[str, int], call: Call) -> None:
 
 
 def restart_overhead_figures(snapshot: Mapping[str, Any], telemetry: Telemetry) -> dict[str, Any]:
-    """Extra join and post-rejoin get_role_guide calls from a mid-run restart."""
+    """Extra join and between-rejoin-and-next-assignment get_role_guide calls."""
 
     _, _, _, selection = select_agent_calls(snapshot, telemetry)
     actor_rows: list[dict[str, Any]] = []
@@ -1401,19 +1458,34 @@ def restart_overhead_figures(snapshot: Mapping[str, Any], telemetry: Telemetry) 
             ),
         )
         extra_joins = [call for _, call in order[1:]]
-        first_extra_start = extra_joins[0].start if extra_joins else None
-        guides = (
-            [
-                call
-                for call in calls
-                if call.tool == "get_role_guide"
-                and call.start is not None
-                and first_extra_start is not None
-                and call.start >= first_extra_start
-            ]
-            if first_extra_start is not None
-            else []
+        assignment_times = sorted(
+            moment
+            for call in calls
+            if call.tool == "await_assignment"
+            and call.outcome == "assignment"
+            and (moment := call.end or call.start) is not None
         )
+        extra_windows: list[tuple[datetime, datetime | None]] = []
+        for join_call in extra_joins:
+            if join_call.start is None:
+                continue
+            end_bound = next(
+                (moment for moment in assignment_times if moment >= join_call.start),
+                None,
+            )
+            extra_windows.append((join_call.start, end_bound))
+        guides: list[Call] = []
+        seen_guides: set[int] = set()
+        for guide in calls:
+            if guide.tool != "get_role_guide" or guide.start is None:
+                continue
+            if id(guide) in seen_guides:
+                continue
+            for start_bound, end_bound in extra_windows:
+                if guide.start >= start_bound and (end_bound is None or guide.start <= end_bound):
+                    seen_guides.add(id(guide))
+                    guides.append(guide)
+                    break
         overhead_calls = [*extra_joins, *guides]
         if not overhead_calls:
             continue
@@ -1512,7 +1584,6 @@ def setup_timing_figures(
             checkins.append((moment, closed(payload.get("agent")) or "unknown"))
         elif kind == "work_submitted" and (work_submitted is None or moment < work_submitted):
             work_submitted = moment
-    first_join = min((moment for moment, _ in checkins), default=None)
 
     first_assignment_call_log: datetime | None = None
     for row in snapshot.get("call_log", ()):
@@ -1537,15 +1608,16 @@ def setup_timing_figures(
     else:
         first_assignment, assignment_source = None, None
 
-    earliest_by_agent: dict[str, datetime] = {}
-    for moment, agent in sorted(checkins):
-        earliest_by_agent.setdefault(agent, moment)
-    eligible = [
-        moment
-        for moment in earliest_by_agent.values()
+    relevant_checkins = [
+        (moment, agent)
+        for moment, agent in checkins
         if first_assignment is None or moment <= first_assignment
     ]
-    all_joined = max(eligible, default=None)
+    first_join = min((moment for moment, _ in relevant_checkins), default=None)
+    earliest_by_agent: dict[str, datetime] = {}
+    for moment, agent in sorted(relevant_checkins):
+        earliest_by_agent.setdefault(agent, moment)
+    all_joined = max(earliest_by_agent.values(), default=None)
     task_created = [
         moment
         for task in snapshot.get("task", ())
@@ -1563,7 +1635,15 @@ def setup_timing_figures(
     if serving is None:
         notes.append("serving time unavailable: pass --up-log or keep hub.json started_at")
     if first_join is None:
-        notes.append("no agent_checked_in events for this run")
+        notes.append(
+            "first_join/all_joined unavailable: no agent_checked_in events before "
+            "first assignment for this run"
+        )
+    elif all_joined is None:
+        notes.append(
+            "all_joined unavailable: no agent_checked_in events before first assignment "
+            "for this run"
+        )
     if first_assignment is None:
         notes.append("no await_assignment outcome='assignment' call_log row for this run")
     if first_assignment_call_log is not None and first_assignment_telemetry is None:
@@ -1738,13 +1818,12 @@ def build_report(
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     database_path = state_dir / "hub.db"
-    snapshot = read_database(database_path, run_id=run_id)
+    snapshot = read_database(database_path, run_id=run_id, now=now)
     workflow_row = snapshot["workflow"][0] if snapshot["workflow"] else None
     telemetry_task_ids: set[str] | None = None
-    telemetry_window: Interval | None = None
+    telemetry_window: Interval | None = snapshot.get("run_window")
     if run_id is not None and workflow_row is not None:
         telemetry_task_ids = {task["id"] for task in snapshot["task"]}
-        telemetry_window = run_time_window(workflow_row, snapshot["decision"], now)
     paths = default_telemetry(state_dir) if telemetry_paths is None else telemetry_paths
     telemetry = read_telemetry(
         paths,

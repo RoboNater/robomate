@@ -925,18 +925,25 @@ def up_at(offset_s: float) -> str:
     return (T0 + timedelta(seconds=offset_s)).isoformat(timespec="milliseconds")
 
 
-def seed_two_runs(run_dir: Path) -> tuple[Path, Path]:
-    """Two sequential finished runs in one hub, with telemetry and an up log."""
+def seed_two_runs(run_dir: Path, *, queued_topology: bool = False) -> tuple[Path, Path]:
+    """Two sequential finished runs in one hub, with telemetry and an up log.
+
+    With `queued_topology`, run 1 is created at submit (+0 s) and activated only
+    at +6 s, after the team joins at +3..+5 s; those check-ins carry a NULL
+    workflow_id as the hub writes them while the run is still queued.
+    """
 
     state = run_dir / "hub-state"
     state.mkdir(parents=True)
     database = state / "hub.db"
     initialize_database(database)
     policy = json.dumps({"max_wall_minutes": 120, "max_review_rounds": 3, "allow_no_ci": False})
+    run1_activated = 6 if queued_topology else 1
+    run1_submitted = 0 if queued_topology else 6
     connection = sqlite3.connect(database)
     with connection:
         for workflow_id, run_id, goal, created, activated in (
-            (WF1, RUN1_ID, "Address example/repo#11", 0, 1),
+            (WF1, RUN1_ID, "Address example/repo#11", 0, run1_activated),
             (WF2, RUN2_ID, "Address example/repo#22", 400, 510),
         ):
             connection.execute(
@@ -989,7 +996,7 @@ def seed_two_runs(run_dir: Path) -> tuple[Path, Path]:
                 ),
             )
         for index, (workflow_id, tid, offset, submitted) in enumerate(
-            ((WF1, TASK11, 50, 6), (WF2, TASK21, 560, 400)), start=1
+            ((WF1, TASK11, 50, run1_submitted), (WF2, TASK21, 560, 400)), start=1
         ):
             parts = [{"kind": "text", "text": MARKER, "metadata": {"hub.kind": "progress"}}]
             connection.execute(
@@ -1007,10 +1014,11 @@ def seed_two_runs(run_dir: Path) -> tuple[Path, Path]:
                 ),
             )
         for agent, offset in (("alice", 3), ("bob", 4), ("charlie", 5), ("bob", 200)):
+            event_workflow = None if queued_topology and offset < 200 else WF1
             connection.execute(
                 "INSERT INTO event (kind, payload_json, workflow_id, state, ts)"
                 " VALUES ('agent_checked_in', ?, ?, 'acked', ?)",
-                (json.dumps({"agent": agent, "harness": "fake"}), WF1, at(offset)),
+                (json.dumps({"agent": agent, "harness": "fake"}), event_workflow, at(offset)),
             )
         decisions = [
             (1, "plan:1", "Plan run1", MARKER, WF1),
@@ -1089,7 +1097,7 @@ def seed_two_runs(run_dir: Path) -> tuple[Path, Path]:
             (WF1, "a2a", "bob", "join", "ok", 60, 70, None, None, 4, 4.5, None),
             (
                 WF1, "a2a", "bob", "await_assignment", "assignment", 100, 200, None,
-                None, 2, 12, TASK11,
+                None, 10, 12, TASK11,
             ),
             (WF1, "a2a", "bob", "heartbeat", "ok", 10, 10, None, None, 20, 20, None),
             (WF1, "a2a", "bob", "heartbeat", "ok", 10, 10, None, None, 40, 40, None),
@@ -1149,6 +1157,7 @@ def seed_two_runs(run_dir: Path) -> tuple[Path, Path]:
         telemetry_call("bob", "join", 200, outcome="registered", mcp_in=15, mcp_out=150),
         telemetry_call("bob", "get_role_guide", 201, mcp_in=25, mcp_out=250),
         {"event": "heartbeat", "agent": "bob", "timestamp": at(60)},
+        {"event": "heartbeat", "agent": "bob", "timestamp": at(450)},
         telemetry_call("bob", "join", 515, outcome="registered", mcp_in=70, mcp_out=700),
         telemetry_call(
             "bob", "await_assignment", 520, outcome="assignment", task=TASK21,
@@ -1222,7 +1231,7 @@ def test_run_id_isolates_each_workflow_and_per_tool_sums(tmp_path: Path, capsys:
         "repeat": 0,
     }
     assert agents1["bob"]["bytes"]["a2a"] == {"sent": 300, "received": 420}
-    assert agents1["bob"]["heartbeats"] == 1
+    assert agents1["bob"]["heartbeats"] == 2
     assert agents2["bob"]["calls"]["total"] == 3
     assert agents2["bob"]["bytes"]["mcp"] == {
         "sent": 240,
@@ -1518,3 +1527,140 @@ def test_unknown_run_id_and_missing_inputs_error_clearly(tmp_path: Path, capsys:
         == 2
     )
     assert "cannot read baseline" in capsys.readouterr().err
+
+
+def test_run_id_includes_queued_pre_activation_joins_and_telemetry(
+    tmp_path: Path, capsys: Any
+) -> None:
+    state, up_log = seed_two_runs(tmp_path, queued_topology=True)
+
+    assert REPORT.main(["--state-dir", str(state), "--run-id", RUN1_ID, "--format", "json"]) == 0
+    run1 = json.loads(capsys.readouterr().out)
+    assert run1["workflow"]["events"] == {"agent_checked_in": 4, "work_submitted": 1}
+    bob = by_name(run1)["bob"]
+    assert bob["bytes"]["mcp"] == {
+        "sent": 227,
+        "received": 2287,
+        "context": 2287,
+        "repeat": 0,
+    }
+    assert bob["bytes"]["a2a"] == {"sent": 300, "received": 420}
+    assert tool_row(run1, "mcp", "bob", "join")["calls"] == 2
+    assert tool_row(run1, "a2a", "bob", "join")["calls"] == 1
+
+    assert (
+        REPORT.main(
+            [
+                "--state-dir",
+                str(state),
+                "--run-id",
+                RUN1_ID,
+                "--setup-timing",
+                "--up-log",
+                str(up_log),
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    timing = json.loads(capsys.readouterr().out)["setup_timing"]
+    assert timing["first_join"] == at(3)
+    assert timing["all_joined"] == at(5)
+    assert timing["work_submitted"] == at(0)
+    assert timing["first_task_created"] == at(7)
+    assert timing["first_assignment"] == at(12)
+    assert timing["segments_s"] == {
+        "up_started_to_serving": 7.0,
+        "serving_to_all_joined": 3.0,
+        "all_joined_to_first_assignment": 7.0,
+        "total_up_started_to_first_assignment": 17.0,
+    }
+    assert timing["notes"] == []
+
+    # Run 2's window starts after Run 1's end, so Run 1's NULL check-ins are excluded.
+    assert REPORT.main(["--state-dir", str(state), "--run-id", RUN2_ID, "--format", "json"]) == 0
+    run2 = json.loads(capsys.readouterr().out)
+    assert run2["workflow"]["events"] == {"work_submitted": 1}
+
+
+def test_setup_timing_notes_missing_joins_and_ignores_post_assignment_checkin(
+    tmp_path: Path, capsys: Any
+) -> None:
+    state, up_log = seed_two_runs(tmp_path, queued_topology=True)
+    with sqlite3.connect(state / "hub.db") as connection:
+        connection.execute(
+            "DELETE FROM event WHERE kind = 'agent_checked_in' AND ts < ?", (at(12),)
+        )
+
+    assert (
+        REPORT.main(
+            [
+                "--state-dir",
+                str(state),
+                "--run-id",
+                RUN1_ID,
+                "--setup-timing",
+                "--up-log",
+                str(up_log),
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    timing = json.loads(capsys.readouterr().out)["setup_timing"]
+    assert timing["first_join"] is None
+    assert timing["all_joined"] is None
+    assert timing["segments_s"]["up_started_to_serving"] == 7.0
+    assert timing["segments_s"]["serving_to_all_joined"] is None
+    assert timing["segments_s"]["all_joined_to_first_assignment"] is None
+    assert timing["segments_s"]["total_up_started_to_first_assignment"] == 17.0
+    assert any("first_join/all_joined unavailable" in note for note in timing["notes"])
+
+
+def test_restart_overhead_counts_only_guides_before_next_assignment() -> None:
+    def row(
+        tool: str,
+        outcome: str,
+        start: float,
+        finish: float,
+        bytes_in: int = 0,
+        bytes_out: int = 0,
+        task: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "actor": "bob",
+            "tool": tool,
+            "outcome": outcome,
+            "boundary": "a2a",
+            "bytes_in": bytes_in,
+            "bytes_out": bytes_out,
+            "content_bytes": None,
+            "repeat_bytes": None,
+            "task_id": task,
+            "started": at(start),
+            "finished": at(finish),
+        }
+
+    snapshot: dict[str, Any] = {
+        "agent": [],
+        "workflow": [],
+        "call_log": [
+            row("join", "ok", 0, 0.1, 0, 50),
+            row("get_role_guide", "ok", 0.2, 0.3, 1, 10),
+            row("join", "ok", 10, 10.1, 5, 50),
+            row("get_role_guide", "ok", 11, 11.2, 7, 70),
+            row("await_assignment", "assignment", 10.5, 12, 2, 20, TASK11),
+            row("get_role_guide", "ok", 20, 20.2, 9, 90),
+        ],
+    }
+    overhead = REPORT.restart_overhead_figures(snapshot, REPORT.Telemetry())
+
+    assert overhead["present"] is True
+    [actor] = overhead["actors"]
+    assert actor["extra_joins"] == 1
+    assert actor["guide_calls_after_rejoin"] == 1
+    assert actor["calls"] == 2
+    assert actor["bytes"]["a2a_bytes_in"] == 12
+    assert actor["bytes"]["a2a_bytes_out"] == 120
