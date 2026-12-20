@@ -1563,7 +1563,7 @@ def test_doctor_sweep_preserves_live_or_untrusted_paths(
     if case != "live":
         monkeypatch.setattr(doctor_cleanup, "process_alive", lambda _: False)
     if case == "foreign":
-        if os.name == "nt":
+        if sys.platform == "win32":
             monkeypatch.setattr(doctor_cleanup, "_windows_security", lambda path, _: path != target)
         else:
             # The marker is ours, while the target has a different uid.
