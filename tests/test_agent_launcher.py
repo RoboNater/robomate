@@ -3896,6 +3896,10 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
         pytest_workers=2,
         workspace_setup=setup,
     )
+    bridge = area["sessions"] / "bob-bridge.jsonl"
+    previous_bridge = '{"event":"session_started","session_id":"previous"}\n'
+    bridge.write_text(previous_bridge, encoding="utf-8")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
     live = workflow(created=(now - timedelta(minutes=5)).isoformat())
     status = after_launches(
         area,
@@ -3929,6 +3933,14 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
     }
     assert launch["env"]["UV_CACHE_DIR"] == str(cache)
     assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"
+    assert launch["env"]["HUB_TELEMETRY_LOG"] == str(bridge)
+    telemetry = bridge.read_text(encoding="utf-8")
+    assert telemetry.startswith(previous_bridge)
+    assert json.loads(telemetry.splitlines()[-1]) == {
+        "event": "tool_call",
+        "tool": "join",
+        "phase": "success",
+    }
     # resume --interactive keeps the interactive label; a headless resume of the
     # saved Claude Code launch keeps print (#771).
     assert launch["env"]["HUB_HARNESS_MODE"] == ("interactive" if interactive else "print")
@@ -4038,6 +4050,7 @@ def test_interactive_launcher_log_records_refusal_before_harness_start(
     )
 
     assert code == 2
+    assert log.is_file()
     assert log.read_text(encoding="utf-8") == "agent-launcher: MCP entry refused\n"
     assert launches(area) == []
     assert not (area["sessions"] / "bob.jsonl").exists()
@@ -5208,6 +5221,10 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     (closeout / "index.json").write_text("{}", encoding="utf-8")
     (closeout / "unrelated.md").touch()
     custom_logs = area["root"] / "run logs"
+    custom_logs.mkdir()
+    (custom_logs / "hub.log").touch()
+    (modern_state / "logs").mkdir()
+    (modern_state / "logs" / "hub.log").touch()
     CLI.denise.write_joined_settings(run_dir, {}, logs_dir=custom_logs)
     monkeypatch.chdir(closeout)
     monkeypatch.setenv("FAKE_POST_RUN_REPORT", "First report")
