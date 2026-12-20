@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import ctypes
 import io
 import json
 import os
@@ -557,6 +558,7 @@ class Launcher:
         self.conversation: str | None = None
         self.child: subprocess.Popen[str] | None = None
         self.child_job: HarnessJob | None = None
+        self._child_subreaper: contextlib.ExitStack | None = None
         self._child_descendants: dict[int, str] = {}
         self.stopped_tree: dict[str, object] = {}
         self.child_exit_at: str | None = None
@@ -772,20 +774,24 @@ class Launcher:
             environment[HARNESS_GROUP_ENV] = launch_id
         self.stopped_tree = {}
         self._child_descendants = {}
-        self.child, self.child_job = start_harness(
-            argv,
-            stdin=subprocess.PIPE if launch.stdin is not None else None,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            # agent-launcher.py runs the harness in the agent's worktree (#247);
-            cwd=cwd,
-            # agent-launcher.py hands every joining child its hub selection (#247 r1-3).
-            env=environment,
-        )
+        with contextlib.ExitStack() as startup:
+            subreaper = startup.enter_context(harness_subreaper())
+            self.child, self.child_job = start_harness(
+                argv,
+                stdin=subprocess.PIPE if launch.stdin is not None else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                # agent-launcher.py runs the harness in the agent's worktree (#247);
+                cwd=cwd,
+                # agent-launcher.py hands every joining child its hub selection (#247 r1-3).
+                env=environment,
+            )
+            if subreaper:
+                self._child_subreaper = startup.pop_all()
         self.log(
             action,
             **self.launch_fields(action, resumes, launch_id),
@@ -986,13 +992,20 @@ class Launcher:
         descendants = self._child_descendants
         self._child_descendants = {}
         self.stopped_tree = harness_tree_fields(child, job)
-        if job is not None:
-            job.close()
-        elif os.name != "nt":
-            finish_harness_group(child.pid)
-            terminate_descendants(descendants)
         self.child = None
         self.child_job = None
+        subreaper = self._child_subreaper
+        self._child_subreaper = None
+        with subreaper or contextlib.nullcontext():
+            try:
+                if job is not None:
+                    job.close()
+                elif os.name != "nt":
+                    finish_harness_group(child.pid)
+                    terminate_descendants(descendants)
+            finally:
+                if subreaper is not None:
+                    finish_adopted_children()
 
     def interrupt(self, *_: object) -> None:
         """SIGTERM (and, on POSIX, SIGINT/SIGHUP): stop the child and launch nothing more."""
@@ -1395,6 +1408,67 @@ def finish_harness_group(pgid: int) -> None:
 
 
 _PROC_ROOT = Path("/proc")
+
+
+@contextlib.contextmanager
+def harness_subreaper() -> Iterator[bool]:
+    """Keep Linux orphans attached to the headless launcher until cleanup (#938)."""
+
+    if sys.platform != "linux":
+        yield False
+        return
+
+    # Headless supervision owns one harness at a time and its relay threads
+    # start no children. Verify we aren't sharing the process with another
+    # child owner before using a process-wide subreaper and waitpid(-1).
+    try:
+        os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    except ChildProcessError:
+        pass
+    else:
+        raise OSError("cannot supervise a Linux harness with other children already present")
+
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl.argtypes = [ctypes.c_int]
+    prctl.restype = ctypes.c_int
+    get_child_subreaper = 37
+    set_child_subreaper = 36
+    previous = ctypes.c_int()
+    zero = ctypes.c_ulong(0)
+    if prctl(get_child_subreaper, ctypes.byref(previous), zero, zero, zero) != 0:
+        raise OSError(ctypes.get_errno(), "PR_GET_CHILD_SUBREAPER failed")
+    if not previous.value and prctl(set_child_subreaper, ctypes.c_ulong(1), zero, zero, zero) != 0:
+        raise OSError(ctypes.get_errno(), "PR_SET_CHILD_SUBREAPER failed")
+    try:
+        yield True
+    finally:
+        if not previous.value and prctl(set_child_subreaper, zero, zero, zero, zero) != 0:
+            raise OSError(ctypes.get_errno(), "could not restore child subreaper setting")
+
+
+def finish_adopted_children() -> None:
+    """Kill and reap adopted children, including those reparented during cleanup."""
+
+    launcher_pid = os.getpid()
+    deadline = time.monotonic() + CHILD_KILL_AFTER_S
+    while True:
+        try:
+            reaped, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            # The kernel has no child left to reap or to adopt another orphan.
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise OSError("timed out cleaning up adopted harness descendants")
+        if reaped:
+            continue
+        children = {
+            pid: snap.identity
+            for pid, snap in _proc_process_table().items()
+            if snap.ppid == launcher_pid
+        }
+        signal_verified_descendants(children, signal.SIGKILL)
+        time.sleep(min(0.05, remaining))
 
 
 @dataclass(frozen=True)

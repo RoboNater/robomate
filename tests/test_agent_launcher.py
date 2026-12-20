@@ -7845,6 +7845,66 @@ def test_stop_terminates_setsid_descendant_writing_to_file(
                 print(process.stderr.read())
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+@pytest.mark.parametrize("exit_code", [0, -signal.SIGTERM], ids=["clean-exit", "crash"])
+def test_harness_self_exit_reaps_setsid_descendants(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    exit_code: int,
+) -> None:
+    allow_exit = area["root"] / "allow-exit"
+    harness = area["root"] / "self-exiting-harness.py"
+    harness.write_text(
+        "import signal, subprocess\n"
+        "from pathlib import Path\n" + fake_harness.CHILD_PID_RECORD + "\nmode = sys.argv[1]\n"
+        "if mode != 'harness':\n"
+        "    os.setsid()\n"
+        "if mode != 'leaf':\n"
+        "    next_mode = 'branch' if mode == 'harness' else 'leaf'\n"
+        "    subprocess.Popen([sys.executable, __file__, next_mode], "
+        "env={k: v for k, v in os.environ.items() if k != 'ROBOMATE_HARNESS_GROUP'})\n"
+        "if mode != 'harness':\n"
+        "    while True:\n"
+        "        signal.pause()\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        "from timing import wait_until_sync\n"
+        f"wait_until_sync(Path({str(allow_exit)!r}).exists, 'the test allows harness exit')\n"
+        f"if {exit_code} < 0:\n"
+        f"    os.kill(os.getpid(), {-exit_code})\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    with spawn_background_launcher(
+        area, monkeypatch, command=[sys.executable, str(harness), "harness"]
+    ) as process:
+        try:
+            start = wait_for_launch(area)
+
+            def escaped_pids() -> set[int]:
+                return {
+                    pid
+                    for pid in live_own_pids(fake_supervision.pids)
+                    if pid != start["pid"] and os.getsid(pid) == pid
+                }
+
+            assert wait_until_sync(
+                lambda: len(escaped_pids()) == 2, "both descendants enter their own sessions"
+            )
+            descendants = escaped_pids()
+            allow_exit.touch()
+            assert wait_until_sync(
+                lambda: exit_codes(area["sessions"] / "bob.jsonl"), "the launcher records the exit"
+            ) == [exit_code]
+            assert not live_own_pids(fake_supervision.pids)
+            assert all(not Path(f"/proc/{pid}").exists() for pid in descendants)
+            process.wait(timeout=LIVENESS_S)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=LIVENESS_S)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant walk (#879)")
 def test_collect_and_expand_descendants_walk_tree_and_never_escape_it() -> None:
     """#879: walks follow only verified parent links and exclude unrelated trees."""
