@@ -26,7 +26,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from packaging.requirements import Requirement
-from timing import LIVENESS_S, FrozenClock, wait_until
+from timing import LIVENESS_S, FrozenClock, wait_until, wait_until_sync
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
 from worker_mcp.orchestrator import (
@@ -752,14 +752,30 @@ async def test_stdio_bridges_drive_one_task_against_a_live_hub(tmp_path: Path) -
         )
         assert "'guide_sha256':" in joined_cli.stdout
         assert "'role': 'orchestrator'" in joined_cli.stdout
-        with sqlite3.connect(hub_state(repo) / "hub.db") as connection:
-            rows = connection.execute(
-                "SELECT tool, content_bytes FROM call_log "
-                "WHERE boundary = 'mcp' AND actor = 'alice'"
-            ).fetchall()
+
+        def flushed_rows() -> list[tuple[str, int | None]]:
+            with sqlite3.connect(hub_state(repo) / "hub.db") as connection:
+                return [
+                    (tool, content_bytes)
+                    for tool, content_bytes in connection.execute(
+                        "SELECT tool, content_bytes FROM call_log "
+                        "WHERE boundary = 'mcp' AND actor = 'alice'"
+                    ).fetchall()
+                ]
+
+        def rows_ready() -> list[tuple[str, int | None]]:
+            rows = flushed_rows()
+            if any(
+                tool == "join" and (content_bytes or 0) > 0 for tool, content_bytes in rows
+            ) and any(
+                tool == "start_workflow" and (content_bytes or 0) > 0
+                for tool, content_bytes in rows
+            ):
+                return rows
+            return []
+
+        rows = wait_until_sync(rows_ready, "smoke CLI call_log rows to flush")
         assert rows
-        assert any(tool == "join" and content_bytes > 0 for tool, content_bytes in rows)
-        assert any(tool == "start_workflow" and content_bytes > 0 for tool, content_bytes in rows)
     finally:
         stop(repo, env, hub)
 

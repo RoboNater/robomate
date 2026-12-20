@@ -24,6 +24,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v39 adds idx_call_log_workflow_started for per-run reports and retention (#23).
 # v38 widens event.kind for orchestrator_action_due (#937).
 # v37 widens event.kind for agent_replaced and stores the pending handoff (#907).
 # v36 is #814's `agent.bridge_source_json`, the joining bridge's reported
@@ -64,7 +65,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 
 
 class DatabaseVersionError(RuntimeError):
@@ -408,6 +409,7 @@ CREATE INDEX IF NOT EXISTS idx_event_workflow ON event(workflow_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_decision_key ON decision(key) WHERE key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_decision_workflow ON decision(workflow_id);
 CREATE INDEX IF NOT EXISTS idx_call_log_actor ON call_log(actor, tool);
+CREATE INDEX IF NOT EXISTS idx_call_log_workflow_started ON call_log(workflow_id, started);
 CREATE INDEX IF NOT EXISTS idx_stall_episode_open ON stall_episode(cleared, role, actor);
 """
 # `idx_decision_key` — not a column-level UNIQUE on `decision.key` — is what
@@ -501,6 +503,7 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         if "closeout_context_json" not in _columns(connection, "task"):
             connection.execute("ALTER TABLE task ADD COLUMN closeout_context_json TEXT")
         _migrate_call_log(connection)
+        _migrate_call_log_workflow_started(connection)
         _migrate_declared_model(connection)
         _migrate_peer_addresses(connection)
         _migrate_gate_reading(connection)
@@ -944,6 +947,17 @@ def _migrate_call_log(connection: sqlite3.Connection) -> None:
 
     connection.execute(_canonical_tables()["call_log"])
     connection.execute("CREATE INDEX IF NOT EXISTS idx_call_log_actor ON call_log(actor, tool)")
+
+
+def _migrate_call_log_workflow_started(connection: sqlite3.Connection) -> None:
+    """Index call_log by workflow and start time for reports and retention (#23, v39).
+
+    The index is additive and leaves existing rows untouched.
+    """
+
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_call_log_workflow_started ON call_log(workflow_id, started)"
+    )
 
 
 def _migrate_declared_model(connection: sqlite3.Connection) -> None:

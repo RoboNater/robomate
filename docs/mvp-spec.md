@@ -1685,7 +1685,26 @@ remedies; real harness grants and versions stay with Steps 8–9.
   adds the status, PR/MR URL,
   and approved and merged SHAs. The terminal report sits beside the manifest.
 - **Accounting on by default** (#7); `call_log` retention bounded (#23), since hubs now live
-  for days.
+  for days. `HUB_CALL_LOG_RETAIN_RUNS` (default 20) keeps the newest that many terminal
+  (`done`, `abandoned`) workflows, ranked by durable insertion order (`workflow.rowid DESC`,
+  #209); `HUB_CALL_LOG_RETAIN_DAYS` (default 30) drops rows of terminal workflows older than
+  that many days and pre-workflow (`workflow_id IS NULL`) rows older than that many days. A
+  terminal workflow's age comes from `MAX(call_log.finished)` for its rows, falling back to
+  `COALESCE(workflow.delivery_verified_at, workflow.abandoned_at, workflow.created)` when it
+  has none. Rows belonging to `active`, `paused`, `escalated`, or `queued` workflows are never
+  pruned. Pruning runs once at hub startup and hourly from the sweeper on the hub's injected
+  clock; schema v39 adds `idx_call_log_workflow_started ON call_log(workflow_id, started)` for
+  per-run reports and pruning. `dev/bench-call-accounting.py` measures hub request latency
+  (p50/p95/max) and SQLite lock errors with `HUB_CALL_ACCOUNTING=0` vs `1` at 4 workers
+  heartbeating every 30 s plus bursty A2A/RPC calls and held streams. Synchronous per-row
+  writes exceeded the plan's threshold (p95 added latency > 5 ms on the development host), so
+  `CallAccounting.record` buffers rows in memory (attributing `workflow_id` from the hub's
+  cached live-workflow ID, with a single-query fallback) and a writer thread flushes at 64
+  rows or every 5 s, with synchronous flushes on terminal (`done`, `abandoned`) workflow
+  transitions and hub shutdown; the buffer is bounded (1024 rows, synchronous backpressure).
+  With that outcome the default 30 s benchmark measured off p50 18.946 ms / p95 30.886 ms /
+  max 49.020 ms and on p50 22.183 ms / p95 33.584 ms / max 36.381 ms: added p50 3.237 ms,
+  added p95 2.698 ms, zero SQLite lock errors.
 - **Per-run report, baseline diff and setup timing (`scripts/hub-report.py`):** `--run-id
   <run_id>` resolves `workflow.id` from `workflow.run_id` (erroring clearly on an unknown id)
   and filters `call_log`, `task`, `event`, `decision`, and `gate_reading` to that workflow.

@@ -323,6 +323,61 @@ def test_call_accounting_settings_are_validated(
         HubSettings.from_env({"HUB_STATE_DIR": str(tmp_path), **env})
 
 
+def test_call_log_retention_defaults_and_overrides(tmp_path: Path) -> None:
+    base = {"HUB_STATE_DIR": str(tmp_path)}
+    defaults = HubSettings.from_env(base)
+    assert defaults.call_log_retain_runs == 20
+    assert defaults.call_log_retain_days == 30
+
+    custom = HubSettings.from_env(
+        {
+            **base,
+            "HUB_CALL_LOG_RETAIN_RUNS": " 5 ",
+            "HUB_CALL_LOG_RETAIN_DAYS": "7",
+        }
+    )
+    assert custom.call_log_retain_runs == 5
+    assert custom.call_log_retain_days == 7
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"HUB_CALL_LOG_RETAIN_RUNS": "0"}, "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer"),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": "-2"},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": "1.5"},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": "many"},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": ""},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        ({"HUB_CALL_LOG_RETAIN_DAYS": "0"}, "HUB_CALL_LOG_RETAIN_DAYS must be a positive integer"),
+        (
+            {"HUB_CALL_LOG_RETAIN_DAYS": "-1"},
+            "HUB_CALL_LOG_RETAIN_DAYS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_DAYS": "30d"},
+            "HUB_CALL_LOG_RETAIN_DAYS must be a positive integer",
+        ),
+    ],
+)
+def test_call_log_retention_rejects_non_positive_integers(
+    tmp_path: Path, env: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ConfigurationError, match=message):
+        HubSettings.from_env({"HUB_STATE_DIR": str(tmp_path), **env})
+
+
 def test_detect_host_pauses_defaults_to_true_and_respects_env(tmp_path: Path) -> None:
     base = {"HUB_STATE_DIR": str(tmp_path)}
     assert HubSettings.from_env(base).detect_host_pauses is True

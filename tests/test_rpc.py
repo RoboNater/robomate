@@ -709,6 +709,7 @@ async def test_superseded_bridge_can_flush_accounting_without_reclaiming_session
     assert dispatcher.orchestrator is not None
     assert dispatcher.orchestrator.session == newer_session
     assert error_of(await call(client, "get_state", old))[0] == CONFLICT
+    app.state.accounting.flush()
     with database(hub_store.path) as connection:
         count = connection.execute(
             "SELECT COUNT(*) FROM call_log WHERE boundary = 'mcp'"

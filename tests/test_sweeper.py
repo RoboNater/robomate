@@ -1,14 +1,22 @@
+import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 
 import pytest
 from agent_hub import create_app
+from agent_hub.database import database, initialize_database
 from agent_hub.merge_gate import CiStatus, GateReport, PrState
 from agent_hub.orchestrator import OrchestratorOps
 from agent_hub.store import EventRecord, HubStore
-from agent_hub.sweeper import CI_WATCH_INTERVAL_S, start_sweeper, stop_sweeper
-from agent_hub_common import EventKind, HubSettings
+from agent_hub.sweeper import (
+    CALL_LOG_PRUNE_INTERVAL_S,
+    CI_WATCH_INTERVAL_S,
+    start_sweeper,
+    stop_sweeper,
+)
+from agent_hub_common import EventKind, HubSettings, WorkflowStatus, to_iso
 from delivery_support import HEAD, PR, DeliveredForge
 from timing import LIVENESS_S, FrozenClock, wait_until
 
@@ -16,6 +24,29 @@ from timing import LIVENESS_S, FrozenClock, wait_until
 async def drain(store: HubStore) -> None:
     while store.next_event():
         pass
+
+
+def _seed_terminal_call(
+    path: Path, workflow_id: str, *, status: str, created: str, finished: str
+) -> None:
+    suffix = hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:8]
+    run_id = f"20261220_{suffix}"
+    with database(path) as connection:
+        connection.execute(
+            "INSERT INTO workflow (id, run_id, goal, status, created) VALUES (?, ?, 'goal', ?, ?)",
+            (workflow_id, run_id, status, created),
+        )
+        connection.execute(
+            "INSERT INTO call_log (boundary, actor, tool, outcome, bytes_in, bytes_out,"
+            " workflow_id, started, finished) VALUES ('a2a', 'bob', 'heartbeat', 'ok',"
+            " 1, 1, ?, ?, ?)",
+            (workflow_id, finished, finished),
+        )
+
+
+def _call_count(path: Path) -> int:
+    with database(path) as connection:
+        return int(connection.execute("SELECT COUNT(*) FROM call_log").fetchone()[0])
 
 
 async def test_app_start_resumes_persisted_ci_watch(
@@ -67,6 +98,9 @@ class FlakyStore:
     def __init__(self) -> None:
         self.calls: list[float] = []
 
+    def clock(self) -> datetime:
+        return datetime(2026, 1, 1, tzinfo=UTC)
+
     def sweep(self, lost_after_s: float) -> list[EventRecord]:
         self.calls.append(lost_after_s)
         if len(self.calls) == 1:
@@ -92,6 +126,88 @@ async def test_stopping_the_loop_leaves_no_task_running(store: HubStore) -> None
     await stop_sweeper(sweeper)
 
     assert sweeper.cancelled()
+
+
+async def test_startup_prunes_call_log_with_hub_clock(
+    settings: HubSettings, frozen_clock: FrozenClock
+) -> None:
+    initialize_database(settings.database_path)
+    now = frozen_clock()
+    old = to_iso(now - timedelta(days=40))
+    fresh = to_iso(now - timedelta(days=1))
+    _seed_terminal_call(
+        settings.database_path,
+        "stale",
+        status=WorkflowStatus.DONE.value,
+        created=old,
+        finished=old,
+    )
+    _seed_terminal_call(
+        settings.database_path,
+        "fresh",
+        status=WorkflowStatus.DONE.value,
+        created=old,
+        finished=fresh,
+    )
+    app = create_app(settings)
+    frozen_clock.install(cast(HubStore, app.state.store))
+
+    async with app.router.lifespan_context(app):
+        pass
+
+    with database(settings.database_path) as connection:
+        rows = connection.execute("SELECT workflow_id, finished FROM call_log").fetchall()
+    assert [tuple(row) for row in rows] == [("fresh", fresh)]
+
+
+async def test_startup_prune_failure_is_logged_not_fatal(
+    settings: HubSettings,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def failing_prune(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("agent_hub.app.prune_call_log", failing_prune)
+    app = create_app(settings)
+    frozen_clock.install(cast(HubStore, app.state.store))
+    try:
+        async with app.router.lifespan_context(app):
+            pass
+    except RuntimeError as exc:
+        pytest.fail(f"startup aborted on call_log prune failure: {exc}")
+    assert "Call log prune failed at startup" in caplog.text
+
+
+async def test_frozen_clock_advances_trigger_sweeper_pruning(
+    store: HubStore, frozen_clock: FrozenClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = frozen_clock()
+    old = to_iso(now - timedelta(days=40))
+    _seed_terminal_call(
+        store.path,
+        "stale",
+        status=WorkflowStatus.DONE.value,
+        created=old,
+        finished=old,
+    )
+    sweeps: list[float] = []
+    real_sweep = HubStore.sweep
+
+    def counted(self: HubStore, lost_after_s: float) -> list[EventRecord]:
+        sweeps.append(lost_after_s)
+        return real_sweep(self, lost_after_s)
+
+    monkeypatch.setattr(HubStore, "sweep", counted)  # HubStore uses slots
+    sweeper = start_sweeper(store, interval_s=0.01, lost_after_s=3600)
+    try:
+        await wait_until(lambda: len(sweeps) >= 1, "first sweeper pass")
+        assert _call_count(store.path) == 1
+        frozen_clock.advance(CALL_LOG_PRUNE_INTERVAL_S)
+        await wait_until(lambda: _call_count(store.path) == 0, "sweeper call_log prune")
+    finally:
+        await stop_sweeper(sweeper)
 
 
 async def test_wake_loop_reports_pause_and_suppresses_expiry_and_stalls(

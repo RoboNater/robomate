@@ -31,6 +31,8 @@ DEFAULT_MAX_WAIT_S = 1800.0
 DEFAULT_LOST_AFTER_S = 180.0
 DEFAULT_SWEEP_INTERVAL_S = 10.0
 DEFAULT_EVENT_LEASE_S = 600.0
+DEFAULT_CALL_LOG_RETAIN_RUNS = 20
+DEFAULT_CALL_LOG_RETAIN_DAYS = 30
 
 # How the guides directory was chosen (#814). The manifest records one of
 # these so a reviewer can tell an explicit override from the default that
@@ -103,6 +105,21 @@ def _positive_seconds(env: Mapping[str, str], name: str, default: float) -> floa
     if not math.isfinite(seconds) or seconds <= 0:
         raise ConfigurationError(f"{name} must be finite and greater than zero")
     return seconds
+
+
+def _positive_int(env: Mapping[str, str], name: str, default: int) -> int:
+    """Read a positive whole-number setting, rejecting zero or negative values."""
+
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be a positive integer") from exc
+    if value <= 0:
+        raise ConfigurationError(f"{name} must be a positive integer")
+    return value
 
 
 def _declared(env: Mapping[str, str], *names: str) -> str:
@@ -255,6 +272,10 @@ class HubSettings:
     # `call_log` table, plus an optional raw JSONL stream.
     call_accounting: bool = False
     call_log_jsonl: Path | None = None
+    # Bounded call_log retention (#23): keep at most this many terminal
+    # workflows and drop rows older than this many days when pruned.
+    call_log_retain_runs: int = DEFAULT_CALL_LOG_RETAIN_RUNS
+    call_log_retain_days: int = DEFAULT_CALL_LOG_RETAIN_DAYS
     # The operator credential `robomate up` creates beside the machine registry
     # (#128). The hub only reads it; None, or a file that does not exist,
     # leaves every operator-only method refused.
@@ -398,6 +419,12 @@ class HubSettings:
             event_lease_s=_positive_seconds(env, "HUB_EVENT_LEASE_S", DEFAULT_EVENT_LEASE_S),
             call_accounting=_FLAG_VALUES[raw_accounting],
             call_log_jsonl=call_log_jsonl,
+            call_log_retain_runs=_positive_int(
+                env, "HUB_CALL_LOG_RETAIN_RUNS", DEFAULT_CALL_LOG_RETAIN_RUNS
+            ),
+            call_log_retain_days=_positive_int(
+                env, "HUB_CALL_LOG_RETAIN_DAYS", DEFAULT_CALL_LOG_RETAIN_DAYS
+            ),
             operator_token_file=operator_token_path(env),
             detect_host_pauses=detect_host_pauses,
             log_level=log_level,

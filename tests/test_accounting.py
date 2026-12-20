@@ -1,17 +1,29 @@
 import json
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 from agent_hub import create_app
-from agent_hub.accounting import CallAccounting, a2a_tool
-from agent_hub.database import initialize_database
+from agent_hub.accounting import (
+    CALL_LOG_BATCH_SIZE,
+    CallAccounting,
+    a2a_tool,
+    prune_call_log,
+)
+from agent_hub.database import database, initialize_database
+from agent_hub.rpc import OPERATOR_HEADER, RpcDispatcher
 from agent_hub.store import DEFAULT_GOAL, HubStore
-from agent_hub_common import AgentProfile, HubSettings
-from conftest import BASE_URL, TOKEN
+from agent_hub_common import AgentProfile, HubSettings, WorkflowStatus
+from agent_hub_common.accounting import CallRecord
+from agent_hub_common.clock import to_iso
+from conftest import BASE_URL, TOKEN, rpc
+from delivery_support import DeliveredForge, seed_delivery
+from fastapi import FastAPI
+from timing import wait_until
 from worker_mcp.accounting import McpAccounting
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
@@ -85,10 +97,15 @@ def settings(settings: HubSettings, tmp_path: Path) -> HubSettings:
 
 
 async def test_every_worker_call_is_tallied_with_its_bytes(
-    client: httpx.AsyncClient, settings: HubSettings, hub_store: HubStore, tmp_path: Path
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
 ) -> None:
     telemetry = tmp_path / "worker.jsonl"
     task_id = await _drive_worker(client, settings, hub_store, telemetry)
+    app.state.accounting.flush()
 
     rows = _rows(settings.database_path)
     assert {row["tool"] for row in rows} == WORKER_TOOLS
@@ -137,9 +154,14 @@ async def test_every_worker_call_is_tallied_with_its_bytes(
 
 
 async def test_a_per_agent_tally_is_one_query_that_survives_a_restart(
-    client: httpx.AsyncClient, settings: HubSettings, hub_store: HubStore, tmp_path: Path
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
 ) -> None:
     await _drive_worker(client, settings, hub_store, tmp_path / "worker.jsonl")
+    app.state.accounting.flush()
     rows = _rows(settings.database_path)
     expected = sum(row["bytes_in"] + row["bytes_out"] for row in rows)
 
@@ -152,7 +174,7 @@ async def test_a_per_agent_tally_is_one_query_that_survives_a_restart(
 
 
 async def test_unidentified_callers_are_not_named_from_their_claims(
-    client: httpx.AsyncClient, settings: HubSettings, hub_store: HubStore
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings, hub_store: HubStore
 ) -> None:
     settings.guides_dir.mkdir(parents=True, exist_ok=True)
     (settings.guides_dir / "reviewer.md").write_text("# Reviewer\n", encoding="utf-8")
@@ -162,6 +184,7 @@ async def test_unidentified_callers_are_not_named_from_their_claims(
     await client.post("/a2a", content=b"{not json")
     await client.get("/guides/reviewer.md", headers={"X-Hub-Agent": "mallory"})
     await client.get("/guides/missing.md")
+    app.state.accounting.flush()
 
     rows = _rows(settings.database_path)
     assert [(row["tool"], row["actor"], row["outcome"], row["status"]) for row in rows] == [
@@ -202,13 +225,15 @@ def test_a2a_intents_are_named_from_a_closed_set(payload: Any, tool: str) -> Non
     assert a2a_tool(payload) == tool
 
 
-def _mcp(tmp_path: Path) -> tuple[McpAccounting, Path]:
+def _mcp(tmp_path: Path) -> tuple[McpAccounting, Path, CallAccounting]:
     path = tmp_path / "hub.db"
     initialize_database(path)
     accounting = CallAccounting(path, enabled=True)
-    return McpAccounting(
-        accounting.record, frozenset({"wait_for_event", "get_state", "reply"})
-    ), path
+    return (
+        McpAccounting(accounting.record, frozenset({"wait_for_event", "get_state", "reply"})),
+        path,
+        accounting,
+    )
 
 
 def _call(tool: str, request_id: int, **arguments: Any) -> dict[str, Any]:
@@ -233,7 +258,7 @@ def _result(request_id: int, structured: Any, *, error: bool = False) -> dict[st
 
 
 def test_mcp_results_are_sized_per_tool_and_classified(tmp_path: Path) -> None:
-    mcp, path = _mcp(tmp_path)
+    mcp, path, accounting = _mcp(tmp_path)
     task_id = "0123456789abcdef0123456789abcdef"
     exchanges = [
         (_call("wait_for_event", 1, timeout_s=120), _result(1, {"event": None})),
@@ -250,6 +275,7 @@ def test_mcp_results_are_sized_per_tool_and_classified(tmp_path: Path) -> None:
         mcp.observe_request(request, len(json.dumps(request)))
     for _, response in reversed(exchanges):  # Responses may come back in any order.
         mcp.observe_response(response, len(json.dumps(response)))
+    accounting.flush()
 
     rows = sorted(_rows(path), key=lambda row: row["finished"])
     got = {(row["tool"], row["outcome"], row["task_id"]) for row in rows}
@@ -269,13 +295,14 @@ def test_mcp_results_are_sized_per_tool_and_classified(tmp_path: Path) -> None:
 
 
 def test_repeat_bytes_measure_how_much_a_result_repeats_the_last(tmp_path: Path) -> None:
-    mcp, path = _mcp(tmp_path)
+    mcp, path, accounting = _mcp(tmp_path)
     state = {"agents": [{"name": "bob", "status": "idle"}], "tasks": [], "queued_events": 0}
     changed = {**state, "queued_events": 1}
     for request_id, snapshot in enumerate((state, state, changed), start=1):
         request = _call("get_state", request_id)
         mcp.observe_request(request, len(json.dumps(request)))
         mcp.observe_response(_result(request_id, snapshot), 1)
+    accounting.flush()
 
     first, repeat, partial = _rows(path)
     assert first["repeat_bytes"] == 0
@@ -302,6 +329,7 @@ def test_a_failure_to_record_never_breaks_the_call(
     mcp = McpAccounting(accounting.record, frozenset({"get_state"}))
     mcp.observe_request(_call("get_state", 1), 10)
     mcp.observe_response(_result(1, {}), 10)
+    assert accounting.flush() is False
 
     assert "Could not record mcp call get_state" in caplog.text
 
@@ -326,3 +354,367 @@ async def test_worker_calls_are_not_recorded_by_default(
 
     assert _rows(default.database_path) == []
     assert not (tmp_path / "calls.jsonl").exists()
+
+
+def _record(tool: str = "whoami", actor: str = "bob", **overrides: Any) -> CallRecord:
+    fields: dict[str, Any] = {
+        "boundary": "a2a",
+        "actor": actor,
+        "tool": tool,
+        "outcome": "ok",
+        "bytes_in": 10,
+        "bytes_out": 20,
+        "started": "2026-12-20T12:00:00.000Z",
+        "finished": "2026-12-20T12:00:00.000Z",
+    }
+    fields.update(overrides)
+    return CallRecord(**fields)
+
+
+def _insert_workflow_row(
+    connection: sqlite3.Connection,
+    workflow_id: str,
+    status: str,
+    created: str,
+    *,
+    delivery_verified_at: str | None = None,
+    abandoned_at: str | None = None,
+) -> None:
+    connection.execute(
+        "INSERT INTO workflow (id, run_id, goal, status, created, delivery_verified_at,"
+        " abandoned_at) VALUES (?, ?, 'goal', ?, ?, ?, ?)",
+        (
+            workflow_id,
+            f"run-{workflow_id}",
+            status,
+            created,
+            delivery_verified_at,
+            abandoned_at,
+        ),
+    )
+
+
+def _insert_call_row(
+    connection: sqlite3.Connection,
+    workflow_id: str | None,
+    actor: str,
+    finished: str,
+    *,
+    tool: str = "await_assignment",
+    bytes_in: int = 10,
+    bytes_out: int = 20,
+) -> None:
+    connection.execute(
+        "INSERT INTO call_log (boundary, actor, tool, outcome, bytes_in, bytes_out,"
+        " workflow_id, started, finished) VALUES ('a2a', ?, ?, 'ok', ?, ?, ?, ?, ?)",
+        (actor, tool, bytes_in, bytes_out, workflow_id, finished, finished),
+    )
+
+
+def test_records_are_buffered_until_flush(tmp_path: Path) -> None:
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    accounting = CallAccounting(path, enabled=True, workflow_lookup=lambda: None)
+
+    assert accounting.record(_record("whoami")) is True
+    assert _rows(path) == []
+    assert accounting.flush() is True
+
+    assert [row["tool"] for row in _rows(path)] == ["whoami"]
+
+
+def test_max_buffer_bound_flushes_without_a_writer_thread(tmp_path: Path) -> None:
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    accounting = CallAccounting(
+        path, enabled=True, batch_size=100, max_buffer_size=2, workflow_lookup=lambda: None
+    )
+
+    accounting.record(_record("one"))
+    assert _rows(path) == []
+    accounting.record(_record("two"))
+    assert [row["tool"] for row in _rows(path)] == ["one", "two"]
+
+
+async def test_writer_flushes_at_batch_size_and_periodic_interval(tmp_path: Path) -> None:
+    path = tmp_path / "batch.db"
+    initialize_database(path)
+    batch = CallAccounting(
+        path,
+        enabled=True,
+        batch_size=2,
+        flush_interval_s=60.0,
+        workflow_lookup=lambda: None,
+    )
+    batch.start()
+    try:
+        batch.record(_record("first"))
+        assert _rows(path) == []
+        batch.record(_record("second"))
+        await wait_until(lambda: len(_rows(path)) == 2, "batch-size flush")
+    finally:
+        batch.close()
+
+    periodic_path = tmp_path / "periodic.db"
+    initialize_database(periodic_path)
+    periodic = CallAccounting(
+        periodic_path,
+        enabled=True,
+        batch_size=CALL_LOG_BATCH_SIZE,
+        flush_interval_s=0.02,
+        workflow_lookup=lambda: None,
+    )
+    periodic.start()
+    try:
+        periodic.record(_record("periodic"))
+        await wait_until(lambda: len(_rows(periodic_path)) == 1, "periodic flush")
+    finally:
+        periodic.close()
+
+
+async def test_hub_shutdown_flushes_buffered_call_log(
+    settings: HubSettings,
+) -> None:
+    app = create_app(settings)
+    store = app.state.store
+    async with app.router.lifespan_context(app):
+        store.start_workflow(DEFAULT_GOAL)
+        workflow_id = store.get_state()["workflow"]["id"]
+        app.state.accounting.record(_record("shutdown"))
+        assert _rows(settings.database_path) == []
+
+    rows = _rows(settings.database_path)
+    assert [(row["tool"], row["workflow_id"]) for row in rows] == [("shutdown", workflow_id)]
+
+
+async def test_terminal_transition_flushes_buffered_call_log(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    hub_store: HubStore,
+) -> None:
+    cast(RpcDispatcher, app.state.rpc).operator_token = "operator-secret"
+    state = hub_store.get_state()
+    run_id, workflow_id = state["run_id"], state["workflow"]["id"]
+    app.state.accounting.record(_record("before-abandon"))
+    assert _rows(settings.database_path) == []
+
+    response = await client.post(
+        "/rpc",
+        json=rpc("hub.abandon", {"run_id": run_id}),
+        headers={OPERATOR_HEADER: "operator-secret"},
+    )
+    assert response.json()["result"]["status"] == "abandoned"
+    rows = _rows(settings.database_path)
+    assert [(row["tool"], row["workflow_id"]) for row in rows] == [("before-abandon", workflow_id)]
+
+
+async def test_accounting_attributes_calls_across_start_workflow_while_idle(
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings
+) -> None:
+    accounting = app.state.accounting
+    store = app.state.store
+    accounting.record(_record("idle-before"))
+    workflow_id = store.start_workflow("New run")
+    accounting.record(_record("active-after"))
+    accounting.flush()
+
+    rows = _rows(settings.database_path)
+    assert [(row["tool"], row["workflow_id"]) for row in rows] == [
+        ("idle-before", None),
+        ("active-after", workflow_id),
+    ]
+
+
+async def test_accounting_done_flushes_and_attributes_promoted_run(
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings
+) -> None:
+    accounting = app.state.accounting
+    store = app.state.store
+    workflow_a = store.start_workflow("Run A")
+    run_a = store.get_state()["workflow"]["run_id"]
+    workflow_b = store.start_workflow("Run B")
+    cast(RpcDispatcher, app.state.rpc).ops.gate = DeliveredForge()
+    seed_delivery(store)
+    accounting.record(_record("before-done"))
+    assert _rows(settings.database_path) == []
+
+    response = await client.post(
+        "/rpc",
+        json=rpc(
+            "set_workflow_status",
+            {"status": "done", "summary": "Delivered", "run_id": run_a},
+        ),
+    )
+    assert response.json()["result"] == {"ok": True}
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-done", workflow_a)
+    ]
+    assert store.get_state()["workflow"]["id"] == workflow_b
+
+    accounting.record(_record("after-done"))
+    accounting.flush()
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-done", workflow_a),
+        ("after-done", workflow_b),
+    ]
+
+
+async def test_accounting_abandon_flushes_and_attributes_queued_run(
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings
+) -> None:
+    accounting = app.state.accounting
+    store = app.state.store
+    workflow_a = store.start_workflow("Run A")
+    run_a = store.get_state()["workflow"]["run_id"]
+    workflow_b = store.start_workflow("Run B")
+    cast(RpcDispatcher, app.state.rpc).operator_token = "operator-secret"
+    accounting.record(_record("before-abandon"))
+    assert _rows(settings.database_path) == []
+
+    response = await client.post(
+        "/rpc",
+        json=rpc("hub.abandon", {"run_id": run_a}),
+        headers={OPERATOR_HEADER: "operator-secret"},
+    )
+    assert response.json()["result"]["status"] == "abandoned"
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-abandon", workflow_a)
+    ]
+
+    accounting.record(_record("after-abandon"))
+    accounting.flush()
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-abandon", workflow_a),
+        ("after-abandon", workflow_b),
+    ]
+
+
+def test_prune_call_log_keeps_newest_runs_by_rowid_and_live_rows(tmp_path: Path) -> None:
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+    fresh = to_iso(now - timedelta(days=1))
+    old = to_iso(now - timedelta(days=40))
+    with database(path) as connection:
+        # Terminal workflows in durable insertion order; created timestamps are
+        # deliberately out of order so rowid, not created, must decide the rank.
+        _insert_workflow_row(connection, "oldest-done", WorkflowStatus.DONE.value, fresh)
+        _insert_call_row(connection, "oldest-done", "bob", fresh)
+        _insert_workflow_row(connection, "middle-done", WorkflowStatus.DONE.value, old)
+        _insert_call_row(connection, "middle-done", "bob", fresh)
+        _insert_workflow_row(connection, "newest-done", WorkflowStatus.DONE.value, fresh)
+        _insert_call_row(connection, "newest-done", "bob", fresh)
+        _insert_workflow_row(connection, "live", WorkflowStatus.ACTIVE.value, old)
+        _insert_call_row(connection, "live", "charlie", old)
+        _insert_workflow_row(connection, "paused", WorkflowStatus.PAUSED.value, old)
+        _insert_call_row(connection, "paused", "charlie", old)
+        _insert_workflow_row(connection, "escalated", WorkflowStatus.ESCALATED.value, old)
+        _insert_call_row(connection, "escalated", "charlie", old)
+        _insert_workflow_row(connection, "queued", WorkflowStatus.QUEUED.value, old)
+        _insert_call_row(connection, "queued", "dave", old)
+
+    deleted = prune_call_log(path, now=now, retain_runs=2, retain_days=30)
+
+    assert deleted == 1
+    rows = _rows(path)
+    assert sorted((row["workflow_id"], row["actor"]) for row in rows) == [
+        ("escalated", "charlie"),
+        ("live", "charlie"),
+        ("middle-done", "bob"),
+        ("newest-done", "bob"),
+        ("paused", "charlie"),
+        ("queued", "dave"),
+    ]
+
+
+def test_prune_call_log_drops_old_rows_by_max_finished_and_null_workflow(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+    fresh = to_iso(now - timedelta(days=1))
+    old = to_iso(now - timedelta(days=40))
+    with database(path) as connection:
+        # MAX(call_log.finished) is old even though the workflow fallback is fresh.
+        _insert_workflow_row(connection, "stale-done", WorkflowStatus.DONE.value, fresh)
+        _insert_call_row(connection, "stale-done", "bob", old)
+        # MAX(call_log.finished) is fresh even though the workflow fallback is old.
+        _insert_workflow_row(connection, "fresh-done", WorkflowStatus.DONE.value, old)
+        _insert_call_row(connection, "fresh-done", "bob", fresh)
+        # Terminal workflows with no rows exercise the COALESCE fallback path
+        # in the prune query. Because deleting a workflow's rows deletes nothing
+        # when it has no rows, these cases cannot change the returned count or
+        # surviving rows; the fallback order is documented in the query and is
+        # not separately observable through prune_call_log.
+        _insert_workflow_row(connection, "no-rows-created", WorkflowStatus.DONE.value, old)
+        _insert_workflow_row(
+            connection,
+            "no-rows-abandoned",
+            WorkflowStatus.ABANDONED.value,
+            fresh,
+            abandoned_at=old,
+        )
+        _insert_workflow_row(
+            connection,
+            "no-rows-delivered",
+            WorkflowStatus.DONE.value,
+            old,
+            delivery_verified_at=fresh,
+        )
+        _insert_workflow_row(
+            connection,
+            "no-rows-delivery-wins",
+            WorkflowStatus.DONE.value,
+            fresh,
+            abandoned_at=fresh,
+            delivery_verified_at=old,
+        )
+        _insert_call_row(connection, None, "alice", old)
+        _insert_call_row(connection, None, "alice", fresh)
+
+    deleted = prune_call_log(path, now=now, retain_runs=20, retain_days=30)
+
+    assert deleted == 2
+    rows = _rows(path)
+    assert sorted((row["workflow_id"] or "", row["finished"]) for row in rows) == [
+        ("", fresh),
+        ("fresh-done", fresh),
+    ]
+
+
+def test_prune_call_log_preserves_group_by_actor_tally_over_retained_window(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    now = datetime(2026, 12, 20, 12, tzinfo=UTC)
+    fresh = to_iso(now - timedelta(days=1))
+    with database(path) as connection:
+        _insert_workflow_row(connection, "dropped", WorkflowStatus.DONE.value, fresh)
+        _insert_call_row(connection, "dropped", "bob", fresh, bytes_in=1, bytes_out=1)
+        _insert_workflow_row(connection, "kept-1", WorkflowStatus.DONE.value, fresh)
+        _insert_call_row(connection, "kept-1", "bob", fresh, bytes_in=30, bytes_out=40)
+        _insert_call_row(connection, "kept-1", "bob", fresh, bytes_in=5, bytes_out=6)
+        _insert_workflow_row(connection, "kept-2", WorkflowStatus.DONE.value, fresh)
+        _insert_call_row(connection, "kept-2", "charlie", fresh, bytes_in=100, bytes_out=200)
+        tally_sql = (
+            "SELECT actor, COUNT(*), SUM(bytes_in), SUM(bytes_out) FROM call_log"
+            " WHERE workflow_id IN ('kept-1', 'kept-2') GROUP BY actor ORDER BY actor"
+        )
+        before = [tuple(row) for row in connection.execute(tally_sql).fetchall()]
+
+    prune_call_log(path, now=now, retain_runs=2, retain_days=30)
+
+    with database(path) as connection:
+        after = [tuple(row) for row in connection.execute(tally_sql).fetchall()]
+        overall = [
+            tuple(row)
+            for row in connection.execute(
+                "SELECT actor, COUNT(*), SUM(bytes_in), SUM(bytes_out) FROM call_log"
+                " GROUP BY actor ORDER BY actor"
+            ).fetchall()
+        ]
+    assert after == before
+    assert overall == before

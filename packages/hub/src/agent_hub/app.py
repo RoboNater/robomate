@@ -35,6 +35,7 @@ from .accounting import (
     a2a_tool,
     begin_a2a,
     counted_stream,
+    prune_call_log,
 )
 from .card import build_agent_card
 from .database import initialize_database
@@ -74,6 +75,19 @@ async def _initialize_store(store: HubStore, settings: HubSettings) -> None:
             initialize_database(settings.database_path, settings.state_dir)
             stage("closeout export retry started")
             store.retry_closeout_exports()
+            try:
+                removed = prune_call_log(
+                    settings.database_path,
+                    now=store.clock(),
+                    retain_runs=settings.call_log_retain_runs,
+                    retain_days=settings.call_log_retain_days,
+                )
+            except Exception:
+                # Housekeeping must not abort startup; the sweeper retries hourly.
+                logger.exception("Call log prune failed at startup")
+            else:
+                if removed:
+                    logger.info("Pruned %d call_log row(s) outside retention window", removed)
         except BaseException as exc:
             result.set_exception(exc)
         else:
@@ -173,6 +187,7 @@ def create_app(
         resolved.database_path,
         enabled=resolved.call_accounting,
         jsonl_path=resolved.call_log_jsonl,
+        workflow_lookup=store.attributed_workflow_id,
     )
     dispatcher = RpcDispatcher(
         orchestrator,
@@ -233,13 +248,21 @@ def create_app(
             logger.info("Bearer token ready at %s", resolved.token_file)
         else:
             logger.info("Bearer token loaded from HUB_TOKEN")
-        sweeper = start_sweeper(store, resolved.sweep_interval_s, resolved.lost_after_s)
+        sweeper = start_sweeper(
+            store,
+            resolved.sweep_interval_s,
+            resolved.lost_after_s,
+            retain_runs=resolved.call_log_retain_runs,
+            retain_days=resolved.call_log_retain_days,
+        )
         ci_watcher = asyncio.create_task(run_ci_watcher(store, gate), name="hub-ci-watcher")
+        accounting.start()
         stage("lifespan ready")
         try:
             yield
         finally:
             await asyncio.gather(stop_sweeper(sweeper), stop_sweeper(ci_watcher))
+            accounting.close()
 
     app = FastAPI(
         title="Agent Comms Hub",
@@ -309,8 +332,9 @@ def create_app(
     async def whoami(request: Request) -> Response:
         call = begin_a2a("whoami") if accounting.enabled else None
         claimed = request.headers.get(AGENT_HEADER, "")
-        if call is not None and claimed and store.agent_by_name(claimed) is not None:
-            call.actor = claimed
+        agent = store.agent_by_name(claimed) if claimed else None
+        if call is not None and agent is not None:
+            call.actor = agent.name
         info = dict(hub_info or {})
         hub_name = info.get("name") or info.get("hub_name") or "hub"
         checkout = info.get("checkout") or info.get("repo_root")
@@ -331,7 +355,6 @@ def create_app(
             }
             for a in store.agents()
         ]
-        agent = store.agent_by_name(claimed) if claimed else None
         current_task = None
         if agent and agent.current_task_id:
             task = store.get_task(agent.current_task_id)
