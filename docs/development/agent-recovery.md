@@ -495,7 +495,11 @@ while remaining `0o700` on POSIX, so Codex's `read-only` sandbox can read
 exported run evidence while keeping writes blocked. Because `hub.db*` lives
 directly inside `state/`, on native Windows it inherits `state/`'s NTFS ACL
 rather than a `0o700` protected DACL, matching the launcher's existing warning
-that Codex post-run has no per-path `denyRead` for `hub.db`.
+that Codex post-run has no per-path `denyRead` for `hub.db`. Existing Windows
+hubs whose `state/` directory was created before this change keep their
+protected `D:P` `OWNER RIGHTS` DACL (`create_hub_dirs` does not rewrite ACLs on
+existing directories); to repair an existing hub without touching `token/`,
+reset inherited ACLs on `state/` only (`icacls <state_dir> /reset /T`).
 
 For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
 `--post-run-allow-unsandboxed` when you intend to use OpenCode or native

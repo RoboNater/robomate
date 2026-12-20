@@ -1163,6 +1163,7 @@ def test_exported_run_evidence_preserves_windows_acls_while_token_stays_owner_on
         assert len(exported_reports) == 2
         evidence = [
             placement.state_dir,
+            local_store.path,
             log_file.parent,
             log_file,
             run_dir,
