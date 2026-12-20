@@ -31,6 +31,13 @@ if TYPE_CHECKING:
     from .store import HubStore
 
 
+_WORKER_REPORT_PENDING = (
+    "e.author_kind = 'worker' AND e.missing_reason IS NULL"
+    " AND NOT EXISTS (SELECT 1 FROM agent_closeout_report r WHERE r.workflow_id = e.workflow_id"
+    " AND r.author = e.author)"
+)
+
+
 class SafeCloseoutError(ValueError):
     """A closeout error constructed without report content."""
 
@@ -409,6 +416,10 @@ def _receipt(row: Row, run_id: str) -> dict[str, Any]:
     }
 
 
+def pending_report_reason(author_kind: str) -> str:
+    return "awaiting_orchestrator_report" if author_kind == "orchestrator" else "awaiting_report"
+
+
 def read(store: HubStore, run_id: str) -> dict[str, Any]:
     with database(store.path) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -421,8 +432,9 @@ def read(store: HubStore, run_id: str) -> dict[str, Any]:
             (run["id"],),
         ).fetchall()
         missing = connection.execute(
-            "SELECT author, missing_reason FROM closeout_expected WHERE workflow_id = ?"
-            " AND author NOT IN (SELECT author FROM agent_closeout_report WHERE workflow_id = ?)"
+            "SELECT author, author_kind, missing_reason FROM closeout_expected"
+            " WHERE workflow_id = ? AND author NOT IN"
+            " (SELECT author FROM agent_closeout_report WHERE workflow_id = ?)"
             " ORDER BY author",
             (run["id"], run["id"]),
         ).fetchall()
@@ -441,10 +453,28 @@ def read(store: HubStore, run_id: str) -> dict[str, Any]:
             ],
             "submitted": [row["author"] for row in reports],
             "missing": [
-                {"author": row["author"], "reason": row["missing_reason"] or "awaiting_report"}
+                {
+                    "author": row["author"],
+                    "reason": row["missing_reason"] or pending_report_reason(row["author_kind"]),
+                }
                 for row in missing
             ],
         }
+
+
+def assignment_due(connection: Connection, workflow_id: str) -> bool:
+    """The collection has completed its worker wait and CLOSE-OUT needs routing."""
+    return bool(
+        connection.execute(
+            "SELECT 1 FROM closeout_collection c WHERE c.workflow_id = ?"
+            " AND c.finalized_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM closeout_expected e"
+            f" WHERE e.workflow_id = c.workflow_id AND {_WORKER_REPORT_PENDING})"
+            " AND NOT EXISTS (SELECT 1 FROM task t WHERE t.workflow_id = c.workflow_id"
+            " AND t.role = 'closeout' AND (t.state != 'canceled' OR t.result_json IS NOT NULL))",
+            (workflow_id,),
+        ).fetchone()
+    )
 
 
 def pending(store: HubStore, connection: Connection, author: str) -> dict[str, Any] | None:
@@ -528,10 +558,7 @@ def inbox_window(store: HubStore) -> tuple[bool, float | None, int]:
             "SELECT DISTINCT c.* FROM closeout_collection c JOIN closeout_expected e"
             " USING (workflow_id) JOIN workflow w ON w.id = c.workflow_id"
             " WHERE c.finalized_at IS NULL AND c.paused_at IS NULL"
-            " AND w.status IN ('active', 'escalated') AND e.author_kind = 'worker'"
-            " AND e.missing_reason IS NULL AND NOT EXISTS"
-            " (SELECT 1 FROM agent_closeout_report r WHERE r.workflow_id = e.workflow_id"
-            " AND r.author = e.author)"
+            f" AND w.status IN ('active', 'escalated') AND {_WORKER_REPORT_PENDING}"
         ).fetchall()
         now = store._now()
         for row in rows:

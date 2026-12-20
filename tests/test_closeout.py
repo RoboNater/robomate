@@ -24,6 +24,7 @@ from agent_hub.store import (
 )
 from agent_hub_common import (
     AgentCloseoutReport,
+    EventKind,
     Finding,
     HubSettings,
     ReviewerResult,
@@ -32,7 +33,7 @@ from agent_hub_common import (
     WorkflowStatus,
 )
 from conftest import BASE_URL, TOKEN
-from delivery_support import DeliveredForge, finish_run, seed_delivery
+from delivery_support import HEAD, PR, DeliveredForge, finish_run, seed_delivery
 from fastapi import FastAPI
 from pydantic import ValidationError
 from timing import LIVENESS_S, FrozenClock, wait_until
@@ -320,6 +321,48 @@ def test_orchestrator_report_queues_no_inbox_event(store: HubStore) -> None:
     assert {entry["author"] for entry in reports} == {"alice", "bob"}
 
 
+async def test_idle_nudge_when_worker_reports_are_in_and_closeout_is_unassigned(
+    store: HubStore,
+) -> None:
+    run_id = seed_delivery(store, closeout=False)
+    for author in ("bob", "charlie"):
+        store.register_worker(author, worker_instance_id=f"{author}-instance")
+        task = store.assign_task(author, "implementer", "Build", "Do the work")
+        store.submit_result(task.id, author, TaskState.COMPLETED, "Built")
+    merged = DeliveredForge().reading(PR, HEAD)
+    store.record_gate_reading(PR, HEAD, report=merged, elapsed_s=0)
+    store.request_closeout_reports(run_id, "alice", "alice-session")
+    while (event := store.lease_next_event()) is not None:
+        store.ack_event(event.delivery_id)
+
+    store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
+    bob = await store.wait_for_event(0)
+    assert bob is not None and bob.kind == EventKind.CLOSEOUT_REPORT_SUBMITTED
+    assert await store.wait_for_event(0, ack=bob.delivery_id) is None
+
+    store.submit_closeout_report(run_id, "charlie", "charlie-instance", "worker", report())
+    charlie = await store.wait_for_event(0)
+    assert charlie is not None and charlie.kind == EventKind.CLOSEOUT_REPORT_SUBMITTED
+    missing = [{"author": "alice", "reason": "awaiting_orchestrator_report"}]
+    assert store.get_closeout_reports(run_id)["missing"] == missing
+    assert store.status_summary()["closeout"]["missing"] == missing
+    due = await store.wait_for_event(0, ack=charlie.delivery_id)
+    assert due is not None and due.kind == EventKind.ORCHESTRATOR_ACTION_DUE
+    assert due.run_id == run_id
+    assert due.payload["reason"] == "closeout_assignment_due"
+
+    closeout = store.assign_task("bob", "closeout", "Close out", "Route observations")
+    store.submit_result(
+        closeout.id,
+        "bob",
+        {"outcome": "completed", "summary": "Recorded", "items": [], "steps": []},
+    )
+    assert store.ack_event(due.delivery_id)
+    completed = await store.wait_for_event(0)
+    assert completed is not None and completed.kind == EventKind.TASK_COMPLETED
+    assert await store.wait_for_event(0, ack=completed.delivery_id) is None
+
+
 def test_release_and_done_follow_final_report_without_a_wait(store: HubStore) -> None:
     """#610: after Alice's own report, release and done need no inbox hold."""
     run_id = prepare(store)
@@ -348,7 +391,10 @@ def test_pause_expiry_restart_and_missing(store: HubStore) -> None:
     now = store._now()
     store.set_workflow_status(WorkflowStatus.PAUSED, "Pause", actor="alice", session=None)
     store.clock = lambda: now + timedelta(seconds=300)
-    assert store.get_closeout_reports(run_id)["missing"][0]["reason"] == "awaiting_report"
+    assert store.get_closeout_reports(run_id)["missing"] == [
+        {"author": "alice", "reason": "awaiting_orchestrator_report"},
+        {"author": "bob", "reason": "awaiting_report"},
+    ]
     restarted = HubStore(store.path, clock=store.clock)
     restarted.set_workflow_status(WorkflowStatus.ACTIVE, "Resume", actor="alice", session=None)
     resumed = restarted.get_closeout_reports(run_id)
@@ -461,7 +507,7 @@ def test_host_pause_shifts_deadline_before_expiry(store: HubStore) -> None:
     store.monotonic_clock = lambda: mono + 1
     shifted = store.get_closeout_reports(run_id)
     assert shifted["deadline"] > first
-    assert all(m["reason"] == "awaiting_report" for m in shifted["missing"])
+    assert {"author": "bob", "reason": "awaiting_report"} in shifted["missing"]
     store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
 
 
@@ -785,10 +831,9 @@ def test_closeout_default_uses_policy_300_and_explicit_overrides(
     # The default window expires only after 300 s on the frozen clock.
     frozen_clock.install(default_store)
     frozen_clock.advance(299)
-    assert all(
-        m["reason"] == "awaiting_report"
-        for m in default_store.get_closeout_reports(default_run)["missing"]
-    )
+    assert {"author": "bob", "reason": "awaiting_report"} in default_store.get_closeout_reports(
+        default_run
+    )["missing"]
     frozen_clock.advance(2)
     assert (
         next(
@@ -851,16 +896,16 @@ def test_closeout_pause_with_longer_window_uses_advance(
     first = store.get_closeout_reports(run_id)["deadline"]
     store.set_workflow_status(WorkflowStatus.PAUSED, "Pause", actor="alice", session=None)
     frozen_clock.advance(400)
-    assert all(
-        m["reason"] == "awaiting_report" for m in store.get_closeout_reports(run_id)["missing"]
-    )
+    assert {"author": "bob", "reason": "awaiting_report"} in store.get_closeout_reports(run_id)[
+        "missing"
+    ]
     store.set_workflow_status(WorkflowStatus.ACTIVE, "Resume", actor="alice", session=None)
     resumed = store.get_closeout_reports(run_id)["deadline"]
     assert resumed > first
     frozen_clock.advance(299)
-    assert all(
-        m["reason"] == "awaiting_report" for m in store.get_closeout_reports(run_id)["missing"]
-    )
+    assert {"author": "bob", "reason": "awaiting_report"} in store.get_closeout_reports(run_id)[
+        "missing"
+    ]
     frozen_clock.advance(2)
     assert (
         next(
@@ -894,7 +939,7 @@ def test_closeout_host_pause_shifts_longer_window(
     frozen_clock.advance(601)
     shifted = hub_store.get_closeout_reports(run_id)
     assert shifted["deadline"] > first
-    assert all(m["reason"] == "awaiting_report" for m in shifted["missing"])
+    assert {"author": "bob", "reason": "awaiting_report"} in shifted["missing"]
 
 
 def test_closeout_submit_policy_override_600() -> None:

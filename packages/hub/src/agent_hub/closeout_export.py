@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent_hub_common import to_iso
 
+from .closeout import pending_report_reason
 from .database import database
 
 if TYPE_CHECKING:
@@ -93,7 +94,9 @@ def status_projection(
                 reason = {"lost": "worker_lost", "released": "agent_released"}.get(
                     row["status"], "deadline_expired"
                 )
-            result["missing"].append({"author": author, "reason": reason or "awaiting_report"})
+            result["missing"].append(
+                {"author": author, "reason": reason or pending_report_reason(row["author_kind"])}
+            )
     result["submitted_count"] = len(result["submitted"])
     result["expected_count"] = len(rows)
     return result

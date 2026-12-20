@@ -24,6 +24,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v38 widens event.kind for orchestrator_action_due (#937).
 # v37 widens event.kind for agent_replaced and stores the pending handoff (#907).
 # v36 is #814's `agent.bridge_source_json`, the joining bridge's reported
 # source identity beside the hub's own revision.
@@ -63,7 +64,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 
 class DatabaseVersionError(RuntimeError):

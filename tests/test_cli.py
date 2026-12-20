@@ -4887,10 +4887,8 @@ def test_status_closeout_collection(
         assert result.returncode == 0, result.stderr
         assert f"Closeout: {'finalized' if finalized else 'collecting'} (1/2)" in result.stdout
         assert "Submitted: bob (collected_before_closeout)" in result.stdout
-        assert (
-            f"Missing: alice ({'run_finalized' if finalized else 'awaiting_report'})"
-            in result.stdout
-        )
+        missing_reason = "run_finalized" if finalized else "awaiting_orchestrator_report"
+        assert f"Missing: alice ({missing_reason})" in result.stdout
         assert "Deadline:" in result.stdout
         as_json = _inproc_cli(monkeypatch, capsys, root, env, "status", "--json")
         assert as_json.returncode == 0, as_json.stderr

@@ -298,8 +298,9 @@ before the action. A timeout is normal: immediately call `wait_for_event` again,
 and never end your turn on a timeout. While a closeout collection is open,
 `wait_for_event` returning `event: null` means call
 `get_closeout_reports(run_id)` before waiting again: collection deadline expiry
-can end the hold without queuing an event. Proceed once no worker remains `awaiting_report`; otherwise wait again
-until the wall-time rail expires.
+can end the hold without queuing an event. Proceed once no worker remains
+`awaiting_report`; otherwise wait again until the wall-time rail expires.
+Your own `awaiting_orchestrator_report` status is handled after CLOSE-OUT.
 
 Once nothing remains for which a further event could arrive — close-out done,
 your own `submit_closeout_report` submitted, no open task and no open question —
@@ -383,6 +384,13 @@ Handle events as follows:
   acknowledge the event and continue. Acknowledge either CI event as stale
   when its workflow no longer matches, or when a settlement concerns a
   change request outside the current MERGE action.
+- `orchestrator_action_due`: read `get_state` and reconcile the current run
+  before acting. For `gate_recheck_due`, resume MERGE from the approved head
+  with a fresh gate read. For `closeout_assignment_due`, read
+  `get_closeout_reports` and resume WRAP-UP when the worker wait has ended and
+  CLOSE-OUT still needs assignment. Use the existing task-chain source for
+  any assignment. Acknowledge the nudge after handling it or confirming it is
+  stale.
 - `agent_lost` or `lease_expired`: inspect all prior tasks and worker state.
   Reassign only when no matching replacement task exists and the remaining work
   and qualified worker are unambiguous; otherwise escalate. For `agent_lost`,
@@ -720,6 +728,8 @@ Route every failed term rather than weakening the invariant:
   lease. Handle other inbox events as usual, keeping that source delivery out
   of their acknowledgements. On `ci_settled` for the gated head, call the gate
   again with the approved head and acknowledge the CI event after that read.
+  If the gate passes, acknowledge `ci_settled` with `timeout_s=0` or hold its
+  acknowledgement until after the merge and read-back.
   A same-PR event for another head or a wait timeout calls for a fresh gate
   reading. Escalate on `ci_watch_expired`. If the operator authorizes
   continuation, resume and recheck the gate. A fresh pending reading
@@ -999,6 +1009,7 @@ and missing reasons. After any `event: null` inbox result during collection, re-
 end the wait without an inbox event. Proceed as soon as no worker remains
 `awaiting_report`; do not wait out the deadline. A `worker_lost` missing reason records
 known loss immediately, including during a pause, and needs no further waiting.
+Submit your own report after CLOSE-OUT when it is `awaiting_orchestrator_report`.
 Rejoining before finalization clears that reason and restores the original,
 pause-aware submission window. Lost, crashed or unresponsive agents remain
 expected but never block release/done.

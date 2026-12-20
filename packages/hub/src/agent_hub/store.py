@@ -114,6 +114,12 @@ _ACTIONABLE_EVENT = f"""(
     OR workflow.status IN ({_LIVE_STATUS_SQL})
     OR (workflow.status = 'queued' AND event.kind = 'work_submitted')
     OR (workflow.status = 'abandoned' AND event.kind = 'workflow_abandoned')
+) AND (
+    event.kind != 'orchestrator_action_due'
+    OR (workflow.status = 'active' AND NOT EXISTS (
+        SELECT 1 FROM operator_question
+        WHERE workflow_id = workflow.id AND answered IS NULL AND withdrawn IS NULL
+    ))
 )"""
 _EVENT_WORKFLOW_JOIN = " FROM event LEFT JOIN workflow ON workflow.id = event.workflow_id"
 _OPEN_OPERATOR_QUESTION = (
@@ -4111,6 +4117,7 @@ class HubStore:
                 EventKind.AGENT_RELEASED,
                 EventKind.AGENT_REPLACED,
                 EventKind.WORKFLOW_ABANDONED,
+                EventKind.ORCHESTRATOR_ACTION_DUE,
             ):
                 raise ConflictError(
                     f"source event {source_event_id} is a control event ({source['kind']})"
@@ -4988,8 +4995,62 @@ class HubStore:
             )
         return True
 
-    def lease_next_event(self, lease_s: float | None = None) -> EventRecord | None:
-        """Lease the oldest queued or expired-delivered event, returning it with delivery_id."""
+    def _queue_idle_orchestrator_nudge(self, connection: Connection) -> int | None:
+        """Fill an empty inbox with advice based on the current durable run state."""
+        from .closeout import assignment_due
+
+        run = self._live_row(connection)
+        if run is None or run["status"] != WorkflowStatus.ACTIVE:
+            return None
+        workflow_id = run["id"]
+        if self._open_question_ids(connection, workflow_id):
+            return None
+        if connection.execute(
+            f"SELECT 1 FROM task WHERE workflow_id = ? AND state IN ({_placeholders(OPEN_STATES)})",
+            (workflow_id, *OPEN_STATES),
+        ).fetchone():
+            return None
+        if connection.execute(
+            "SELECT 1 FROM event WHERE workflow_id = ? AND kind = ? AND state = 'delivered'",
+            (workflow_id, EventKind.ORCHESTRATOR_ACTION_DUE),
+        ).fetchone():
+            return None
+
+        binding = _delivery_binding(connection, run)
+        if binding.approved_sha is None or binding.pr_url is None:
+            return None
+        payload = {"workflow_id": workflow_id, "run_id": run["run_id"]}
+        collecting = connection.execute(
+            "SELECT 1 FROM closeout_collection WHERE workflow_id = ?", (workflow_id,)
+        ).fetchone()
+        if collecting:
+            if not assignment_due(connection, workflow_id):
+                return None
+            payload["reason"] = "closeout_assignment_due"
+        else:
+            if connection.execute(
+                "SELECT 1 FROM ci_watch WHERE workflow_id = ? AND active = 1", (workflow_id,)
+            ).fetchone():
+                return None
+            readings = connection.execute(
+                "SELECT pr_url, pr_state FROM gate_reading WHERE workflow_id = ? ORDER BY id DESC",
+                (workflow_id,),
+            )
+            gate_state = next(
+                (row["pr_state"] for row in readings if _pr_key(row["pr_url"]) == binding.pr_url),
+                None,
+            )
+            if gate_state in (PrState.MERGED, PrState.CLOSED):
+                return None
+            payload.update(
+                reason="gate_recheck_due", pr_url=binding.pr_url, head_sha=binding.approved_sha
+            )
+        return self._add_event(connection, EventKind.ORCHESTRATOR_ACTION_DUE, payload, workflow_id)
+
+    def lease_next_event(
+        self, lease_s: float | None = None, *, nudge_if_idle: bool = False
+    ) -> EventRecord | None:
+        """Lease an inbox event, optionally creating a nudge if the inbox is empty."""
 
         effective_lease_s = self.default_event_lease_s if lease_s is None else lease_s
         now_moment = self._now()
@@ -5009,12 +5070,15 @@ class HubStore:
                     event.state = 'queued'
                     OR (event.state = 'delivered' AND event.delivery_expires <= ? AND ? = 0)
                 )
-                ORDER BY event.id ASC
+                ORDER BY (event.kind = 'orchestrator_action_due'), event.id ASC
                 LIMIT 1
                 """,
                 (now, int(grace)),
             ).fetchone()
-            if row is None:
+            event_id = row["id"] if row is not None else None
+            if event_id is None and nudge_if_idle:
+                event_id = self._queue_idle_orchestrator_nudge(connection)
+            if event_id is None:
                 return None
             connection.execute(
                 """
@@ -5026,13 +5090,13 @@ class HubStore:
                     delivery_expires = ?
                 WHERE id = ?
                 """,
-                (delivery_id, now, expires, row["id"]),
+                (delivery_id, now, expires, event_id),
             )
             updated_row = connection.execute(
                 "SELECT event.*, workflow.run_id FROM event"
                 " LEFT JOIN workflow ON workflow.id = event.workflow_id"
                 " WHERE event.id = ?",
-                (row["id"],),
+                (event_id,),
             ).fetchone()
             return _event(updated_row)
 
@@ -5327,7 +5391,7 @@ class HubStore:
             ended, collection_timeout, count = inbox_window(self)
             ended = ended or (expired_count is not None and count != expired_count)
             expired_count = count
-            event = self.lease_next_event(lease_s)
+            event = self.lease_next_event(lease_s, nudge_if_idle=not ended)
             return event if event is not None else expired if ended else None
 
         def next_timeout() -> float | None:

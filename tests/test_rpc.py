@@ -1141,9 +1141,9 @@ async def test_disconnected_rpc_releases_only_its_hold_and_delivery(
     original_lease = HubStore.lease_next_event
 
     def lease_while_disconnecting(
-        store: HubStore, lease_s: float | None = None
+        store: HubStore, lease_s: float | None = None, *, nudge_if_idle: bool = False
     ) -> EventRecord | None:
-        event = original_lease(store, lease_s)
+        event = original_lease(store, lease_s, nudge_if_idle=nudge_if_idle)
         if event is not None:
             dropped.set()
         return event
