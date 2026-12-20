@@ -10303,6 +10303,7 @@ def test_denise_sweeps_stale_credential_storage_before_launch(
 ) -> None:
     _, temporary = doctor_auth_area
     cleanup = CLI.doctor_cleanup
+    assert temporary in cleanup.cleanup_roots()
     data = temporary / "robomate-doctor-stale"
     cleanup.create_pending(data, None)
     monkeypatch.setattr(cleanup, "process_alive", lambda _: False)

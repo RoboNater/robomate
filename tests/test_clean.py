@@ -1525,6 +1525,7 @@ def test_clean_sweeps_dead_doctor_storage(
     root.mkdir(mode=0o700)
     monkeypatch.setattr(tempfile, "tempdir", str(root))
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert root in doctor_cleanup.cleanup_roots()
     data = root / "robomate-doctor-dead"
     doctor_cleanup.create_pending(data, "provider")
     (data / "opencode.db").write_bytes(b"synthetic")
@@ -1535,7 +1536,7 @@ def test_clean_sweeps_dead_doctor_storage(
 
 @pytest.mark.parametrize("case", ["live", "mismatch", "nested", "foreign", "symlink"])
 def test_doctor_sweep_preserves_live_or_untrusted_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
 ) -> None:
     root = tmp_path.resolve()
     monkeypatch.setattr(tempfile, "tempdir", str(root))
@@ -1576,6 +1577,15 @@ def test_doctor_sweep_preserves_live_or_untrusted_paths(
     assert remove_attempts == []
     assert marker.is_file()
     assert evidence.is_file()
+    diagnostic = capsys.readouterr().err
+    if case == "live":
+        assert diagnostic == ""
+    elif case == "foreign":
+        assert "marker target is owned by another user" in diagnostic
+    elif case == "symlink":
+        assert "marker target is not a regular directory" in diagnostic
+    else:
+        assert "marker target does not match its expected direct child" in diagnostic
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires native Windows ACLs")
@@ -1596,6 +1606,9 @@ $ErrorActionPreference = 'Stop'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 foreach ($path in @($env:TEST_DOCTOR_DATA, ($env:TEST_DOCTOR_DATA + '.cleanup.json'))) {
     $acl = Get-Acl -LiteralPath $path
+    if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $user) {
+        throw "Windows owner SID differs for $path"
+    }
     $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
     if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $user -or
         $rules[0].AccessControlType -ne 'Allow') {
@@ -1616,6 +1629,8 @@ foreach ($path in @($env:TEST_DOCTOR_DATA, ($env:TEST_DOCTOR_DATA + '.cleanup.js
     )
     try:
         assert result.returncode == 0, result.stderr
+        doctor_cleanup.write_pending(data, "provider", ["cred_synthetic"])
+        assert doctor_cleanup._windows_security(doctor_cleanup.marker_path(data), "owner")
     finally:
         doctor_cleanup.remove_pending(data)
 
@@ -1689,3 +1704,33 @@ def test_doctor_windows_acl_failure_includes_the_process_diagnostic(
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(OSError, match="exited 1: Synthetic ACL failure"):
         doctor_cleanup._windows_security(tmp_path, "create")
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_doctor_windows_marker_checks_its_owner_before_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initial: bool
+) -> None:
+    data = tmp_path / "robomate-doctor-check-marker"
+    data.mkdir()
+    marker = doctor_cleanup.marker_path(data)
+    if not initial:
+        marker.write_text("existing metadata", encoding="utf-8")
+
+    calls: list[tuple[Path, str]] = []
+
+    def reject_owner(path: Path, action: str) -> bool:
+        calls.append((path.parent, action))
+        return False
+
+    monkeypatch.setattr(doctor_cleanup, "_windows_security", reject_owner)
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        with pytest.raises(OSError, match="could not set the OpenCode cleanup marker owner"):
+            doctor_cleanup.write_pending(data, None, [], initial=initial)
+
+    assert calls == [(data, "marker")]
+    assert list(data.iterdir()) == []
+    if initial:
+        assert not marker.exists()
+    else:
+        assert marker.read_text(encoding="utf-8") == "existing metadata"

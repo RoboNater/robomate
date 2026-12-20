@@ -38,6 +38,11 @@ if ($env:ROBOMATE_DOCTOR_PRIVATE_ACTION -eq 'create') {
     $security.AddAccessRule($rule)
     [System.IO.Directory]::CreateDirectory($path, $security) | Out-Null
 }
+if ($env:ROBOMATE_DOCTOR_PRIVATE_ACTION -eq 'marker') {
+    $security = [System.IO.File]::GetAccessControl($path)
+    $security.SetOwner($user)
+    [System.IO.File]::SetAccessControl($path, $security)
+}
 if ([System.IO.Directory]::Exists($path)) {
     $acl = [System.IO.Directory]::GetAccessControl($path)
 } else {
@@ -167,6 +172,10 @@ def write_pending(
             )
             stream.flush()
             os.fsync(stream.fileno())
+        # An elevated Windows token can create files owned by Administrators.
+        # A link or same-volume rename preserves that owner, so set it first.
+        if sys.platform == "win32" and not _windows_security(temporary, "marker"):
+            raise OSError("could not set the OpenCode cleanup marker owner to the current user")
         if initial:
             os.link(temporary, marker)
         else:
@@ -200,24 +209,38 @@ def sweep_pending() -> None:
 
 def _sweep_marker(root: Path, marker: Path) -> None:
     info = marker.lstat()
-    if not _plain_path(info, directory=False) or not _owned(marker, info):
-        return
+    if not _plain_path(info, directory=False):
+        raise ValueError("marker is not a regular file")
+    if not _owned(marker, info):
+        raise ValueError("marker is owned by another user")
     if info.st_size > 65536:
-        return
+        raise ValueError("marker exceeds the metadata size limit")
     payload = json.loads(marker.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
-        return
+        raise ValueError("marker metadata is not an object")
     pid = payload.get("pid")
-    if type(pid) is not int or not 0 < pid <= 2**31 - 1 or process_alive(pid):
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
+        raise ValueError("marker has no valid process ID")
+    if process_alive(pid):
         return
     name = marker.name.removesuffix(MARKER_SUFFIX)
     target = root / name
-    if not NAME.fullmatch(name) or payload.get("ephemeral_dir") != str(target):
-        return
+    recorded_path = payload.get("ephemeral_dir")
+    # Windows can render the same absolute path with different case or separators.
+    # Only the directory derived from the marker's name is ever removed.
+    if (
+        not NAME.fullmatch(name)
+        or not isinstance(recorded_path, str)
+        or Path(recorded_path) != target
+    ):
+        raise ValueError("marker target does not match its expected direct child")
     try:
         info = target.lstat()
     except FileNotFoundError:
         marker.unlink(missing_ok=True)
         return
-    if _plain_path(info, directory=True) and _owned(target, info):
-        remove_pending(target)
+    if not _plain_path(info, directory=True):
+        raise ValueError("marker target is not a regular directory")
+    if not _owned(target, info):
+        raise ValueError("marker target is owned by another user")
+    remove_pending(target)
