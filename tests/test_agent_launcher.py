@@ -7845,6 +7845,97 @@ def test_stop_terminates_setsid_descendant_writing_to_file(
                 print(process.stderr.read())
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+def test_harness_subreaper_leaves_existing_child_to_its_owner(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    ) as unrelated:
+        try:
+            with LAUNCHER.harness_subreaper() as active:
+                assert active is False
+            assert "already has children" in capsys.readouterr().err
+            assert unrelated.poll() is None
+        finally:
+            if unrelated.poll() is None:
+                unrelated.kill()
+                unrelated.wait(timeout=LIVENESS_S)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+def test_finish_adopted_children_fails_when_a_child_outlasts_cleanup_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter((0.0, LAUNCHER.CHILD_KILL_AFTER_S))
+    monkeypatch.setattr(
+        LAUNCHER.time, "monotonic", lambda: next(clock, LAUNCHER.CHILD_KILL_AFTER_S)
+    )
+    monkeypatch.setattr(LAUNCHER.os, "waitpid", lambda *_args: (0, 0))
+    with pytest.raises(OSError, match="timed out cleaning up adopted harness descendants"):
+        LAUNCHER.finish_adopted_children()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+@pytest.mark.parametrize("exit_code", [0, -signal.SIGTERM], ids=["clean-exit", "crash"])
+def test_harness_self_exit_reaps_setsid_descendants(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    exit_code: int,
+) -> None:
+    allow_exit = area["root"] / "allow-exit"
+    harness = area["root"] / "self-exiting-harness.py"
+    harness.write_text(
+        "import os, signal, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "mode = sys.argv[1]\n"
+        "if mode != 'harness':\n"
+        "    os.setsid()\n"
+        "    assert os.getsid(0) == os.getpid()\n" + fake_harness.CHILD_PID_RECORD + "\n"
+        "if mode != 'leaf':\n"
+        "    next_mode = 'branch' if mode == 'harness' else 'leaf'\n"
+        "    subprocess.Popen([sys.executable, __file__, next_mode], "
+        "env={k: v for k, v in os.environ.items() if k != 'ROBOMATE_HARNESS_GROUP'})\n"
+        "if mode != 'harness':\n"
+        "    while True:\n"
+        "        signal.pause()\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        "from timing import wait_until_sync\n"
+        f"wait_until_sync(Path({str(allow_exit)!r}).exists, 'the test allows harness exit')\n"
+        f"if {exit_code} < 0:\n"
+        f"    os.kill(os.getpid(), {-exit_code})\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    with spawn_background_launcher(
+        area, monkeypatch, command=[sys.executable, str(harness), "harness"]
+    ) as process:
+        try:
+            start = wait_for_launch(area)
+
+            descendants = wait_until_sync(
+                lambda: (
+                    pids
+                    if len(pids := set(live_own_pids(fake_supervision.pids)) - {start["pid"]}) == 2
+                    else None
+                ),
+                "both descendants record themselves after entering their own sessions",
+            )
+            assert descendants is not None
+            allow_exit.touch()
+            assert wait_until_sync(
+                lambda: exit_codes(area["sessions"] / "bob.jsonl"), "the launcher records the exit"
+            ) == [exit_code]
+            assert not live_own_pids(fake_supervision.pids)
+            assert all(not Path(f"/proc/{pid}").exists() for pid in descendants)
+            process.wait(timeout=LIVENESS_S)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=LIVENESS_S)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant walk (#879)")
 def test_collect_and_expand_descendants_walk_tree_and_never_escape_it() -> None:
     """#879: walks follow only verified parent links and exclude unrelated trees."""

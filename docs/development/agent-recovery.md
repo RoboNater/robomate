@@ -224,7 +224,11 @@ workflow or agent state. When a launcher is attached (its OS lock is held),
 reports the rows written. On POSIX the launcher exits 130 through its normal
 interrupt path, so the log gains the child's `exit` before the `stop`. When
 an owned POSIX harness exits, the launcher cleans up descendants in its private
-process group. Interactive harnesses get a private controlling terminal. The
+process group. On Linux, the headless launcher also adopts orphaned harness
+descendants as a child subreaper. It kills and reaps them before recording the
+exit or starting another attempt, even when the harness exits on its own and
+its descendants have entered separate sessions. Interactive harnesses get a
+private controlling terminal. The
 launcher relays terminal input and output and keeps the operator terminal's
 foreground group in place. Before signalling a live leader's group on POSIX, the stop
 path also walks parent links from the harness PID to capture descendants that
