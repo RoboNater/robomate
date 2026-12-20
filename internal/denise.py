@@ -638,7 +638,7 @@ def render_joined(context: Mapping[str, Any], *, consultation_id: str | None = N
     if mode == "imported":
         provider = sharing["provider"] or "all stored integrations"
         consent = "prompt skipped" if sharing["prompt_skipped"] else "prompt accepted"
-        credentials = f"Shared OpenCode login for {provider}. Temporary copy, {consent}."
+        credentials = f"Shared an ephemeral copy of the OpenCode login for {provider} ({consent})."
 
     names = [consultation_id] if consultation_id else [f"{stamp}-{i:02d}" for i in range(100)]
     for name in names:
