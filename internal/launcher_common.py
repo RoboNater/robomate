@@ -1426,7 +1426,9 @@ def harness_subreaper() -> Iterator[bool]:
     except ChildProcessError:
         pass
     else:
-        raise OSError("cannot supervise a Linux harness with other children already present")
+        say("skipping Linux harness orphan adoption because the launcher already has children")
+        yield False
+        return
 
     prctl = ctypes.CDLL(None, use_errno=True).prctl
     prctl.argtypes = [ctypes.c_int]
@@ -1459,6 +1461,7 @@ def finish_adopted_children() -> None:
             return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            # A new attempt could overlap descendants the kernel has yet to reap.
             raise OSError("timed out cleaning up adopted harness descendants")
         if reaped:
             continue

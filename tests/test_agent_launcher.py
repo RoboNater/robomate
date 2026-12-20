@@ -7846,6 +7846,37 @@ def test_stop_terminates_setsid_descendant_writing_to_file(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+def test_harness_subreaper_leaves_existing_child_to_its_owner(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    ) as unrelated:
+        try:
+            with LAUNCHER.harness_subreaper() as active:
+                assert active is False
+            assert "already has children" in capsys.readouterr().err
+            assert unrelated.poll() is None
+        finally:
+            if unrelated.poll() is None:
+                unrelated.kill()
+                unrelated.wait(timeout=LIVENESS_S)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+def test_finish_adopted_children_fails_when_a_child_outlasts_cleanup_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter((0.0, LAUNCHER.CHILD_KILL_AFTER_S))
+    monkeypatch.setattr(
+        LAUNCHER.time, "monotonic", lambda: next(clock, LAUNCHER.CHILD_KILL_AFTER_S)
+    )
+    monkeypatch.setattr(LAUNCHER.os, "waitpid", lambda *_args: (0, 0))
+    with pytest.raises(OSError, match="timed out cleaning up adopted harness descendants"):
+        LAUNCHER.finish_adopted_children()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
 @pytest.mark.parametrize("exit_code", [0, -signal.SIGTERM], ids=["clean-exit", "crash"])
 def test_harness_self_exit_reaps_setsid_descendants(
     area: dict[str, Path],
