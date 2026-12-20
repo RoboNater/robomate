@@ -153,6 +153,45 @@ async def test_every_worker_call_is_tallied_with_its_bytes(
         assert SECRET not in path.read_text(encoding="utf-8")
 
 
+async def test_an_unchanged_guide_fetch_is_recorded_with_outcome_unchanged(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    settings: HubSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    """#22 Step 4: a 304 guide fetch keeps its call_log row, outcome `unchanged`."""
+
+    settings.guides_dir.mkdir(parents=True, exist_ok=True)
+    guide = b"# Implementer\nDo the work.\n"
+    (settings.guides_dir / "worker.md").write_bytes(b"# Worker\n")
+    (settings.guides_dir / "implementer.md").write_bytes(guide)
+    (settings.guides_dir / "forge").mkdir(parents=True, exist_ok=True)
+    (settings.guides_dir / "forge" / "github.md").write_bytes(b"# Appendix\n")
+    worker = WorkerHubClient(
+        WorkerSettings(hub_url=BASE_URL, token=TOKEN, agent_name="bob"), http_client=client
+    )
+    async with worker:
+        await worker.join("bob", "worker")
+        app.state.accounting.flush()
+        before = len(_rows(settings.database_path))
+
+        full = await worker.get_role_guide("implementer")
+        unchanged = await worker.get_role_guide("implementer")
+        forced = await worker.get_role_guide("implementer", force=True)
+
+    assert unchanged.startswith("unchanged (")
+    assert forced == full
+    app.state.accounting.flush()
+    rows = [r for r in _rows(settings.database_path)[before:] if r["tool"] == "get_role_guide"]
+    composed = len(guide) + len(b"\n\n") + len(b"# Appendix\n")
+    assert [(r["actor"], r["outcome"], r["status"], r["bytes_out"]) for r in rows] == [
+        ("bob", "ok", 200, composed),
+        ("bob", "unchanged", 304, 0),
+        ("bob", "ok", 200, composed),
+    ]
+
+
 async def test_a_per_agent_tally_is_one_query_that_survives_a_restart(
     app: FastAPI,
     client: httpx.AsyncClient,

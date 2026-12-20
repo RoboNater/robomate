@@ -1212,7 +1212,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | Tool | Who | Change from PoC |
 |---|---|---|
 | `join`, `whoami` | any | Only tools callable before `join`; worker `join` over A2A; `whoami` over `GET /whoami` (#238) |
-| `await_assignment`, `get_role_guide`, `report_progress` | worker | adds the durable `closeout_requested` response (§7.3); NEXT uses the joined instance’s hold cap (§9.2) |
+| `await_assignment`, `get_role_guide`, `report_progress` | worker | adds the durable `closeout_requested` response (§7.3); NEXT uses the joined instance’s hold cap (§9.2); `get_role_guide(role, force=False)` fetches conditionally (`If-None-Match` on the quoted SHA-256 ETag of the composed guide, §4.2) and returns `unchanged (<sha256>)` on a hub `304`, a response that satisfies the fresh-guide check, while `force=True` always returns the full guide; paged orchestrator fetches validate the bridge's session copy on page 1 and serve later pages from it (#22 Step 4) |
 | `request_closeout_reports(run_id, timeout_s=None)`, `get_closeout_reports(run_id)` | orchestrator | **new** (#215): durable bounded pre-release collection; submitted reports and explicit missing reasons (§7.3); omitted `timeout_s` uses run `closeout_wait_s` (default 300 s, maximum 1800 s, #386) |
 | `submit_closeout_report(run_id, report)` | worker, orchestrator | **new** (#215): the team reporting path, one strict retrospective per run/author; worker A2A submission, caller-derived attribution, identical-retry receipt until release/finalization (§7.3) |
 | `submit_result` | worker | accepts `CloseoutResult` for `closeout` tasks (§7.3) |
@@ -1737,8 +1737,14 @@ remedies; real harness grants and versions stay with Steps 8–9.
   flush measurements of completed calls; this does not reclaim the active
   orchestrator session.
 - **Token levers (#22):** longer holds where the harness allows; minimal timeout payloads;
-  compact `get_state`; guides returned as "unchanged (hash)" when the bridge has already
-  delivered them this session (with `force` to re-fetch); smaller tool schemas;
+  compact `get_state`; guides fetched conditionally: the hub emits a quoted SHA-256
+  `ETag` on `GET /guides/{role}.md` and answers a matching `If-None-Match` with
+  `304 Not Modified` (empty body, recorded in `call_log` with outcome `unchanged`), and
+  the bridge then returns `unchanged (<sha256>)` instead of re-delivering a guide it
+  already delivered this session (`force=True` re-fetches in full, for example after
+  compaction); paged orchestrator guide fetches download the guide once and serve
+  pages 2..N from the bridge's session copy after validating its digest on page 1
+  (#22 Step 4); smaller tool schemas;
   `on_done: release`. Baseline first, then a target.
 
 ---

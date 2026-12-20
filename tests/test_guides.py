@@ -74,6 +74,33 @@ def test_effective_forge_matches_the_route_fallback(
     assert effective_forge(hub_info, role) == expected
 
 
+async def test_a_guide_carries_an_etag_and_answers_if_none_match(
+    client: httpx.AsyncClient, guides: Path
+) -> None:
+    """#22 Step 4: the ETag is the quoted SHA-256 of the composed bytes."""
+
+    response = await client.get("/guides/worker.md")
+    assert response.status_code == 200
+    etag = response.headers["etag"]
+    assert etag == '"' + hashlib.sha256(response.content).hexdigest() + '"'
+
+    unchanged = await client.get("/guides/worker.md", headers={"If-None-Match": etag})
+    assert unchanged.status_code == 304
+    assert unchanged.content == b""
+    assert unchanged.headers["etag"] == etag
+
+    stale = await client.get("/guides/worker.md", headers={"If-None-Match": '"' + "0" * 64 + '"'})
+    assert stale.status_code == 200
+    assert stale.content == response.content
+
+    # Editing the guide on disk changes the ETag: the old tag no longer matches.
+    (guides / "worker.md").write_text("# Worker\nEdited.\n", encoding="utf-8", newline="\n")
+    edited = await client.get("/guides/worker.md", headers={"If-None-Match": etag})
+    assert edited.status_code == 200
+    assert edited.headers["etag"] != etag
+    assert "# Worker\nEdited." in edited.text
+
+
 async def test_a_guide_requires_the_token(app: FastAPI, guides: Path) -> None:
     # Guides carry no secrets, but they are only ever fetched by a worker that
     # already holds a token, so the public surface stays discovery and health.
@@ -253,6 +280,52 @@ def test_served_guides_carry_the_codex_hub_wait_instruction(role: str, forge: st
     else:
         assert "Alice's hub wait (`wait_for_event`)" in text
         assert "`await_assignment`, `ask_orchestrator` or `wait_for_event`" not in text
+
+
+@pytest.mark.parametrize(
+    ("role", "heading"),
+    [
+        ("worker", "Protocol"),
+        ("reviewer", "Review"),
+        ("implementer", "Implement or address"),
+        ("rebase", "Procedure"),
+        ("closeout", "Close-out"),
+    ],
+)
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_guides_accept_unchanged_guide_replies(role: str, heading: str, forge: str) -> None:
+    """#22 Step 4: every worker guide copy names the conditional-fetch rail."""
+
+    text = served_guide(role, forge, heading)
+    for fragment in (
+        "`unchanged (<sha256>)` reply satisfies that fresh check",
+        "`force=True`",
+        "compaction",
+    ):
+        assert fragment in text, f"{role}/{forge} {heading} missing {fragment!r}"
+
+
+def test_served_orchestrator_guide_names_paged_validation() -> None:
+    """#22 Step 4: the orchestrator copy names page-1 validation and force."""
+
+    for forge in ("github", "gitlab"):
+        text = served_guide("orchestrator", forge, "Join")
+        assert "validate the bridge's session copy on page 1" in text
+        assert "`force=True`" in text
+        assert "compaction" in text
+
+
+def test_skills_name_unchanged_guide_replies() -> None:
+    """#22 Step 4: both skill copies carry the conditional-fetch rail."""
+
+    root = CHECKED_IN_GUIDES.parent
+    worker_skill = " ".join((root / "skills/worker/SKILL.md").read_text(encoding="utf-8").split())
+    assert "`unchanged (<sha256>)` reply satisfies that fresh fetch" in worker_skill
+    assert "`force=True`" in worker_skill
+    alice_skill = " ".join(
+        (root / "skills/alice-orchestrator/SKILL.md").read_text(encoding="utf-8").split()
+    )
+    assert "Page-1 `force=True` re-reads after compaction" in alice_skill
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])

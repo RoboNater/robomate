@@ -14,7 +14,7 @@ owns orchestration; you own only the task currently assigned to you.
    unknown identity fields must never be guessed. The `join` response includes
    this worker etiquette guide (`guide` and `guide_sha256`), any
    `reattached_task` on `takeover=true`, and `next_call: "await_assignment"`.
-   If the join output is truncated, call `get_role_guide("worker")` before
+   If the join output is truncated, call `get_role_guide("worker", force=True)` before
    `await_assignment` to read the complete etiquette guide.
 2. Call `await_assignment()` without timeout_s to use `join.wait_profile.default_wait_s`.
    A timeout is normal: immediately call `await_assignment()` again, even after
@@ -53,7 +53,11 @@ owns orchestration; you own only the task currently assigned to you.
 3. When assigned, retain the `task_id`, `role`, instructions, and any
    `pr_head_sha`, `statement_sha256`, `run_id` and `closeout_context`. Call `get_role_guide(role)`
    for every assignment and follow that fresh guide together with the
-   assignment. On every assignment carrying `statement_sha256`, read the
+   assignment. An `unchanged (<sha256>)` reply satisfies that fresh check: the
+   bridge validated the copy it delivered earlier in this session against the
+   hub. Pass `force=True` when that earlier copy is no longer in your context
+   (for example after compaction) to receive the full guide again. On every
+   assignment carrying `statement_sha256`, read the
    statement verbatim with `get_statement(sha)` (#9, #297). The assignment
    text points to the requirements but does not replace them.
 4. Do the work only in your own configured workspace. Use `report_progress`

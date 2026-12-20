@@ -41,7 +41,7 @@ from .card import build_agent_card
 from .database import initialize_database
 from .gitlab_gate import GitLabGate, GitLabGateError, GitLabProject, UnboundGitLabGate
 from .guides import effective_forge as guide_forge
-from .guides import guide_response
+from .guides import guide_response, if_none_match_matches
 from .merge_gate import ForgeGate, GitHubProject, MergeGate, MergeGateError, UnboundGitHubGate
 from .orchestrator import OrchestratorOps
 from .protocol import A2AProtocol, parse_error_response
@@ -416,8 +416,19 @@ def create_app(
             appendix_forge: str | None = forge
         else:
             appendix_forge = guide_forge(hub_info, role)
+        if_none_match = request.headers.get("if-none-match")
+
+        def serve() -> Response:
+            # Conditional fetch (#22 Step 4): a matching If-None-Match is a
+            # 304 with an empty body; the ETag still names the current bytes.
+            composed = guide_response(resolved.guides_dir, role, forge=appendix_forge)
+            etag = composed.headers.get("ETag", "")
+            if if_none_match_matches(if_none_match, etag):
+                return Response(status_code=304, headers={"ETag": etag})
+            return composed
+
         if not accounting.enabled:
-            return guide_response(resolved.guides_dir, role, forge=appendix_forge)
+            return serve()
         call = begin_a2a("get_role_guide")
         # The guide route carries no A2A identity. worker-mcp names itself in a
         # header, which is counted only when it is a registered agent's name.
@@ -425,11 +436,13 @@ def create_app(
         if claimed and store.agent_by_name(claimed) is not None:
             call.actor = claimed
         try:
-            response = guide_response(resolved.guides_dir, role, forge=appendix_forge)
+            response = serve()
         except HTTPException as exc:
             call.outcome = "not_found"
             record_http(call, exc.status_code, 0, len(json.dumps({"detail": exc.detail})))
             raise
+        if response.status_code == 304:
+            call.outcome = "unchanged"
         return measured(call, 0, response)
 
     @app.post("/a2a", include_in_schema=False, dependencies=[Depends(require_bearer)])

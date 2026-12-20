@@ -717,14 +717,36 @@ async def test_submit_result_schema_carries_commits_pattern() -> None:
     assert commits["items"]["pattern"] == r"^[0-9a-fA-F]{40}$"
 
 
+class _CountingTransport(httpx.AsyncBaseTransport):
+    """Record guide GETs (path, If-None-Match, status, body bytes) through an ASGI app."""
+
+    def __init__(self, app: FastAPI) -> None:
+        self._inner = httpx.ASGITransport(app=app)
+        self.requests: list[tuple[str, str | None, int, int]] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        await response.aread()
+        self.requests.append(
+            (
+                request.url.path,
+                request.headers.get("if-none-match"),
+                response.status_code,
+                len(response.content),
+            )
+        )
+        return response
+
+
 @pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
 async def test_orchestrator_can_refetch_complete_guide_in_pages(
     app: FastAPI, tmp_path: Path
 ) -> None:
+    counting = _CountingTransport(app)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            transport=counting,
             base_url=BASE_URL,
             headers={"Authorization": f"Bearer {TOKEN}"},
         ) as http,
@@ -753,6 +775,25 @@ async def test_orchestrator_can_refetch_complete_guide_in_pages(
             assert "".join(parts) == original
             assert len(parts) <= 4
             assert "# GitHub Orchestrator Appendix" in original
+            # #22 Step 4: pages 1..N made one full HTTP download, not N. The
+            # direct fetch of `original` above is cleared from the count.
+            guide_gets = [r for r in counting.requests if r[0] == "/guides/orchestrator.md"]
+            downloads = [r for r in guide_gets if r[2] == 200]
+            assert len(downloads) == 2  # the direct fetch plus page 1's single download
+            assert downloads[1][1] is None
+            assert guide_gets[-1] == downloads[1]
+            # A repeat page 1 validates conditionally (304, empty body), and
+            # force=True re-downloads unconditionally.
+            await server.call_tool("get_role_guide", {"role": "orchestrator", "page": 1})
+            guide_gets = [r for r in counting.requests if r[0] == "/guides/orchestrator.md"]
+            assert guide_gets[-1][1] is not None
+            assert guide_gets[-1][2:] == (304, 0)
+            await server.call_tool(
+                "get_role_guide", {"role": "orchestrator", "page": 1, "force": True}
+            )
+            guide_gets = [r for r in counting.requests if r[0] == "/guides/orchestrator.md"]
+            assert guide_gets[-1][1] is None
+            assert guide_gets[-1][2] == 200
             with pytest.raises(ToolError, match="only fetch its own guide"):
                 await server.call_tool("get_role_guide", {"role": "implementer", "page": 1})
         finally:
@@ -792,15 +833,30 @@ async def test_join_guide_can_be_retrieved_separately(
                 assert isinstance(result, tuple)
                 assert result[1]["result"].startswith("Page 1/")
             else:
+                # #22 Step 4: join already delivered the worker guide, so a
+                # repeat conditional fetch returns `unchanged (<sha256>)`;
+                # force=True returns the full text join delivered.
                 result = await server.call_tool("get_role_guide", {"role": "worker"})
                 assert isinstance(result, tuple)
-                assert result[1]["result"] == joined[1]["guide"]
+                digest = joined[1]["guide_sha256"]
+                assert result[1]["result"] == (
+                    f"unchanged ({digest}): the copy you received earlier in this "
+                    "session still applies; call get_role_guide(role=worker, "
+                    "force=True) if your context was compacted"
+                )
+                forced = await server.call_tool("get_role_guide", {"role": "worker", "force": True})
+                assert isinstance(forced, tuple)
+                assert forced[1]["result"] == joined[1]["guide"]
                 role_result = await server.call_tool("get_role_guide", {"role": role})
                 assert isinstance(role_result, tuple)
                 assert "get_role_guide" in joined[1]["role_guide"]
-                title = "Worker etiquette" if role == "worker" else role.title()
-                assert role_result[1]["result"].startswith(f"# {title}\n")
-                assert "# GitHub Forge Appendix" in role_result[1]["result"]
+                if role == "worker":
+                    # The standing-role fetch repeats the worker fetch above.
+                    assert role_result[1]["result"].startswith(f"unchanged ({digest})")
+                else:
+                    title = role.title()
+                    assert role_result[1]["result"].startswith(f"# {title}\n")
+                    assert "# GitHub Forge Appendix" in role_result[1]["result"]
                 assert joined[1]["next_call"] == "await_assignment"
                 launcher = ast.parse(
                     (Path(__file__).resolve().parents[1] / "internal/launcher_common.py").read_text(

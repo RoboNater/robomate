@@ -48,9 +48,10 @@ from agent_hub_common.waits import (
 from agent_hub_common.workspace import IDENTITY_FILE, canonical_workspace, read_identity
 
 from .config import WorkerSettings
+from .guide_pages import unchanged_guide_text
 from .install_probe import source_identity
 from .orchestrator import OrchestratorBridge
-from .telemetry import TelemetryLog, count_http_exchange, count_http_retry, guide_text
+from .telemetry import GuideText, TelemetryLog, count_http_exchange, count_http_retry
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,9 @@ class WorkerHubClient:
         self._pending_results: dict[str, tuple[dict[str, Any], str]] = {}
         # Active pending progress (note, operation_id) per task (§4.1)
         self._pending_progress: dict[str, tuple[str, str]] = {}
+        # Session-scoped guide copies by role (#22 Step 4): the full text last
+        # delivered for each role, so a repeat fetch can ask conditionally.
+        self._guide_cache: dict[str, GuideText] = {}
 
     @property
     def is_joined(self) -> bool:
@@ -959,7 +963,7 @@ class WorkerHubClient:
             reattached_task = None
             self.current_task_id = None
 
-        worker_guide = await self.get_role_guide("worker")
+        worker_guide = await self.get_role_guide_full("worker")
         worker_guide_sha256 = hashlib.sha256(worker_guide.encode("utf-8")).hexdigest()
 
         who = await self._request_with_retry("GET", "/whoami")
@@ -1127,21 +1131,87 @@ class WorkerHubClient:
             "token_file": str(self.settings.token_file) if self.settings.token_file else None,
         }
 
-    async def get_role_guide(self, role: str) -> str:
-        """Fetch role guidance markdown from GET /guides/{role}.md (no local cache)."""
+    def _clean_guide_role(self, role: str) -> str:
         clean_role = role.strip()
         if not ROLE_SLUG_RE.fullmatch(clean_role):
             raise ValueError(
                 "role must be a slug matching [a-z][a-z0-9-]*; use the role from the assignment"
             )
-        response = await self._request_with_retry("GET", f"/guides/{clean_role}.md")
+        return clean_role
+
+    async def _fetch_guide(self, clean_role: str, *, etag: str | None) -> httpx.Response:
+        headers = {"If-None-Match": etag} if etag is not None else None
+        response = await self._request_with_retry(
+            "GET", f"/guides/{clean_role}.md", headers=headers
+        )
         if response.status_code == 404:
             raise FileNotFoundError(
                 "Role guide not found (404); use the assigned role or report the missing guide "
                 "to the operator"
             )
+        return response
+
+    def _cache_guide(self, clean_role: str, response: httpx.Response) -> GuideText:
+        """Cache a 200 guide body under its ETag digest (or its text digest)."""
+
+        if response.status_code == 304:
+            raise WorkerProtocolError(
+                None,
+                "hub returned 304 Not Modified without a cached guide digest; "
+                "report the unexpected response to the operator",
+            )
         response.raise_for_status()
-        return guide_text(response.text)
+        etag = response.headers.get("etag", "").strip().removeprefix("W/").strip('"')
+        digest = (
+            etag
+            if re.fullmatch(r"[0-9a-f]{64}", etag)
+            else hashlib.sha256(response.text.encode("utf-8")).hexdigest()
+        )
+        guide = GuideText(response.text, digest)
+        self._guide_cache[clean_role] = guide
+        return guide
+
+    async def get_role_guide(self, role: str, force: bool = False) -> str:
+        """Fetch role guidance markdown from GET /guides/{role}.md.
+
+        With `force=False` (the default) and a copy already delivered this
+        session, the fetch is conditional (`If-None-Match`): a 304 returns the
+        compact `unchanged (<sha256>)` text instead of the full guide, and a
+        200 (first fetch or an edited guide) returns the full text. `force=True`
+        always fetches and returns the full text (#22 Step 4).
+        """
+
+        clean_role = self._clean_guide_role(role)
+        cached = self._guide_cache.get(clean_role)
+        if force or cached is None:
+            return self._cache_guide(clean_role, await self._fetch_guide(clean_role, etag=None))
+        response = await self._fetch_guide(clean_role, etag=f'"{cached.guide_sha256}"')
+        if response.status_code == 304:
+            return GuideText(
+                unchanged_guide_text(clean_role, cached.guide_sha256), cached.guide_sha256
+            )
+        return self._cache_guide(clean_role, response)
+
+    async def get_role_guide_full(
+        self, role: str, *, force: bool = False, validate: bool = True
+    ) -> GuideText:
+        """Return the full guide text, validating the session copy first (#22 Step 4).
+
+        `validate=False` serves the cached copy without contacting the hub
+        (paged fetches past page 1); otherwise a conditional fetch confirms
+        the copy (304) or replaces it (200). `force=True` always re-fetches.
+        """
+
+        clean_role = self._clean_guide_role(role)
+        cached = self._guide_cache.get(clean_role)
+        if cached is not None and not force:
+            if not validate:
+                return cached
+            response = await self._fetch_guide(clean_role, etag=f'"{cached.guide_sha256}"')
+            if response.status_code == 304:
+                return cached
+            return self._cache_guide(clean_role, response)
+        return self._cache_guide(clean_role, await self._fetch_guide(clean_role, etag=None))
 
     async def get_operator_answer(self, question_id: int) -> dict[str, Any]:
         """Read one operator question and its answer from the hub's `/rpc` (#129).
