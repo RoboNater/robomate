@@ -47,7 +47,7 @@ import sys
 import tempfile
 from collections import defaultdict
 from collections.abc import AsyncIterator, Iterator
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -702,7 +702,7 @@ def _exclusion_summary(
     )
     database_path = state_dir / "hub.db"
     mcp_call_log_actors: set[str] = set()
-    with sqlite3.connect(database_path) as connection:
+    with closing(sqlite3.connect(database_path)) as connection:
         connection.row_factory = sqlite3.Row
         rows = [dict(row) for row in connection.execute("SELECT * FROM call_log ORDER BY id")]
     for row in rows:
@@ -829,7 +829,7 @@ async def _wait_for_alice_accounting(database_path: Path) -> None:
 
     def shipped() -> bool:
         try:
-            with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+            with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
                 row = connection.execute(
                     "SELECT COUNT(*) FROM call_log"
                     " WHERE boundary = 'mcp' AND actor = 'alice' AND tool = 'get_state'"
@@ -865,7 +865,11 @@ async def _collect(state_dir: Path, run_id: str) -> dict[str, Any]:
 async def replay() -> dict[str, Any]:
     """Run one fresh deterministic replay and return its measurements."""
 
-    with tempfile.TemporaryDirectory(prefix="robomate-m6-replay-") as temporary:
+    # Windows can briefly refuse to unlink a just-closed SQLite file; cleanup
+    # must not turn a successful replay into a failed command.
+    with tempfile.TemporaryDirectory(
+        prefix="robomate-m6-replay-", ignore_cleanup_errors=True
+    ) as temporary:
         run_dir = Path(temporary)
         clock = ReplayClock(datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1))
         with _isolated_environment(run_dir):
