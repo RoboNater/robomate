@@ -325,8 +325,7 @@ def test_skills_name_unchanged_guide_replies() -> None:
     alice_skill = " ".join(
         (root / "skills/alice-orchestrator/SKILL.md").read_text(encoding="utf-8").split()
     )
-    assert "session copy after page 1 validates it" in alice_skill
-    assert "`force=True`" in alice_skill
+    assert "Page-1 `force=True` re-reads after compaction" in alice_skill
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
