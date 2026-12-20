@@ -2798,6 +2798,8 @@ def _relocate(selector: str | None) -> None:
 def _clean(selector: str | None, *, safe: bool = False) -> None:
     """Operator-only cleanup; serialize with startup and require a stopped hub."""
 
+    from agent_hub_common.doctor_cleanup import sweep_pending
+
     from robomate.clean import clean_temp_areas, clean_worktrees, cleanup_target
 
     escape_unencodable_output()
@@ -2819,6 +2821,7 @@ def _clean(selector: str | None, *, safe: bool = False) -> None:
         # Temp areas hold no unmerged work, so both modes remove them before
         # worktree cleanup, which --safe may refuse. Temp cleanup refuses any
         # registered worktree so those guards stay in charge.
+        sweep_pending()
         clean_temp_areas(repo, hub)
         clean_worktrees(repo, hub, safe=safe)
     print(f"Cleaned {hub.label()}; hub state and runs were kept.")
