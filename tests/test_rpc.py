@@ -629,6 +629,11 @@ async def test_bridge_call_rows_are_recorded_as_mcp_for_the_session_actor(
             "recorded": 1,
             "rejected": 0,
         }
+        guide = {**row, "tool": "get_role_guide"}
+        assert (await call(client, "hub.record_calls", calls=[guide]))["result"] == {
+            "recorded": 1,
+            "rejected": 0,
+        }
         bad = {**row, "actor": "bob"}
         assert (await call(client, "hub.record_calls", calls=[bad, row]))["result"] == {
             "recorded": 1,
@@ -647,7 +652,7 @@ async def test_bridge_call_rows_are_recorded_as_mcp_for_the_session_actor(
         )
     with database(hub_store.path) as connection:
         rows = connection.execute("SELECT boundary, actor, content_bytes FROM call_log").fetchall()
-    assert [tuple(row) for row in rows] == [("mcp", "alice", 100)] * 3
+    assert [tuple(row) for row in rows] == [("mcp", "alice", 100)] * 4
 
 
 async def test_disabled_hub_identifies_accounting_as_off(
