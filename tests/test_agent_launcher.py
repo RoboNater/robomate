@@ -7856,10 +7856,12 @@ def test_harness_self_exit_reaps_setsid_descendants(
     allow_exit = area["root"] / "allow-exit"
     harness = area["root"] / "self-exiting-harness.py"
     harness.write_text(
-        "import signal, subprocess\n"
-        "from pathlib import Path\n" + fake_harness.CHILD_PID_RECORD + "\nmode = sys.argv[1]\n"
+        "import os, signal, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "mode = sys.argv[1]\n"
         "if mode != 'harness':\n"
         "    os.setsid()\n"
+        "    assert os.getsid(0) == os.getpid()\n" + fake_harness.CHILD_PID_RECORD + "\n"
         "if mode != 'leaf':\n"
         "    next_mode = 'branch' if mode == 'harness' else 'leaf'\n"
         "    subprocess.Popen([sys.executable, __file__, next_mode], "
@@ -7881,17 +7883,15 @@ def test_harness_self_exit_reaps_setsid_descendants(
         try:
             start = wait_for_launch(area)
 
-            def escaped_pids() -> set[int]:
-                return {
-                    pid
-                    for pid in live_own_pids(fake_supervision.pids)
-                    if pid != start["pid"] and os.getsid(pid) == pid
-                }
-
-            assert wait_until_sync(
-                lambda: len(escaped_pids()) == 2, "both descendants enter their own sessions"
+            descendants = wait_until_sync(
+                lambda: (
+                    pids
+                    if len(pids := set(live_own_pids(fake_supervision.pids)) - {start["pid"]}) == 2
+                    else None
+                ),
+                "both descendants record themselves after entering their own sessions",
             )
-            descendants = escaped_pids()
+            assert descendants is not None
             allow_exit.touch()
             assert wait_until_sync(
                 lambda: exit_codes(area["sessions"] / "bob.jsonl"), "the launcher records the exit"
