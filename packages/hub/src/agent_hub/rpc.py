@@ -1000,6 +1000,7 @@ class RpcDispatcher:
             *OPERATIONS,
             "join",
             "whoami",
+            "get_role_guide",
             "initialize",
             "tools/list",
             "ping",

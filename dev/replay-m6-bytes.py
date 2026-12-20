@@ -9,14 +9,24 @@ implementer, Charlie the reviewer) through a fixed multi-round workflow:
     address -> re-review approved -> closeout -> done -> release
 
 No LLM or external network is used. The hub serves only on loopback; its merge
-gate is a local deterministic stub, and the worker profiles are fixed. Every
-blocking wait is satisfied by an event already queued by the scripted actor,
-not by elapsed time. The one zero-timeout ``wait_for_event`` probe records the
-deterministic ``{"event": null}`` shape without a timer. Worker timer
-heartbeats are disabled (``HUB_HEARTBEAT_S=86400``); any heartbeat or timeout
-rows that are recorded (the bridges' shutdown detach heartbeat, the zero-timeout
-probe) are reported separately and excluded from the replay's deterministic
-per-tool figures.
+gate is a local deterministic stub, and the worker profiles are fixed. Each
+bridge runs in ``<run_dir>/bridge-cwd``, a non-git directory inside the replay's
+temporary run directory, never in the repository checkout, and imports staged
+copies of the bridge packages under ``<run_dir>/pkg``. Clone-lane identity files
+therefore cannot refuse a join, and neither the reported ``workspace_path`` nor
+the bridge source identity depends on the checkout path. Their byte lengths
+follow the host temp root's length (``TMPDIR`` / ``TEMP``); back-to-back runs
+with the same temp root stay byte-identical, and the output ``notes`` field
+records this residual path dependence.
+
+Every blocking wait is satisfied by an event already queued by the scripted
+actor, not by elapsed time. The one zero-timeout ``wait_for_event`` probe
+records the deterministic ``{"event": null}`` shape without a timer. Worker
+timer heartbeats are disabled (``HUB_HEARTBEAT_S=86400``); any heartbeat or
+timeout rows that are recorded (the bridges' shutdown detach heartbeat, the
+zero-timeout probe) are reported separately and excluded from the replay's
+deterministic per-tool figures. The raw hub-report per-role totals include
+those rows and are labelled as such.
 
 The hub store uses a frozen replay clock. The script advances it before setting
 the workflow to done so hub-report's run window still contains the bridges'
@@ -37,9 +47,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import os
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -220,6 +232,38 @@ def _isolated_environment(run_dir: Path) -> Iterator[None]:
                 os.environ[key] = value
 
 
+_BRIDGE_PACKAGE_ROOTS = (
+    "packages/cli/src",
+    "packages/common/src",
+    "packages/worker_mcp/src",
+)
+_BRIDGE_MODULE_DIRS = {
+    "agent_hub_common": "packages/common/src/agent_hub_common",
+    "robomate": "packages/cli/src/robomate",
+    "worker_mcp": "packages/worker_mcp/src/worker_mcp",
+}
+
+
+def _stage_bridge_sources(run_dir: Path) -> None:
+    """Stage the bridge packages under run_dir so their path is not the checkout."""
+
+    root = run_dir / "pkg"
+    root.mkdir()
+    (root / "uv.lock").write_text("", encoding="utf-8")
+    for module, relative in _BRIDGE_MODULE_DIRS.items():
+        spec = importlib.util.find_spec(module)
+        if spec is None or spec.origin is None:
+            raise RuntimeError(f"cannot locate {module} source for the replay bridges")
+        source = Path(spec.origin).resolve().parent
+        destination = root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            source,
+            destination,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
+
+
 def _bridge_environment(name: str, url: str, run_dir: Path) -> dict[str, str]:
     """A clean child environment with only the replay's bridge settings."""
 
@@ -229,6 +273,10 @@ def _bridge_environment(name: str, url: str, run_dir: Path) -> dict[str, str]:
         if not key.startswith(("HUB_", "ROBOMATE_", "AGENT_"))
         and key not in ("OPENCODE_CONFIG_CONTENT", "ROBOMATE_AGENT_NAME")
     }
+    staged = [str(run_dir / "pkg" / relative) for relative in _BRIDGE_PACKAGE_ROOTS]
+    existing_pythonpath = env.get("PYTHONPATH")
+    if existing_pythonpath:
+        staged.append(existing_pythonpath)
     env.update(
         {
             "ROBOMATE_HUB_URL": url,
@@ -240,6 +288,9 @@ def _bridge_environment(name: str, url: str, run_dir: Path) -> dict[str, str]:
             "XDG_CONFIG_HOME": str(run_dir / "xdg-config"),
             "LOCALAPPDATA": str(run_dir / "localappdata"),
             "APPDATA": str(run_dir / "appdata"),
+            "GIT_CEILING_DIRECTORIES": str(run_dir),
+            "PYTHONPATH": os.pathsep.join(staged),
+            "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONIOENCODING": "utf-8",
         }
     )
@@ -343,14 +394,16 @@ async def _call(session: ClientSession, name: str, arguments: dict[str, Any] | N
 
 
 async def _open_bridge(stack: AsyncExitStack, name: str, url: str, run_dir: Path) -> ClientSession:
+    # A non-git directory inside the temporary run directory: never the
+    # checkout (whose .git can carry a clone-lane identity), and a path length
+    # that is stable across back-to-back runs sharing a temp root.
+    bridge_cwd = run_dir / "bridge-cwd"
+    bridge_cwd.mkdir(exist_ok=True)
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "robomate.cli", "mcp"],
         env=_bridge_environment(name, url, run_dir),
-        # A checkout path is constant across back-to-back runs (the temp run
-        # directory is not), keeping the join's reported workspace path the
-        # same byte length between runs.
-        cwd=str(ROOT),
+        cwd=str(bridge_cwd),
         encoding="utf-8",
         encoding_error_handler="replace",
     )
@@ -859,6 +912,14 @@ async def _collect(state_dir: Path, run_id: str) -> dict[str, Any]:
         "timeout_rows": timeout_rows,
         "hub_report": report,
         "hub_report_markdown": report_markdown,
+        "notes": [
+            "Bridge cwd is <run_dir>/bridge-cwd and staged bridge sources are "
+            "under <run_dir>/pkg, never the checkout; reported workspace_path "
+            "and source identity therefore depend only on the temp-root path "
+            "length, so back-to-back runs sharing a temp root are byte-identical.",
+            "Raw per-role bytes include heartbeat and timeout/null-event rows; "
+            "per_tool excludes both and they are listed separately.",
+        ],
     }
 
 
@@ -874,6 +935,7 @@ async def replay() -> dict[str, Any]:
         clock = ReplayClock(datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1))
         with _isolated_environment(run_dir):
             state_dir = run_dir / "state"
+            _stage_bridge_sources(run_dir)
             async with _hub(run_dir, clock) as url, AsyncExitStack() as stack:
                 sessions = {
                     name: await _open_bridge(stack, name, url, run_dir)
@@ -1005,7 +1067,10 @@ def render_markdown(data: dict[str, Any]) -> str:
         "call accounting and three real `robomate mcp` bridges ran the fixed workflow.",
         "Per-role and per-tool figures come from `scripts/hub-report.py --run-id`.",
         "",
-        "## Deterministic per-role bytes",
+        "## Per-role bytes (raw; includes heartbeat and timeout/null-event rows)",
+        "",
+        "These role totals are hub-report's unfiltered figures: they include the",
+        "heartbeat and timeout/null-event rows listed after the per-tool table.",
         "",
         *_role_markdown(data["roles"]),
         "",
@@ -1013,13 +1078,16 @@ def render_markdown(data: dict[str, Any]) -> str:
         "",
         *_tool_markdown(data["per_tool"]),
         "",
-        "## Heartbeat rows (excluded above)",
+        "## Heartbeat rows (excluded from per-tool)",
         "",
         *_excluded_markdown(data["heartbeat_rows"]),
         "",
-        "## Timeout/null-event rows (excluded above)",
+        "## Timeout/null-event rows (excluded from per-tool)",
         "",
         *_excluded_markdown(data["timeout_rows"]),
+        "",
+        "Notes:",
+        *(f"- {note}" for note in data.get("notes", [])),
         "",
         "## Full hub-report Markdown for this run",
         "",
@@ -1034,7 +1102,7 @@ def render_text(data: dict[str, Any]) -> str:
         "M6 Step 1b deterministic replay",
         f"run_id: {data['run_id']}",
         "",
-        "per-role bytes:",
+        "per-role bytes (raw hub-report totals; include heartbeat and timeout/null-event rows):",
         *(
             f"  {item['actor']} ({item['role']}): "
             f"mcp_in={item['bytes']['mcp_bytes_in']} "

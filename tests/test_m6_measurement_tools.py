@@ -1,8 +1,16 @@
-"""M6 Step 1b measurement tools: catalog probe and deterministic byte replay."""
+"""M6 Step 1b measurement tools: catalog probe and deterministic byte replay.
+
+The replay script is launched as a subprocess and serves its own in-process hub,
+so pytest's ``ROBOMATE_TEST_DB_LATENCY_MS`` probe (which patches
+``agent_hub.database.connect`` in the pytest process) does not add latency to
+that hub. The checks here make no timing assumptions and are unaffected by the
+probe; the script itself has no timing-dependent behavior.
+"""
 
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,11 +24,14 @@ REPLAY = ROOT / "dev/replay-m6-bytes.py"
 
 
 def _run(
-    script: Path, *args: str, timeout: float = 6 * LIVENESS_S
+    script: Path,
+    *args: str,
+    timeout: float = 6 * LIVENESS_S,
+    cwd: Path = ROOT,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(script), *args],
-        cwd=ROOT,
+        cwd=cwd,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         encoding="utf-8",
@@ -90,7 +101,9 @@ def _assert_replay_shape(data: dict[str, Any]) -> None:
         "timeout_rows",
         "hub_report",
         "hub_report_markdown",
+        "notes",
     } <= set(data)
+    assert any("bridge-cwd" in note for note in data["notes"])
     report = data["hub_report"]
     assert report["workflow"]["status"] == "done"
     assert report["workflow"]["review_tasks"] == 2
@@ -113,19 +126,20 @@ def _assert_replay_shape(data: dict[str, Any]) -> None:
     assert data["per_tool"]
     assert all(row["empty_outcomes"] == 0 for row in data["per_tool"])
     assert all(row["tool"] != "heartbeat" for row in data["per_tool"])
-    per_tool_keys = {(row["actor"], row["tool"]) for row in data["per_tool"]}
+    per_tool_keys = {(row["boundary"], row["actor"], row["tool"]) for row in data["per_tool"]}
     assert {
-        ("alice", "join"),
-        ("alice", "get_role_guide"),
-        ("alice", "get_state"),
-        ("alice", "assign_task"),
-        ("alice", "wait_for_event"),
-        ("alice", "request_closeout_reports"),
-        ("alice", "set_workflow_status"),
-        ("bob", "await_assignment"),
-        ("bob", "submit_result"),
-        ("bob", "submit_closeout_report"),
-        ("charlie", "get_role_guide"),
+        ("a2a", "alice", "get_role_guide"),
+        ("mcp", "alice", "join"),
+        ("mcp", "alice", "get_role_guide"),
+        ("mcp", "alice", "get_state"),
+        ("mcp", "alice", "assign_task"),
+        ("mcp", "alice", "wait_for_event"),
+        ("mcp", "alice", "request_closeout_reports"),
+        ("mcp", "alice", "set_workflow_status"),
+        ("mcp", "bob", "await_assignment"),
+        ("mcp", "bob", "submit_result"),
+        ("mcp", "bob", "submit_closeout_report"),
+        ("mcp", "charlie", "get_role_guide"),
     } <= per_tool_keys
     assert any(
         row["tool"] == "wait_for_event" and row["outcome"] == "null_event"
@@ -166,7 +180,49 @@ def test_replay_renders_markdown_report() -> None:
     assert result.returncode == 0, result.stderr
     assert "Traceback" not in result.stderr
     assert "# M6 Step 1b deterministic multi-round replay" in result.stdout
-    assert "## Deterministic per-role bytes" in result.stdout
+    assert (
+        "## Per-role bytes (raw; includes heartbeat and timeout/null-event rows)" in result.stdout
+    )
     assert "## Deterministic non-heartbeat, non-timeout per-tool bytes" in result.stdout
-    assert "## Heartbeat rows (excluded above)" in result.stdout
-    assert "## Timeout/null-event rows (excluded above)" in result.stdout
+    assert "## Heartbeat rows (excluded from per-tool)" in result.stdout
+    assert "## Timeout/null-event rows (excluded from per-tool)" in result.stdout
+    assert "bridge-cwd" in result.stdout
+
+
+def test_replay_runs_from_a_clone_lane_checkout(tmp_path: Path) -> None:
+    """A clone-lane identity at the script's checkout must not refuse joins."""
+
+    clone = tmp_path / "clone-lane"
+    (clone / "dev").mkdir(parents=True)
+    (clone / "scripts").mkdir()
+    shutil.copy2(REPLAY, clone / "dev/replay-m6-bytes.py")
+    shutil.copy2(ROOT / "scripts/hub-report.py", clone / "scripts/hub-report.py")
+    shutil.copytree(ROOT / "guides", clone / "guides")
+    init = subprocess.run(
+        ["git", "init", "-q", str(clone)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=LIVENESS_S,
+        check=False,
+    )
+    assert init.returncode == 0, init.stderr
+    identity = clone / ".git/robo-agents-workspace.json"
+    identity.write_text(
+        json.dumps(
+            {
+                "agent": "another-agent",
+                "workspace_id": "0" * 64,
+                "path": str(clone.resolve()),
+                "repository": "https://github.com/example/another",
+            }
+        ),
+        encoding="utf-8",
+    )
+    identity.chmod(0o600)
+
+    result = _run(clone / "dev/replay-m6-bytes.py", "--format", "json", cwd=clone)
+    assert result.returncode == 0, result.stderr
+    data = json.loads(result.stdout)
+    _assert_replay_shape(data)
