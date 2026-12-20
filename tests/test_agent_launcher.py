@@ -5260,10 +5260,10 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         f"cat -- '{(closeout / 'report-0001.md').as_posix()}'",
         f"cat -- '{(closeout / 'index.json').as_posix()}'",
         "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md",
-        "git ls-remote --heads origin",
     ]
     assert set(allowed) == {
         *(f"Bash({command})" for command in evidence_commands),
+        "Bash(gh api repos/example/target/git/matching-refs/heads/* --method GET)",
         "Bash(gh issue view *)",
         "Bash(gh issue list *)",
         "Bash(gh pr view *)",
@@ -5273,6 +5273,7 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "Bash(gh search issues *)",
     }
     assert "Bash(gh api *)" not in allowed
+    assert not any("git ls-remote" in rule for rule in allowed)
     for command in evidence_commands:
         assert command in first["stdin"]
     assert str(modern_state.parent / "token") in policy["denyRead"]
@@ -5296,7 +5297,8 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "and write denials still apply inside\nthem",
         "Evidence line for the batch review",
         "verify whether that exact",
-        "Run `git ls-remote --heads origin` without adding\narguments",
+        "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        "Any other lookup failure is unverified, not deleted.",
         "example/target#42",
         "https://github.com/example/target/pull/6",
         "a" * 40,
@@ -5656,6 +5658,192 @@ def test_post_run_prompt_lists_existing_agent_artifacts_and_marks_gaps(
     assert f"- charlie bridge telemetry: {sessions / 'charlie-bridge.jsonl'}" in lines
 
 
+@pytest.mark.parametrize(
+    ("hub", "expected"),
+    [
+        (
+            {"forge": "github", "origin": "https://github.com/example/target.git"},
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"forge": "github", "origin": "git@github.com:example/target.git"},
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {
+                "forge": "github",
+                "origin": "https://user:secret@github.com/example/target.git/",
+            },
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"forge": "github", "origin": "https://ghe.example.com/Owner/Repo.git"},
+            "gh api --hostname=ghe.example.com "
+            "repos/Owner/Repo/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"origin": "https://github.com/example/target.git"},
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"forge": "gitlab", "origin": "https://gitlab.com/group/sub/project.git"},
+            "glab api --hostname gitlab.com "
+            "projects/group%2Fsub%2Fproject/repository/branches/<branch> --method GET",
+        ),
+        (
+            {
+                "forge": "gitlab",
+                "origin": "git@gitlab-box.local:RoboNater/robomate-glab-sandbox.git",
+            },
+            "glab api --hostname gitlab-box.local "
+            "projects/RoboNater%2Frobomate-glab-sandbox/repository/branches/<branch> --method GET",
+        ),
+        ({"forge": "github", "origin": "/srv/git/target.git"}, None),
+        ({"forge": "unknown", "origin": "https://gitlab-box.local/group/project.git"}, None),
+        ({"forge": "github", "origin": "file:///srv/git/target.git"}, None),
+        ({"forge": "github", "origin": "https://github.com/owner/only/extra.git"}, None),
+    ],
+)
+def test_post_run_remote_heads_command_uses_forge_api(
+    hub: dict[str, str], expected: str | None
+) -> None:
+    command = CLI.post_run_remote_heads_command({"hub": hub})
+    assert command == expected
+    rule = CLI.post_run_remote_heads_allow_rule(command)
+    if expected is None:
+        assert rule is None
+    else:
+        assert command is not None
+        assert "git ls-remote" not in command
+        assert "secret" not in command
+        assert rule == f"Bash({command.replace('<branch>', '*')})"
+
+
+@pytest.mark.parametrize(
+    ("forge", "origin", "command_fragment"),
+    [
+        (
+            "github",
+            "https://github.com/example/target.git",
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            "gitlab",
+            "git@gitlab-box.local:RoboNater/robomate-glab-sandbox.git",
+            "glab api --hostname gitlab-box.local "
+            "projects/RoboNater%2Frobomate-glab-sandbox/repository/branches/<branch> --method GET",
+        ),
+    ],
+)
+def test_post_run_prompt_renders_forge_api_branch_check(
+    area: dict[str, Path],
+    forge: str,
+    origin: str,
+    command_fragment: str,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["hub"].update(forge=forge, origin=origin)
+    args = argparse.Namespace(
+        sessions_dir=None,
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+    prompt, _ = CLI.post_run_prompt(args, manifest, run_dir)
+    assert command_fragment in prompt
+    assert "Any other lookup failure is unverified, not deleted." in prompt
+    assert "git ls-remote" not in prompt
+
+
+def test_post_run_prompt_reports_unavailable_forge_branch_check(
+    area: dict[str, Path],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["hub"].update(forge="unknown", origin="/srv/git/target.git")
+    args = argparse.Namespace(
+        sessions_dir=None,
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+    prompt, _ = CLI.post_run_prompt(args, manifest, run_dir)
+    assert "No forge API check is available for this origin" in prompt
+    assert "gh api repos/" not in prompt
+    assert "glab api" not in prompt
+    assert "git ls-remote" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("hub", "expected_rule"),
+    [
+        (
+            {"forge": "github", "origin": "https://github.com/example/target.git"},
+            "Bash(gh api repos/example/target/git/matching-refs/heads/* --method GET)",
+        ),
+        (
+            {
+                "forge": "gitlab",
+                "origin": "git@gitlab-box.local:RoboNater/robomate-glab-sandbox.git",
+            },
+            "Bash(glab api --hostname gitlab-box.local "
+            "projects/RoboNater%2Frobomate-glab-sandbox/repository/branches/* --method GET)",
+        ),
+        ({"forge": "unknown", "origin": "/srv/git/target.git"}, None),
+    ],
+)
+def test_post_run_claude_allow_rules_use_forge_api_branch_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hub: dict[str, str],
+    expected_rule: str | None,
+) -> None:
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    checkout = (tmp_path / "checkout").resolve()
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    git(checkout, "remote", "add", "origin", hub["origin"])
+    state = (tmp_path / "hub" / "state").resolve()
+    token_file = (tmp_path / "hub" / "token" / "token").resolve()
+    token_file.parent.mkdir(parents=True)
+    token_file.write_text("secret-token-value\n", encoding="utf-8")
+    logs_dir = (tmp_path / "logs").resolve()
+    logs_dir.mkdir()
+    manifest = {"hub": {"hub_id": HUB, "checkout": str(checkout), **hub}}
+    argv = CLI.post_run_claude_argv(
+        ["claude"],
+        checkout,
+        checkout,
+        state,
+        token_file,
+        logs_dir,
+        state / "sessions",
+        "sonnet",
+        "",
+        None,
+        session_id="launcher-session",
+        unsandboxed=False,
+        artifact_commands=[],
+        remote_heads_command=CLI.post_run_remote_heads_command(manifest),
+    )
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    allowed = set(settings["permissions"]["allow"])
+    assert not any("git ls-remote" in rule for rule in allowed)
+    assert "Bash(gh api *)" not in allowed
+    if expected_rule is None:
+        assert not any("matching-refs" in rule or "repository/branches" in rule for rule in allowed)
+    else:
+        assert expected_rule in allowed
+        if hub["forge"] == "github":
+            assert not any("glab api" in rule for rule in allowed)
+        else:
+            assert not any("matching-refs" in rule for rule in allowed)
+
+
 def _prompt_evidence_paths(prompt: str, root: Path) -> set[Path]:
     paths: set[Path] = set()
     root_forms = sorted({str(root), root.as_posix()}, key=len, reverse=True)
@@ -5773,6 +5961,7 @@ def test_post_run_claude_argv_adds_evidence_directories(
         session_id="launcher-session",
         unsandboxed=False,
         artifact_commands=artifact_commands,
+        remote_heads_command=CLI.post_run_remote_heads_command(manifest),
     )
     add_dirs = [Path(argv[index + 1]) for index, word in enumerate(argv) if word == "--add-dir"]
     assert len(add_dirs) == len(set(add_dirs))
@@ -5815,6 +6004,8 @@ def test_post_run_claude_argv_adds_evidence_directories(
     assert cat_commands
     settings = json.loads(argv[argv.index("--settings") + 1])
     allowed = set(settings["permissions"]["allow"])
+    assert "Bash(gh api repos/example/target/git/matching-refs/heads/* --method GET)" in allowed
+    assert "Bash(git ls-remote --heads origin)" not in allowed
     for command in cat_commands:
         path = Path(shlex.split(command)[2])
         assert _covered(path, add_roots)

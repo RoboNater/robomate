@@ -136,7 +136,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from string import Template
 from typing import Any, BinaryIO, TextIO
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -4001,7 +4001,101 @@ def issue_reference(value: str) -> str:
 POST_RUN_LEDGER = (
     "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md"
 )
-POST_RUN_REMOTE_HEADS = "git ls-remote --heads origin"
+# The post-run sandbox can hide SSH keys, so the remote branch check uses the
+# forge API through the operator's existing CLI login instead of `git ls-remote`.
+POST_RUN_ORIGIN_SCP = re.compile(r"(?:[^@/:]+@)?(?P<host>[^@/:]+):(?P<path>[^/].*)")
+POST_RUN_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
+POST_RUN_OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+POST_RUN_REPO_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
+POST_RUN_PROJECT_SEGMENT_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
+POST_RUN_BRANCH_PLACEHOLDER = "<branch>"
+
+
+def _post_run_origin(origin: str) -> tuple[str, tuple[str, ...]] | None:
+    """Split a GitHub/GitLab origin into its host and project path segments.
+
+    Origin credentials are never returned, so a URL with a token cannot leak
+    into the prompt or the generated allow rule.
+    """
+    text = origin.strip()
+    if not text:
+        return None
+    if "://" in text:
+        try:
+            parts = urlsplit(text)
+            hostname = parts.hostname
+            port = parts.port
+        except ValueError:
+            return None
+        scheme = parts.scheme.lower()
+        if scheme not in ("https", "ssh") or port not in (
+            None,
+            443 if scheme == "https" else 22,
+        ):
+            return None
+        path = parts.path.lstrip("/")
+    else:
+        match = POST_RUN_ORIGIN_SCP.fullmatch(text)
+        if match is None:
+            return None
+        hostname, path = match.group("host"), match.group("path")
+    host = (hostname or "").lower().rstrip(".")
+    if not POST_RUN_HOST_RE.fullmatch(host):
+        return None
+    path = path.rstrip("/").removesuffix(".git")
+    segments = tuple(path.split("/"))
+    if len(segments) < 2 or any(
+        segment in (".", "..") or not POST_RUN_PROJECT_SEGMENT_RE.fullmatch(segment)
+        for segment in segments
+    ):
+        return None
+    return host, segments
+
+
+def post_run_remote_heads_command(manifest: Mapping[str, Any]) -> str | None:
+    """The sandbox-safe forge API branch check for a run's origin (#945).
+
+    The returned command carries a literal ``<branch>`` placeholder for the
+    reviewer to replace with the exact remote branch name. A local or unknown
+    origin has no API check and returns ``None``.
+    """
+    hub = manifest.get("hub")
+    if not isinstance(hub, Mapping):
+        return None
+    parsed = _post_run_origin(str(hub.get("origin") or ""))
+    if parsed is None:
+        return None
+    host, segments = parsed
+    forge = str(hub.get("forge") or "").strip().lower()
+    if forge in ("", "unknown"):
+        forge = "github" if host == "github.com" else "gitlab" if host == "gitlab.com" else ""
+    if forge == "github":
+        if (
+            len(segments) != 2
+            or not POST_RUN_OWNER_RE.fullmatch(segments[0])
+            or not POST_RUN_REPO_RE.fullmatch(segments[1])
+            or segments[1] in (".", "..")
+        ):
+            return None
+        hostname = "" if host == "github.com" else f"--hostname={host} "
+        return (
+            f"gh api {hostname}repos/{segments[0]}/{segments[1]}"
+            f"/git/matching-refs/heads/{POST_RUN_BRANCH_PLACEHOLDER} --method GET"
+        )
+    if forge == "gitlab":
+        project = quote("/".join(segments), safe="")
+        return (
+            f"glab api --hostname {host} projects/{project}"
+            f"/repository/branches/{POST_RUN_BRANCH_PLACEHOLDER} --method GET"
+        )
+    return None
+
+
+def post_run_remote_heads_allow_rule(command: str | None) -> str | None:
+    """The read-only Claude Code allow rule for the forge API branch check."""
+    if not command or POST_RUN_BRANCH_PLACEHOLDER not in command:
+        return None
+    return f"Bash({command.replace(POST_RUN_BRANCH_PLACEHOLDER, '*')})"
 
 
 def post_run_artifact_commands(run_dir: Path) -> list[str]:
@@ -4189,6 +4283,19 @@ def post_run_prompt(
             "artifacts (not discarded temporary logs), when this run's PR introduces a live "
             "check whose failure would be silent and that ordinary runs can hit.\n"
         )
+    remote_heads_command = post_run_remote_heads_command(manifest)
+    remote_heads_instruction = (
+        "Use the forge API: "
+        f"`{remote_heads_command}` (replace `{POST_RUN_BRANCH_PLACEHOLDER}` with the "
+        "exact branch name; on GitLab URL-encode `/` as `%2F`). A successful "
+        "response naming the exact branch or exact `refs/heads/` ref means the "
+        "branch still exists. A definite 404, or a successful GitHub "
+        "matching-refs response without that exact ref, confirms it is absent. "
+        "On GitLab a 404 may appear in the response body even when `glab api` "
+        "exits 0. Any other lookup failure is unverified, not deleted."
+        if remote_heads_command
+        else "No forge API check is available for this origin; say the check cannot be verified."
+    )
     values = {
         "run_id": manifest["run_id"],
         "status": manifest["status"],
@@ -4207,7 +4314,9 @@ def post_run_prompt(
             else ""
         ),
         "ledger_command": POST_RUN_LEDGER,
-        "remote_heads_command": POST_RUN_REMOTE_HEADS,
+        "remote_heads_command": remote_heads_command
+        or "unavailable (no GitHub or GitLab origin recorded)",
+        "remote_heads_instruction": remote_heads_instruction,
         "hub_log": post_run_files([hub_log]),
         "launcher_hub_log": post_run_files([logs_dir / "hub.log"]),
         "agent_logs": agent_logs,
@@ -4242,17 +4351,19 @@ def post_run_claude_argv(
     session_id: str,
     unsandboxed: bool,
     artifact_commands: Sequence[str],
+    remote_heads_command: str | None,
 ) -> list[str]:
     # Legacy state stores the token beside the evidence, so deny that file only.
     token_deny = token_file if token_file.parent == state else token_file.parent
     evidence_dirs = post_run_evidence_dirs(state, token_file, logs_dir, sessions_dir)
     settings_flag, raw = grants("claude-code", checkout, token_file)
     settings = json.loads(raw)
+    remote_heads_rule = post_run_remote_heads_allow_rule(remote_heads_command)
     settings["permissions"] = {
         "allow": [
             *(f"Bash({command})" for command in artifact_commands),
             f"Bash({POST_RUN_LEDGER})",
-            f"Bash({POST_RUN_REMOTE_HEADS})",
+            *([remote_heads_rule] if remote_heads_rule else []),
             "Bash(gh issue view *)",
             "Bash(gh issue list *)",
             "Bash(gh pr view *)",
@@ -4757,6 +4868,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             session_id=session_id,
             unsandboxed=isolation == "unsandboxed",
             artifact_commands=artifact_commands,
+            remote_heads_command=post_run_remote_heads_command(manifest),
         )
         read_message = post_run_claude_message
     directory = run_dir / "post-run"
