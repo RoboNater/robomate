@@ -1414,7 +1414,7 @@ _PROC_ROOT = Path("/proc")
 def harness_subreaper() -> Iterator[bool]:
     """Keep Linux orphans attached to the headless launcher until cleanup (#938)."""
 
-    if sys.platform != "linux":
+    if sys.platform != "linux" or os.name != "posix":
         yield False
         return
 
