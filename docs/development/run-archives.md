@@ -134,7 +134,11 @@ The archive reflects that boundary directly:
   per workflow row in `state/hub.db`.
 - **Native harness transcripts** live under
   `transcripts/<harness>/<conversation_id>/`, deduplicated by
-  `(harness, conversation_id)`. Each entry in `inventory.json["transcripts"]`
+  `(harness, conversation_id)`. Local transcript collection is implemented for
+  `claude-code`, `codex`, `opencode`, and `antigravity`. Recorded conversations
+  from other harnesses (such as `devin`) are listed in `transcripts` and `gaps`
+  with an unsupported-harness reason and can be included manually via
+  `--extras`. Each entry in `inventory.json["transcripts"]`
   lists `recorded_for` (for example `["20261220_abc12345/bob"]` or
   `["20261220_abc12345/post-run"]`) so reviewers can map every conversation back
   to the workflow and role that produced it.
@@ -153,8 +157,11 @@ file signature is unchanged across the read).
 
 ### Optional artifacts
 
-Collected when present and recorded with `"optional": true` (absent optional
-files do not mark the archive partial):
+Collected when present; absent optional files do not mark the archive partial.
+Per-run optional entries (`post_run_prompt` and `denise`) are recorded under
+`runs[*].artifacts` with `"optional": true`; optional hub and archive-level
+files are listed in their respective inventory buckets when present and omitted
+when absent:
 
 - `state/hub.json`, `state/config.toml`
 - `state/sessions/*-resume.md`
@@ -260,7 +267,7 @@ repository data.
     private NTFS DACL starting in **Python 3.12.4**
     ([Python 3.12 `os.mkdir` documentation](https://docs.python.org/3.12/library/os.html#os.mkdir)).
   - `scripts/archive-run.py` therefore enforces `sys.version_info >= (3, 12, 4)`
-    at runtime on Windows (`os.name == "nt"`) before creating any archive or
+    at runtime on Windows (`sys.platform == "win32"`) before creating any archive or
     output directory, failing fast on Python 3.12.0–3.12.3 instead of silently
     publishing world/group-readable directories.
   - On Python 3.12.4+, `mkdir(mode=0o700)` sets a protected DACL (`D:P`,

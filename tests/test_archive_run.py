@@ -476,6 +476,8 @@ def test_published_archive_has_private_permissions(tmp_path: Path) -> None:
     state = state_for(run)
     with closing(sqlite3.connect(state / "hub.db")) as db:
         create_records(db, ("run1", "done"))
+    write(state / "runs/run1/closeout/index.json", "{}")
+    record(state / "sessions/bob.jsonl", agent="bob", run_id="run1")
     output = tmp_path / "private-out"
 
     assert collector.main(["--run-dir", str(run), "--output", str(output)]) == 0
@@ -489,7 +491,12 @@ def test_published_archive_has_private_permissions(tmp_path: Path) -> None:
         assert _sddl_trustees(root_sddl) <= allowed_trustees, (
             f"Unexpected trustees on archive root: {root_sddl}"
         )
-        for child in (archive / "state" / "hub.db", archive / "inventory.json"):
+        for child in (
+            archive / "state" / "hub.db",
+            archive / "inventory.json",
+            archive / "state" / "runs" / "run1" / "closeout" / "index.json",
+            archive / "state" / "sessions" / "bob.jsonl",
+        ):
             child_sddl = _windows_dacl_sddl(child)
             assert _sddl_trustees(child_sddl) <= allowed_trustees, (
                 f"Unexpected trustees on {child.name}: {child_sddl}"
@@ -497,6 +504,83 @@ def test_published_archive_has_private_permissions(tmp_path: Path) -> None:
     else:
         assert stat.S_IMODE(output.stat().st_mode) == 0o700
         assert stat.S_IMODE(archive.stat().st_mode) == 0o700
+
+
+def test_statement_hash_mismatch_and_linked_sqlite_sidecar_are_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """r1-2: tampered statement digest and linked SQLite sidecars fail without publishing."""
+    # 1. Statement SHA-256 mismatch
+    bad_stmt_run = tmp_path / "source" / "bad-stmt"
+    bad_state = state_for(bad_stmt_run)
+    with closing(sqlite3.connect(bad_state / "hub.db")) as db:
+        db.executescript(
+            "CREATE TABLE workflow (run_id TEXT, status TEXT, statement_sha256 TEXT, created TEXT);"
+            "CREATE TABLE statement (sha256 TEXT, bytes BLOB);"
+        )
+        wrong_digest = "0" * 64
+        db.execute(
+            "INSERT INTO workflow VALUES (?, ?, ?, ?)",
+            ("run1", "done", wrong_digest, "run1"),
+        )
+        db.execute("INSERT INTO statement VALUES (?, ?)", (wrong_digest, b"tampered statement\n"))
+        db.commit()
+
+    out_stmt = tmp_path / "out-stmt"
+    assert collector.main(["--run-dir", str(bad_stmt_run), "--output", str(out_stmt)]) == 1
+    assert "hash disagrees" in capsys.readouterr().err
+    assert not (out_stmt / bad_stmt_run.name).exists()
+    assert not list(out_stmt.glob(".archive-*"))
+
+    # 2. Linked SQLite sidecar (-wal symlink on POSIX / junction on Windows)
+    linked_run = tmp_path / "source" / "linked-wal"
+    linked_state = state_for(linked_run)
+    with closing(sqlite3.connect(linked_state / "hub.db")) as db:
+        create_records(db, ("run1", "done"))
+    outside_target = tmp_path / "outside-wal"
+    wal_sidecar = linked_state / "hub.db-wal"
+    if sys.platform == "win32":
+        import _winapi
+
+        outside_target.mkdir()
+        _winapi.CreateJunction(str(outside_target), str(wal_sidecar))
+    else:
+        outside_target.write_text("external", encoding="utf-8")
+        wal_sidecar.symlink_to(outside_target)
+
+    out_wal = tmp_path / "out-wal"
+    assert collector.main(["--run-dir", str(linked_run), "--output", str(out_wal)]) == 1
+    assert "Linked SQLite sidecar" in capsys.readouterr().err
+    assert not (out_wal / linked_run.name).exists()
+    assert not list(out_wal.glob(".archive-*"))
+
+
+def test_unsupported_harness_records_explicit_reason(tmp_path: Path) -> None:
+    """r1-4: harnesses without a local transcript collector (e.g. devin) get an explicit reason."""
+    run = tmp_path / "source" / "devin-run"
+    state = state_for(run)
+    with closing(sqlite3.connect(state / "hub.db")) as db:
+        create_records(db, ("run1", "done"))
+    record(
+        state / "sessions/bob.jsonl",
+        agent="bob",
+        run_id="run1",
+        harness="devin",
+        conversation_id="devin-conv-1",
+    )
+    destination = tmp_path / "archive"
+    assert collector.main(["--run-dir", str(run), "--output", str(destination)]) == 0
+    inventory = json.loads((destination / run.name / "inventory.json").read_text(encoding="utf-8"))
+    [transcript] = inventory["transcripts"]
+    assert transcript["harness"] == "devin"
+    assert transcript["status"] == "missing"
+    assert "Unsupported harness" in transcript["reason"]
+    assert any(
+        gap["artifact"] == "transcript"
+        and gap.get("harness") == "devin"
+        and "Unsupported harness" in gap["reason"]
+        for gap in inventory["gaps"]
+    )
 
 
 def test_archive_only_exports_recorded_conversations_and_continues_the_batch(

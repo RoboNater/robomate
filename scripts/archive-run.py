@@ -340,6 +340,21 @@ def collect_transcripts(
             "conversation_id": identifier,
             "recorded_for": recorded_for,
         }
+        if harness not in profiles:
+            reason = f"Unsupported harness for local transcript collection: {harness}"
+            entry.update(status="missing", reason=reason)
+            record_gap(
+                gaps,
+                notes,
+                artifact="transcript",
+                scope=", ".join(recorded_for),
+                status="missing",
+                reason=reason,
+                harness=harness,
+                conversation_id=identifier,
+            )
+            result.append(entry)
+            continue
         try:
             found = native_transcript(harness, identifier, target, profiles)
         except (OSError, ValueError, sqlite3.Error) as error:
