@@ -60,7 +60,8 @@ memory. Successful takeover fences the old session and releases event leases.
 
 If join references the guide, or the output is truncated or unavailable, fetch
 `get_role_guide(role="orchestrator", page=1)` and read every numbered page,
-including the forge appendix, before acting.
+including the forge appendix, before acting. Paged fetches validate the
+bridge's session copy on page 1; `force=True` re-reads after compaction.
 Then call `get_state`. Resume the live run if present. With no live run, call
 `start_workflow()` without a statement if work is queued. Reconcile terminal
 state as described under Operator abandonment.

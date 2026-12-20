@@ -39,7 +39,6 @@ from .telemetry import (
     count_http_exchange,
     count_http_retry,
     current_http_io,
-    guide_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -71,6 +70,10 @@ class OrchestratorBridge:
         self._endpoint: HubEndpoint | None = None
         self._hub_id: str | None = None
         self._client: httpx.AsyncClient | None = http_client
+        # One session-scoped adapter for guide fetches (#22 Step 4), so its
+        # conditional-fetch cache survives across paged calls.
+        self._guide_client: Any = None
+        self._guide_client_http: httpx.AsyncClient | None = None
         self._owns_client = http_client is None
         self.joined = False
         self._wait_advertisement: WaitAdvertisement | None = None
@@ -365,8 +368,30 @@ class OrchestratorBridge:
             capabilities=capabilities,
         )
 
-    async def get_role_guide(self, role: str, page: int | None = None) -> str:
-        """Fetch the orchestrator guide in numbered pages, including the forge appendix."""
+    def _guide_adapter(self) -> Any:
+        """The session-scoped client whose guide cache pages share (#22 Step 4)."""
+
+        from .client import WorkerHubClient
+        from .config import WorkerSettings
+
+        http = self._http()
+        if self._guide_client is None or self._guide_client_http is not http:
+            settings = replace(
+                WorkerSettings.unjoined(cwd=self.cwd, environ={}), agent_name=self.name
+            )
+            self._guide_client = WorkerHubClient(settings, http)
+            self._guide_client_http = http
+        else:
+            self._guide_client.settings = replace(self._guide_client.settings, agent_name=self.name)
+        return self._guide_client
+
+    async def get_role_guide(self, role: str, page: int | None = None, force: bool = False) -> str:
+        """Fetch the orchestrator guide in numbered pages, including the forge appendix.
+
+        Page 1 validates the session copy conditionally; later pages are
+        served from it without re-downloading. `force=True` always re-fetches
+        the full guide (#22 Step 4).
+        """
         if not self.joined:
             raise RuntimeError(
                 "orchestrator has not joined; call join with the operator-assigned name and "
@@ -382,16 +407,14 @@ class OrchestratorBridge:
                 "request orchestrator guide pages starting at 1; call "
                 'get_role_guide(role="orchestrator", page=1)'
             )
-        from .client import WorkerHubClient
-        from .config import WorkerSettings
         from .guide_pages import guide_page
 
-        settings = replace(WorkerSettings.unjoined(cwd=self.cwd, environ={}), agent_name=self.name)
-        adapter = WorkerHubClient(settings, self._http())
-        full = await adapter.get_role_guide(role)
+        full = await self._guide_adapter().get_role_guide_full(
+            role, force=force, validate=(page == 1)
+        )
         # The digest stays that of the complete guide even when the model sees
         # one page (#814), so it matches the join response and the manifest.
-        return GuideText(guide_page(full, page), guide_text(full).guide_sha256)
+        return GuideText(guide_page(full, page), full.guide_sha256)
 
     async def _heartbeat_loop(self) -> None:
         while True:

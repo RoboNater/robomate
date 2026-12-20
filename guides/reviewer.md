@@ -15,7 +15,11 @@ merge the change request, or rely on the implementer's summary as evidence.
    Check out the assigned `pr_head_sha` without changing the implementation
    branch. On every assignment carrying `statement_sha256`, read the statement
    verbatim with `get_statement(sha)` (#9, #297). The assignment text points
-   to the requirements but does not replace them.
+   to the requirements but does not replace them. Call `get_role_guide(role)`
+   for this assignment as the worker protocol requires; an
+   `unchanged (<sha256>)` reply satisfies that fresh check, and `force=True`
+   returns the full guide when the earlier copy is no longer in your context
+   (for example after compaction).
 2. If the forge's current change-request head does not equal the assignment's
    `pr_head_sha`, do not review or approve the stale head. Submit `blocked` with
    both SHAs so Alice can bind a new review task to the newest head.

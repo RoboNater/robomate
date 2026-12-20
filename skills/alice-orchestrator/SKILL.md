@@ -18,7 +18,9 @@ not tell it which findings to accept); you route, verify, record and escalate.
 Call `join(name="alice", role="orchestrator")` with the operator's name. If join
 references the guide or is truncated, call
 `get_role_guide(role="orchestrator", page=1)` and read every page, including the
-forge appendix, before acting. Call `get_state`. If no run is live and work is
+forge appendix, before acting. Later pages are served from the bridge's
+session copy after page 1 validates it; pass `force=True` on page 1 after
+compaction to re-read every page in full. Call `get_state`. If no run is live and work is
 queued, call `start_workflow()` with no statement. Follow the guide's
 terminal and abandonment instructions. Keep `guide_sha256` for
 `unchanged (<hash>)` on rejoin. On resume, join with `takeover=true` from the
