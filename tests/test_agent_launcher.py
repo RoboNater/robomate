@@ -10153,7 +10153,9 @@ def test_doctor_does_not_export_without_consent(
     assert not auth_log.exists()
     assert list(temporary.iterdir()) == []
     if consent == "clean":
-        (launch,) = launches(area)
+        records = launches(area)
+        assert len(records) == 1
+        (launch,) = records
         assert launch["env"]["XDG_DATA_HOME"] == str(
             run["denise"] / "configs" / "opencode" / "data"
         )
