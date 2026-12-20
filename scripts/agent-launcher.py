@@ -142,8 +142,10 @@ SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
+import doctor_auth  # noqa: E402
 import launcher_common as common  # noqa: E402
 import log_append  # noqa: E402
+from agent_hub_common import doctor_cleanup  # noqa: E402
 from agent_hub_common.agent_dirs import agent_dir_mode  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
@@ -3481,7 +3483,7 @@ def verify_doctor_opencode_model(
         return
     raise Usage(
         f"Denise's OpenCode profile {profile} cannot use model {wanted!r}: provider "
-        f"{provider!r} is not signed in there. {remedy}"
+        f"{provider!r} did not list it. Check the model identifier and provider login. {remedy}"
     )
 
 
@@ -3727,7 +3729,179 @@ def read_run_manifest(run_dir: Path, run_id: str, hub_id: str | None) -> dict[st
     return manifest
 
 
+class DoctorInterrupted(Exception):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+
+
+@contextmanager
+def doctor_signals() -> Iterator[None]:
+    previous = {}
+    interrupted = False
+
+    def interrupt(signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise DoctorInterrupted(signum)
+
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGBREAK"):
+        signals.append(signal.SIGBREAK)
+    try:
+        for signum in signals:
+            previous[signum] = signal.signal(signum, interrupt)
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def opencode_share_consent(data: Path, provider: str | None, skip_warning: bool) -> bool:
+    print(
+        f"OpenCode login: {provider or 'all stored integrations'}. "
+        f"Ephemeral destination: {data}. Denise and processes running as your OS user "
+        "can access the copy during this consultation. The launcher removes it on exit "
+        "or sweeps it after a crash.",
+        flush=True,
+    )
+    if skip_warning:
+        return True
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise Usage(
+            "OpenCode login sharing needs an interactive terminal. "
+            "Use --no-warning-on-shared-credentials to share without prompting, or "
+            "--clean-login to use a separate login."
+        )
+    try:
+        return input(
+            "Share this OpenCode login into Denise's ephemeral profile? [y/N] "
+        ).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def doctor_credential_metadata(
+    mode: str, provider: str | None = None, *, prompt_skipped: bool = False
+) -> dict[str, Any]:
+    return {
+        "mode": mode,
+        "provider": provider,
+        "prompt_skipped": prompt_skipped,
+        "consented_at": datetime.now(UTC).isoformat()
+        if mode == "imported" and not prompt_skipped
+        else None,
+    }
+
+
+@contextmanager
+def doctor_shared_data(
+    data: Path,
+    provider: str | None,
+    program: list[str],
+    source: dict[str, str],
+    environment: dict[str, str],
+    workdir: Path,
+) -> Iterator[None]:
+    credentials: list[tuple[str, str]] = []
+    try:
+        doctor_cleanup.create_pending(data, provider)
+    except OSError:
+        raise Usage(f"Could not prepare private OpenCode login storage at {data}.") from None
+    try:
+        environment["XDG_DATA_HOME"] = str(data)
+        try:
+            copied = doctor_auth.transfer_opencode_login(
+                program, source, environment, workdir, provider
+            )
+        except (OSError, subprocess.SubprocessError):
+            copied = False
+        if not copied:
+            raise Usage(
+                "Could not share the OpenCode login. Check your OpenCode login or retry "
+                "with --clean-login and sign in using /connect."
+            )
+        credentials = doctor_auth.imported_credentials(data)
+        try:
+            doctor_cleanup.write_pending(data, provider, [key for _, key in credentials])
+        except OSError:
+            raise Usage(f"Could not update the OpenCode cleanup marker at {data}.") from None
+        yield
+    finally:
+        try:
+            remaining = doctor_auth.imported_credentials(data)
+            doctor_auth.logout_credentials(
+                program, list(dict.fromkeys([*credentials, *remaining])), environment, workdir
+            )
+        finally:
+            try:
+                doctor_cleanup.remove_pending(data)
+            except OSError:
+                say(f"Could not remove OpenCode login storage {data}. Cleanup will retry later.")
+
+
+def verify_doctor_agy_login(program: list[str], environment: dict[str, str], cwd: Path) -> None:
+    try:
+        status = subprocess.run(
+            [*program, "login", "--status"],
+            cwd=cwd,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        status = 1
+    if status:
+        raise Usage(
+            "AntiGravity login could not be verified. Run `agy login` or "
+            "`agy login --no-browser`. On headless Linux, check D-Bus and the "
+            "Secret Service keyring, or configure AGY_ADC_AUTH."
+        )
+    print(
+        "AntiGravity uses the OS keyring for this consultation. No login files are copied.",
+        flush=True,
+    )
+
+
+def call_shared_doctor(argv: list[str], cwd: str, environment: dict[str, str]) -> int:
+    child = subprocess.Popen(argv, cwd=cwd, env=environment)
+    try:
+        return child.wait()
+    except DoctorInterrupted:
+        if child.poll() is None:
+            if os.name == "nt":
+                stop_post_run_child(child)
+            else:
+                identity = common.posix_process_identity(child.pid)
+                descendants = common.collect_descendants(child.pid)
+                with suppress(ProcessLookupError):
+                    child.terminate()
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                common.terminate_descendants(
+                    descendants, root_pid=child.pid, root_identity=identity
+                )
+        raise
+
+
 def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    doctor_cleanup.sweep_pending()
+    try:
+        with ExitStack() as stack:
+            return launch_doctor(args, extra, tools, stack)
+    except DoctorInterrupted as exc:
+        return 128 + exc.signum
+
+
+def launch_doctor(
+    args: argparse.Namespace, extra: list[str], tools: Tools, stack: ExitStack
+) -> int:
     """Denise's optional entry: local reads only, no join, no MCP, no supervision."""
 
     if extra:
@@ -3752,6 +3926,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             model=args.model,
             effort=args.effort,
             clean_login=args.clean_login,
+            no_warning_on_shared_credentials=args.no_warning_on_shared_credentials,
         )
     except ValueError as exc:
         raise Usage(str(exc)) from None
@@ -3814,6 +3989,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         hub_selection=hub_selection,
     )
     doctor_dir = context["doctor"]
+    source_environment = environment
     environment = common.launch_environment(
         doctor_dir["workdir"],
         {
@@ -3885,9 +4061,45 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             )
             environment.update({key: str(profile) for key in ("HOME", "USERPROFILE", "AGY_HOME")})
             login = f"Denise's AntiGravity home is {profile}. Follow the agy sign-in prompt."
+    workdir = Path(doctor_dir["workdir"])
+    workdir.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
+    consultation_id = None
+    sharing = oc_v2 and not effective_clean_login
+    if sharing:
+        provider, separator, _ = settings["model"].partition("/")
+        provider = provider if separator else None
+        if provider is not None and not doctor_auth.AUTH_ID.fullmatch(provider):
+            raise Usage("Invalid provider in the requested OpenCode model.")
+        consultation_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex
+        try:
+            data = doctor_cleanup.private_data_path(run_dir, consultation_id)
+        except OSError as exc:
+            raise Usage(str(exc)) from None
+        skip_warning = settings["no_warning_on_shared_credentials"]
+        if not opencode_share_consent(data, provider, skip_warning):
+            context["credential_sharing"] = doctor_credential_metadata("declined", provider)
+            denise.render_joined(context, consultation_id=consultation_id)
+            print(
+                doctor_opencode_sign_in(Path(doctor_dir["profile"]), provider or "")
+                + " Use --clean-login to keep using the separate login.",
+                flush=True,
+            )
+            return 0
+        context["credential_sharing"] = doctor_credential_metadata(
+            "imported", provider, prompt_skipped=skip_warning
+        )
+        stack.enter_context(doctor_signals())
+        stack.enter_context(
+            doctor_shared_data(data, provider, program, source_environment, environment, workdir)
+        )
+        login = ""
+    elif harness == "antigravity":
+        verify_doctor_agy_login(program, environment, workdir)
+        context["credential_sharing"] = doctor_credential_metadata("keyring")
+        login = ""
+    elif effective_clean_login and (oc_v2 or harness != "opencode"):
+        context["credential_sharing"] = doctor_credential_metadata("clean_login")
     if harness == "opencode" and settings["model"]:
-        workdir = Path(doctor_dir["workdir"])
-        workdir.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         verify_doctor_opencode_model(
             program,
             environment,
@@ -3896,7 +4108,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             profile=Path(doctor_dir["profile"]),
             v2=oc_v2,
         )
-    report = denise.render_joined(context)
+    report = denise.render_joined(context, consultation_id=consultation_id)
     prompt = f"Read {doctor_dir['startup']} and follow the instructions in it"
     flags = model_flags(
         harness, settings["model"], settings["effort"], interactive=True, opencode_v2=oc_v2
@@ -3945,6 +4157,8 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     if login:
         print(login, flush=True)
     try:
+        if sharing:
+            return call_shared_doctor(argv, doctor_dir["workdir"], environment)
         return subprocess.call(argv, cwd=doctor_dir["workdir"], env=environment)
     except OSError as exc:
         raise Usage(f"could not start {harness}: {exc}. Check the harness installation.") from None
@@ -4748,6 +4962,7 @@ def _create_post_run_rerun_dir(parent: Path) -> Path:
 
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Run one offline, report-only review of a terminal workflow."""
+    doctor_cleanup.sweep_pending()
     if extra:
         raise Usage("post-run does not accept --harness-args.")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
@@ -5158,8 +5373,20 @@ def parser() -> argparse.ArgumentParser:
         "--clean-login",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="separate Claude Code or Codex login; OpenCode and AntiGravity always use one "
+        help="use a separate Claude Code, Codex or OpenCode login "
         "(default: run's saved Denise settings, else false)",
+    )
+    warning = check.add_mutually_exclusive_group()
+    warning.add_argument(
+        "--no-warning-on-shared-credentials",
+        action="store_true",
+        default=None,
+        help="share OpenCode 2.x credentials without prompting",
+    )
+    warning.add_argument(
+        "--warning-on-shared-credentials",
+        action="store_false",
+        dest="no_warning_on_shared_credentials",
     )
     check.add_argument("--model", default="")
     check.add_argument(

@@ -2324,6 +2324,7 @@ def test_denise_hint_adds_run_flag_only_when_other_runs_exist_and_prints_after_j
         "--denise-settings-from",
         "charlie",
         "--denise-clean-login",
+        "--denise-no-warning-on-shared-credentials",
     )
     run = START.Run(
         values, policy, tmp_path, tmp_path / "checkout", "test", run_id=run_id, state_dir=state
@@ -2338,6 +2339,7 @@ def test_denise_hint_adds_run_flag_only_when_other_runs_exist_and_prints_after_j
         "medium",
     )
     assert saved["clean_login"] is True
+    assert saved["no_warning_on_shared_credentials"] is True
 
     # Single run -> no --run flag.
     START.print_denise_hint(run)

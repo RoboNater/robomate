@@ -412,3 +412,23 @@ def test_opencode_effort_resolves_before_version_is_known() -> None:
     assert DENISE.resolve_settings(agents, effort="low")["effort"] == "low"
     assert DENISE.resolve_doctor_settings(inherited)[0]["effort"] == "high"
     assert DENISE.resolve_doctor_settings(inherited, effort="low")[0]["effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    ("persisted", "cli", "effective"),
+    [
+        (None, None, False),
+        ({}, None, False),
+        ({"no_warning_on_shared_credentials": True}, None, True),
+        ({"no_warning_on_shared_credentials": True}, False, False),
+        ({"no_warning_on_shared_credentials": False}, True, True),
+        ({"no_warning_on_shared_credentials": "false"}, None, False),
+    ],
+)
+def test_doctor_shared_credentials_warning_resolution(
+    persisted: dict[str, Any] | None, cli: bool | None, effective: bool
+) -> None:
+    settings, _ = DENISE.resolve_doctor_settings(
+        persisted, harness="opencode", no_warning_on_shared_credentials=cli
+    )
+    assert settings["no_warning_on_shared_credentials"] is effective

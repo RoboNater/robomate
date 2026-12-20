@@ -719,6 +719,42 @@ if argv == ["--help"]:
 if argv == ["--version"]:
     print(os.environ.get("FAKE_OPENCODE_VERSION", "1.19.5"))
     sys.exit(0)
+if argv == ["login", "--status"]:
+    sys.exit(int(os.environ.get("FAKE_AGY_LOGIN_EXIT", "0")))
+if argv[:1] == ["auth"]:
+    import sqlite3
+    from pathlib import Path
+
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    action = argv[1]
+    record = {"argv": argv, "data_home": str(data)}
+    if action == "export":
+        payload = [
+            {"id": "cred_synthetic", "integration_id": "provider", "value": "synthetic-secret"}
+        ]
+        if len(argv) > 3:
+            payload = [item for item in payload if item["integration_id"] == argv[3]]
+        print(json.dumps(payload))
+    elif action == "import":
+        payload = json.load(sys.stdin)
+        marker = data.with_name(data.name + ".cleanup.json")
+        record["marker_before_import"] = json.loads(marker.read_text(encoding="utf-8"))
+        record["mode"] = stat.S_IMODE(data.stat().st_mode)
+        record["marker_mode"] = stat.S_IMODE(marker.stat().st_mode)
+        db = data / "opencode" / "opencode.db"
+        db.parent.mkdir()
+        with sqlite3.connect(db) as connection:
+            connection.execute("CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT)")
+            connection.executemany(
+                "INSERT INTO credential VALUES (:id, :integration_id, :value)", payload
+            )
+        record["providers"] = [row["integration_id"] for row in payload]
+    elif action == "logout":
+        marker = data.with_name(data.name + ".cleanup.json")
+        record["credential_ids"] = json.loads(marker.read_text(encoding="utf-8"))["credential_ids"]
+    with open(os.environ["FAKE_AUTH_LOG"], "a", encoding="utf-8") as stream:
+        print(json.dumps(record), file=stream)
+    sys.exit(int(os.environ.get("FAKE_AUTH_IMPORT_EXIT", "0")) if action == "import" else 0)
 if argv[:2] == ["debug", "agents"]:
     raw_agents = os.environ.get("FAKE_OPENCODE_AGENTS")
     if raw_agents is None:
@@ -751,8 +787,11 @@ if argv[:1] == ["models"]:
     isolated = (
         "--standalone" in argv
         and bool(data_home)
-        and os.path.dirname(data_home) == os.path.dirname(config_home)
-        and os.path.basename(data_home) == "data"
+        and (
+            os.path.basename(data_home).startswith("robomate-doctor-")
+            or os.path.dirname(data_home) == os.path.dirname(config_home)
+            and os.path.basename(data_home) == "data"
+        )
         and os.path.basename(config_home) == "config"
     )
     probe = {
@@ -8843,6 +8882,7 @@ def test_doctor_grants_the_guide_and_run_logs_read_only(
             "status": "ready",
             "skip_reason": "",
         },
+        clean_login=True,
         logs_dir=logs,
     )
 
@@ -9470,6 +9510,7 @@ def test_doctor_opencode_effort_version_gate(
         RUN,
         "--harness",
         "opencode",
+        "--clean-login",
         "--model",
         "provider/model",
         "--effort",
@@ -9504,6 +9545,7 @@ def test_doctor_opencode_model_variant_takes_precedence_over_effort(
         RUN,
         "--harness",
         "opencode",
+        "--clean-login",
         "--model",
         "provider/model#low",
         "--effort",
@@ -9539,6 +9581,7 @@ def test_doctor_refuses_an_opencode_model_the_profile_cannot_use(
                 RUN,
                 "--harness",
                 "opencode",
+                "--clean-login",
                 "--model",
                 "opencode-go/glm-5.3",
             ],
@@ -9578,6 +9621,7 @@ def test_doctor_accepts_an_opencode_model_the_profile_lists(
                 RUN,
                 "--harness",
                 "opencode",
+                "--clean-login",
                 "--model",
                 "opencode-go/glm-5.3",
             ],
@@ -9628,6 +9672,7 @@ def test_doctor_refuses_an_opencode_model_it_cannot_verify(
                 RUN,
                 "--harness",
                 "opencode",
+                "--clean-login",
                 "--model",
                 "opencode-go/glm-5.3",
             ],
@@ -10060,3 +10105,224 @@ def test_operator_relaunch_uses_launcher_profile(
     assert child["env"]["HUB_HARNESS"] == "claude-code"
     assert Path(child["cwd"]) == area["worktree"]
     assert any(row.get("model") == "new-model" for row in rows(area))
+
+
+@pytest.fixture
+def doctor_auth_area(area: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    auth_log = area["harness_dir"] / "auth.jsonl"
+    temporary = area["root"] / "doctor temp"
+    temporary.mkdir(mode=0o700)
+    monkeypatch.setattr(CLI.doctor_cleanup.tempfile, "tempdir", str(temporary))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("FAKE_AUTH_LOG", str(auth_log))
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", "[]")
+    return auth_log, temporary.resolve()
+
+
+def doctor_words(area: dict[str, Path], harness: str = "opencode") -> list[str]:
+    return ["doctor", "--hub", str(area["checkout"]), "--run", RUN, "--harness", harness]
+
+
+@pytest.mark.parametrize("consent", ["n", "", "eof", "non-tty", "clean"])
+def test_doctor_does_not_export_without_consent(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    consent: str,
+) -> None:
+    def answer(prompt: str) -> str:
+        assert prompt.strip() == "Share this OpenCode login into Denise's ephemeral profile? [y/N]"
+        if consent == "eof":
+            raise EOFError
+        return consent
+
+    auth_log, temporary = doctor_auth_area
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: consent != "non-tty")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", answer)
+    words = doctor_words(area)
+    if consent == "clean":
+        words.append("--clean-login")
+    assert invoke(words, programs=programs(area), reader=no_hub()) == (
+        2 if consent == "non-tty" else 0
+    )
+    captured = capsys.readouterr()
+    assert not auth_log.exists()
+    assert list(temporary.iterdir()) == []
+    if consent == "clean":
+        (launch,) = launches(area)
+        assert launch["env"]["XDG_DATA_HOME"] == str(
+            run["denise"] / "configs" / "opencode" / "data"
+        )
+        assert "Ephemeral destination" not in captured.out
+    else:
+        assert not launches(area)
+        assert "--clean-login" in captured.out + captured.err
+        assert "Ephemeral destination" in captured.out
+    if consent == "non-tty":
+        assert "--no-warning-on-shared-credentials" in captured.err
+    elif consent != "clean":
+        context = json.loads((doctor_briefing(run) / "context.json").read_bytes())
+        assert context["credential_sharing"]["mode"] == "declined"
+        assert "/connect" in captured.out and "auth login" in captured.out
+
+
+@pytest.mark.parametrize("skip_prompt", [False, True])
+def test_doctor_shares_opencode_login_and_removes_the_private_copy(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    skip_prompt: bool,
+) -> None:
+    auth_log, temporary = doctor_auth_area
+    source = area["root"] / "operator data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(source))
+    words = doctor_words(area)
+    if skip_prompt:
+        words.append("--no-warning-on-shared-credentials")
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    else:
+        words.extend(["--model", "provider/model"])
+
+        def consent(prompt: str) -> str:
+            assert prompt.strip().endswith("[y/N]")
+            assert not auth_log.exists()
+            return "y"
+
+        monkeypatch.setattr("builtins.input", consent)
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    exported, imported, logged_out = [
+        json.loads(line) for line in auth_log.read_bytes().splitlines()
+    ]
+    provider = None if skip_prompt else "provider"
+    assert exported["argv"] == ["auth", "export", "--standalone"] + ([provider] if provider else [])
+    assert exported["data_home"] == str(source)
+    assert imported["argv"] == ["auth", "import", "--standalone"]
+    assert imported["providers"] == ["provider"]
+    data = Path(imported["data_home"])
+    assert data.parent == temporary
+    assert data.name == "robomate-doctor-" + doctor_briefing(run).name
+    marker = imported["marker_before_import"]
+    assert marker["pid"] == os.getpid()
+    assert marker["ephemeral_dir"] == str(data)
+    assert marker["integration_id"] == provider
+    assert marker["credential_ids"] == []
+    if os.name != "nt":
+        assert imported["mode"] == 0o700
+        assert imported["marker_mode"] == 0o600
+    assert logged_out["argv"] == ["auth", "logout", "--standalone", "provider", "cred_synthetic"]
+    assert logged_out["credential_ids"] == ["cred_synthetic"]
+    assert logged_out["data_home"] == str(data)
+    assert launches(area)[0]["env"]["XDG_DATA_HOME"] == str(data)
+    if provider:
+        (probe,) = models_probes(area)
+        assert probe["xdg_data_home"] == str(data)
+    assert not list(temporary.iterdir())
+    assert not (run["denise"] / "configs" / "opencode" / "data").exists()
+    context_raw = (doctor_briefing(run) / "context.json").read_text(encoding="utf-8")
+    sharing = json.loads(context_raw)["credential_sharing"]
+    assert sharing["mode"] == "imported"
+    assert sharing["provider"] == provider
+    assert sharing["prompt_skipped"] is skip_prompt
+    assert bool(sharing["consented_at"]) is not skip_prompt
+    assert "ephemeral" in (doctor_briefing(run) / "startup.md").read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    for private in ("cred_synthetic", "synthetic-secret"):
+        assert private not in context_raw + captured.err + captured.out
+
+
+@pytest.mark.parametrize(
+    "signum",
+    [signal.SIGINT, signal.SIGTERM, *([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])],
+)
+def test_doctor_signal_cleans_up_imported_credentials(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    signum: int,
+) -> None:
+    def interrupt(*args: Any) -> None:
+        handler = signal.getsignal(signum)
+        assert callable(handler)
+        handler(signum, None)
+
+    auth_log, temporary = doctor_auth_area
+    original = signal.getsignal(signum)
+    monkeypatch.setattr(CLI, "call_shared_doctor", interrupt)
+    words = [*doctor_words(area), "--no-warning-on-shared-credentials"]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 128 + signum
+    assert signal.getsignal(signum) == original
+    rows = [json.loads(line) for line in auth_log.read_bytes().splitlines()]
+    assert rows[-1]["argv"] == ["auth", "logout", "--standalone", "provider", "cred_synthetic"]
+    assert not list(temporary.iterdir())
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_doctor_checks_antigravity_login_before_launch(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_LOGIN_EXIT", str(status))
+    assert (
+        invoke(doctor_words(area, "antigravity"), programs=programs(area), reader=no_hub())
+        == status * 2
+    )
+    captured = capsys.readouterr()
+    if status:
+        assert not launches(area)
+        assert all(
+            item in captured.err for item in ("agy login", "--no-browser", "D-Bus", "AGY_ADC_AUTH")
+        )
+    else:
+        assert len(launches(area)) == 1
+        assert "OS keyring" in captured.out
+        context = json.loads((doctor_briefing(run) / "context.json").read_bytes())
+        assert context["credential_sharing"]["mode"] == "keyring"
+
+
+@pytest.mark.parametrize("command", ["doctor", "post-run"])
+def test_denise_sweeps_stale_credential_storage_before_launch(
+    area: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    _, temporary = doctor_auth_area
+    cleanup = CLI.doctor_cleanup
+    data = temporary / "robomate-doctor-stale"
+    cleanup.create_pending(data, None)
+    monkeypatch.setattr(cleanup, "process_alive", lambda _: False)
+    words = [command, "--hub", str(area["checkout"]), "--run", RUN]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    assert not data.exists()
+    assert not cleanup.marker_path(data).exists()
+
+
+def test_doctor_cleans_up_after_partial_import(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    auth_log, temporary = doctor_auth_area
+    monkeypatch.setenv("FAKE_AUTH_IMPORT_EXIT", "1")
+    words = [*doctor_words(area), "--no-warning-on-shared-credentials"]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    calls = [json.loads(line)["argv"] for line in auth_log.read_bytes().splitlines()]
+    assert calls[-1] == ["auth", "logout", "--standalone", "provider", "cred_synthetic"]
+    assert not launches(area)
+    assert not list(temporary.iterdir())
+    assert "Could not share the OpenCode login" in capsys.readouterr().err
