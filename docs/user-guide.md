@@ -1180,6 +1180,28 @@ a private directory or per-user ACL, and review the contents before sharing.
 Deleting an exported file or run directory leaves the stored data in `hub.db`
 and the hub will respect the deletion once export completed.
 
+### Archiving completed `start-run.py` runs
+
+`scripts/archive-run.py` collects one completed `start-run.py` directory
+(`--run-dir`) or a batch of directories (`--runs-root`) into private `0o700`
+archive folders (requires Python 3.12+ on POSIX and Python 3.12.4+ on native
+Windows for private NTFS directory ACLs). Each archive places the hub state
+under `<archive>/state/` so `scripts/hub-report.py --state-dir <archive>/state`
+works directly without rearranging files or supplying `--telemetry`.
+
+```sh
+uv run --locked python scripts/archive-run.py --run-dir ~/rbm-runs/my-run --output ~/rbm-archive
+uv run --locked python scripts/archive-run.py --runs-root ~/rbm-runs --output ~/rbm-archive \
+  --extras ~/rbm-archive-inputs
+uv run --locked python scripts/hub-report.py --state-dir ~/rbm-archive/my-run/state
+```
+
+Read `<archive>/inventory.json` for run IDs, delivery metadata, collected
+artifacts, missing/failed gaps, and matched native harness transcripts. See
+[`docs/development/run-archives.md`](development/run-archives.md) for the full
+on-disk layout, exclusions, inventory schema, Windows sandbox notes, and
+`--run-id` selection on shared-hub archives.
+
 ### Abandoning a live run
 
 Run `robomate abandon --reason "Reason for stopping" --hub HUB` with the
