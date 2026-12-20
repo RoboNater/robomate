@@ -1100,3 +1100,95 @@ async def test_inbox_hold_ends_at_collection_deadline(
             await next_hold
     finally:
         pending.cancel()
+
+
+def test_exported_run_evidence_preserves_windows_acls_while_token_stays_owner_only(
+    tmp_path: Path,
+) -> None:
+    """#1064: run evidence under state/ inherits Windows ACLs while token/ stays private."""
+
+    import sys
+
+    from agent_hub.database import initialize_database
+    from agent_hub_common import AgentProfile, load_or_create_token
+    from agent_hub_common.discovery import HubPlacement, create_hub_dirs
+    from agent_hub_common.logging_setup import (
+        clear_hub_logging,
+        default_log_file,
+        setup_hub_logging,
+    )
+    from windows_acl import assert_windows_dacl_inherits, assert_windows_dacl_owner_only
+
+    namespace = tmp_path / "hub-acl"
+    placement = HubPlacement(
+        state_dir=namespace / "state",
+        token_file=namespace / "token" / "token",
+        new=False,
+        name=None,
+        worktree_root=None,
+        git_common_dir=None,
+    )
+    create_hub_dirs(placement)
+    load_or_create_token(None, placement.token_file)
+
+    log_file = default_log_file(placement.state_dir)
+    try:
+        setup_hub_logging("INFO", log_file)
+        local_store = HubStore(placement.state_dir / "hub.db")
+        initialize_database(local_store.path)
+        local_store.join_orchestrator("alice", "alice-s1", AgentProfile())
+        bob_agent = local_store.register_worker("bob", AgentProfile(), standing_role="implementer")
+        local_store.start_workflow("Work", policy={"closeout": True, "deliver": "pr"})
+        run_id = str(local_store.get_state()["workflow"]["run_id"])
+        local_store.request_closeout_reports(run_id, "alice", "alice-s1")
+        local_store.submit_closeout_report(
+            run_id,
+            "bob",
+            bob_agent.worker_instance_id,
+            "worker",
+            report(),
+        )
+        local_store.submit_closeout_report(
+            run_id,
+            "alice",
+            "alice-s1",
+            "orchestrator",
+            report("Done."),
+        )
+        finish_run(local_store, "Done", actor="alice", session="alice-s1")
+
+        run_dir = placement.state_dir / "runs" / run_id
+        closeout_dir = run_dir / "closeout"
+        exported_reports = sorted(closeout_dir.glob("report-*.md"))
+        assert len(exported_reports) == 2
+        evidence = [
+            placement.state_dir,
+            local_store.path,
+            log_file.parent,
+            log_file,
+            run_dir,
+            run_dir / "manifest.json",
+            run_dir / "report.md",
+            closeout_dir,
+            closeout_dir / "index.json",
+            *exported_reports,
+        ]
+        assert all(path.exists() for path in evidence)
+        if sys.platform == "win32":
+            assert_windows_dacl_owner_only(placement.token_file.parent)
+            assert_windows_dacl_owner_only(placement.token_file)
+            for path in evidence:
+                assert_windows_dacl_inherits(path)
+        else:
+            assert placement.token_file.parent.stat().st_mode & 0o777 == 0o700
+            assert placement.token_file.stat().st_mode & 0o777 == 0o600
+            assert placement.state_dir.stat().st_mode & 0o777 == 0o700
+            assert log_file.parent.stat().st_mode & 0o777 == 0o700
+            assert log_file.stat().st_mode & 0o777 == 0o600
+            assert run_dir.stat().st_mode & 0o777 == 0o700
+            assert closeout_dir.stat().st_mode & 0o777 == 0o700
+            assert (run_dir / "report.md").stat().st_mode & 0o777 == 0o600
+            assert (closeout_dir / "index.json").stat().st_mode & 0o777 == 0o600
+            assert all(p.stat().st_mode & 0o777 == 0o600 for p in exported_reports)
+    finally:
+        clear_hub_logging()

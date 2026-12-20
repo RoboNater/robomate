@@ -637,3 +637,54 @@ def test_done_without_collection_marks_completion(store: HubStore) -> None:
             is not None
         )
     assert not export_dir(store, run_id).exists()
+
+
+def test_closeout_export_uses_agent_dir_mode_and_preserves_windows_acls(
+    store: HubStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1064: exported run and closeout directories use agent_dir_mode()."""
+
+    import sys
+
+    from agent_hub import closeout_export
+    from windows_acl import assert_windows_dacl_inherits
+
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    probe_dir = tmp_path / "probe-closeout"
+    with monkeypatch.context() as patch:
+        patch.setattr(closeout_export, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        closeout_export._private_directory(probe_dir)
+    assert calls == [(probe_dir, 0o755)]
+
+    run_id = prepare(store)
+    submit(store, run_id, "bob", report())
+    done(store)
+    run_dir = store._state_dir() / "runs" / run_id
+    closeout_dir = run_dir / "closeout"
+    report_files = list(closeout_dir.glob("report-*.md"))
+    assert len(report_files) == 1
+    if sys.platform == "win32":
+        for path in (
+            run_dir,
+            run_dir / "manifest.json",
+            run_dir / "report.md",
+            closeout_dir,
+            closeout_dir / "index.json",
+            *report_files,
+        ):
+            assert_windows_dacl_inherits(path)
+    else:
+        assert run_dir.stat().st_mode & 0o777 == 0o700
+        assert closeout_dir.stat().st_mode & 0o777 == 0o700
+        assert (run_dir / "report.md").stat().st_mode & 0o777 == 0o600
+        assert (closeout_dir / "index.json").stat().st_mode & 0o777 == 0o600
+        assert all(p.stat().st_mode & 0o777 == 0o600 for p in report_files)
