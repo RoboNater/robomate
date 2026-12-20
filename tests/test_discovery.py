@@ -1332,3 +1332,61 @@ def test_claim_fails_explicitly_without_hardlink_support(
     assert d.check_worktree_root(root, common) is False
     assert [p.name for p in root.iterdir()] == []
     assert list(root.parent.glob(".robomate-root-*")) == []
+
+
+def test_create_hub_dirs_preserves_windows_acl_inheritance_for_state_and_protects_token(
+    repository: Path, tmp_path: Path, layers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1064: separate state/ preserves Windows ACL inheritance while token/ stays 0o700."""
+
+    import agent_hub_common.discovery as d
+    from agent_hub_common import load_or_create_token
+    from windows_acl import assert_windows_dacl_inherits, assert_windows_dacl_owner_only
+
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    modern = plan_hub_placement(resolve_repository(repository), "acl-modern", layers)
+    legacy_dir = tmp_path / "legacy-state"
+    legacy = d.HubPlacement(legacy_dir, legacy_dir / "token", False, None, None, None)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(d, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        create_hub_dirs(modern)
+        create_hub_dirs(legacy)
+        standalone = tmp_path / "standalone-state"
+        d.write_hub_json(standalone, {"hub_id": "test"})
+
+    modes = dict(calls)
+    assert modes[modern.token_file.parent] == 0o700
+    assert modes[modern.state_dir] == 0o755
+    assert modes[legacy.state_dir] == 0o700
+    assert modes[standalone] == 0o755
+
+    real_modern = plan_hub_placement(resolve_repository(repository), "acl-real", layers)
+    real_legacy_dir = tmp_path / "real-legacy"
+    real_legacy = d.HubPlacement(
+        real_legacy_dir, real_legacy_dir / "token", False, None, None, None
+    )
+    create_hub_dirs(real_modern)
+    load_or_create_token(None, real_modern.token_file)
+    d.write_hub_json(real_modern.state_dir, {"hub_id": "real"})
+    create_hub_dirs(real_legacy)
+
+    if sys.platform == "win32":
+        assert_windows_dacl_owner_only(real_modern.token_file.parent)
+        assert_windows_dacl_owner_only(real_modern.token_file)
+        assert_windows_dacl_owner_only(real_legacy.state_dir)
+        assert_windows_dacl_inherits(real_modern.state_dir)
+        assert_windows_dacl_inherits(real_modern.state_dir / "hub.json")
+    else:
+        assert real_modern.token_file.parent.stat().st_mode & 0o777 == 0o700
+        assert real_modern.state_dir.stat().st_mode & 0o777 == 0o700
+        assert real_legacy.state_dir.stat().st_mode & 0o777 == 0o700

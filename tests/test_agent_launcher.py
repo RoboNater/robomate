@@ -5330,6 +5330,177 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert first_record["conversation_source"] == "launcher"
 
 
+def test_post_run_and_sessions_dirs_use_agent_dir_mode_and_preserve_windows_acls(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1064: post-run/, rerun-*/, and sessions/ preserve Windows ACLs while token/ stays 0o700."""
+
+    from agent_hub_common import load_or_create_token
+    from agent_hub_common.discovery import HubPlacement, create_hub_dirs
+    from windows_acl import assert_windows_dacl_inherits, assert_windows_dacl_owner_only
+
+    namespace = area["root"] / "acl-hub"
+    placement = HubPlacement(
+        state_dir=namespace / "state",
+        token_file=namespace / "token" / "token",
+        new=False,
+        name=None,
+        worktree_root=None,
+        git_common_dir=None,
+    )
+    create_hub_dirs(placement)
+    load_or_create_token(None, placement.token_file)
+
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    probed_post_run = placement.state_dir / "runs" / "probe" / "post-run"
+    probed_post_run.mkdir(parents=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        probed_rerun = CLI._create_post_run_rerun_dir(probed_post_run)
+    assert (probed_rerun, 0o755) in calls
+
+    # Real launcher run creates sessions/ using agent_dir_mode().
+    custom_sessions = placement.state_dir / "sessions"
+    bob_active = {"workflow": workflow(), "agents": [agent_row("idle", context="c1")]}
+    bob_done = {"workflow": workflow(), "agents": [agent_row("released", context="c1")]}
+    done_hub = FakeHub(after_launches(area, bob_active, bob_done), "bob")
+    with monkeypatch.context() as patch:
+        patch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        assert (
+            invoke(
+                start_words(
+                    area,
+                    "bob",
+                    "implementer",
+                    "codex",
+                    "--workdir",
+                    str(area["worktree"]),
+                    "--sessions-dir",
+                    str(custom_sessions),
+                ),
+                programs=programs(area),
+                reader=done_hub,
+                workspace=workspace_of(area),
+            )
+            == 0
+        )
+    assert (custom_sessions, 0o755) in calls
+
+    # Real post-run + rerun under create_hub_dirs() state/.
+    original = _write_run_manifest(area, RUN)
+    manifest = json.loads((original / "manifest.json").read_text(encoding="utf-8"))
+    (placement.state_dir / "hub.json").write_text(json.dumps(manifest["hub"]), encoding="utf-8")
+    run_dir = placement.state_dir / "runs" / RUN
+    run_dir.mkdir(parents=True, mode=CLI.agent_dir_mode())
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Probe post-run/ directory creation with sentinel agent_dir_mode().
+    probe_run_id = "20260417_probeacl"
+    probe_run_dir = placement.state_dir / "runs" / probe_run_id
+    probe_run_dir.mkdir(parents=True)
+    probe_manifest = {**manifest, "run_id": probe_run_id}
+    (probe_run_dir / "manifest.json").write_text(json.dumps(probe_manifest), encoding="utf-8")
+
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Codex ACL check.")
+    monkeypatch.setenv("FAKE_CODEX_MCP_LIST", "[]")
+    monkeypatch.setenv(
+        "FAKE_CODEX_STARTUP_CONFIG", json.dumps({"configRequirements": {"requirements": None}})
+    )
+    monkeypatch.chdir(probe_run_dir)
+    with monkeypatch.context() as patch:
+        patch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        assert (
+            invoke(
+                ["post-run", "--agent", "fresh", "--harness", "codex"],
+                programs=programs(area),
+                reader=no_hub(),
+            )
+            == 0
+        )
+    assert (probe_run_dir / "post-run", 0o755) in calls
+
+    # Real un-monkeypatched post-run + rerun + sessions check.
+    real_sessions = placement.state_dir / "real-sessions"
+    real_bob_hub = FakeHub(
+        after_launches(area, *([bob_active] * (len(launches(area)) + 1)), bob_done),
+        "bob",
+    )
+    assert (
+        invoke(
+            start_words(
+                area,
+                "bob",
+                "implementer",
+                "codex",
+                "--workdir",
+                str(area["worktree"]),
+                "--sessions-dir",
+                str(real_sessions),
+            ),
+            programs=programs(area),
+            reader=real_bob_hub,
+            workspace=workspace_of(area),
+        )
+        == 0
+    )
+    session_file = real_sessions / "bob.jsonl"
+    assert session_file.is_file()
+
+    monkeypatch.chdir(run_dir)
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    output = run_dir / "post-run"
+    (rerun,) = output.glob("rerun-*")
+    if sys.platform == "win32":
+        assert_windows_dacl_owner_only(placement.token_file.parent)
+        assert_windows_dacl_owner_only(placement.token_file)
+        for path in (
+            real_sessions,
+            session_file,
+            output,
+            output / "prompt.md",
+            output / "report.md",
+            output / "record.json",
+            rerun,
+            rerun / "prompt.md",
+            rerun / "report.md",
+            rerun / "record.json",
+        ):
+            assert_windows_dacl_inherits(path)
+    else:
+        assert placement.token_file.parent.stat().st_mode & 0o777 == 0o700
+        assert real_sessions.stat().st_mode & 0o777 == 0o700
+        assert output.stat().st_mode & 0o777 == 0o700
+        assert rerun.stat().st_mode & 0o777 == 0o700
+        assert all(p.stat().st_mode & 0o777 == 0o600 for p in rerun.iterdir())
+
+
 @pytest.mark.parametrize(
     ("given", "rendered"),
     [

@@ -2621,7 +2621,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         workdir = tools.workspace(args.agent, place.selector).resolve()
     if not workdir.is_dir():
         raise Usage(f"the worktree {workdir} does not exist")
-    place.sessions.mkdir(parents=True, exist_ok=True)
+    place.sessions.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     log = log_path(place.sessions, args.agent)
     program = program_for(tools, args.harness)
     oc_v2 = args.harness == "opencode" and is_opencode_v2(program, os.environ, workdir)
@@ -4616,6 +4616,25 @@ def post_run_conversation_record(
     )
 
 
+def _create_post_run_rerun_dir(parent: Path) -> Path:
+    """Create a unique `rerun-*` directory using `agent_dir_mode()`.
+
+    `tempfile.mkdtemp()` hardcodes `mode=0o700`, which sets a protected
+    `OWNER RIGHTS` DACL on Python 3.12.4+ Windows (#1064).
+    """
+    mode = agent_dir_mode()
+    for _ in range(32):
+        candidate = parent / f"rerun-{uuid.uuid4().hex[:8]}"
+        try:
+            candidate.mkdir(mode=mode)
+        except FileExistsError:
+            continue
+        if os.name == "posix":
+            candidate.chmod(mode)
+        return candidate
+    raise Usage(f"Could not create a unique rerun directory under {parent}.")
+
+
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Run one offline, report-only review of a terminal workflow."""
     if extra:
@@ -4742,11 +4761,14 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         read_message = post_run_claude_message
     directory = run_dir / "post-run"
     try:
-        directory.mkdir(mode=0o700)
+        mode = agent_dir_mode()
+        directory.mkdir(mode=mode)
+        if os.name == "posix":
+            directory.chmod(mode)
     except FileExistsError:
         if directory.is_symlink() or not directory.is_dir():
             raise Usage(f"{directory} must be a directory inside the selected run.") from None
-        directory = Path(tempfile.mkdtemp(prefix="rerun-", dir=directory))
+        directory = _create_post_run_rerun_dir(directory)
     prompt_path = directory / "prompt.md"
     write_post_run_file(prompt_path, prompt)
     started = datetime.now(UTC).isoformat()

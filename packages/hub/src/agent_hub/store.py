@@ -59,6 +59,7 @@ from agent_hub_common import (
     utcnow,
     validate_agent_name,
 )
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.compatibility import source_revision
 from pydantic import ValidationError
 
@@ -1453,7 +1454,7 @@ class HubStore:
         run_id = str(workflow_row["run_id"])
         state_dir = self._state_dir()
         runs_dir = state_dir / "runs" / run_id
-        runs_dir.mkdir(parents=True, exist_ok=True)
+        runs_dir.mkdir(mode=agent_dir_mode(), parents=True, exist_ok=True)
         with database(self.path) as connection:
             policy = _json_object(str(workflow_row["policy_json"])) or {}
             statement_sha256 = workflow_row["statement_sha256"]

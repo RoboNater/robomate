@@ -484,7 +484,18 @@ external sessions directory.
 
 Codex needs named permission profiles and startup configuration probing. If
 managed settings would substitute a different security policy, the launcher
-refuses the review before starting Codex.
+refuses the review before starting Codex. On native Windows (Python 3.12.4+),
+`token/` (and any legacy shared `.robomate/` state/token directory) keeps
+`mode=0o700` so its protected `OWNER RIGHTS` DACL blocks Codex's unelevated
+restricted-token sandbox from reading the bearer token. In the modern layout
+where `state/` and `token/` are separate directories, `state/` and its evidence
+subdirectories (`runs/`, `runs/<run_id>/closeout/`, `runs/<run_id>/post-run/`,
+`logs/`, and `sessions/`) preserve inherited NTFS ACLs via `agent_dir_mode()`
+while remaining `0o700` on POSIX, so Codex's `read-only` sandbox can read
+exported run evidence while keeping writes blocked. Because `hub.db*` lives
+directly inside `state/`, on native Windows it inherits `state/`'s NTFS ACL
+rather than a `0o700` protected DACL, matching the launcher's existing warning
+that Codex post-run has no per-path `denyRead` for `hub.db`.
 
 For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
 `--post-run-allow-unsandboxed` when you intend to use OpenCode or native
