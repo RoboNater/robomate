@@ -75,14 +75,19 @@ async def _initialize_store(store: HubStore, settings: HubSettings) -> None:
             initialize_database(settings.database_path, settings.state_dir)
             stage("closeout export retry started")
             store.retry_closeout_exports()
-            removed = prune_call_log(
-                settings.database_path,
-                now=store.clock(),
-                retain_runs=settings.call_log_retain_runs,
-                retain_days=settings.call_log_retain_days,
-            )
-            if removed:
-                logger.info("Pruned %d call_log row(s) outside retention window", removed)
+            try:
+                removed = prune_call_log(
+                    settings.database_path,
+                    now=store.clock(),
+                    retain_runs=settings.call_log_retain_runs,
+                    retain_days=settings.call_log_retain_days,
+                )
+            except Exception:
+                # Housekeeping must not abort startup; the sweeper retries hourly.
+                logger.exception("Call log prune failed at startup")
+            else:
+                if removed:
+                    logger.info("Pruned %d call_log row(s) outside retention window", removed)
         except BaseException as exc:
             result.set_exception(exc)
         else:

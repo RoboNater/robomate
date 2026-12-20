@@ -1102,8 +1102,9 @@ class HubStore:
     def attributed_workflow_id(self) -> str | None:
         """The live workflow, else the most recent one, for call attribution.
 
-        Cached in memory for the request path (#23); every workflow mutation
-        invalidates it so the next call resolves fresh.
+        Cached in memory for the request path (#23); every transition that can
+        move the live or newest run invalidates it so the next call resolves
+        fresh.
         """
 
         cached = self._attributed_workflow_id
@@ -2839,7 +2840,6 @@ class HubStore:
         open ones, and still leaves a decision row naming who asked it.
         """
 
-        self._invalidate_attributed_workflow_id()
         for label, value in (("question", question), ("options", options)):
             size = _json_size_bytes(value)
             if size > MAX_MESSAGE_PART_BYTES:

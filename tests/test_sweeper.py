@@ -1,3 +1,4 @@
+import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,10 +29,12 @@ async def drain(store: HubStore) -> None:
 def _seed_terminal_call(
     path: Path, workflow_id: str, *, status: str, created: str, finished: str
 ) -> None:
+    suffix = hashlib.sha256(workflow_id.encode("utf-8")).hexdigest()[:8]
+    run_id = f"20261220_{suffix}"
     with database(path) as connection:
         connection.execute(
             "INSERT INTO workflow (id, run_id, goal, status, created) VALUES (?, ?, 'goal', ?, ?)",
-            (workflow_id, f"run-{workflow_id}", status, created),
+            (workflow_id, run_id, status, created),
         )
         connection.execute(
             "INSERT INTO call_log (boundary, actor, tool, outcome, bytes_in, bytes_out,"
@@ -155,6 +158,26 @@ async def test_startup_prunes_call_log_with_hub_clock(
     with database(settings.database_path) as connection:
         rows = connection.execute("SELECT workflow_id, finished FROM call_log").fetchall()
     assert [tuple(row) for row in rows] == [("fresh", fresh)]
+
+
+async def test_startup_prune_failure_is_logged_not_fatal(
+    settings: HubSettings,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def failing_prune(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("agent_hub.app.prune_call_log", failing_prune)
+    app = create_app(settings)
+    frozen_clock.install(cast(HubStore, app.state.store))
+    try:
+        async with app.router.lifespan_context(app):
+            pass
+    except RuntimeError as exc:
+        pytest.fail(f"startup aborted on call_log prune failure: {exc}")
+    assert "Call log prune failed at startup" in caplog.text
 
 
 async def test_frozen_clock_advances_trigger_sweeper_pruning(

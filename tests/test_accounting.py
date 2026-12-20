@@ -21,6 +21,7 @@ from agent_hub_common import AgentProfile, HubSettings, WorkflowStatus
 from agent_hub_common.accounting import CallRecord
 from agent_hub_common.clock import to_iso
 from conftest import BASE_URL, TOKEN, rpc
+from delivery_support import DeliveredForge, seed_delivery
 from fastapi import FastAPI
 from timing import wait_until
 from worker_mcp.accounting import McpAccounting
@@ -508,6 +509,87 @@ async def test_terminal_transition_flushes_buffered_call_log(
     assert [(row["tool"], row["workflow_id"]) for row in rows] == [("before-abandon", workflow_id)]
 
 
+async def test_accounting_attributes_calls_across_start_workflow_while_idle(
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings
+) -> None:
+    accounting = app.state.accounting
+    store = app.state.store
+    accounting.record(_record("idle-before"))
+    workflow_id = store.start_workflow("New run")
+    accounting.record(_record("active-after"))
+    accounting.flush()
+
+    rows = _rows(settings.database_path)
+    assert [(row["tool"], row["workflow_id"]) for row in rows] == [
+        ("idle-before", None),
+        ("active-after", workflow_id),
+    ]
+
+
+async def test_accounting_done_flushes_and_attributes_promoted_run(
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings
+) -> None:
+    accounting = app.state.accounting
+    store = app.state.store
+    workflow_a = store.start_workflow("Run A")
+    run_a = store.get_state()["workflow"]["run_id"]
+    workflow_b = store.start_workflow("Run B")
+    cast(RpcDispatcher, app.state.rpc).ops.gate = DeliveredForge()
+    seed_delivery(store)
+    accounting.record(_record("before-done"))
+    assert _rows(settings.database_path) == []
+
+    response = await client.post(
+        "/rpc",
+        json=rpc(
+            "set_workflow_status",
+            {"status": "done", "summary": "Delivered", "run_id": run_a},
+        ),
+    )
+    assert response.json()["result"] == {"ok": True}
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-done", workflow_a)
+    ]
+    assert store.get_state()["workflow"]["id"] == workflow_b
+
+    accounting.record(_record("after-done"))
+    accounting.flush()
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-done", workflow_a),
+        ("after-done", workflow_b),
+    ]
+
+
+async def test_accounting_abandon_flushes_and_attributes_queued_run(
+    app: FastAPI, client: httpx.AsyncClient, settings: HubSettings
+) -> None:
+    accounting = app.state.accounting
+    store = app.state.store
+    workflow_a = store.start_workflow("Run A")
+    run_a = store.get_state()["workflow"]["run_id"]
+    workflow_b = store.start_workflow("Run B")
+    cast(RpcDispatcher, app.state.rpc).operator_token = "operator-secret"
+    accounting.record(_record("before-abandon"))
+    assert _rows(settings.database_path) == []
+
+    response = await client.post(
+        "/rpc",
+        json=rpc("hub.abandon", {"run_id": run_a}),
+        headers={OPERATOR_HEADER: "operator-secret"},
+    )
+    assert response.json()["result"]["status"] == "abandoned"
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-abandon", workflow_a)
+    ]
+
+    accounting.record(_record("after-abandon"))
+    accounting.flush()
+    assert [(row["tool"], row["workflow_id"]) for row in _rows(settings.database_path)] == [
+        ("before-abandon", workflow_a),
+        ("after-abandon", workflow_b),
+    ]
+
+
 def test_prune_call_log_keeps_newest_runs_by_rowid_and_live_rows(tmp_path: Path) -> None:
     path = tmp_path / "hub.db"
     initialize_database(path)
@@ -561,7 +643,11 @@ def test_prune_call_log_drops_old_rows_by_max_finished_and_null_workflow(
         # MAX(call_log.finished) is fresh even though the workflow fallback is old.
         _insert_workflow_row(connection, "fresh-done", WorkflowStatus.DONE.value, old)
         _insert_call_row(connection, "fresh-done", "bob", fresh)
-        # Terminal workflows with no rows exercise the fallback timestamps.
+        # Terminal workflows with no rows exercise the COALESCE fallback path
+        # in the prune query. Because deleting a workflow's rows deletes nothing
+        # when it has no rows, these cases cannot change the returned count or
+        # surviving rows; the fallback order is documented in the query and is
+        # not separately observable through prune_call_log.
         _insert_workflow_row(connection, "no-rows-created", WorkflowStatus.DONE.value, old)
         _insert_workflow_row(
             connection,
