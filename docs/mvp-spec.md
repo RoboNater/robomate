@@ -1686,6 +1686,30 @@ remedies; real harness grants and versions stay with Steps 8–9.
   and approved and merged SHAs. The terminal report sits beside the manifest.
 - **Accounting on by default** (#7); `call_log` retention bounded (#23), since hubs now live
   for days.
+- **Per-run report, baseline diff and setup timing (`scripts/hub-report.py`):** `--run-id
+  <run_id>` resolves `workflow.id` from `workflow.run_id` (erroring clearly on an unknown id)
+  and filters `call_log`, `task`, `event`, `decision`, and `gate_reading` to that workflow.
+  The run's time window starts at `workflow.created` (or the previous run's end when later),
+  so a queued run keeps pre-activation setup: `agent_checked_in` events with a NULL
+  `workflow_id` inside that window are attributed to the run, and worker telemetry is
+  filtered to that window or the run's `task_id` set; without `--run-id` the whole-hub
+  single-run report is unchanged. Text, Markdown and JSON output add a per-tool table grouped
+  by `boundary`, `actor` and `tool` (`calls`, `bytes_in`, `bytes_out`, `content_bytes`,
+  `repeat_bytes`, `out/call`, `empty_outcomes` with the `timeout`/`null_event` share) and raw
+  plus per-task/per-round normalized role totals. `--compare-baseline <path.json>` renders
+  another report's per-role raw and normalized bytes beside the run's figures with percentage
+  deltas, with extra `join` calls and `get_role_guide` calls between each extra join and the
+  actor's next assignment-delivering `await_assignment` broken out separately when present.
+  `--setup-timing` (with optional `--up-started <ISO-8601>` or `--up-log <path>`) records
+  `robomate up`'s captured **stderr** `stage command started at` and `stage serving at` lines
+  (or `hub.json`'s `started_at` when `--up-log` is omitted), `first_join`/`all_joined` (from
+  `agent_checked_in` events at or before first assignment; `all_joined` is the latest earliest
+  check-in among those agents, and a note reports when they are unavailable) and
+  `work_submitted` from `hub.db` events, `first_task_created` from `task.created`, and first
+  assignment delivery from the earliest run `call_log` row with `tool='await_assignment' AND
+  outcome='assignment'`, cross-checked against worker telemetry's `assigned` timestamp; it
+  reports segmented seconds from `up_started → serving`, `serving → all_joined`,
+  `all_joined → first_assignment`, and the total `up_started → first_assignment`.
 - Alice's bridge measures MCP request, response, content, and repeat bytes on its
   stdio stream, then sends compact rows to `hub.record_calls`. The hub records
   them as `boundary=mcp` with the orchestrator actor. The HTTP hub records its
