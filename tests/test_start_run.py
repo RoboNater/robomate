@@ -881,6 +881,11 @@ def test_each_agent_starts_headless_with_its_harness_model_effort_and_bounds(
         assert (option("--effort") if effort else None) == (effort or None)
         interactive = START.launch_words(run, agent, interactive=True)
         assert interactive[-1] == "--interactive" and "--max-resumes" not in interactive
+        assert "--launcher-log" not in words
+        assert interactive[interactive.index("--launcher-log") + 1] == str(
+            run.logs_dir / f"{agent}.log"
+        )
+        assert run.logs_dir.is_dir()
 
 
 def test_workspace_setup_defaults_to_auto_and_none_disables(tmp_path: Path) -> None:

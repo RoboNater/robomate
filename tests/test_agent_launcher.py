@@ -3896,6 +3896,10 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
         pytest_workers=2,
         workspace_setup=setup,
     )
+    bridge = area["sessions"] / "bob-bridge.jsonl"
+    previous_bridge = '{"event":"session_started","session_id":"previous"}\n'
+    bridge.write_text(previous_bridge, encoding="utf-8")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
     live = workflow(created=(now - timedelta(minutes=5)).isoformat())
     status = after_launches(
         area,
@@ -3929,6 +3933,14 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
     }
     assert launch["env"]["UV_CACHE_DIR"] == str(cache)
     assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"
+    assert launch["env"]["HUB_TELEMETRY_LOG"] == str(bridge)
+    telemetry = bridge.read_text(encoding="utf-8")
+    assert telemetry.startswith(previous_bridge)
+    assert json.loads(telemetry.splitlines()[-1]) == {
+        "event": "tool_call",
+        "tool": "join",
+        "phase": "success",
+    }
     # resume --interactive keeps the interactive label; a headless resume of the
     # saved Claude Code launch keeps print (#771).
     assert launch["env"]["HUB_HARNESS_MODE"] == ("interactive" if interactive else "print")
@@ -3981,6 +3993,68 @@ def test_interactive_start_does_not_resume_but_records_the_session(
     assert [row["event"] for row in log] == ["start", "exit"]
     assert all(row["interactive"] and row["run_id"] == RUN for row in log)
     assert log[1]["exit_code"] == 3
+
+
+def test_interactive_launch_diagnostics_and_session_evidence(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("FAKE_PLAN", '["exit:3"]')
+    monkeypatch.setenv("FAKE_ID_LINE", "interactive harness output")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("HUB_TELEMETRY_LOG", str(area["root"] / "ambient.jsonl"))
+    log = area["root"] / "bob.log"
+    log.write_text("earlier diagnostics\n", encoding="utf-8")
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
+
+    code = invoke(
+        start_words(
+            area, "bob", "implementer", "codex", "--interactive", "--launcher-log", str(log)
+        ),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 3
+    captured = capfd.readouterr()
+    assert "interactive harness output" in captured.out
+    diagnostics = log.read_text(encoding="utf-8")
+    assert diagnostics.startswith("earlier diagnostics\n")
+    assert "bob start (codex) pid " in diagnostics
+    assert "bob interactive codex exited with code 3" in diagnostics
+    assert "interactive harness output" not in diagnostics
+    assert "bob interactive codex exited with code 3" in captured.err
+    assert [row["event"] for row in rows(area)] == ["start", "exit"]
+    bridge = area["sessions"] / "bob-bridge.jsonl"
+    (launch,) = launches(area)
+    assert launch["env"]["HUB_TELEMETRY_LOG"] == str(bridge)
+    assert f"mcp_servers.robomate.env.HUB_TELEMETRY_LOG={json.dumps(str(bridge))}" in launch["argv"]
+    bridge_rows = [json.loads(line) for line in bridge.read_text(encoding="utf-8").splitlines()]
+    assert bridge_rows[0]["event"] == "session_started"
+    assert bridge_rows[-1] == {"event": "tool_call", "tool": "join", "phase": "success"}
+
+
+def test_interactive_launcher_log_records_refusal_before_harness_start(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise ValueError("MCP entry refused")
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", refuse)
+    log = area["root"] / "bob.log"
+    code = invoke(
+        start_words(
+            area, "bob", "implementer", "codex", "--interactive", "--launcher-log", str(log)
+        ),
+        programs=programs(area),
+    )
+
+    assert code == 2
+    assert log.is_file()
+    assert log.read_text(encoding="utf-8") == "agent-launcher: MCP entry refused\n"
+    assert launches(area) == []
+    assert not (area["sessions"] / "bob.jsonl").exists()
+    assert not (area["sessions"] / "bob-bridge.jsonl").exists()
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
@@ -5147,6 +5221,10 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     (closeout / "index.json").write_text("{}", encoding="utf-8")
     (closeout / "unrelated.md").touch()
     custom_logs = area["root"] / "run logs"
+    custom_logs.mkdir()
+    (custom_logs / "hub.log").touch()
+    (modern_state / "logs").mkdir()
+    (modern_state / "logs" / "hub.log").touch()
     CLI.denise.write_joined_settings(run_dir, {}, logs_dir=custom_logs)
     monkeypatch.chdir(closeout)
     monkeypatch.setenv("FAKE_POST_RUN_REPORT", "First report")
@@ -5275,6 +5353,10 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
 ) -> None:
     run_dir = _write_run_manifest(area, RUN)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    area["sessions"].mkdir(exist_ok=True)
+    for agent in CLI.POST_RUN_AGENTS:
+        (area["sessions"] / f"{agent}.jsonl").touch()
+        (area["sessions"] / f"{agent}-bridge.jsonl").touch()
     args = argparse.Namespace(
         sessions_dir=None,
         prompt_file=None,
@@ -5361,6 +5443,46 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     assert "Re-fetch https://github.com/RoboNater/robomate/issues/800 and check" in prompt
     assert "##3" not in prompt
     assert "Re-fetch #https" not in prompt
+
+
+def test_post_run_prompt_lists_existing_agent_artifacts_and_marks_gaps(
+    area: dict[str, Path],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    logs = area["root"] / "launcher logs"
+    logs.mkdir()
+    sessions = area["root"] / "operator sessions"
+    sessions.mkdir()
+    CLI.denise.write_joined_settings(run_dir, {}, logs_dir=logs)
+    for name in ("alice.log", "alice.err.log", "charlie.out.log", "charlie.err.log"):
+        (logs / name).touch()
+    for name in ("alice.jsonl", "bob.1.jsonl", "charlie-bridge.jsonl", "bob.2-other.jsonl"):
+        (sessions / name).touch()
+    # The active file path may be unusable even though a directory has its name.
+    (logs / "bob.log").mkdir()
+    args = argparse.Namespace(
+        sessions_dir=str(sessions),
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+
+    prompt, rendered_logs = CLI.post_run_prompt(args, manifest, run_dir)
+
+    assert rendered_logs == logs
+    lines = prompt.splitlines()
+    assert "- Hub log: Unavailable." in lines
+    assert "- Hub launcher log: Unavailable." in lines
+    assert f"- alice: {logs / 'alice.log'}, {logs / 'alice.err.log'}" in lines
+    assert "- bob: Unavailable." in lines
+    assert f"- charlie: {logs / 'charlie.out.log'}, {logs / 'charlie.err.log'}" in lines
+    assert f"- alice launcher session: {sessions / 'alice.jsonl'}" in lines
+    assert f"- bob launcher session: {sessions / 'bob.1.jsonl'}" in lines
+    assert "- bob bridge telemetry: Unavailable." in lines
+    assert "- charlie launcher session: Unavailable." in lines
+    assert f"- charlie bridge telemetry: {sessions / 'charlie-bridge.jsonl'}" in lines
 
 
 def _prompt_evidence_paths(prompt: str, root: Path) -> set[Path]:

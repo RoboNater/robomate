@@ -30,6 +30,12 @@ step output, record the missing evidence and report any job status separately.
 - Hub launcher log: ${launcher_hub_log}
 - Agent launcher logs:
 ${agent_logs}
+
+Automatic headless launches capture harness output in `<agent>.log`.
+Interactive launchers can append diagnostics there while the harness stays
+attached to the terminal. An operator's redirection can produce separate
+`<agent>.out.log` and `<agent>.err.log` files. Use the paths listed above.
+
 - Session directory (an earlier harness's log is kept here beside the current
   one as `<agent>.<n>.jsonl`): ${sessions_dir}
 - Agent session and bridge telemetry (compact JSONL; prefer these for exact UTC
@@ -37,6 +43,13 @@ ${agent_logs}
   launcher exit, and use targeted queries against the raw launcher logs rather
   than reading them whole):
 ${agent_sessions}
+
+`Unavailable.` means the prompt generator found no corresponding file on
+this host. A direct harness launch bypasses the launcher session log. Bridge
+telemetry requires a running MCP bridge with `HUB_TELEMETRY_LOG` configured.
+A bridge listed in the manifest confirms a check-in and does not establish
+where that bridge wrote telemetry. Use run IDs and timestamps to identify this
+run's rows in logs shared across launches.
 
 ${artifact_commands}
 

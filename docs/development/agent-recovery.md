@@ -66,9 +66,10 @@ uv run --project <robomate checkout> python scripts/agent-launcher.py start bob 
 
 `start` creates or reuses the worktree with `robomate workspace <agent>` (the
 operator credential), starts the harness there with a first prompt naming the
-join, next step, and turn rule, and writes nothing
-but `sessions/<agent>.jsonl` (with its `.lock`, and Devin's export) in the
-hub's state directory. The harness finds the hub through its static
+join, next step, and turn rule. The launcher writes `sessions/<agent>.jsonl`
+(with its `.lock`, and Devin's export) in the hub's state directory. It also
+passes an absolute `HUB_TELEMETRY_LOG` path for `sessions/<agent>-bridge.jsonl`
+on both start and resume. The harness finds the hub through its static
 `robomate mcp` entry and the worktree's binding: there is no rendered config,
 prompt file or run directory. An inherited `ROBOMATE_HUB_URL` or
 `ROBOMATE_TOKEN*` would override that binding, so the launcher clears them
@@ -101,6 +102,15 @@ at launch (`process`). The launcher prints that PID with every launch, for
 example `start (claude-code) pid N, conversation pending; launcher pid M`.
 Starting an agent on a different harness keeps the earlier harness's log
 beside it as `<agent>.<n>.jsonl`.
+
+The launcher writes a session row once it starts the harness. A refusal
+before that point can leave the session file absent. The MCP bridge creates
+its telemetry file when it starts with `HUB_TELEMETRY_LOG` configured. A
+direct harness launch, including one that rejoins with `takeover=true`,
+bypasses the launcher session log. To collect bridge telemetry from a direct
+launch, set `HUB_TELEMETRY_LOG` in the harness's robomate MCP server environment
+to the absolute path of `sessions/<agent>-bridge.jsonl` on the host running
+the bridge. A recorded check-in can exist independently of either local file.
 
 The served role guides direct agents to submit team retrospectives to the hub.
 When the run finishes or is abandoned, the hub writes the run report and any
@@ -339,7 +349,14 @@ prints that fallback in its resume hint). Appends are whole lines under a
 sibling `<agent>.log.lock`, so they stay safe while `start-run.py`'s launcher
 still has the same file open in append mode, on Windows as well as POSIX. If
 the log cannot be opened or written, the launcher warns and the resume
-continues. Interactive resumes and `ask` are not logged.
+continues. The interactive harness stays attached to its terminal on both
+Windows and POSIX. Standard-run interactive start commands pass
+`--launcher-log PATH` to append launcher diagnostics such as startup refusals
+and exit codes to the same `<agent>.log`. Use the same option for a standalone
+`start` when you want those diagnostics saved. Interactive resumes and `ask`
+show their terminal output without a launcher log copy. A shell or external
+launcher that redirects stdout and stderr can produce separate
+`<agent>.out.log` and `<agent>.err.log` files.
 
 ### Adapter matrix
 

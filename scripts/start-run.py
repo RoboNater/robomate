@@ -30,7 +30,8 @@ state, token and worktrees beside it, in ``<hub_name>.robomate/``. The command
 stays in the foreground until the run is done (or its agents are released),
 even after every launcher it started has exited, then stops the hub if it
 started it; a launcher the operator resumed by hand therefore keeps its hub.
-Agents' output goes to ``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
+Headless agent output and interactive launcher diagnostics go to
+``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
 ``auto`` for an offline review after shutdown, or ``interactive`` to run that
 review and then open its conversation for a follow-up in the same terminal.
 """
@@ -1442,7 +1443,8 @@ def launch_words(run: Run, agent: str, *, interactive: bool) -> list[str]:
     if agent in values["allow_unsandboxed"]:
         words += ["--allow-unsandboxed"]
     if interactive:
-        return [*words, "--interactive"]
+        run.logs_dir.mkdir(parents=True, exist_ok=True)
+        return [*words, "--launcher-log", str(run.logs_dir / f"{agent}.log"), "--interactive"]
     if values["max_resumes"] >= 0:
         words += ["--max-resumes", str(values["max_resumes"])]
     for key in FLOAT_KEYS:
