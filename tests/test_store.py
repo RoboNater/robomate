@@ -3692,8 +3692,32 @@ async def test_idle_nudge_after_approval_with_no_followup_task(store: HubStore) 
     with pytest.raises(ConflictError, match="cannot source new work"):
         store.assign_task("bob", "implementer", "Build", "Do it", source_event_id=due.id)
     store.expire_event_leases(due.delivery_id)
-    repeat = await store.wait_for_event(0)
+    store.register_worker("charlie")
+    checkin = await store.wait_for_event(0)
+    assert checkin is not None and checkin.kind == EventKind.AGENT_CHECKED_IN
+    repeat = await store.wait_for_event(0, ack=checkin.delivery_id)
     assert repeat is not None and repeat.id == due.id and repeat.delivery_attempts == 2
+
+
+async def test_idle_nudge_requires_approval_for_a_bound_pr(store: HubStore) -> None:
+    store.register_worker("bob")
+    _drain(store)
+    task_id = assign(store)
+    store.submit_result(
+        task_id,
+        "bob",
+        {
+            "outcome": "completed",
+            "summary": "Opened the PR for review",
+            "pr_url": DELIVERY_PR,
+            "head_sha": DELIVERY_HEAD,
+        },
+    )
+    run = store.status_summary()["run"]
+    assert run["pr_url"] == DELIVERY_PR and run["approved_sha"] is None
+    completed = await store.wait_for_event(0)
+    assert completed is not None and completed.kind == EventKind.TASK_COMPLETED
+    assert await store.wait_for_event(0, ack=completed.delivery_id) is None
 
 
 async def test_idle_nudge_after_passing_gate_with_inactive_watch(store: HubStore) -> None:
