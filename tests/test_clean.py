@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import robomate.clean as cleanup
 import robomate.cli as cli
+from agent_hub_common import doctor_cleanup
 from agent_hub_common.discovery import (
     Binding,
     Repository,
@@ -1514,3 +1515,225 @@ def test_clean_refuses_another_hubs_worktree_recorded_as_a_lane(
         f"Refused {other_worktree}: recorded path is, contains or lies inside the "
         f"registered worktree {other_worktree}" in capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize("safe", [False, True])
+def test_clean_sweeps_dead_doctor_storage(
+    cleanup_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, safe: bool
+) -> None:
+    root = (tmp_path / "login storage").resolve()
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert root in doctor_cleanup.cleanup_roots()
+    data = root / "robomate-doctor-dead"
+    doctor_cleanup.create_pending(data, "provider")
+    (data / "opencode.db").write_bytes(b"synthetic")
+    monkeypatch.setattr(doctor_cleanup, "process_alive", lambda _: False)
+    clean(monkeypatch, *(["--safe"] if safe else []))
+    assert list(root.iterdir()) == []
+
+
+@pytest.mark.parametrize("case", ["live", "mismatch", "nested", "foreign", "symlink"])
+def test_doctor_sweep_preserves_live_or_untrusted_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    root = tmp_path.resolve()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    named = root / "robomate-doctor-test"
+    marker = doctor_cleanup.marker_path(named)
+    target = named
+    if case == "mismatch":
+        target = root / "robomate-doctor-other"
+    elif case == "nested":
+        target = root / "subdir" / named.name
+    elif case == "symlink":
+        target = root / "outside" / named.name
+    target.mkdir(parents=True)
+    if case == "symlink":
+        _make_directory_link(named, target)
+    evidence = target / "keep"
+    evidence.touch()
+    marker.write_text(
+        json.dumps(
+            {"ephemeral_dir": str(named if case == "symlink" else target), "pid": os.getpid()}
+        ),
+        encoding="utf-8",
+    )
+    if sys.platform == "win32":
+        # Elevated tokens may give Python-created files a different default owner.
+        assert doctor_cleanup._windows_security(marker, "marker")
+    if case != "live":
+        monkeypatch.setattr(doctor_cleanup, "process_alive", lambda _: False)
+    if case == "foreign":
+        if sys.platform == "win32":
+            monkeypatch.setattr(doctor_cleanup, "_windows_security", lambda path, _: path != target)
+        else:
+            # The marker is ours, while the target has a different uid.
+            uid = os.getuid()
+            owners = iter((uid, uid + 1))
+            monkeypatch.setattr(os, "getuid", lambda: next(owners, uid))
+    remove_attempts: list[Path] = []
+    monkeypatch.setattr(doctor_cleanup, "remove_pending", remove_attempts.append)
+    doctor_cleanup.sweep_pending()
+    assert remove_attempts == []
+    assert marker.is_file()
+    assert evidence.is_file()
+    diagnostic = capsys.readouterr().err
+    if case == "live":
+        assert diagnostic == ""
+    elif case == "foreign":
+        assert "marker target is owned by another user" in diagnostic
+    elif case == "symlink":
+        assert "marker target is not a regular directory" in diagnostic
+    else:
+        assert "marker target does not match its expected direct child" in diagnostic
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires native Windows ACLs")
+def test_doctor_private_storage_has_only_the_current_users_acl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PowerShell 7 contributes its own module directories to this variable.
+    monkeypatch.setenv("PSModulePath", str(tmp_path / "PowerShell/7/Modules"))
+    data = tmp_path / "robomate-doctor-private"
+    doctor_cleanup.create_pending(data, None)
+    # Independently read both ACLs from Windows while the marker exists.
+    executable = (
+        Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+        / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    )
+    script = """
+$ErrorActionPreference = 'Stop'
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+foreach ($path in @($env:TEST_DOCTOR_DATA, ($env:TEST_DOCTOR_DATA + '.cleanup.json'))) {
+    $acl = Get-Acl -LiteralPath $path
+    if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $user) {
+        throw "Windows owner SID differs for $path"
+    }
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $user -or
+        $rules[0].AccessControlType -ne 'Allow') {
+        exit 1
+    }
+}
+"""
+    result = subprocess.run(
+        [str(executable), "-NoProfile", "-NonInteractive", "-Command", script],
+        env={
+            **{key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"},
+            "TEST_DOCTOR_DATA": str(data),
+        },
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    try:
+        assert result.returncode == 0, result.stderr
+        doctor_cleanup.write_pending(data, "provider", ["cred_synthetic"])
+        assert doctor_cleanup._windows_security(doctor_cleanup.marker_path(data), "owner")
+    finally:
+        doctor_cleanup.remove_pending(data)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux runtime directory")
+def test_doctor_prefers_private_linux_runtime_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = tmp_path / "runtime"
+    fallback = tmp_path / "fallback"
+    runtime.mkdir(mode=0o700)
+    fallback.mkdir(mode=0o700)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    monkeypatch.setattr(tempfile, "tempdir", str(fallback))
+    run = tmp_path / "run"
+    assert doctor_cleanup.private_data_path(run, "test").parent == runtime.resolve()
+    runtime.chmod(0o755)
+    assert doctor_cleanup.private_data_path(run, "test").parent == fallback.resolve()
+
+
+def test_doctor_keeps_pending_marker_when_removal_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "robomate-doctor-blocked"
+    doctor_cleanup.create_pending(data, "provider")
+    marker = doctor_cleanup.marker_path(data)
+
+    def denied(path: Path) -> None:
+        raise PermissionError(path)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(shutil, "rmtree", denied)
+        with pytest.raises(PermissionError):
+            doctor_cleanup.remove_pending(data)
+        assert data.is_dir()
+        assert marker.is_file()
+    doctor_cleanup.remove_pending(data)
+    assert not data.exists()
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("action", ["create", "owner"])
+def test_doctor_windows_acl_subprocess_drops_newer_powershell_module_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setenv("PSModulePath", str(tmp_path / "PowerShell/7/Modules"))
+    observed: list[dict[str, str]] = []
+
+    def run(
+        argv: list[str], *, env: dict[str, str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        observed.append(env)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    path = tmp_path / "login"
+    assert doctor_cleanup._windows_security(path, action)
+    assert len(observed) == 1
+    assert "PSMODULEPATH" not in {key.upper() for key in observed[0]}
+    assert observed[0]["ROBOMATE_DOCTOR_PRIVATE_PATH"] == str(path)
+    assert observed[0]["ROBOMATE_DOCTOR_PRIVATE_ACTION"] == action
+
+
+def test_doctor_windows_acl_failure_includes_the_process_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["stderr"] == subprocess.PIPE
+        return subprocess.CompletedProcess(argv, 1, "", "Synthetic ACL failure")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(OSError, match="exited 1: Synthetic ACL failure"):
+        doctor_cleanup._windows_security(tmp_path, "create")
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_doctor_windows_marker_checks_its_owner_before_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, initial: bool
+) -> None:
+    data = tmp_path / "robomate-doctor-check-marker"
+    data.mkdir()
+    marker = doctor_cleanup.marker_path(data)
+    if not initial:
+        marker.write_text("existing metadata", encoding="utf-8")
+
+    calls: list[tuple[Path, str]] = []
+
+    def reject_owner(path: Path, action: str) -> bool:
+        calls.append((path.parent, action))
+        return False
+
+    monkeypatch.setattr(doctor_cleanup, "_windows_security", reject_owner)
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        with pytest.raises(OSError, match="could not set the OpenCode cleanup marker owner"):
+            doctor_cleanup.write_pending(data, None, [], initial=initial)
+
+    assert calls == [(data, "marker")]
+    assert list(data.iterdir()) == []
+    if initial:
+        assert not marker.exists()
+    else:
+        assert marker.read_text(encoding="utf-8") == "existing metadata"
