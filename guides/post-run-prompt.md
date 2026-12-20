@@ -82,10 +82,9 @@ one. Call out unexpected events that matter to the operator.
 
 For a merged change with a known remote head branch, verify whether that exact
 branch still exists at the forge. Distinguish a confirmed absence from a failed
-lookup and cite the evidence. Run `${remote_heads_command}` without adding
-arguments, then look for the exact `refs/heads/` ref in its output. Say when
-the check does not apply or cannot be verified. Handle abandoned or failed
-runs with the evidence available.
+lookup and cite the evidence. ${remote_heads_instruction} Say when the check
+does not apply or cannot be verified. Handle abandoned or failed runs with the
+evidence available.
 
 When checking a candidate Robomate lesson against the ledger, read the local
 remote-tracking main branch with `${ledger_command}`.
