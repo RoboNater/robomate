@@ -7,12 +7,20 @@ per-agent, per-task and per-workflow figures:
     uv run --locked python scripts/hub-report.py                # this checkout's hub
     uv run --locked python scripts/hub-report.py --hub NAME     # a hub `robomate ls` lists
     uv run --locked python scripts/hub-report.py --state-dir /path/to/my-run/hub-state
+    uv run --locked python scripts/hub-report.py --run-id 20261220_abcd1234 --format json
+    uv run --locked python scripts/hub-report.py --run-id ID --setup-timing --up-log up.log
+    uv run --locked python scripts/hub-report.py --run-id ID --compare-baseline baseline.json
     uv run --locked python scripts/hub-report.py --format json
     uv run --locked python scripts/hub-report.py --format md
 
 Without `--state-dir` the hub's state directory comes from `robomate status
 --json`, which says where the hub keeps it, running or stopped (mvp-spec §4).
 `--state-dir` reads a state directory directly, such as an earlier run's.
+`--run-id` selects one workflow in a multi-run hub, filtering its tables and
+the worker telemetry to that run's window or task set. `--setup-timing` reports
+the milestones from `robomate up` (stderr stages or `--up-started`/`--up-log`)
+to the first delivered assignment, and `--compare-baseline` renders another
+report's per-role bytes and normalized figures beside this run's.
 
 The database is opened read-only through a SQLite URI, inside one read
 transaction, so the report is safe to run while the hub is still serving the
@@ -81,6 +89,25 @@ GATE_SHA_FIELDS = ("expected_head_sha", "current_head_sha")
 STORED_GATE_FIELDS = (*GATE_FIELDS, "merge_state_status")
 STORED_GATE_SHA_FIELDS = (*GATE_SHA_FIELDS, "base_sha", "main_sha")
 LABEL_LIMIT = 120
+UP_STAGE_RE = re.compile(
+    r"(?:robomate up: )?stage (?P<name>command started|serving) at (?P<timestamp>\S+)"
+)
+ROLE_BYTE_KEYS = (
+    "mcp_bytes_in",
+    "mcp_bytes_out",
+    "mcp_content_bytes",
+    "mcp_repeat_bytes",
+    "a2a_bytes_in",
+    "a2a_bytes_out",
+)
+
+
+class ReportInputError(ValueError):
+    """A bad input to the report: an unknown run_id, up log or baseline file."""
+
+
+class UnknownRunError(ReportInputError):
+    """No workflow in the database has the requested run_id."""
 
 
 def log(message: str) -> None:
@@ -234,7 +261,47 @@ def database_uri(path: PurePath) -> str:
     return path.as_uri() + "?mode=ro"
 
 
-def read_database(path: Path) -> dict[str, Any]:
+def filter_snapshot_to_run(snapshot: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Keep only the tables and rows belonging to one workflow run."""
+
+    workflows = snapshot.get("workflow", [])
+    if not workflows or "run_id" not in workflows[0]:
+        raise UnknownRunError(
+            f"no workflow with run_id {run_id!r} in this hub "
+            f"(schema v{snapshot.get('schema_version')} has no workflow.run_id)"
+        )
+    match = next((row for row in workflows if row.get("run_id") == run_id), None)
+    if match is None:
+        raise UnknownRunError(f"no workflow with run_id {run_id!r} in this hub")
+    workflow_id = match["id"]
+    snapshot["workflow"] = [match]
+    tasks = [row for row in snapshot.get("task", []) if row.get("workflow_id") == workflow_id]
+    snapshot["task"] = tasks
+    task_ids = {row["id"] for row in tasks}
+    snapshot["event"] = [
+        row for row in snapshot.get("event", []) if row.get("workflow_id") == workflow_id
+    ]
+    snapshot["decision"] = [
+        row for row in snapshot.get("decision", []) if row.get("workflow_id") == workflow_id
+    ]
+    snapshot["call_log"] = [
+        row for row in snapshot.get("call_log", []) if row.get("workflow_id") == workflow_id
+    ]
+    snapshot["gate_reading"] = [
+        row for row in snapshot.get("gate_reading", []) if row.get("workflow_id") == workflow_id
+    ]
+    snapshot["message"] = [
+        row
+        for row in snapshot.get("message", [])
+        if row.get("workflow_id") == workflow_id or row.get("task_id") in task_ids
+    ]
+    snapshot["stall_episode"] = [
+        row for row in snapshot.get("stall_episode", []) if row.get("workflow_id") == workflow_id
+    ]
+    return snapshot
+
+
+def read_database(path: Path, *, run_id: str | None = None) -> dict[str, Any]:
     """One consistent read-only snapshot of the tables the report needs.
 
     `mode=ro` refuses every write, and the URI comes from `Path.as_uri`, which
@@ -272,6 +339,8 @@ def read_database(path: Path) -> dict[str, Any]:
             snapshot["has_call_log"] = "call_log" in tables
         finally:
             connection.execute("ROLLBACK")
+    if run_id is not None:
+        filter_snapshot_to_run(snapshot, run_id)
     return snapshot
 
 
@@ -289,6 +358,9 @@ class Call:
     wire_sent: int = 0
     wire_received: int = 0
     retries: int = 0
+    repeat: int = 0
+    boundary: str = ""
+    task_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -300,11 +372,34 @@ class Telemetry:
     skipped_lines: int = 0
 
 
-def read_telemetry(paths: Iterable[Path]) -> Telemetry:
-    """Worker tool calls from each `HUB_TELEMETRY_LOG`; unreadable lines are counted."""
+def _telemetry_in_scope(
+    task_id: Any,
+    moment: datetime | None,
+    task_ids: set[str] | None,
+    window: Interval | None,
+) -> bool:
+    if task_ids is None and window is None:
+        return True
+    if task_ids and isinstance(task_id, str) and task_id in task_ids:
+        return True
+    return bool(window is not None and moment is not None and window[0] <= moment <= window[1])
+
+
+def read_telemetry(
+    paths: Iterable[Path],
+    *,
+    task_ids: set[str] | None = None,
+    window: Interval | None = None,
+) -> Telemetry:
+    """Worker tool calls from each `HUB_TELEMETRY_LOG`; unreadable lines are counted.
+
+    With `task_ids` or `window` set (one run of a multi-run hub), a call is kept
+    when it names one of the run's tasks or its finish timestamp falls inside the
+    run's window; heartbeats and in-flight calls are kept by window.
+    """
 
     telemetry = Telemetry()
-    pending: dict[tuple[str, str], tuple[str, datetime | None]] = {}
+    pending: dict[tuple[str, str], tuple[str, datetime | None, str | None]] = {}
     for path in paths:
         with path.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
@@ -315,16 +410,24 @@ def read_telemetry(paths: Iterable[Path]) -> Telemetry:
                     continue
                 moment = parse_ts(record.get("timestamp"))
                 if record.get("event") == "heartbeat":
-                    telemetry.heartbeats[agent] += 1
+                    if _telemetry_in_scope(record.get("task_id"), moment, task_ids, window):
+                        telemetry.heartbeats[agent] += 1
                     continue
                 if record.get("event") != "tool_call":
                     continue
                 tool = closed(record.get("tool")) or "unknown"
                 call_id = str(record.get("call_id"))
                 if record.get("phase") == "start":
-                    pending[(agent, call_id)] = (tool, moment)
+                    raw_task = record.get("task_id")
+                    pending[(agent, call_id)] = (
+                        tool,
+                        moment,
+                        raw_task if isinstance(raw_task, str) else None,
+                    )
                     continue
                 pending.pop((agent, call_id), None)
+                if not _telemetry_in_scope(record.get("task_id"), moment, task_ids, window):
+                    continue
                 duration = record.get("duration_s")
                 start = moment
                 if moment is not None and isinstance(duration, int | float):
@@ -334,6 +437,8 @@ def read_telemetry(paths: Iterable[Path]) -> Telemetry:
                     if record.get("phase") == "error"
                     else closed(record.get("outcome")) or "success"
                 )
+                raw_task = record.get("task_id")
+                call_task = raw_task if isinstance(raw_task, str) else None
                 telemetry.calls[agent].append(
                     Call(
                         tool=tool,
@@ -346,6 +451,9 @@ def read_telemetry(paths: Iterable[Path]) -> Telemetry:
                         wire_sent=number(record.get("http_request_bytes")),
                         wire_received=number(record.get("http_response_bytes")),
                         retries=number(record.get("http_retries")),
+                        repeat=number(record.get("repeat_bytes")),
+                        boundary="mcp",
+                        task_id=call_task,
                     )
                 )
                 task_id = record.get("task_id")
@@ -354,8 +462,18 @@ def read_telemetry(paths: Iterable[Path]) -> Telemetry:
                 if outcome == "release" and moment is not None:
                     telemetry.released[agent] = moment
     # A call still in flight has a start and no finish; it counts, untimed.
-    for (agent, _), (tool, moment) in pending.items():
-        telemetry.calls[agent].append(Call(tool=tool, outcome="in_flight", start=moment, end=None))
+    for (agent, _), (tool, moment, task_id) in pending.items():
+        if _telemetry_in_scope(task_id, moment, task_ids, window):
+            telemetry.calls[agent].append(
+                Call(
+                    tool=tool,
+                    outcome="in_flight",
+                    start=moment,
+                    end=None,
+                    boundary="mcp",
+                    task_id=task_id,
+                )
+            )
     return telemetry
 
 
@@ -447,9 +565,11 @@ def call_log_calls(
     for row in rows:
         actor = closed(row["actor"]) or "unknown"
         tool = closed(row["tool"]) or "unknown"
+        boundary = closed(row["boundary"]) or "unknown"
         if tool == "heartbeat":
             heartbeats[actor] += 1
-        mcp = row["boundary"] == "mcp"
+        mcp = boundary == "mcp"
+        raw_task = row.get("task_id")
         calls[actor].append(
             Call(
                 tool=tool,
@@ -458,9 +578,12 @@ def call_log_calls(
                 end=parse_ts(row["finished"]),
                 mcp_sent=number(row["bytes_in"]) if mcp else 0,
                 mcp_received=number(row["bytes_out"]) if mcp else 0,
-                content=number(row["content_bytes"]) if mcp else 0,
+                content=number(row.get("content_bytes")) if mcp else 0,
                 wire_sent=0 if mcp else number(row["bytes_in"]),
                 wire_received=0 if mcp else number(row["bytes_out"]),
+                repeat=number(row.get("repeat_bytes")) if mcp else 0,
+                boundary=boundary,
+                task_id=raw_task if isinstance(raw_task, str) else None,
             )
         )
     return calls, heartbeats
@@ -653,22 +776,21 @@ def agent_model_history(
     return history
 
 
-def agent_figures(
-    snapshot: Mapping[str, Any],
-    telemetry: Telemetry,
-    tasks: list[dict[str, Any]],
-    now: datetime,
-    state_dir: Path | None = None,
-) -> list[dict[str, Any]]:
-    logged, logged_heartbeats = call_log_calls(snapshot["call_log"])
-    rows = {row["name"]: row for row in snapshot["agent"]}
-    names = [ALICE] + sorted(
-        ({*rows, *telemetry.calls, *telemetry.heartbeats, *logged} - {ALICE}),
-    )
-    workflow = snapshot["workflow"][0] if snapshot["workflow"] else None
-    agents = []
+def select_agent_calls(
+    snapshot: Mapping[str, Any], telemetry: Telemetry
+) -> tuple[
+    list[str],
+    dict[str, Mapping[str, Any]],
+    dict[str, int],
+    dict[str, dict[str, Any]],
+]:
+    """Pick each agent's call source (call_log or telemetry) the same way per section."""
+
+    logged, logged_heartbeats = call_log_calls(snapshot.get("call_log", ()))
+    rows = {row["name"]: row for row in snapshot.get("agent", ())}
+    names = [ALICE] + sorted({*rows, *telemetry.calls, *telemetry.heartbeats, *logged} - {ALICE})
+    selection: dict[str, dict[str, Any]] = {}
     for name in names:
-        row = rows.get(name)
         hub_calls = logged.get(name, [])
         if name == ALICE:
             calls, source = hub_calls, "call_log" if hub_calls else "none"
@@ -685,6 +807,33 @@ def agent_figures(
         else:
             wire_rows = calls if source == "telemetry" else []
             wire_source = "telemetry" if wire_rows else "none"
+        selection[name] = {
+            "calls": calls,
+            "source": source,
+            "wire_rows": wire_rows,
+            "wire_source": wire_source,
+        }
+    return names, rows, logged_heartbeats, selection
+
+
+def agent_figures(
+    snapshot: Mapping[str, Any],
+    telemetry: Telemetry,
+    tasks: list[dict[str, Any]],
+    now: datetime,
+    state_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    names, rows, logged_heartbeats, selection = select_agent_calls(snapshot, telemetry)
+    workflows = snapshot.get("workflow", ())
+    workflow = workflows[0] if workflows else None
+    agents = []
+    for name in names:
+        row = rows.get(name)
+        selected = selection[name]
+        calls = selected["calls"]
+        source = selected["source"]
+        wire_rows = selected["wire_rows"]
+        wire_source = selected["wire_source"]
 
         active_windows: list[Interval] = []
         for task in tasks:
@@ -762,6 +911,7 @@ def agent_figures(
                         "sent": sum(c.mcp_sent for c in calls),
                         "received": sum(c.mcp_received for c in calls),
                         "context": sum(c.content for c in calls),
+                        "repeat": sum(c.repeat for c in calls),
                     },
                     "a2a": {
                         "sent": sum(c.wire_sent for c in wire_rows),
@@ -883,6 +1033,7 @@ def workflow_figures(
     calls = [c for c in snapshot["call_log"] if c["tool"] == "check_merge_gate"]
     return {
         "id": row["id"],
+        "run_id": closed(row.get("run_id")),
         "goal": label(row["goal"], 200),
         "goal_bytes": len(row["goal"].encode("utf-8")),
         "statement_sha256": row.get("statement_sha256"),
@@ -965,6 +1116,7 @@ def totals(agents: list[dict[str, Any]]) -> dict[str, Any]:
                 "sent": add(("bytes", "mcp", "sent")),
                 "received": add(("bytes", "mcp", "received")),
                 "context": add(("bytes", "mcp", "context")),
+                "repeat": add(("bytes", "mcp", "repeat")),
             },
             "a2a": {
                 "sent": add(("bytes", "a2a", "sent")),
@@ -1043,18 +1195,564 @@ def stall_figures(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return stalls
 
 
+def run_time_window(
+    workflow: Mapping[str, Any],
+    decisions: Iterable[Mapping[str, Any]],
+    now: datetime,
+) -> Interval | None:
+    """The run's active/queued-start to finish window used to scope worker telemetry."""
+
+    start = parse_ts(workflow.get("activated_at")) or parse_ts(workflow.get("created"))
+    if start is None:
+        return None
+    end: datetime | None = now
+    if workflow.get("status") == "abandoned":
+        end = parse_ts(workflow.get("abandoned_at")) or now
+    elif workflow.get("status") == "done":
+        closing = [
+            parse_ts(decision.get("ts"))
+            for decision in decisions
+            if decision.get("rationale") == "Workflow status set to done"
+        ]
+        end = next((moment for moment in reversed(closing) if moment is not None), now)
+    if end is None or end < start:
+        end = start
+    return (start, end)
+
+
+def tool_figures(snapshot: Mapping[str, Any], telemetry: Telemetry) -> list[dict[str, Any]]:
+    """Per (actor, boundary, tool) calls and bytes from call_log, with worker telemetry."""
+
+    buckets: dict[tuple[str, str, str], dict[str, int]] = {}
+
+    def add(
+        boundary: str,
+        actor: str,
+        tool: str,
+        outcome: str,
+        bytes_in: int,
+        bytes_out: int,
+        content: int,
+        repeat: int,
+    ) -> None:
+        key = (actor, boundary, tool)
+        bucket = buckets.setdefault(
+            key,
+            {
+                "calls": 0,
+                "bytes_in": 0,
+                "bytes_out": 0,
+                "content_bytes": 0,
+                "repeat_bytes": 0,
+                "empty_outcomes": 0,
+            },
+        )
+        bucket["calls"] += 1
+        bucket["bytes_in"] += bytes_in
+        bucket["bytes_out"] += bytes_out
+        bucket["content_bytes"] += content
+        bucket["repeat_bytes"] += repeat
+        if outcome in EMPTY_OUTCOMES:
+            bucket["empty_outcomes"] += 1
+
+    call_log_actors: set[str] = set()
+    for row in snapshot.get("call_log", ()):
+        tool = closed(row.get("tool")) or "unknown"
+        if tool == "heartbeat":
+            continue
+        boundary = closed(row.get("boundary")) or "unknown"
+        actor = closed(row.get("actor")) or "unknown"
+        if boundary == "mcp":
+            call_log_actors.add(actor)
+        add(
+            boundary,
+            actor,
+            tool,
+            closed(row.get("outcome")) or "unknown",
+            number(row.get("bytes_in")),
+            number(row.get("bytes_out")),
+            number(row.get("content_bytes")),
+            number(row.get("repeat_bytes")),
+        )
+    for actor, calls in telemetry.calls.items():
+        # A bridge that already reports MCP rows to call_log is not counted twice.
+        if actor in call_log_actors:
+            continue
+        actor_label = closed(actor) or "unknown"
+        for call in calls:
+            add(
+                "mcp",
+                actor_label,
+                closed(call.tool) or "unknown",
+                call.outcome,
+                call.mcp_sent,
+                call.mcp_received,
+                call.content,
+                call.repeat,
+            )
+    rows = []
+    for (actor, boundary, tool), bucket in sorted(buckets.items()):
+        calls = bucket["calls"]
+        rows.append(
+            {
+                "boundary": boundary,
+                "actor": actor,
+                "tool": tool,
+                "calls": calls,
+                "bytes_in": bucket["bytes_in"],
+                "bytes_out": bucket["bytes_out"],
+                "content_bytes": bucket["content_bytes"],
+                "repeat_bytes": bucket["repeat_bytes"],
+                "out_per_call": round(bucket["bytes_out"] / calls, 1) if calls else None,
+                "empty_outcomes": bucket["empty_outcomes"],
+                "empty_outcome_share": (
+                    round(bucket["empty_outcomes"] / calls, 3) if calls else None
+                ),
+            }
+        )
+    return rows
+
+
+def role_figures(
+    agents: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    workflow: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Per-role raw and per-task/per-round normalized byte totals."""
+
+    total_tasks = len(tasks)
+    rounds = number(workflow.get("review_tasks")) if workflow is not None else 0
+
+    def normalized(raw: Mapping[str, int], denominator: int) -> dict[str, float | None]:
+        return {
+            key: (round(value / denominator, 1) if denominator else None)
+            for key, value in raw.items()
+        }
+
+    rows = []
+    for agent in agents:
+        name = agent["name"]
+        if name == ALICE:
+            role, task_count = "orchestrator", total_tasks
+        else:
+            mine = [task for task in tasks if task.get("assignee") == name]
+            task_count = len(mine)
+            roles = sorted({task["role"] for task in mine if task.get("role")})
+            role = roles[0] if len(roles) == 1 else ("+".join(roles) if roles else "worker")
+        mcp = agent["bytes"]["mcp"]
+        a2a = agent["bytes"]["a2a"]
+        raw = {
+            "mcp_bytes_in": number(mcp.get("sent")),
+            "mcp_bytes_out": number(mcp.get("received")),
+            "mcp_content_bytes": number(mcp.get("context")),
+            "mcp_repeat_bytes": number(mcp.get("repeat")),
+            "a2a_bytes_in": number(a2a.get("sent")),
+            "a2a_bytes_out": number(a2a.get("received")),
+        }
+        rows.append(
+            {
+                "actor": name,
+                "role": role,
+                "tasks": task_count,
+                "rounds": rounds,
+                "calls": agent["calls"]["total"],
+                "heartbeats": number(agent.get("heartbeats")),
+                "bytes": raw,
+                "per_task": normalized(raw, task_count),
+                "per_round": normalized(raw, rounds),
+            }
+        )
+    return rows
+
+
+def empty_role_bytes() -> dict[str, int]:
+    return dict.fromkeys(ROLE_BYTE_KEYS, 0)
+
+
+def add_call_bytes(target: dict[str, int], call: Call) -> None:
+    if call.boundary == "a2a":
+        target["a2a_bytes_in"] += call.wire_sent
+        target["a2a_bytes_out"] += call.wire_received
+    else:
+        target["mcp_bytes_in"] += call.mcp_sent
+        target["mcp_bytes_out"] += call.mcp_received
+        target["mcp_content_bytes"] += call.content
+        target["mcp_repeat_bytes"] += call.repeat
+
+
+def restart_overhead_figures(snapshot: Mapping[str, Any], telemetry: Telemetry) -> dict[str, Any]:
+    """Extra join and post-rejoin get_role_guide calls from a mid-run restart."""
+
+    _, _, _, selection = select_agent_calls(snapshot, telemetry)
+    actor_rows: list[dict[str, Any]] = []
+    total_calls = 0
+    total_bytes = empty_role_bytes()
+    for actor in sorted(selection):
+        calls = selection[actor]["calls"]
+        joins = [call for call in calls if call.tool == "join"]
+        if len(joins) <= 1:
+            continue
+        order = sorted(
+            enumerate(joins),
+            key=lambda item: (
+                item[1].start is None,
+                item[1].start or datetime.min.replace(tzinfo=UTC),
+                item[0],
+            ),
+        )
+        extra_joins = [call for _, call in order[1:]]
+        first_extra_start = extra_joins[0].start if extra_joins else None
+        guides = (
+            [
+                call
+                for call in calls
+                if call.tool == "get_role_guide"
+                and call.start is not None
+                and first_extra_start is not None
+                and call.start >= first_extra_start
+            ]
+            if first_extra_start is not None
+            else []
+        )
+        overhead_calls = [*extra_joins, *guides]
+        if not overhead_calls:
+            continue
+        byte_totals = empty_role_bytes()
+        for call in overhead_calls:
+            add_call_bytes(byte_totals, call)
+        actor_rows.append(
+            {
+                "actor": actor,
+                "extra_joins": len(extra_joins),
+                "guide_calls_after_rejoin": len(guides),
+                "calls": len(overhead_calls),
+                "bytes": byte_totals,
+            }
+        )
+        total_calls += len(overhead_calls)
+        for key in ROLE_BYTE_KEYS:
+            total_bytes[key] += byte_totals[key]
+    return {
+        "present": bool(actor_rows),
+        "actors": actor_rows,
+        "totals": {"calls": total_calls, "bytes": total_bytes},
+    }
+
+
+def parse_up_log(path: Path) -> dict[str, datetime | None]:
+    """The first `robomate up` command-started and serving stage timestamps."""
+
+    started = serving = None
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            match = UP_STAGE_RE.search(line)
+            if match is None:
+                continue
+            moment = parse_ts(match.group("timestamp"))
+            if moment is None:
+                continue
+            name = match.group("name").strip()
+            if name == "command started" and started is None:
+                started = moment
+            elif name == "serving" and serving is None:
+                serving = moment
+    return {"command_started": started, "serving": serving}
+
+
+def read_hub_started_at(state_dir: Path) -> datetime | None:
+    path = state_dir / "hub.json"
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parse_ts(value.get("started_at")) if isinstance(value, dict) else None
+
+
+def setup_timing_figures(
+    state_dir: Path,
+    snapshot: Mapping[str, Any],
+    telemetry: Telemetry,
+    *,
+    up_started: datetime | None,
+    up_log: Path | None,
+) -> dict[str, Any]:
+    """Segmented startup and dispatch timing from `robomate up` to first assignment."""
+
+    log_values: dict[str, datetime | None] = {"command_started": None, "serving": None}
+    if up_log is not None:
+        log_values = parse_up_log(up_log)
+    hub_serving = read_hub_started_at(state_dir)
+    if up_started is not None:
+        started, started_source = up_started, "argument"
+    elif log_values["command_started"] is not None:
+        started, started_source = log_values["command_started"], "up_log"
+    else:
+        started, started_source = None, None
+    if log_values["serving"] is not None:
+        serving, serving_source = log_values["serving"], "up_log"
+    elif hub_serving is not None:
+        serving, serving_source = hub_serving, "hub_json"
+    else:
+        serving, serving_source = None, None
+
+    checkins: list[tuple[datetime, str]] = []
+    work_submitted: datetime | None = None
+    for event in sorted(
+        snapshot.get("event", ()),
+        key=lambda item: (item.get("ts") or "", number(item.get("id"))),
+    ):
+        moment = parse_ts(event.get("ts"))
+        if moment is None:
+            continue
+        kind = event.get("kind")
+        if kind == "agent_checked_in":
+            payload = json_object(event.get("payload_json")) or {}
+            checkins.append((moment, closed(payload.get("agent")) or "unknown"))
+        elif kind == "work_submitted" and (work_submitted is None or moment < work_submitted):
+            work_submitted = moment
+    first_join = min((moment for moment, _ in checkins), default=None)
+
+    first_assignment_call_log: datetime | None = None
+    for row in snapshot.get("call_log", ()):
+        if row.get("tool") != "await_assignment" or row.get("outcome") != "assignment":
+            continue
+        moment = parse_ts(row.get("finished")) or parse_ts(row.get("started"))
+        if moment is not None and (
+            first_assignment_call_log is None or moment < first_assignment_call_log
+        ):
+            first_assignment_call_log = moment
+    task_ids = {task["id"] for task in snapshot.get("task", ())}
+    assigned = [
+        moment
+        for task_id, moment in telemetry.assigned.items()
+        if not task_ids or task_id in task_ids
+    ]
+    first_assignment_telemetry = min(assigned, default=None)
+    if first_assignment_call_log is not None:
+        first_assignment, assignment_source = first_assignment_call_log, "call_log"
+    elif first_assignment_telemetry is not None:
+        first_assignment, assignment_source = first_assignment_telemetry, "telemetry"
+    else:
+        first_assignment, assignment_source = None, None
+
+    earliest_by_agent: dict[str, datetime] = {}
+    for moment, agent in sorted(checkins):
+        earliest_by_agent.setdefault(agent, moment)
+    eligible = [
+        moment
+        for moment in earliest_by_agent.values()
+        if first_assignment is None or moment <= first_assignment
+    ]
+    all_joined = max(eligible, default=None)
+    task_created = [
+        moment
+        for task in snapshot.get("task", ())
+        if (moment := parse_ts(task.get("created"))) is not None
+    ]
+    first_task_created = min(task_created, default=None)
+    delta = (
+        round((first_assignment_telemetry - first_assignment_call_log).total_seconds(), 3)
+        if first_assignment_telemetry is not None and first_assignment_call_log is not None
+        else None
+    )
+    notes = []
+    if started is None:
+        notes.append("up started unavailable: pass --up-started or --up-log")
+    if serving is None:
+        notes.append("serving time unavailable: pass --up-log or keep hub.json started_at")
+    if first_join is None:
+        notes.append("no agent_checked_in events for this run")
+    if first_assignment is None:
+        notes.append("no await_assignment outcome='assignment' call_log row for this run")
+    if first_assignment_call_log is not None and first_assignment_telemetry is None:
+        notes.append("worker telemetry has no assigned timestamp to cross-check")
+    return {
+        "up_started": iso(started),
+        "up_started_source": started_source,
+        "serving": iso(serving),
+        "serving_source": serving_source,
+        "serving_hub_json": iso(hub_serving),
+        "serving_up_log": iso(log_values["serving"]),
+        "first_join": iso(first_join),
+        "all_joined": iso(all_joined),
+        "work_submitted": iso(work_submitted),
+        "first_task_created": iso(first_task_created),
+        "first_assignment": iso(first_assignment),
+        "first_assignment_source": assignment_source,
+        "first_assignment_call_log": iso(first_assignment_call_log),
+        "first_assignment_telemetry": iso(first_assignment_telemetry),
+        "first_assignment_delta_s": delta,
+        "segments_s": {
+            "up_started_to_serving": seconds(started, serving),
+            "serving_to_all_joined": seconds(serving, all_joined),
+            "all_joined_to_first_assignment": seconds(all_joined, first_assignment),
+            "total_up_started_to_first_assignment": seconds(started, first_assignment),
+        },
+        "notes": notes,
+    }
+
+
+def read_baseline(path: Path) -> Mapping[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ReportInputError(f"cannot read baseline {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ReportInputError(f"baseline {path} is not a hub-report JSON object")
+    return data
+
+
+def baseline_role_rows(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    roles = data.get("roles")
+    if isinstance(roles, list) and roles:
+        return [row for row in roles if isinstance(row, Mapping)]
+    agents = data.get("agents")
+    if isinstance(agents, list):
+        tasks = [row for row in data.get("tasks", []) if isinstance(row, Mapping)]
+        workflow = data.get("workflow")
+        workflow = workflow if isinstance(workflow, Mapping) else None
+        return role_figures(
+            [row for row in agents if isinstance(row, Mapping)],
+            tasks,
+            workflow,
+        )
+    return []
+
+
+def compare_baseline_figures(
+    roles: list[dict[str, Any]],
+    baseline: Mapping[str, Any],
+    baseline_path: Path,
+) -> dict[str, Any]:
+    """Per-role raw and normalized baseline vs run figures with percentage deltas."""
+
+    def index(
+        rows: list[Mapping[str, Any]],
+    ) -> dict[str, tuple[str, dict[tuple[str, str], float | int]]]:
+        indexed: dict[str, tuple[str, dict[tuple[str, str], float | int]]] = {}
+        for row in rows:
+            actor = closed(row.get("actor")) or "unknown"
+            role = closed(row.get("role")) or "unknown"
+            metrics: dict[tuple[str, str], float | int] = {}
+            for scope in ("bytes", "per_task", "per_round"):
+                values = row.get(scope)
+                if not isinstance(values, Mapping):
+                    continue
+                for key in ROLE_BYTE_KEYS:
+                    value = values.get(key)
+                    if isinstance(value, int | float) and not isinstance(value, bool):
+                        metrics[(scope, key)] = (
+                            round(float(value), 3) if scope != "bytes" else value
+                        )
+            indexed[actor] = (role, metrics)
+        return indexed
+
+    baseline_index = index(baseline_role_rows(baseline))
+    run_index = index(roles)
+    actors = list(run_index) + sorted(set(baseline_index) - set(run_index))
+    rows = []
+    for actor in actors:
+        role = (
+            run_index.get(actor, ("unknown", {}))[0]
+            if actor in run_index
+            else baseline_index[actor][0]
+        )
+        for scope, normalization in (
+            ("bytes", "raw"),
+            ("per_task", "per_task"),
+            ("per_round", "per_round"),
+        ):
+            for metric in ROLE_BYTE_KEYS:
+                before = baseline_index.get(actor, ("unknown", {}))[1].get((scope, metric))
+                after = run_index.get(actor, ("unknown", {}))[1].get((scope, metric))
+                delta_pct = (
+                    round((float(after) - float(before)) / float(before) * 100, 1)
+                    if before is not None and after is not None and before != 0
+                    else None
+                )
+                rows.append(
+                    {
+                        "actor": actor,
+                        "role": role,
+                        "normalization": normalization,
+                        "metric": metric,
+                        "baseline": before,
+                        "run": after,
+                        "delta_pct": delta_pct,
+                    }
+                )
+    base_workflow = baseline.get("workflow")
+    base_workflow = base_workflow if isinstance(base_workflow, Mapping) else {}
+    base_report = baseline.get("report")
+    base_report = base_report if isinstance(base_report, Mapping) else {}
+    return {
+        "path": str(baseline_path),
+        "baseline": {
+            "run_id": closed(base_workflow.get("run_id")),
+            "workflow_id": closed(base_workflow.get("id")),
+            "state_dir": base_report.get("state_dir")
+            if isinstance(base_report.get("state_dir"), str)
+            else None,
+        },
+        "rows": rows,
+    }
+
+
+def filter_agents_for_run(snapshot: dict[str, Any], telemetry: Telemetry) -> None:
+    """Drop agent rows unrelated to the selected run on a reused hub."""
+
+    relevant: set[str] = {ALICE}
+    for task in snapshot.get("task", ()):
+        assignee = task.get("assignee")
+        if isinstance(assignee, str):
+            relevant.add(assignee)
+    for row in snapshot.get("call_log", ()):
+        actor = closed(row.get("actor"))
+        if actor:
+            relevant.add(actor)
+    relevant.update(telemetry.calls)
+    relevant.update(telemetry.heartbeats)
+    for event in snapshot.get("event", ()):
+        if event.get("kind") != "agent_checked_in":
+            continue
+        payload = json_object(event.get("payload_json")) or {}
+        agent = closed(payload.get("agent"))
+        if agent:
+            relevant.add(agent)
+    snapshot["agent"] = [row for row in snapshot.get("agent", []) if row.get("name") in relevant]
+
+
 def build_report(
     state_dir: Path,
     *,
     telemetry_paths: list[Path] | None = None,
     labels: bool = True,
     now: datetime | None = None,
+    run_id: str | None = None,
+    setup_timing: bool = False,
+    up_started: datetime | None = None,
+    up_log: Path | None = None,
+    baseline_path: Path | None = None,
 ) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     database_path = state_dir / "hub.db"
-    snapshot = read_database(database_path)
+    snapshot = read_database(database_path, run_id=run_id)
+    workflow_row = snapshot["workflow"][0] if snapshot["workflow"] else None
+    telemetry_task_ids: set[str] | None = None
+    telemetry_window: Interval | None = None
+    if run_id is not None and workflow_row is not None:
+        telemetry_task_ids = {task["id"] for task in snapshot["task"]}
+        telemetry_window = run_time_window(workflow_row, snapshot["decision"], now)
     paths = default_telemetry(state_dir) if telemetry_paths is None else telemetry_paths
-    telemetry = read_telemetry(paths)
+    telemetry = read_telemetry(
+        paths,
+        task_ids=telemetry_task_ids,
+        window=telemetry_window,
+    )
+    if run_id is not None:
+        filter_agents_for_run(snapshot, telemetry)
     tasks = task_figures(snapshot, telemetry, now)
     agents = agent_figures(snapshot, telemetry, tasks, now, state_dir=state_dir)
     workflow = workflow_figures(snapshot, tasks, now)
@@ -1088,7 +1786,10 @@ def build_report(
                     check["name"] = None
         for task in tasks:
             task["title"] = None
-    return {
+    per_tool = tool_figures(snapshot, telemetry)
+    roles = role_figures(agents, tasks, workflow)
+    restart_overhead = restart_overhead_figures(snapshot, telemetry)
+    report: dict[str, Any] = {
         "report": {
             "generated_at": iso(now),
             "state_dir": str(state_dir),
@@ -1101,10 +1802,25 @@ def build_report(
         },
         "workflow": workflow,
         "agents": agents,
+        "roles": roles,
+        "per_tool": per_tool,
+        "restart_overhead": restart_overhead,
         "tasks": tasks,
         "stalls": stalls,
         "totals": totals(agents),
     }
+    if setup_timing:
+        report["setup_timing"] = setup_timing_figures(
+            state_dir,
+            snapshot,
+            telemetry,
+            up_started=up_started,
+            up_log=up_log,
+        )
+    if baseline_path is not None:
+        baseline = read_baseline(baseline_path)
+        report["baseline_comparison"] = compare_baseline_figures(roles, baseline, baseline_path)
+    return report
 
 
 # -- rendering ----------------------------------------------------------------
@@ -1214,6 +1930,209 @@ def stall_lines(stalls: list[Mapping[str, Any]]) -> list[str]:
         lines.append(f"  - {stall['agent']}: {state}, since {show(stall['started'])}")
         lines.append(f"    {'; '.join(facts)}")
     return lines
+
+
+def _format_number(value: Any) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return show(value)
+    if isinstance(value, float):
+        return str(int(value)) if value.is_integer() else f"{value:.1f}"
+    return str(value)
+
+
+def _format_seconds(value: Any) -> str:
+    if value is None:
+        return "-"
+    return f"{float(value):.3f}s"
+
+
+def tool_rows(report: Mapping[str, Any]) -> tuple[list[str], list[list[str]]]:
+    header = [
+        "boundary",
+        "actor",
+        "tool",
+        "calls",
+        "bytes_in",
+        "bytes_out",
+        "content_bytes",
+        "repeat_bytes",
+        "out/call",
+        "empty_outcomes",
+    ]
+    rows = []
+    for item in report.get("per_tool", []):
+        share = item.get("empty_outcome_share")
+        empty = str(item["empty_outcomes"])
+        if share is not None and item["calls"]:
+            empty = f"{empty} ({share:.0%})"
+        rows.append(
+            [
+                show(item["boundary"]),
+                show(item["actor"]),
+                show(item["tool"]),
+                show(item["calls"]),
+                show(item["bytes_in"]),
+                show(item["bytes_out"]),
+                show(item["content_bytes"]),
+                show(item["repeat_bytes"]),
+                f"{item['out_per_call']:.1f}" if item.get("out_per_call") is not None else "-",
+                empty,
+            ]
+        )
+    return header, rows
+
+
+def role_rows(report: Mapping[str, Any]) -> tuple[list[str], list[list[str]]]:
+    header = [
+        "actor",
+        "role",
+        "tasks",
+        "rounds",
+        "calls",
+        "heartbeats",
+        "mcp_in",
+        "mcp_out",
+        "content",
+        "repeat",
+        "a2a_in",
+        "a2a_out",
+    ]
+    rows = []
+    for item in report.get("roles", []):
+        values = item["bytes"]
+        rows.append(
+            [
+                show(item["actor"]),
+                show(item["role"]),
+                show(item["tasks"]),
+                show(item["rounds"]),
+                show(item["calls"]),
+                show(item["heartbeats"]),
+                show(values["mcp_bytes_in"]),
+                show(values["mcp_bytes_out"]),
+                show(values["mcp_content_bytes"]),
+                show(values["mcp_repeat_bytes"]),
+                show(values["a2a_bytes_in"]),
+                show(values["a2a_bytes_out"]),
+            ]
+        )
+    return header, rows
+
+
+def normalized_role_rows(report: Mapping[str, Any]) -> tuple[list[str], list[list[str]]]:
+    header = [
+        "actor",
+        "per",
+        "mcp_bytes_in",
+        "mcp_bytes_out",
+        "mcp_content_bytes",
+        "mcp_repeat_bytes",
+        "a2a_bytes_in",
+        "a2a_bytes_out",
+    ]
+    rows = []
+    for item in report.get("roles", []):
+        for label, key in (("task", "per_task"), ("round", "per_round")):
+            values = item.get(key) or {}
+            rows.append(
+                [
+                    show(item["actor"]),
+                    label,
+                    *(_format_number(values.get(metric)) for metric in ROLE_BYTE_KEYS),
+                ]
+            )
+    return header, rows
+
+
+def restart_rows(report: Mapping[str, Any]) -> tuple[list[str], list[list[str]]]:
+    header = [
+        "actor",
+        "extra_joins",
+        "guide_calls",
+        "calls",
+        "mcp_in",
+        "mcp_out",
+        "content",
+        "repeat",
+        "a2a_in",
+        "a2a_out",
+    ]
+    rows = []
+    for item in report.get("restart_overhead", {}).get("actors", []):
+        values = item["bytes"]
+        rows.append(
+            [
+                show(item["actor"]),
+                show(item["extra_joins"]),
+                show(item["guide_calls_after_rejoin"]),
+                show(item["calls"]),
+                show(values["mcp_bytes_in"]),
+                show(values["mcp_bytes_out"]),
+                show(values["mcp_content_bytes"]),
+                show(values["mcp_repeat_bytes"]),
+                show(values["a2a_bytes_in"]),
+                show(values["a2a_bytes_out"]),
+            ]
+        )
+    return header, rows
+
+
+def setup_timing_lines(timing: Mapping[str, Any]) -> list[str]:
+    segments = timing["segments_s"]
+    lines = [
+        f"up started: {show(timing['up_started'])} ({show(timing['up_started_source'])})",
+        f"serving: {show(timing['serving'])} ({show(timing['serving_source'])}; hub.json "
+        f"{show(timing['serving_hub_json'])}, up log {show(timing['serving_up_log'])})",
+        f"first join: {show(timing['first_join'])}",
+        f"all joined: {show(timing['all_joined'])}",
+        f"work submitted: {show(timing['work_submitted'])}",
+        f"first task created: {show(timing['first_task_created'])}",
+        f"first assignment: {show(timing['first_assignment'])} "
+        f"({show(timing['first_assignment_source'])}; telemetry "
+        f"{show(timing['first_assignment_telemetry'])}, delta "
+        f"{_format_seconds(timing['first_assignment_delta_s'])})",
+        "segments:",
+        f"  up_started -> serving: {_format_seconds(segments['up_started_to_serving'])}",
+        f"  serving -> all_joined: {_format_seconds(segments['serving_to_all_joined'])}",
+        f"  all_joined -> first_assignment: "
+        f"{_format_seconds(segments['all_joined_to_first_assignment'])}",
+        f"  total up_started -> first_assignment: "
+        f"{_format_seconds(segments['total_up_started_to_first_assignment'])}",
+    ]
+    for note in timing.get("notes", []):
+        lines.append(f"  - note: {note}")
+    return lines
+
+
+def baseline_summary(comparison: Mapping[str, Any]) -> str:
+    base = comparison.get("baseline", {})
+    name = base.get("run_id") or base.get("workflow_id") or "-"
+    state = base.get("state_dir")
+    text = f"Baseline: {name}"
+    if state:
+        text += f" from {state}"
+    return text
+
+
+def baseline_rows(comparison: Mapping[str, Any]) -> tuple[list[str], list[list[str]]]:
+    header = ["actor", "role", "metric", "normalization", "baseline", "run", "delta"]
+    rows = []
+    for item in comparison.get("rows", []):
+        delta = item.get("delta_pct")
+        rows.append(
+            [
+                show(item.get("actor")),
+                show(item.get("role")),
+                show(item.get("metric")),
+                show(item.get("normalization")),
+                _format_number(item.get("baseline")),
+                _format_number(item.get("run")),
+                f"{float(delta):+.1f}%" if delta is not None else "-",
+            ]
+        )
+    return header, rows
 
 
 def plain_table(header: list[str], rows: list[list[str]]) -> list[str]:
@@ -1363,6 +2282,29 @@ def render_text(report: Mapping[str, Any], markdown: bool = False) -> str:
         "MCP = tool arguments/results at the model's context boundary; A2A = HTTP bodies "
         "between worker-mcp and the hub.",
         "",
+        heading("Role totals"),
+        "",
+    ]
+    lines += table(*role_rows(report)) if report.get("roles") else ["No role figures."]
+    lines += ["", heading("Normalized roles"), ""]
+    lines += table(*normalized_role_rows(report)) if report.get("roles") else ["No role figures."]
+    lines += [
+        "",
+        "Role bytes are raw totals; normalized rows divide each byte metric by that "
+        "actor's tasks (Alice: all tasks in the run) or by the run's review rounds.",
+        "",
+        heading("Per-tool calls"),
+        "",
+    ]
+    lines += table(*tool_rows(report)) if report.get("per_tool") else ["No tool calls."]
+    lines += [
+        "",
+        "Per-tool calls exclude heartbeats (reported under Agents) and group by boundary: "
+        "mcp rows come from call_log for Alice and from worker telemetry where present, "
+        "while call_log a2a rows show the worker-hub wire beside them. out/call is "
+        "bytes_out per call; empty_outcomes counts timeout/null_event outcomes with their "
+        "share of calls.",
+        "",
         heading("Tasks"),
         "",
     ]
@@ -1376,6 +2318,28 @@ def render_text(report: Mapping[str, Any], markdown: bool = False) -> str:
         "still heartbeat. A long non-hub command can cause it; it does not prove a "
         "provider fault. Lost (heartbeat gone) and done are reported above.",
     ]
+    if report.get("setup_timing"):
+        lines += ["", heading("Setup timing"), ""]
+        for line in setup_timing_lines(report["setup_timing"]):
+            if markdown:
+                line = md_cell(line) if line.startswith("  ") else "- " + md_cell(line)
+            lines.append(line)
+    restart = report.get("restart_overhead")
+    if isinstance(restart, Mapping) and restart.get("present"):
+        lines += ["", heading("Restart overhead"), ""]
+        lines += table(*restart_rows(report))
+        lines += [
+            "",
+            "Extra join calls after an actor's first join, and get_role_guide calls after "
+            "the first rejoin, broken out separately; they remain included in the run's "
+            "role and per-tool figures.",
+        ]
+    comparison = report.get("baseline_comparison")
+    if isinstance(comparison, Mapping):
+        lines += ["", heading("Baseline comparison"), ""]
+        lines.append(baseline_summary(comparison))
+        lines.append("")
+        lines += table(*baseline_rows(comparison))
     return "\n".join(lines) + "\n"
 
 
@@ -1408,6 +2372,13 @@ def status_state_dir(hub: str | None) -> Path:
     return Path(state)
 
 
+def iso_argument(value: str) -> datetime:
+    moment = parse_ts(value)
+    if moment is None:
+        raise argparse.ArgumentTypeError(f"invalid ISO-8601 timestamp: {value!r}")
+    return moment
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1420,12 +2391,40 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME|HUB_ID|CHECKOUT",
         help="with no --state-dir, report this hub instead of this checkout's",
     )
+    parser.add_argument(
+        "--run-id",
+        metavar="RUN_ID",
+        help="report only the workflow with this run_id (isolates one run in a multi-run hub)",
+    )
     parser.add_argument("--format", choices=("text", "json", "md"), default="text")
     parser.add_argument(
         "--telemetry",
         action="append",
         type=Path,
         help="a worker HUB_TELEMETRY_LOG (repeatable); default: *-telemetry.jsonl beside it",
+    )
+    parser.add_argument(
+        "--setup-timing",
+        action="store_true",
+        help="report robomate-up-to-first-assignment milestone timings",
+    )
+    parser.add_argument(
+        "--up-started",
+        metavar="ISO-8601",
+        type=iso_argument,
+        help="with --setup-timing: the `stage command started at` time from robomate up stderr",
+    )
+    parser.add_argument(
+        "--up-log",
+        metavar="PATH",
+        type=Path,
+        help="with --setup-timing: captured robomate up stderr to parse stage timestamps from",
+    )
+    parser.add_argument(
+        "--compare-baseline",
+        metavar="PATH.json",
+        type=Path,
+        help="compare this run's per-role raw and normalized bytes against a saved report JSON",
     )
     parser.add_argument(
         "--no-labels",
@@ -1454,8 +2453,31 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         log(f"no telemetry file at {missing[0]}")
         return 2
+    up_log = args.up_log.expanduser() if args.up_log is not None else None
+    if up_log is not None and not up_log.is_file():
+        log(f"no up log at {up_log}")
+        return 2
+    baseline_path = (
+        args.compare_baseline.expanduser() if args.compare_baseline is not None else None
+    )
+    if baseline_path is not None and not baseline_path.is_file():
+        log(f"no baseline file at {baseline_path}")
+        return 2
+    setup_timing = args.setup_timing or args.up_started is not None or up_log is not None
     try:
-        report = build_report(state_dir, telemetry_paths=args.telemetry, labels=not args.no_labels)
+        report = build_report(
+            state_dir,
+            telemetry_paths=args.telemetry,
+            labels=not args.no_labels,
+            run_id=args.run_id,
+            setup_timing=setup_timing,
+            up_started=args.up_started,
+            up_log=up_log,
+            baseline_path=baseline_path,
+        )
+    except ReportInputError as exc:
+        log(str(exc))
+        return 2
     except (OSError, sqlite3.Error) as exc:
         log(f"could not read hub state: {exc}")
         return 1
