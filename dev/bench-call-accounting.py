@@ -381,9 +381,7 @@ async def _run_mode(args: argparse.Namespace, accounting: bool) -> ModeResult:
                     for index, name in enumerate(workers)
                 ]
                 held_tasks = [
-                    asyncio.create_task(held_stream(name, deadline))
-                    for name in HELD_WORKERS
-                    if name in workers
+                    asyncio.create_task(held_stream(name, deadline)) for name in HELD_WORKERS
                 ]
                 burst_task = asyncio.create_task(burst_loop(deadline))
                 await asyncio.gather(
