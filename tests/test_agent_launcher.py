@@ -5806,14 +5806,15 @@ def test_post_run_claude_allow_rules_use_forge_api_branch_check(
     checkout = (tmp_path / "checkout").resolve()
     checkout.mkdir()
     git(checkout, "init", "-q")
-    git(checkout, "remote", "add", "origin", hub["origin"])
+    origin = str(tmp_path / "local.git") if hub["origin"].startswith("/") else hub["origin"]
+    git(checkout, "remote", "add", "origin", origin)
     state = (tmp_path / "hub" / "state").resolve()
     token_file = (tmp_path / "hub" / "token" / "token").resolve()
     token_file.parent.mkdir(parents=True)
     token_file.write_text("secret-token-value\n", encoding="utf-8")
     logs_dir = (tmp_path / "logs").resolve()
     logs_dir.mkdir()
-    manifest = {"hub": {"hub_id": HUB, "checkout": str(checkout), **hub}}
+    manifest = {"hub": {"hub_id": HUB, "checkout": str(checkout), **hub, "origin": origin}}
     argv = CLI.post_run_claude_argv(
         ["claude"],
         checkout,
