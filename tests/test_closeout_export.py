@@ -124,7 +124,7 @@ def test_status_is_pure_even_after_deadline(store: HubStore, frozen_clock: Froze
         before = list(connection.iterdump())
     status = store.status_summary()["closeout"]
     assert status["missing"] == [
-        {"author": "alice", "reason": "awaiting_report"},
+        {"author": "alice", "reason": "awaiting_orchestrator_report"},
         {"author": "bob", "reason": "deadline_expired"},
         {"author": "charlie", "reason": "deadline_expired"},
     ]

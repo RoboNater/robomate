@@ -959,6 +959,8 @@ release; a worker report queues its `closeout_report_submitted` inbox event in
 that same transaction, while an orchestrator report returns its receipt without
 an inbox event (#610). Existing MCP/A2A byte accounting includes these
 operations.
+An unsubmitted orchestrator report is shown as `awaiting_orchestrator_report`.
+The `awaiting_report` status tracks workers still expected during collection.
 Known loaded hub/operator credential values are rejected without echoing them
 in errors or logs; this does not detect all secrets. Omit credentials and raw
 transcripts. Reports are untrusted data and confer no operator authority.
@@ -1219,7 +1221,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `get_statement(sha)` | worker, orchestrator | **new** (#9) |
 | `start_workflow` | orchestrator | Starts a queued workflow or creates one from a statement |
 | `get_state` | orchestrator | adds run summary, queue, close-out status, listening state; compact by default |
-| `wait_for_event` | orchestrator | new event kinds `work_submitted`, `user_answered` (payload `question_id`, `answer`; #129), `ci_settled` (payload `workflow_id`, `pr_url`, `head_sha`, `ci`, `checks`; #621), and `ci_watch_expired` (payload `workflow_id`, `pr_url`, `head_sha`, `deadline`; #621); waits use the joined session’s hold cap (§9.2) |
+| `wait_for_event` | orchestrator | new event kinds `work_submitted`, `user_answered` (payload `question_id`, `answer`; #129), `ci_settled` (payload `workflow_id`, `pr_url`, `head_sha`, `ci`, `checks`; #621), `ci_watch_expired` (payload `workflow_id`, `pr_url`, `head_sha`, `deadline`; #621), and `orchestrator_action_due` (#937); waits use the joined session’s hold cap (§9.2) |
 | `assign_task` | orchestrator | adds `statement_sha256` and role `closeout` (hub snapshots and appends pending findings and steps); refuses incompatible standing role (-32602, naming the agent's standing role; #238); refused (-32002) while `escalated`, naming the open question ids (#132) |
 | `reply`, `set_task_state`, `release_agent`, `log_decision` | orchestrator | unchanged |
 | `set_workflow_status` | orchestrator | `done` requires `run_id`, fresh delivery evidence and typed close-out (§7.3); `escalated` refused (-32602), since only `ask_user` escalates; leaving `escalated` refused (-32002) while any operator question is open, and its decision row distinguishes answered and withdrawn questions, each tied to it by `operator_question.resumed_by` (DB schema v16); with none open, a legacy escalation resumes (#132) |
@@ -1229,6 +1231,14 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` |
 | `robomate answer <id> <text>` / `--option N` | operator (CLI, not MCP) | **new** (#130): answers one question through `hub.answer` with the operator credential and prints a confirmation; `robomate status` shows the open-question count |
 | `robomate agent replace <agent> --model <id> [--harness <h>] [--hub <name>]` | operator (CLI only) | `hub.replace_agent` fences a worker's session and reserves its live-run task for a fresh join from its worktree (#907). |
+
+When the orchestrator polls an idle inbox, the hub can deliver
+`orchestrator_action_due` for an active run with an approved head, no open
+task, and no open operator question. The `gate_recheck_due` reason prompts a
+fresh gate read when no CI watch is active. The `closeout_assignment_due`
+reason prompts WRAP-UP when worker collection is settled and CLOSE-OUT needs
+assignment. The event carries the run identity and is advisory. MERGE and
+CLOSE-OUT still use their existing evidence and task-chain source.
 
 Stop the predecessor before letting another process write to the worktree.
 Fencing rejects hub calls but cannot stop local edits. The harness defaults to
