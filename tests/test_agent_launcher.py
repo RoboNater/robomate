@@ -10201,9 +10201,9 @@ def test_doctor_shares_opencode_login_and_removes_the_private_copy(
         monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
 
     assert invoke(words, programs=programs(area), reader=no_hub()) == 0
-    exported, imported, logged_out = [
-        json.loads(line) for line in auth_log.read_bytes().splitlines()
-    ]
+    records = [json.loads(line) for line in auth_log.read_bytes().splitlines()]
+    assert len(records) == 3
+    exported, imported, logged_out = records
     provider = None if skip_prompt else "provider"
     assert exported["argv"] == ["auth", "export", "--standalone"] + ([provider] if provider else [])
     assert exported["data_home"] == str(source)
