@@ -3,8 +3,8 @@ name: Build Installer
 on:
   push:
     tags:
-      - "v*"
-      - "installer-v*"
+      - 'v*'
+      - 'installer-v*'
   release:
     types: [published]
   workflow_dispatch:
