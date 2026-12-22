@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
-from typing import Any, Optional, List, Dict, Union
+from typing import Any
+
 from pydantic import BaseModel
+
 
 @dataclass
 class AgentCapabilities:
