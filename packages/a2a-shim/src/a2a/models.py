@@ -48,7 +48,7 @@ class JSONRPCError(BaseModel):
     code: int = -32000
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "JSONRPCError":
+    def model_validate(cls: type["JSONRPCError"], obj: Any, *args: Any, **kwargs: Any) -> "JSONRPCError":
         if isinstance(obj, dict):
             # For errors, we typically get the error object directly in a JSON-RPC response
             # but some callers might wrap it.
@@ -154,7 +154,7 @@ class SendMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendMessageRequest":
+    def model_validate(cls: type["SendMessageRequest"], obj: Any, *args: Any, **kwargs: Any) -> "SendMessageRequest":
         if isinstance(obj, dict):
             # Handle full JSON-RPC envelope by extracting params
             params = obj.get("params", obj)
@@ -178,7 +178,7 @@ class SendStreamingMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendStreamingMessageRequest":
+    def model_validate(cls: type["SendStreamingMessageRequest"], obj: Any, *args: Any, **kwargs: Any) -> "SendStreamingMessageRequest":
         if isinstance(obj, dict):
             params = obj.get("params", obj)
             if isinstance(params, dict):
@@ -197,7 +197,7 @@ class GetTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "GetTaskRequest":
+    def model_validate(cls: type["GetTaskRequest"], obj: Any, *args: Any, **kwargs: Any) -> "GetTaskRequest":
         if isinstance(obj, dict):
             params = obj.get("params", obj)
             if isinstance(params, dict):
@@ -216,7 +216,7 @@ class CancelTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "CancelTaskRequest":
+    def model_validate(cls: type["CancelTaskRequest"], obj: Any, *args: Any, **kwargs: Any) -> "CancelTaskRequest":
         if isinstance(obj, dict):
             params = obj.get("params", obj)
             if isinstance(params, dict):
