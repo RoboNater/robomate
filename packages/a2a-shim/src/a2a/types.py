@@ -101,10 +101,14 @@ class TaskState:
     message: Message
 
 @dataclass
+class TaskStatus:
+    state: TaskState
+
+@dataclass
 class Task:
     id: str
     context_id: str
-    status: TaskState
+    status: TaskStatus
     history: list[Message] | None = None
     artifacts: list[Any] | None = None
     metadata: dict[str, Any] | None = None
