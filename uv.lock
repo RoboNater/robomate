@@ -43,7 +43,7 @@ http-server = [
 
 [[package]]
 name = "agent-hub"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/hub" }
 dependencies = [
     { name = "a2a-sdk", extra = ["http-server"] },
@@ -66,7 +66,7 @@ requires-dist = [
 
 [[package]]
 name = "agent-hub-common"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/common" }
 dependencies = [
     { name = "pydantic" },
@@ -1083,7 +1083,7 @@ wheels = [
 
 [[package]]
 name = "robomate"
-version = "0.3.0"
+version = "0.4.0"
 source = { virtual = "." }
 dependencies = [
     { name = "agent-hub" },
@@ -1124,7 +1124,7 @@ dev = [
 
 [[package]]
 name = "robomate-cli"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "agent-hub" },
@@ -1143,7 +1143,7 @@ requires-dist = [
 
 [[package]]
 name = "robomate-win32-compat"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/win32_compat" }
 
 [[package]]
@@ -1356,7 +1356,7 @@ wheels = [
 
 [[package]]
 name = "worker-mcp"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "packages/worker_mcp" }
 dependencies = [
     { name = "a2a-sdk" },

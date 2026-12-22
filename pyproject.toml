@@ -1,6 +1,6 @@
 [project]
 name = "robomate"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local hub that coordinates AI coding agents from issue to merged PR"
 license = "MIT"
 license-files = ["LICENSE"]

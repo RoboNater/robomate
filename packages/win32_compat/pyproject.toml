@@ -1,6 +1,6 @@
 [project]
 name = "robomate-win32-compat"
-version = "0.3.0"
+version = "0.4.0"
 description = "ctypes stand-in for the pywin32 calls mcp makes (#181)"
 readme = "README.md"
 license = "MIT"
