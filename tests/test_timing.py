@@ -14,6 +14,7 @@ from timing import (
     DB_LATENCY_ENV,
     LIVENESS_S,
     FrozenClock,
+    HeartbeatTimer,
     db_latency,
     db_latency_s,
     wait_until,
@@ -162,3 +163,53 @@ def test_db_latency_sleeps_before_each_transaction(
         transaction()
     assert slept == [0.05, 0.05]
     assert hub_database.connect is sqlite3.connect
+
+
+async def test_heartbeat_timer_ignores_matching_retry_backoffs(
+    monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
+) -> None:
+    """#1048 A1: HeartbeatTimer intercepts only _heartbeat_loop's own sleep.
+
+    With backoff_factor_s=0.01 and max_retries=2, retry 2 sleeps 0.02 s, which
+    equals heartbeat_s=0.02. Neither a failing heartbeat's retries inside
+    worker-heartbeat-<agent> nor a hub-gone-first detach() retry may park on
+    the heartbeat gate.
+    """
+    import httpx
+    from agent_hub_common import AgentProfile
+    from worker_mcp.client import WorkerHubClient
+    from worker_mcp.config import WorkerSettings
+
+    timer = HeartbeatTimer(monkeypatch)
+    attempts = 0
+
+    def fail_transport(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("hub gone")
+
+    settings = WorkerSettings(
+        hub_url="http://127.0.0.1:9",
+        token="test-token",
+        agent_name="bob",
+        profile=AgentProfile(harness="codex"),
+        heartbeat_s=0.02,
+        max_retries=2,
+        backoff_factor_s=0.01,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(fail_transport), base_url=settings.hub_url
+    ) as http_client:
+        client = WorkerHubClient(settings, http_client=http_client)
+        client.context_id = "ctx-1"
+        client.start_heartbeat()
+        try:
+            # Retry backoff inside worker-heartbeat-bob must not deadlock.
+            await asyncio.wait_for(timer.tick(frozen_clock, settings.heartbeat_s), LIVENESS_S)
+            assert attempts == 3
+            # Hub-gone-first detach() retry must not park on the heartbeat gate.
+            attempts = 0
+            await asyncio.wait_for(client.close(), LIVENESS_S)
+            assert attempts == 3
+        finally:
+            await client.stop_heartbeat()

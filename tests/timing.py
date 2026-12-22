@@ -11,12 +11,15 @@
 
 import asyncio
 import os
+import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from sqlite3 import Connection
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from agent_hub import database as hub_database
@@ -138,3 +141,49 @@ def db_latency(latency_s: float) -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(hub_database, "connect", slow_connect)
         yield
+
+
+class HeartbeatTimer:
+    """Drive `WorkerHubClient._heartbeat_loop`'s sleep without touching retries (#1048).
+
+    Patching `worker_client.asyncio.sleep` by matching `delay == heartbeat_s`
+    deadlocks whenever `_request_with_retry` (including during shutdown
+    `detach()` or a heartbeat's own retry) sleeps for a backoff that equals
+    `heartbeat_s`. Checking the caller's code object intercepts only the
+    heartbeat loop's own timer sleep and passes every other sleep through to
+    real `asyncio.sleep`.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from worker_mcp import client as worker_client
+        from worker_mcp.client import WorkerHubClient
+
+        self.parked = asyncio.Event()
+        self.release = asyncio.Event()
+        self._heartbeat_code = WorkerHubClient._heartbeat_loop.__code__
+        real_sleep = asyncio.sleep
+
+        def gated_sleep(delay: float) -> Coroutine[Any, Any, None]:
+            if sys._getframe(1).f_code is self._heartbeat_code:
+                return self._wait()
+            return real_sleep(delay)
+
+        monkeypatch.setattr(
+            worker_client,
+            "asyncio",
+            SimpleNamespace(**{**vars(asyncio), "sleep": gated_sleep}),
+        )
+
+    async def _wait(self) -> None:
+        self.parked.set()
+        await self.release.wait()
+        self.release.clear()
+
+    async def tick(self, frozen_clock: FrozenClock, step_s: float) -> None:
+        """Advance `frozen_clock` by `step_s` and wait for one heartbeat cycle."""
+
+        await wait_until(self.parked.is_set, "bridge heartbeat timer parked")
+        self.parked.clear()
+        frozen_clock.advance(step_s)
+        self.release.set()
+        await wait_until(self.parked.is_set, "bridge heartbeat accepted")

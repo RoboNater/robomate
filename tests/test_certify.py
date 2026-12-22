@@ -24,7 +24,7 @@ from agent_hub_common.discovery import HubEndpoint
 from robomate import certify, certify_probe, endurance
 from robomate.certify_report import Attempt, Configuration, record
 from robomate.mcp_probe import bridge_session
-from timing import LIVENESS_S, FrozenClock, wait_until
+from timing import LIVENESS_S, FrozenClock, HeartbeatTimer
 from worker_mcp import client as worker_client
 from worker_mcp import telemetry as worker_telemetry
 from worker_mcp.client import WorkerHubClient
@@ -763,16 +763,14 @@ async def test_certifier_pause_crosses_deadline_without_failing(
 async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:
-    cfg = configuration(harness=harness, hold_s=3, lost_after_s=8)
+    cfg = configuration(harness=harness, hold_s=3, lost_after_s=6)
     attempt = Attempt(uuid4().hex, cfg, "Join")
     root = tmp_path / attempt.identity
     announced = asyncio.Event()
-    timer_parked = asyncio.Event()
-    timer_tick = asyncio.Event()
     pauses: asyncio.Queue[float] = asyncio.Queue()
     launch: dict[str, Any] = {}
-    heartbeat_s = 1.0
-    long_work_s = 10
+    heartbeat_s = 2.0
+    long_work_s = 8
     min_elapsed_s = 15
 
     def announce(
@@ -811,20 +809,8 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
 
         await real_pause(duration, live, sample)
 
-    async def _timer_sleep(delay: float) -> None:
-        if delay == heartbeat_s:
-            timer_parked.set()
-            await timer_tick.wait()
-            timer_tick.clear()
-        else:
-            await asyncio.sleep(delay)
-
     async def tick() -> None:
-        await wait_until(timer_parked.is_set, "bridge heartbeat timer parked")
-        timer_parked.clear()
-        frozen_clock.advance(heartbeat_s)
-        timer_tick.set()
-        await wait_until(timer_parked.is_set, "bridge heartbeat accepted")
+        await heartbeat_timer.tick(frozen_clock, heartbeat_s)
 
     async def advance_pause() -> None:
         frozen_clock.advance(await pauses.get())
@@ -866,13 +852,15 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     monkeypatch.setattr(certify_probe, "run", run_probe_command)
     monkeypatch.setattr(worker_telemetry, "monotonic", lambda: frozen_clock.elapsed)
     monkeypatch.setattr(worker_telemetry, "_timestamp", lambda: frozen_clock().isoformat())
-    monkeypatch.setattr(
-        worker_client, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": _timer_sleep})
-    )
+    heartbeat_timer = HeartbeatTimer(monkeypatch)
 
-    async with asyncio.timeout(LIVENESS_S), asyncio.TaskGroup() as group:
+    # Bound each phase with LIVENESS_S and the full 3-cycle attempt with
+    # 3 * LIVENESS_S so 250 ms DB-latency runs have headroom while any hung
+    # phase still fails within LIVENESS_S (#1048).
+    async with asyncio.timeout(3 * LIVENESS_S), asyncio.TaskGroup() as group:
         group.create_task(certify._attempt(root, attempt))
-        await announced.wait()
+        async with asyncio.timeout(LIVENESS_S):
+            await announced.wait()
         worktree = launch["worktree"]
         env = _bridge_env(cfg, launch["info"], launch["telemetry"])
         env["HUB_HEARTBEAT_S"] = str(heartbeat_s)
@@ -896,61 +884,66 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 assert isinstance(payload, dict)
                 return payload
 
-            joined = await call("join", name=certify.AGENT, role="implementer")
-            assert joined["cwd_inside_workspace"]
-            assert await call("await_assignment", timeout_s=0) == {"timeout": True}
-            await advance_pause()
+            async with asyncio.timeout(LIVENESS_S):
+                joined = await call("join", name=certify.AGENT, role="implementer")
+                assert joined["cwd_inside_workspace"]
+                assert await call("await_assignment", timeout_s=0) == {"timeout": True}
+                await advance_pause()
             store = launch["store"]
             task_ids: list[str] = []
             cycle_2_instructions = ""
             cycle_instructions: list[str] = []
             for cycle in range(1, 4):
-                task = await call("await_assignment", timeout_s=LIVENESS_S)
-                task_id = task["task_id"]
-                task_ids.append(task_id)
-                cycle_instructions.append(store.get_task(task_id).instructions)
-                if cycle == 1:
-                    question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
-                    assert await call("ask_orchestrator", timeout_s=0, **question) == {
-                        "timeout": True
-                    }
-                    assert (
-                        "Approved"
-                        in (await call("ask_orchestrator", timeout_s=LIVENESS_S, **question))[
-                            "reply"
-                        ]
-                    )
-                elif cycle == 2:
-                    cycle_2_instructions = cycle_instructions[-1]
-                    assert store.sweep(cfg.lost_after_s) == []
-                    for _ in range(long_work_s):
-                        await tick()
-                        assert store.sweep(cfg.lost_after_s) == []
-                else:
-                    with monkeypatch.context() as patch:
-                        patch.chdir(worktree)
-                        certify_probe.main(
-                            attempt.identity,
-                            cfg.gitlab_host,
-                            cfg.token_probe,
-                            str(launch["synthetic"]),
+                async with asyncio.timeout(LIVENESS_S):
+                    task = await call("await_assignment", timeout_s=LIVENESS_S)
+                    task_id = task["task_id"]
+                    task_ids.append(task_id)
+                    cycle_instructions.append(store.get_task(task_id).instructions)
+                    if cycle == 1:
+                        question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
+                        assert await call("ask_orchestrator", timeout_s=0, **question) == {
+                            "timeout": True
+                        }
+                        assert (
+                            "Approved"
+                            in (await call("ask_orchestrator", timeout_s=LIVENESS_S, **question))[
+                                "reply"
+                            ]
                         )
-                await call(
-                    "submit_result",
-                    task_id=task_id,
-                    result={
-                        "outcome": "completed",
-                        "summary": f"Completed cycle {cycle}",
-                        "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
-                        "head_sha": "0123456789abcdef0123456789abcdef01234567",
-                    },
-                )
-                if cycle == 1:
-                    await tick()
-                    assert await call("await_assignment", timeout_s=cfg.hold_s) == {"timeout": True}
-                elif cycle == 2:
-                    await advance_pause()
-            assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
+                    elif cycle == 2:
+                        cycle_2_instructions = cycle_instructions[-1]
+                        assert store.sweep(cfg.lost_after_s) == []
+                        for _ in range(int(long_work_s // heartbeat_s)):
+                            await tick()
+                            assert store.sweep(cfg.lost_after_s) == []
+                    else:
+                        with monkeypatch.context() as patch:
+                            patch.chdir(worktree)
+                            certify_probe.main(
+                                attempt.identity,
+                                cfg.gitlab_host,
+                                cfg.token_probe,
+                                str(launch["synthetic"]),
+                            )
+                    await call(
+                        "submit_result",
+                        task_id=task_id,
+                        result={
+                            "outcome": "completed",
+                            "summary": f"Completed cycle {cycle}",
+                            "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
+                            "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                        },
+                    )
+                    if cycle == 1:
+                        await tick()
+                        assert await call("await_assignment", timeout_s=cfg.hold_s) == {
+                            "timeout": True
+                        }
+                    elif cycle == 2:
+                        await advance_pause()
+            async with asyncio.timeout(LIVENESS_S):
+                assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
     if harness == "claude-code":
         # Claude Code 2.1.337 blocks standalone `sleep` (#952).
         python = "python" if os.name == "nt" else "python3"
