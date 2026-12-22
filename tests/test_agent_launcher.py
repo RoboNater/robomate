@@ -132,7 +132,7 @@ def test_sandbox_preflight_refuses_failure(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_headless_policy_replaces_inherited_external_rules(tmp_path: Path) -> None:
-    from opencode_headless import policy  # type: ignore[import-not-found]
+    from opencode_headless import policy
 
     root = tmp_path / "allowed"
     inherited: dict[str, Any] = {
@@ -358,7 +358,7 @@ def test_ambient_uv_cache_never_grants_its_parent(
 
 
 def test_permission_trace_is_incremental_and_matches_session_request(tmp_path: Path) -> None:
-    from permission_trace import PermissionTrace  # type: ignore[import-not-found]
+    from permission_trace import PermissionTrace
 
     path = tmp_path / "trace"
     path.touch()
@@ -8467,7 +8467,7 @@ def test_windows_supervision_never_sends_console_ctrl_c(
 def test_start_refuses_missing_user_mcp_entry(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from mcp_preflight import check  # type: ignore[import-not-found]
+    from mcp_preflight import check
 
     monkeypatch.setattr(CLI, "check_mcp_entry", check)
     missing = area["root"] / "empty-codex"
@@ -9056,7 +9056,7 @@ def test_opencode_v2_doctor_mcp_verification(
 
 
 def test_opencode_v2_provider_error_recognizes_v2_shape() -> None:
-    import launcher_common as common  # type: ignore[import-not-found]
+    import launcher_common as common
 
     line_401 = json.dumps(
         {
