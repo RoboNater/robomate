@@ -47,13 +47,6 @@ agent-hub-common = { workspace = true }
 robomate-cli = { workspace = true }
 worker-mcp = { workspace = true }
 
-
-a2a = { workspace = true }
-agent-hub = { workspace = true }
-agent-hub-common = { workspace = true }
-robomate-cli = { workspace = true }
-worker-mcp = { workspace = true }
-
 [tool.uv.workspace]
 members = ["packages/*"]
 [tool.pytest.ini_options]
