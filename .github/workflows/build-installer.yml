@@ -32,7 +32,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-       - name: Determine version and ref
+      - name: Determine version and ref
          id: version
          shell: bash
          run: |
