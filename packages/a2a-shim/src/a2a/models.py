@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional, List, Dict, Union
 
 from pydantic import BaseModel
 
@@ -47,7 +47,8 @@ class JSONRPCError(BaseModel):
     message: str
     code: int = -32000
 
-    def model_validate(cls, obj):
+    @classmethod
+    def model_validate(cls, obj: Any) -> "JSONRPCError":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -148,7 +149,8 @@ class SendMessageRequest:
     method: str = "message/send"
     params: dict[str, Any] = field(default_factory=dict)
 
-    def model_validate(cls, obj):
+    @classmethod
+    def model_validate(cls, obj: Any) -> "SendMessageRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -160,7 +162,8 @@ class SendStreamingMessageRequest:
     method: str = "message/stream"
     params: dict[str, Any] = field(default_factory=dict)
 
-    def model_validate(cls, obj):
+    @classmethod
+    def model_validate(cls, obj: Any) -> "SendStreamingMessageRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -172,7 +175,8 @@ class GetTaskRequest:
     method: str = "tasks/get"
     params: dict[str, Any] = field(default_factory=dict)
 
-    def model_validate(cls, obj):
+    @classmethod
+    def model_validate(cls, obj: Any) -> "GetTaskRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -184,7 +188,8 @@ class CancelTaskRequest:
     method: str = "tasks/cancel"
     params: dict[str, Any] = field(default_factory=dict)
 
-    def model_validate(cls, obj):
+    @classmethod
+    def model_validate(cls, obj: Any) -> "CancelTaskRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
