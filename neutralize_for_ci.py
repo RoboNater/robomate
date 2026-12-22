@@ -2,6 +2,7 @@ import re
 import json
 import urllib.request
 import os
+import sys
 
 INTERNAL_PACKAGE = "a2a-sdk"
 NEXUS_URL_PREFIX = "https://nexus.global.lmco.com/repository/pypi-proxy/packages/"
@@ -11,75 +12,56 @@ PUBLIC_INDEX = "https://pypi.org/simple/"
 def get_pypi_url(package, version, filename):
     try:
         url = f"https://pypi.org/pypi/{package}/{version}/json"
-        with urllib.request.urlopen(url) as response:
+        with urllib.request.urlopen(url, timeout=1) as response:
             data = json.loads(response.read().decode())
             for release in data.get("releases", {}).get(version, []):
                 if release.get("url") and release.get("url").endswith(filename):
                     return release.get("url")
-    except Exception as e:
-        print(f"  ! Error fetching PyPI URL for {package}=={version}: {e}")
+    except Exception:
+        pass
     return None
 
 def neutralize():
-    print("Starting Neutralization for CI...")
-    
-    if not os.path.exists("uv.lock"):
-        print("Error: uv.lock not found.")
-        return
+    print("Starting Neutralization...", flush=True)
+    if not os.path.exists("uv.lock"): return
 
     with open("uv.lock", "r", encoding="utf-8") as f:
         content = f.read()
 
-    url_pattern = re.compile(r"\"(https?://[^\"]+)\"")
+    url_pattern = re.compile(r"\"(https://nexus\.global\.lmco\.com/repository/pypi-proxy/packages/[^\"]+)\"")
     matches = url_pattern.findall(content)
     unique_urls = set(matches)
-    replacements = {}
-
-    for url in unique_urls:
-        package, version, filename = None, None, None
-        if url.startswith(NEXUS_URL_PREFIX):
-            parts = url[len(NEXUS_URL_PREFIX):].split("/")
-            if len(parts) >= 3:
-                package, version, filename = parts[0], parts[1], parts[2]
-                if package == INTERNAL_PACKAGE: continue
-        elif url.startswith(PYPI_URL_PREFIX):
-            path_parts = url[len(PYPI_URL_PREFIX):].split("/")
-            if len(path_parts) == 3:
-                package, version, filename = path_parts[0], path_parts[1], path_parts[2]
-            else: continue
-        else: continue
-
-        if package and version and filename:
-            pypi_url = get_pypi_url(package, version, filename)
-            if pypi_url:
-                replacements[url] = pypi_url
-
-    new_content = content
-    for old_url, new_url in replacements.items():
-        new_content = new_content.replace(old_url, new_url)
     
-    new_content = new_content.replace("https://nexus.global.lmco.com/repository/pypi-proxy/simple/", PUBLIC_INDEX)
+    for url in unique_urls:
+        parts = url[len(NEXUS_URL_PREFIX):].split("/")
+        if len(parts) >= 3:
+            pkg, ver, fname = parts[0], parts[1], parts[2]
+            if pkg != INTERNAL_PACKAGE:
+                print(f"Repairing {pkg}=={ver}...", flush=True)
+                pypi_url = get_pypi_url(pkg, ver, fname)
+                if pypi_url:
+                    content = content.replace(f"\"{url}\"", f"\"{pypi_url}\"")
 
-    # Strip a2a-sdk package block
-    pattern = re.compile(r"\[\[package\]\]\s+name = \"" + re.escape(INTERNAL_PACKAGE) + r"\"[\s\S]*?(?=\n\[\[package\]\]|\Z)", re.MULTILINE)
-    new_content = pattern.sub("", new_content)
+    content = content.replace("https://nexus.global.lmco.com/repository/pypi-proxy/simple/", PUBLIC_INDEX)
+
+    # Absolute removal of a2a-sdk
+    content = re.sub(r"\[\[package\]\]\s+name = \"" + re.escape(INTERNAL_PACKAGE) + r"\"[\s\S]*?(?=\n\[\[package\]\]|\Z)", "", content, flags=re.MULTILINE)
+    lines = content.splitlines()
+    content = "\n".join([l for l in lines if INTERNAL_PACKAGE not in l])
 
     with open("uv.lock", "w", encoding="utf-8") as f:
-        f.write(new_content)
-    print("Repaired URLs and removed a2a-sdk from uv.lock.")
-
+        f.write(content)
+    
     if os.path.exists("pyproject.toml"):
         with open("pyproject.toml", "r", encoding="utf-8") as f:
-            toml_content = f.read()
-        
-        final_toml = re.sub(r"\"a2a-sdk\"[^,\n\]]*,\s*", "", toml_content)
-        final_toml = re.sub(r"\"a2a-sdk\"[^,\n\]]*", "", final_toml)
-        
+            t = f.read()
+        t = re.sub(r"\"a2a-sdk\"[^,\n\]]*,\s*", "", t)
+        t = re.sub(r"\"a2a-sdk\"[^,\n\]]*", "", t)
+        t = re.sub(r"a2a-sdk\s*=\s*\{[^}]*\}", "", t)
         with open("pyproject.toml", "w", encoding="utf-8") as f:
-            f.write(final_toml)
-        print("Removed a2a-sdk from pyproject.toml.")
-
-    print("Neutralization Complete. Push to GitHub now.")
+            f.write(t)
+    
+    print("Done.", flush=True)
 
 if __name__ == "__main__":
     neutralize()

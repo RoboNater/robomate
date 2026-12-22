@@ -11,23 +11,18 @@ dependencies = [
     "robomate-cli",
     "worker-mcp",
 ]
-
 [project.scripts]
 # uv tool install exposes scripts declared by the selected distribution.
 # The CLI member also declares this script for the virtual-root workspace.
 robomate = "robomate.cli:main"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
-
 [tool.hatch.build.targets.wheel.force-include]
 guides = "robomate_assets/guides"
 skills = "robomate_assets/skills"
-
 [dependency-groups]
 dev = [
     "httpx>=0.27,<1",
@@ -39,7 +34,6 @@ dev = [
     "pytest-xdist>=3.8,<4",
     "ruff>=0.12,<1",
 ]
-
 [tool.uv]
 package = false
 # The tested minimum: exclude-dependencies below needs a recent uv. CI pins the same version.
@@ -51,17 +45,13 @@ exclude-dependencies = ["pywin32"]
 # #694: compile bytecode with `uv sync --compile-bytecode` only where
 # environments are created (worktree setup, CI, MCP-setup sync), not on every
 # `uv run`, whose compile pass cost ~150 ms per launch (#647 r1-1, #694).
-
 [tool.uv.sources]
-a2a-sdk = { index = "nexus" }
 agent-hub = { workspace = true }
 agent-hub-common = { workspace = true }
 robomate-cli = { workspace = true }
 worker-mcp = { workspace = true }
-
 [tool.uv.workspace]
 members = ["packages/*"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
@@ -79,7 +69,6 @@ filterwarnings = [
     # StarletteDeprecationWarning inherits UserWarning and remains report-only.
     # ResourceWarning is a separate concern (#121), outside this category policy.
 ]
-
 [tool.ruff]
 line-length = 100
 target-version = "py312"
@@ -87,19 +76,11 @@ target-version = "py312"
 # paths under .claude/ (e.g. loop.md), and `ruff format` (which also formats
 # Markdown) fails on them with "Permission denied" (#395).
 extend-exclude = [".claude"]
-
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "SIM", "UP"]
-
 [tool.ruff.format]
 exclude = ["docs/historical/**"]
-
 [tool.mypy]
 python_version = "3.12"
 strict = true
 files = ["packages", "tests"]
-
-[[tool.uv.index]]
-name = "nexus"
-url = "https://nexus.global.lmco.com/repository/pypi-proxy/simple/"
-explicit = true
