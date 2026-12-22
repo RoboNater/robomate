@@ -48,7 +48,7 @@ class JSONRPCError(BaseModel):
     code: int = -32000
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "JSONRPCError":
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "JSONRPCError":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -150,7 +150,7 @@ class SendMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendMessageRequest":
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "SendMessageRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -163,7 +163,7 @@ class SendStreamingMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendStreamingMessageRequest":
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "SendStreamingMessageRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -176,7 +176,7 @@ class GetTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "GetTaskRequest":
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "GetTaskRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -189,7 +189,7 @@ class CancelTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args, **kwargs) -> "CancelTaskRequest":
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "CancelTaskRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
