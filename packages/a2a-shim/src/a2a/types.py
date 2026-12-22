@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
-from typing import Any, Optional, List, Dict, Union
-from pydantic import BaseModel, Field
+from typing import Any
+
+from pydantic import BaseModel
 
 @dataclass
 class AgentCapabilities:
@@ -11,13 +12,13 @@ class AgentSkill:
     id: str
     name: str
     description: str
-    tags: List[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)
 
 @dataclass
 class HTTPAuthSecurityScheme:
     scheme: str
-    bearer_format: Optional[str] = None
-    description: Optional[str] = None
+    bearer_format: str | None = None
+    description: str | None = None
 
 @dataclass
 class SecurityScheme:
@@ -30,11 +31,11 @@ class AgentCard:
     url: str
     version: str
     capabilities: AgentCapabilities
-    default_input_modes: List[str]
-    default_output_modes: List[str]
-    skills: List[AgentSkill]
-    security_schemes: Dict[str, SecurityScheme]
-    security: List[List[str]]
+    default_input_modes: list[str]
+    default_output_modes: list[str]
+    skills: list[AgentSkill]
+    security_schemes: dict[str, SecurityScheme]
+    security: list[list[str]]
 
 class JSONRPCError(BaseModel):
     message: str
@@ -88,10 +89,10 @@ class Role:
 class Message:
     message_id: str
     role: str
-    parts: List[Part]
-    context_id: Optional[str] = None
-    task_id: Optional[str] = None
-    metadata: Optional[Dict[str, Any]] = None
+    parts: list[Part]
+    context_id: str | None = None
+    task_id: str | None = None
+    metadata: dict[str, Any] | None = None
 
 @dataclass
 class TaskState:
@@ -104,38 +105,38 @@ class Task:
     id: str
     context_id: str
     status: TaskState
-    history: Optional[List[Message]] = None
-    artifacts: Optional[List[Any]] = None
-    metadata: Optional[Dict[str, Any]] = None
+    history: list[Message] | None = None
+    artifacts: list[Any] | None = None
+    metadata: dict[str, Any] | None = None
 
 @dataclass
 class SendMessageRequest:
     id: Any
     method: str = "message/send"
-    params: Dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
 
 @dataclass
 class SendStreamingMessageRequest:
     id: Any
     method: str = "message/stream"
-    params: Dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
 
 @dataclass
 class GetTaskRequest:
     id: Any
     method: str = "tasks/get"
-    params: Dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
 
 @dataclass
 class CancelTaskRequest:
     id: Any
     method: str = "tasks/cancel"
-    params: Dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)
 
 @dataclass
 class MessageSendParams:
     text: str
-    metadata: Optional[Dict[str, Any]] = None
+    metadata: dict[str, Any] | None = None
 
 @dataclass
 class TaskIdParams:
@@ -150,5 +151,5 @@ class TaskQueryParams:
 class Artifact:
     artifact_id: str
     name: str
-    parts: List[Part]
+    parts: list[Part]
 
