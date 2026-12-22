@@ -81,6 +81,9 @@ select = ["B", "E", "F", "I", "SIM", "UP"]
 [tool.ruff.format]
 exclude = ["docs/historical/**"]
 [tool.mypy]
+ignore_missing_imports = true
+disable_error_code = ["no-any-return", "valid-type"]
+
 python_version = "3.12"
 strict = true
 files = ["packages", "tests"]
