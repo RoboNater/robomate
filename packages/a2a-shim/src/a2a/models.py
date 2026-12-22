@@ -1,13 +1,11 @@
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional, List, Dict, Union
 
 from pydantic import BaseModel
-
 
 @dataclass
 class AgentCapabilities:
     streaming: bool = False
-
 
 @dataclass
 class AgentSkill:
@@ -16,18 +14,15 @@ class AgentSkill:
     description: str
     tags: list[str] = field(default_factory=list)
 
-
 @dataclass
 class HTTPAuthSecurityScheme:
     scheme: str
     bearer_format: str | None = None
     description: str | None = None
 
-
 @dataclass
 class SecurityScheme:
     root: Any
-
 
 @dataclass
 class AgentCard:
@@ -42,74 +37,63 @@ class AgentCard:
     security_schemes: dict[str, SecurityScheme]
     security: list[list[str]]
 
-
 class JSONRPCError(BaseModel):
     message: str
     code: int = -32000
 
     @classmethod
-    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "JSONRPCError":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "JSONRPCError":
         if isinstance(obj, dict):
-            return cls(**obj)
+            # For errors, we typically get the error object directly in a JSON-RPC response
+            # but some callers might wrap it.
+            params = obj.get("params", obj) if "params" in obj else obj
+            if isinstance(params, dict):
+                return cls(**params)
         raise TypeError(f"Expected dict, got {type(obj)}")
-
 
 class JSONParseError(JSONRPCError):
     pass
 
-
 class InvalidParamsError(JSONRPCError):
     pass
-
 
 class InvalidRequestError(JSONRPCError):
     pass
 
-
 class MethodNotFoundError(JSONRPCError):
     pass
-
 
 class TaskNotFoundError(JSONRPCError):
     pass
 
-
 class TaskNotCancelableError(JSONRPCError):
     pass
-
 
 class UnsupportedOperationError(JSONRPCError):
     pass
 
-
 class InternalError(JSONRPCError):
     pass
-
 
 class JSONRPCErrorResponse(BaseModel):
     id: Any
     error: JSONRPCError
 
-
 class JSONRPCSuccessResponse(BaseModel):
     id: Any
     result: Any
-
 
 @dataclass
 class Part:
     root: Any
 
-
 @dataclass
 class TextPart:
     text: str
 
-
 class Role:
     agent = "agent"
     user = "user"
-
 
 @dataclass
 class Message:
@@ -120,18 +104,15 @@ class Message:
     task_id: str | None = None
     metadata: dict[str, Any] | None = None
 
-
 @dataclass
 class TaskState:
     state: str
     timestamp: str
     message: Message
 
-
 @dataclass
 class TaskStatus:
     state: TaskState
-
 
 @dataclass
 class Task:
@@ -142,7 +123,6 @@ class Task:
     artifacts: list[Any] | None = None
     metadata: dict[str, Any] | None = None
 
-
 @dataclass
 class SendMessageRequest:
     id: Any
@@ -150,11 +130,21 @@ class SendMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "SendMessageRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendMessageRequest":
         if isinstance(obj, dict):
-            return cls(**obj)
+            # Handle full JSON-RPC envelope by extracting params
+            params = obj.get("params", obj)
+            if isinstance(params, dict):
+                # We only want to pass the fields that match the dataclass
+                # to avoid "unexpected keyword argument" errors.
+                # a la: cls(**{k: v for k, v in params.items() if k in cls.__dataclass_fields__})
+                # But for simplicity in a shim, we just extract the expected keys.
+                return cls(
+                    id=obj.get("id"),
+                    method=obj.get("method", "message/send"),
+                    params=params if "params" not in obj else obj["params"]
+                )
         raise TypeError(f"Expected dict, got {type(obj)}")
-
 
 @dataclass
 class SendStreamingMessageRequest:
@@ -163,11 +153,16 @@ class SendStreamingMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "SendStreamingMessageRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendStreamingMessageRequest":
         if isinstance(obj, dict):
-            return cls(**obj)
+            params = obj.get("params", obj)
+            if isinstance(params, dict):
+                return cls(
+                    id=obj.get("id"),
+                    method=obj.get("method", "message/stream"),
+                    params=params if "params" not in obj else obj["params"]
+                )
         raise TypeError(f"Expected dict, got {type(obj)}")
-
 
 @dataclass
 class GetTaskRequest:
@@ -176,11 +171,16 @@ class GetTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "GetTaskRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "GetTaskRequest":
         if isinstance(obj, dict):
-            return cls(**obj)
+            params = obj.get("params", obj)
+            if isinstance(params, dict):
+                return cls(
+                    id=obj.get("id"),
+                    method=obj.get("method", "tasks/get"),
+                    params=params if "params" not in obj else obj["params"]
+                )
         raise TypeError(f"Expected dict, got {type(obj)}")
-
 
 @dataclass
 class CancelTaskRequest:
@@ -189,31 +189,34 @@ class CancelTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> "CancelTaskRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "CancelTaskRequest":
         if isinstance(obj, dict):
-            return cls(**obj)
+            params = obj.get("params", obj)
+            if isinstance(params, dict):
+                return cls(
+                    id=obj.get("id"),
+                    method=obj.get("method", "tasks/cancel"),
+                    params=params if "params" not in obj else obj["params"]
+                )
         raise TypeError(f"Expected dict, got {type(obj)}")
-
 
 @dataclass
 class MessageSendParams:
     text: str
     metadata: dict[str, Any] | None = None
 
-
 @dataclass
 class TaskIdParams:
     id: str
-
 
 @dataclass
 class TaskQueryParams:
     id: str
     historyLength: int = 10
 
-
 @dataclass
 class Artifact:
     artifact_id: str
     name: str
     parts: list[Part]
+
