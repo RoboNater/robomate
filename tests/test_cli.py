@@ -252,10 +252,10 @@ def _start_logged(root: Path, env: dict[str, str], argv: list[str]) -> subproces
             stdout=out,
             stderr=err,
         )
-    process._stdout_log = stdout_path  # type: ignore[attr-defined]
-    process._stderr_log = stderr_path  # type: ignore[attr-defined]
+    process._stdout_log = stdout_path
+    process._stderr_log = stderr_path
     # Read beside the first stage marker's wall time (#372).
-    process._launched_at = datetime.now(UTC)  # type: ignore[attr-defined]
+    process._launched_at = datetime.now(UTC)
     return process
 
 
@@ -749,13 +749,13 @@ def test_up_redirected_output_escapes_unencodable_checkout(
         # Startup metadata is written before the path output; wait for the last
         # flushed line to establish that startup printing has finished.
         await_hub_stdout(process, "ROBOMATE_TOKEN_FILE=")
-        output = Path(process._stdout_log).read_bytes().decode("cp1252")  # type: ignore[attr-defined]
+        output = Path(process._stdout_log).read_bytes().decode("cp1252")
         expected = str(root).encode("cp1252", errors="backslashreplace").decode("cp1252")
         assert f"Hub checkout: {expected}" in output
         assert "\\u2192" in output and "\\u0101" in output
         # #377: the hub's startup logging on stderr is escaped the same way,
         # rather than becoming a logging error on the state path's characters.
-        stderr = Path(process._stderr_log).read_bytes().decode("cp1252")  # type: ignore[attr-defined]
+        stderr = Path(process._stderr_log).read_bytes().decode("cp1252")
         escaped_database = (
             str(hub_state(root) / "hub.db")
             .encode("cp1252", errors="backslashreplace")
