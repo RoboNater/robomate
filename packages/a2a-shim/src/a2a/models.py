@@ -1,7 +1,8 @@
 from dataclasses import dataclass, field
-from typing import Any, Optional, List, Dict, Union
+from typing import Any
 
 from pydantic import BaseModel
+
 
 @dataclass
 class AgentCapabilities:
@@ -142,7 +143,7 @@ class SendMessageRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "message/send"),
-                    params=params if "params" not in obj else obj["params"]
+                    params=obj.get("params", params)
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
 
@@ -160,7 +161,7 @@ class SendStreamingMessageRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "message/stream"),
-                    params=params if "params" not in obj else obj["params"]
+                    params=obj.get("params", params)
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
 
@@ -178,7 +179,7 @@ class GetTaskRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "tasks/get"),
-                    params=params if "params" not in obj else obj["params"]
+                    params=obj.get("params", params)
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
 
@@ -196,7 +197,7 @@ class CancelTaskRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "tasks/cancel"),
-                    params=params if "params" not in obj else obj["params"]
+                    params=obj.get("params", params)
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
 
