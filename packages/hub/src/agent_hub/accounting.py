@@ -71,6 +71,8 @@ class TokenRecord:
     estimated_credits: float = 0.0
     consecutive_failures: int = 0
     duration_ms: int = 0
+
+
 @dataclass(slots=True)
 class CallAccounting:
     """Buffer call records and persist them to `call_log` and optional JSONL.
@@ -152,9 +154,7 @@ class CallAccounting:
                     for fields in batch:
                         stream.write(json.dumps(fields, sort_keys=True) + "\n")
             except OSError:
-                logger.exception(
-                    "Could not append call accounting to %s", self.jsonl_path
-                )
+                logger.exception("Could not append call accounting to %s", self.jsonl_path)
         return persisted
 
     def record(self, record: CallRecord) -> bool:
@@ -168,9 +168,7 @@ class CallAccounting:
         try:
             fields["workflow_id"] = self._workflow_id()
         except Exception:
-            logger.exception(
-                "Could not record %s call %s", record.boundary, record.tool
-            )
+            logger.exception("Could not record %s call %s", record.boundary, record.tool)
             fields["workflow_id"] = None
         with self._buffer_lock:
             self._buffer.append(fields)

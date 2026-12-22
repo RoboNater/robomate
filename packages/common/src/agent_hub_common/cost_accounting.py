@@ -62,7 +62,7 @@ DEFAULT_MODEL_RATES: list[ModelRates] = [
 def resolve_rates(
     model_name: str | None,
     custom_rates: list[ModelRates] | None = None,
- ) -> ModelRates:
+) -> ModelRates:
     """Find the matching pricing rates for a given model string."""
     catalog = custom_rates or DEFAULT_MODEL_RATES
     name = (model_name or "").lower().strip()

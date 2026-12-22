@@ -7,6 +7,7 @@ INTERNAL_PACKAGE = "a2a-sdk"
 NEXUS_URL_PREFIX = "https://nexus.global.lmco.com/repository/pypi-proxy/packages/"
 PYPI_URL_PREFIX = "https://files.pythonhosted.org/packages/"
 
+
 def get_pypi_url(package, version, filename):
     try:
         url = f"https://pypi.org/pypi/{package}/{version}/json"
@@ -19,13 +20,14 @@ def get_pypi_url(package, version, filename):
         print(f"Error fetching PyPI URL for {package}=={version} ({filename}): {e}")
     return None
 
+
 def repair_lockfile(file_path):
     with open(file_path, encoding="utf-8") as f:
         content = f.read()
 
     url_pattern = re.compile(r"\"(https?://[^\"]+)\"")
     matches = url_pattern.findall(content)
-    
+
     unique_urls = set(matches)
     replacements = {}
 
@@ -35,7 +37,7 @@ def repair_lockfile(file_path):
         filename = None
 
         if url.startswith(NEXUS_URL_PREFIX):
-            parts = url[len(NEXUS_URL_PREFIX):].split("/")
+            parts = url[len(NEXUS_URL_PREFIX) :].split("/")
             if len(parts) >= 3:
                 package = parts[0]
                 version = parts[1]
@@ -43,7 +45,7 @@ def repair_lockfile(file_path):
                 if package == INTERNAL_PACKAGE:
                     continue
         elif url.startswith(PYPI_URL_PREFIX):
-            path_parts = url[len(PYPI_URL_PREFIX):].split("/")
+            path_parts = url[len(PYPI_URL_PREFIX) :].split("/")
             if len(path_parts) == 3:
                 package = path_parts[0]
                 version = path_parts[1]
@@ -72,9 +74,9 @@ def repair_lockfile(file_path):
 
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(new_content)
-    
+
     print(f"Successfully replaced {len(replacements)} unique URLs.")
+
 
 if __name__ == "__main__":
     repair_lockfile("uv.lock")
-
