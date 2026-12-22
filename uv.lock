@@ -57,7 +57,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "a2a-sdk", extras = ["http-server"], specifier = "==0.3.26" },
+    { name = "a2a-sdk", extras = ["http-server"], specifier = "==0.3.26", index = "https://nexus.global.lmco.com/repository/pypi-proxy/simple/" },
     { name = "agent-hub-common", editable = "packages/common" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "mcp", specifier = ">=1.30,<2" },
@@ -1457,7 +1457,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "a2a-sdk", specifier = "==0.3.26" },
+    { name = "a2a-sdk", specifier = "==0.3.26", index = "https://nexus.global.lmco.com/repository/pypi-proxy/simple/" },
     { name = "agent-hub-common", editable = "packages/common" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "mcp", specifier = ">=1.30,<2" },
