@@ -1550,20 +1550,34 @@ def test_doctor_sweep_preserves_live_or_untrusted_paths(
         target = root / "subdir" / named.name
     elif case == "symlink":
         target = root / "outside" / named.name
-    target.mkdir(parents=True)
+    # #1104: build the marker through the production path so it carries the
+    # explicit access `create_pending` produces. A marker written directly
+    # into pytest's 0o700 temp directory instead inherits OWNER RIGHTS
+    # inherit-only access on Windows; once the owner is set, a non-elevated
+    # user can no longer read it and the sweep reports Permission denied
+    # rather than the diagnostic under test. `create_pending`'s private
+    # directory grants the user explicit FullControl on Windows (0o700
+    # itself on POSIX), which the marker inherits and keeps.
+    doctor_cleanup.create_pending(named, None)
     if case == "symlink":
+        # Keep the production marker (and its access) but make the directory
+        # it names a link, which the sweep must refuse to follow. Removing
+        # `named` cannot remove the marker: it is the marker's sibling.
+        shutil.rmtree(named)
+        target.mkdir(parents=True)
         _make_directory_link(named, target)
+    else:
+        if case in ("mismatch", "nested"):
+            # Rewrite the marker in place (same file, same access) so its
+            # recorded path disagrees with the derived target.
+            marker.write_text(
+                json.dumps({"ephemeral_dir": str(target), "pid": os.getpid()}),
+                encoding="utf-8",
+            )
+        if target != named:
+            target.mkdir(parents=True)
     evidence = target / "keep"
     evidence.touch()
-    marker.write_text(
-        json.dumps(
-            {"ephemeral_dir": str(named if case == "symlink" else target), "pid": os.getpid()}
-        ),
-        encoding="utf-8",
-    )
-    if sys.platform == "win32":
-        # Elevated tokens may give Python-created files a different default owner.
-        assert doctor_cleanup._windows_security(marker, "marker")
     if case != "live":
         monkeypatch.setattr(doctor_cleanup, "process_alive", lambda _: False)
     if case == "foreign":
