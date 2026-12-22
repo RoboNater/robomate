@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from a2a.types import (
+from a2a.models import (
     CancelTaskRequest,
     GetTaskRequest,
     JSONRPCSuccessResponse,

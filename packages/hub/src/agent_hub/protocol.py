@@ -20,7 +20,7 @@ from dataclasses import field as dataclass_field
 from typing import Any
 from uuid import uuid4
 
-from a2a.types import (
+from a2a.models import (
     Artifact,
     CancelTaskRequest,
     GetTaskRequest,
@@ -46,8 +46,8 @@ from a2a.types import (
     TextPart,
     UnsupportedOperationError,
 )
-from a2a.types import Message as A2AMessage
-from a2a.types import TaskState as A2ATaskState
+from a2a.models import Message as A2AMessage
+from a2a.models import TaskState as A2ATaskState
 from agent_hub_common import (
     MAX_MESSAGE_PART_BYTES,
     MAX_TYPED_RESULT_BYTES,
