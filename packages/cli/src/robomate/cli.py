@@ -2705,7 +2705,7 @@ def _cost(as_json: bool, run_id: str | None, selector: str | None) -> None:
     cache_read = totals.get("total_cache_read_tokens", 0)
     cache_write = totals.get("total_cache_write_tokens", 0)
 
-    print("── CREDIT ALLOCATION & TOKEN BURN ──────────────────────────────────")
+    print("== CREDIT ALLOCATION & TOKEN BURN ==================================")
     print(f"Run ID:            {run_id or 'latest'}")
     print(f"Total Credits:     {credits_val:.4f}")
     print(f"Input Tokens:      {in_tok:,}")
@@ -2721,8 +2721,93 @@ def _cost(as_json: bool, run_id: str | None, selector: str | None) -> None:
             in_t = data.get("input_tokens", 0)
             out_t = data.get("output_tokens", 0)
             cr = data.get("cache_read_tokens", 0)
-            print(f"  {actor:10s} {c:8.4f} credits ({in_t:,} in, {out_t:,} out, {cr:,} cached)")
-    print("────────────────────────────────────────────────────────────────────")
+            print(f"  {actor:12s} {c:8.4f} credits ({in_t:,} in, {out_t:,} out, {cr:,} cached)")
+
+    by_model = summary.get("by_model") or {}
+    if by_model:
+        print("\nBY MODEL:")
+        for model_name, data in by_model.items():
+            c = data.get("credits", 0.0)
+            in_t = data.get("input_tokens", 0)
+            out_t = data.get("output_tokens", 0)
+            cr = data.get("cache_read_tokens", 0)
+            summary_str = f"({in_t:,} in, {out_t:,} out, {cr:,} cached)"
+            print(f"  {model_name:24s} {c:8.4f} credits {summary_str}")
+
+    anomalies = summary.get("anomalies") or []
+    if anomalies or summary.get("loop_detected"):
+        print("\nANOMALIES & RUNAWAY WATCHDOG:")
+        for anom in anomalies:
+            atype = anom.get("anomaly_type", "warning").upper()
+            act = anom.get("actor", "agent")
+            msg = anom.get("message", "")
+            print(f"  ! [{atype}] ({act}): {msg}")
+    print("====================================================================")
+
+
+def _token_switch(target_pool: str | None, as_json: bool) -> None:
+    from agent_hub_common.cost_accounting import TokenPoolManager
+
+    manager = TokenPoolManager()
+    if target_pool:
+        prev, new_pool = manager.switch_pool(target_pool)
+        if as_json:
+            print(json.dumps({"previous_pool": prev, "active_pool": new_pool}))
+        else:
+            print(f"Switched token pool: {prev} -> {new_pool}")
+    else:
+        active = manager.get_active_pool()
+        if as_json:
+            print(json.dumps({"active_pool": active}))
+        else:
+            print(f"Current active token pool: {active}")
+
+
+def _model_advisory(role: str, model: str | None, task_size: str, as_json: bool) -> None:
+    from agent_hub_common.cost_accounting import evaluate_model_fit
+
+    result = evaluate_model_fit(role=role, model_name=model, task_size=task_size)
+    if as_json:
+        print(json.dumps(result, indent=2))
+        return
+
+    print("== MODEL ROLE & EFFICIENCY ADVISORY ================================")
+    print(f"Role:              {result['role'].upper()}")
+    print(f"Configured Model:  {result['model']} (tier: {result['tier']})")
+    print(f"Task Complexity:   {result['task_size']}")
+    print(f"Estimated Credits: ~{result['estimated_credits']:.2f}")
+    if result["warning"]:
+        print(f"\n[WARNING] {result['warning']}")
+    print(f"\n[RECOMMENDATION] {result['recommendation']}")
+    print("====================================================================")
+
+
+def _leaderboard(role: str | None, as_json: bool) -> None:
+    from agent_hub.analytics_export import get_model_leaderboard
+
+    entries = get_model_leaderboard(role=role)
+    if as_json:
+        print(json.dumps(entries, indent=2))
+        return
+
+    print("== MODEL EFFICIENCY & QUALITY LEADERBOARD (BANG-FOR-THE-BUCK) =====")
+    if not entries:
+        print("No benchmark runs recorded in analytics.db yet.")
+        print("Run dev/rbm-bench/run_case.py and dev/rbm-bench/score.py to benchmark models.")
+        print("====================================================================")
+        return
+
+    print(
+        f"{'MODEL':<26s} {'ROLE':<12s} {'QUALITY':<9s} {'CREDITS':<9s} "
+        f"{'EFFICIENCY':<10s} {'RUNS':<5s}"
+    )
+    print("-" * 75)
+    for e in entries:
+        print(
+            f"{e['model']:<26s} {e['role']:<12s} {e['avg_quality']:<9.3f} "
+            f"{e['avg_credits']:<9.3f} {e['avg_efficiency']:<10.1f} {e['sample_count']:<5d}"
+        )
+    print("====================================================================")
 
 
 def _export_metrics(out_file: str | None, selector: str | None) -> None:
@@ -3316,6 +3401,37 @@ def main() -> None:
     export_cmd.add_argument("--out", help="destination file path (default: stdout)")
     export_cmd.add_argument("--hub", help="hub selector")
 
+    switch_cmd = commands.add_parser(
+        "token-switch", help="view or switch active token pool (us/global)"
+    )
+    switch_cmd.add_argument("--pool", choices=["us", "global"], help="target token pool")
+    switch_cmd.add_argument("--json", action="store_true", help="print as JSON")
+
+    advisory_cmd = commands.add_parser(
+        "model-advisory", help="evaluate model fitness and cost warnings"
+    )
+    advisory_cmd.add_argument(
+        "--role", default="bob", choices=["alice", "bob", "charlie"], help="agent role"
+    )
+    advisory_cmd.add_argument("--model", help="model name or pattern")
+    advisory_cmd.add_argument(
+        "--task-size",
+        default="medium",
+        choices=["small", "medium", "large"],
+        help="task complexity",
+    )
+    advisory_cmd.add_argument("--json", action="store_true", help="print as JSON")
+
+    leaderboard_cmd = commands.add_parser(
+        "leaderboard", help="show model efficiency and quality benchmark rankings"
+    )
+    leaderboard_cmd.add_argument(
+        "--role",
+        choices=["orchestrator", "implementer", "reviewer"],
+        help="filter by role",
+    )
+    leaderboard_cmd.add_argument("--json", action="store_true", help="print as JSON")
+
     args = parser.parse_args()
     try:
         if args.command == "up":
@@ -3460,6 +3576,12 @@ def main() -> None:
             _cost(args.json, args.run_id, args.hub)
         elif args.command == "export-metrics":
             _export_metrics(args.out, args.hub)
+        elif args.command == "token-switch":
+            _token_switch(args.pool, args.json)
+        elif args.command == "model-advisory":
+            _model_advisory(args.role, args.model, args.task_size, args.json)
+        elif args.command == "leaderboard":
+            _leaderboard(args.role, args.json)
         elif args.command == "forge":
             escape_unencodable_output()
             from .forge import run as run_forge

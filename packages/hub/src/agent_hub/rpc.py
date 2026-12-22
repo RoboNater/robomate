@@ -803,6 +803,30 @@ class RpcDispatcher:
             run_id = params.get("run_id") if isinstance(params, dict) else None
             summary = self.accounting.get_token_summary(run_id) if self.accounting else {}
             return summary
+        if method == "hub.model_advisory":
+            from agent_hub_common.cost_accounting import evaluate_model_fit
+
+            params = payload.get("params", {})
+            role = params.get("role", "bob")
+            model = params.get("model")
+            task_size = params.get("task_size", "medium")
+            return evaluate_model_fit(role=role, model_name=model, task_size=task_size)
+        if method == "hub.token_switch":
+            from agent_hub_common.cost_accounting import TokenPoolManager
+
+            params = payload.get("params", {})
+            manager = TokenPoolManager()
+            target_pool = params.get("pool")
+            if target_pool:
+                prev, new_pool = manager.switch_pool(target_pool)
+                return {"previous_pool": prev, "active_pool": new_pool}
+            return {"active_pool": manager.get_active_pool()}
+        if method == "hub.model_leaderboard":
+            from agent_hub.analytics_export import get_model_leaderboard
+
+            params = payload.get("params", {})
+            role = params.get("role")
+            return {"leaderboard": get_model_leaderboard(role=role)}
         operation = self._operations.get(method)
         if operation is None:
             raise RpcError(
