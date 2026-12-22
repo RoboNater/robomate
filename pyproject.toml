@@ -39,9 +39,15 @@ package = false
 # The tested minimum: exclude-dependencies below needs a recent uv. CI pins the same version.
 required-version = ">=0.12.18"
 exclude-dependencies = ["pywin32"]
-# #694: compile bytecode with `uv sync --compile-bytecode` only where
 
 [tool.uv.sources]
+a2a = { workspace = true }
+agent-hub = { workspace = true }
+agent-hub-common = { workspace = true }
+robomate-cli = { workspace = true }
+worker-mcp = { workspace = true }
+
+
 a2a = { workspace = true }
 agent-hub = { workspace = true }
 agent-hub-common = { workspace = true }
