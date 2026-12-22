@@ -1,24 +1,10 @@
 name: Build Installer
 
 on:
-  push:
-    tags:
-      - \"v*\"
-      - \"installer-v*\"
-  release:
-    types: [published]
-  workflow_dispatch:
   workflow_dispatch:
     inputs:
       robomate_ref:
-        description:
-  push:
-    tags:
-      - \"v*\"
-      - \"installer-v*\"
-  release:
-    types: [published]
-  workflow_dispatch: 'Robomate commit, tag, or branch (defaults to the dispatch commit)'
+        description: 'Robomate commit, tag, or branch (defaults to the dispatch commit)'
         type: string
         required: false
 
@@ -27,14 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on:
-  push:
-    tags:
-      - \"v*\"
-      - \"installer-v*\"
-  release:
-    types: [published]
-  workflow_dispatch: windows-latest
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - name: Checkout wizard
