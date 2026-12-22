@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+
 @dataclass
 class AgentCapabilities:
     streaming: bool = False
