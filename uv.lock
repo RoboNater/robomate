@@ -10,6 +10,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "a2a",
     "agent-hub",
     "agent-hub-common",
     "robomate",
@@ -18,6 +19,17 @@ members = [
     "worker-mcp",
 ]
 excludes = ["pywin32"]
+
+[[package]]
+name = "a2a"
+version = "0.0.0"
+source = { editable = "packages/a2a-shim" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.0" }]
 
 [[package]]
 name = "agent-hub"

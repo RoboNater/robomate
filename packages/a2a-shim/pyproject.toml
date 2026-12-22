@@ -1,0 +1,9 @@
+[project]
+name = "a2a"
+version = "0.0.0"
+description = "Shim for a2a-sdk"
+dependencies = ["pydantic>=2.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

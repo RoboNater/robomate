@@ -45,11 +45,16 @@ exclude-dependencies = ["pywin32"]
 # #694: compile bytecode with `uv sync --compile-bytecode` only where
 # environments are created (worktree setup, CI, MCP-setup sync), not on every
 # `uv run`, whose compile pass cost ~150 ms per launch (#647 r1-1, #694).
+
+agent-hub = { workspace = true }
+a2a = { workspace = true }
 [tool.uv.sources]
+a2a = { workspace = true }
 agent-hub = { workspace = true }
 agent-hub-common = { workspace = true }
 robomate-cli = { workspace = true }
 worker-mcp = { workspace = true }
+
 [tool.uv.workspace]
 members = ["packages/*"]
 [tool.pytest.ini_options]
