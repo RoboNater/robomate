@@ -19,28 +19,6 @@ members = [
 ]
 excludes = ["pywin32"]
 
-[[package]]
-name = "a2a-sdk"
-version = "0.3.26"
-source = { registry = "https://pypi.org/simple/" }
-dependencies = [
-    { name = "google-api-core" },
-    { name = "httpx" },
-    { name = "httpx-sse" },
-    { name = "protobuf" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://nexus.global.lmco.com/repository/pypi-proxy/packages/a2a-sdk/0.3.26/a2a_sdk-0.3.26.tar.gz", hash = "sha256:44068e2d037afbb07ab899267439e9bc7eaa7ac2af94f1e8b239933c993ad52d" }
-wheels = [
-    { url = "https://nexus.global.lmco.com/repository/pypi-proxy/packages/a2a-sdk/0.3.26/a2a_sdk-0.3.26-py3-none-any.whl", hash = "sha256:754e0573f6d33b225c1d8d51f640efa69cbbed7bdfb06ce9c3540ea9f58d4a91" },
-]
-
-[package.optional-dependencies]
-http-server = [
-    { name = "fastapi" },
-    { name = "sse-starlette" },
-    { name = "starlette" },
-]
 
 [[package]]
 name = "agent-hub"
@@ -57,7 +35,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "a2a-sdk", extras = ["http-server"], specifier = "==0.3.26", index = "https://nexus.global.lmco.com/repository/pypi-proxy/simple/" },
+    { name = "a2a-sdk", extras = ["http-server"], specifier = "==0.3.26", index = "https://pypi.org/simple/" },
     { name = "agent-hub-common", editable = "packages/common" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "mcp", specifier = ">=1.30,<2" },
@@ -1457,7 +1435,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "a2a-sdk", specifier = "==0.3.26", index = "https://nexus.global.lmco.com/repository/pypi-proxy/simple/" },
+    { name = "a2a-sdk", specifier = "==0.3.26", index = "https://pypi.org/simple/" },
     { name = "agent-hub-common", editable = "packages/common" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "mcp", specifier = ">=1.30,<2" },
