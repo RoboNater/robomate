@@ -156,4 +156,3 @@ class Artifact:
     artifact_id: str
     name: str
     parts: list[Part]
-
