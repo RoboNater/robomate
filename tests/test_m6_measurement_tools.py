@@ -9,6 +9,8 @@ probe; the script itself has no timing-dependent behavior.
 
 from __future__ import annotations
 
+import errno
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -16,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from timing import LIVENESS_S
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -226,3 +229,128 @@ def test_replay_runs_from_a_clone_lane_checkout(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
     _assert_replay_shape(data)
+
+
+def _load_replay_module() -> Any:
+    spec = importlib.util.spec_from_file_location("replay_m6_bytes", REPLAY)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _ScriptedPortSocket:
+    """Fake loopback socket for testing replay._free_port() without host port-range dependence."""
+
+    def __init__(
+        self,
+        attempted: list[tuple[str, int]],
+        closed: list[int],
+        *,
+        errors: dict[int, OSError] | None = None,
+        always_error: OSError | None = None,
+        ephemeral_port: int = 8446,
+    ) -> None:
+        self._attempted = attempted
+        self._closed = closed
+        self._errors = errors or {}
+        self._always_error = always_error
+        self._ephemeral_port = ephemeral_port
+        self._bound = 0
+
+    def __enter__(self) -> _ScriptedPortSocket:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def bind(self, address: tuple[str, int]) -> None:
+        host, port = address
+        self._attempted.append((host, port))
+        if self._always_error is not None:
+            raise self._always_error
+        if port in self._errors:
+            raise self._errors[port]
+        self._bound = self._ephemeral_port if port == 0 else port
+
+    def getsockname(self) -> tuple[str, int]:
+        return ("127.0.0.1", self._bound)
+
+    def close(self) -> None:
+        self._closed.append(self._bound)
+
+
+class _FixedRandint:
+    def __init__(self, ports: list[int]) -> None:
+        self._ports = iter(ports)
+
+    def randint(self, low: int, high: int) -> int:
+        assert (low, high) == (10000, 65535)
+        return next(self._ports)
+
+
+def test_free_port_returns_five_digit_port_when_bind_zero_returns_low_ports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1106: hosts whose bind(0) returns < 10000 still get a five-digit port."""
+
+    replay = _load_replay_module()
+    attempted: list[tuple[str, int]] = []
+    closed: list[int] = []
+    monkeypatch.setattr(
+        replay.socket,
+        "socket",
+        lambda *_args, **_kwargs: _ScriptedPortSocket(attempted, closed, ephemeral_port=8446),
+    )
+
+    port = replay._free_port()
+    assert 10000 <= port <= 65535
+    assert attempted == [("127.0.0.1", port)]
+    assert closed == [port]
+
+
+def test_free_port_skips_refused_and_in_use_ports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1106: excluded (WinError 10013 / PermissionError) and in-use ports are retried."""
+
+    replay = _load_replay_module()
+    attempted: list[tuple[str, int]] = []
+    closed: list[int] = []
+    errors = {
+        10246: PermissionError(13, "excluded range"),
+        50000: OSError(errno.EADDRINUSE, "port in use"),
+    }
+    monkeypatch.setattr(
+        "random.SystemRandom",
+        lambda: _FixedRandint([10246, 50000, 23456]),
+    )
+    monkeypatch.setattr(
+        replay.socket,
+        "socket",
+        lambda *_args, **_kwargs: _ScriptedPortSocket(attempted, closed, errors=errors),
+    )
+
+    port = replay._free_port()
+    assert port == 23456
+    assert attempted == [("127.0.0.1", 10246), ("127.0.0.1", 50000), ("127.0.0.1", 23456)]
+    assert len(closed) == 3
+
+
+def test_free_port_raises_runtime_error_when_all_attempts_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replay = _load_replay_module()
+    attempted: list[tuple[str, int]] = []
+    closed: list[int] = []
+    monkeypatch.setattr(
+        replay.socket,
+        "socket",
+        lambda *_args, **_kwargs: _ScriptedPortSocket(
+            attempted, closed, always_error=PermissionError(13, "excluded range")
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="could not allocate a five-digit loopback port"):
+        replay._free_port()
+    assert len(attempted) == 100
+    assert all(host == "127.0.0.1" and 10000 <= port <= 65535 for host, port in attempted)
+    assert len(closed) == 100
