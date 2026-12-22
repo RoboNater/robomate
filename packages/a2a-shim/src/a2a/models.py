@@ -48,7 +48,7 @@ class JSONRPCError(BaseModel):
     code: int = -32000
 
     @classmethod
-    def model_validate(cls, obj: Any) -> "JSONRPCError":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "JSONRPCError":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -150,7 +150,7 @@ class SendMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any) -> "SendMessageRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendMessageRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -163,7 +163,7 @@ class SendStreamingMessageRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any) -> "SendStreamingMessageRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "SendStreamingMessageRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -176,7 +176,7 @@ class GetTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any) -> "GetTaskRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "GetTaskRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
@@ -189,7 +189,7 @@ class CancelTaskRequest:
     params: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def model_validate(cls, obj: Any) -> "CancelTaskRequest":
+    def model_validate(cls, obj: Any, *args, **kwargs) -> "CancelTaskRequest":
         if isinstance(obj, dict):
             return cls(**obj)
         raise TypeError(f"Expected dict, got {type(obj)}")
