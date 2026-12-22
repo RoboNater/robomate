@@ -8,6 +8,7 @@ from pydantic import BaseModel
 class AgentCapabilities:
     streaming: bool = False
 
+
 @dataclass
 class AgentSkill:
     id: str
@@ -15,15 +16,18 @@ class AgentSkill:
     description: str
     tags: list[str] = field(default_factory=list)
 
+
 @dataclass
 class HTTPAuthSecurityScheme:
     scheme: str
     bearer_format: str | None = None
     description: str | None = None
 
+
 @dataclass
 class SecurityScheme:
     root: Any
+
 
 @dataclass
 class AgentCard:
@@ -37,6 +41,7 @@ class AgentCard:
     skills: list[AgentSkill]
     security_schemes: dict[str, SecurityScheme]
     security: list[list[str]]
+
 
 class JSONRPCError(BaseModel):
     message: str
@@ -52,49 +57,63 @@ class JSONRPCError(BaseModel):
                 return cls(**params)
         raise TypeError(f"Expected dict, got {type(obj)}")
 
+
 class JSONParseError(JSONRPCError):
     pass
+
 
 class InvalidParamsError(JSONRPCError):
     pass
 
+
 class InvalidRequestError(JSONRPCError):
     pass
+
 
 class MethodNotFoundError(JSONRPCError):
     pass
 
+
 class TaskNotFoundError(JSONRPCError):
     pass
+
 
 class TaskNotCancelableError(JSONRPCError):
     pass
 
+
 class UnsupportedOperationError(JSONRPCError):
     pass
 
+
 class InternalError(JSONRPCError):
     pass
+
 
 class JSONRPCErrorResponse(BaseModel):
     id: Any
     error: JSONRPCError
 
+
 class JSONRPCSuccessResponse(BaseModel):
     id: Any
     result: Any
+
 
 @dataclass
 class Part:
     root: Any
 
+
 @dataclass
 class TextPart:
     text: str
 
+
 class Role:
     agent = "agent"
     user = "user"
+
 
 @dataclass
 class Message:
@@ -105,15 +124,18 @@ class Message:
     task_id: str | None = None
     metadata: dict[str, Any] | None = None
 
+
 @dataclass
 class TaskState:
     state: str
     timestamp: str
     message: Message
 
+
 @dataclass
 class TaskStatus:
     state: TaskState
+
 
 @dataclass
 class Task:
@@ -123,6 +145,7 @@ class Task:
     history: list[Message] | None = None
     artifacts: list[Any] | None = None
     metadata: dict[str, Any] | None = None
+
 
 @dataclass
 class SendMessageRequest:
@@ -143,9 +166,10 @@ class SendMessageRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "message/send"),
-                    params=obj.get("params", params)
+                    params=obj.get("params", params),
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
+
 
 @dataclass
 class SendStreamingMessageRequest:
@@ -161,9 +185,10 @@ class SendStreamingMessageRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "message/stream"),
-                    params=obj.get("params", params)
+                    params=obj.get("params", params),
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
+
 
 @dataclass
 class GetTaskRequest:
@@ -179,9 +204,10 @@ class GetTaskRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "tasks/get"),
-                    params=obj.get("params", params)
+                    params=obj.get("params", params),
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
+
 
 @dataclass
 class CancelTaskRequest:
@@ -197,27 +223,30 @@ class CancelTaskRequest:
                 return cls(
                     id=obj.get("id"),
                     method=obj.get("method", "tasks/cancel"),
-                    params=obj.get("params", params)
+                    params=obj.get("params", params),
                 )
         raise TypeError(f"Expected dict, got {type(obj)}")
+
 
 @dataclass
 class MessageSendParams:
     text: str
     metadata: dict[str, Any] | None = None
 
+
 @dataclass
 class TaskIdParams:
     id: str
+
 
 @dataclass
 class TaskQueryParams:
     id: str
     historyLength: int = 10
 
+
 @dataclass
 class Artifact:
     artifact_id: str
     name: str
     parts: list[Part]
-
