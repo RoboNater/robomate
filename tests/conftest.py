@@ -305,6 +305,26 @@ def db_latency_probe() -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True, scope="session")
+def warm_windows_kernel32() -> None:
+    """#1104: populate the cached kernel32 handle under the real platform.
+
+    ``_robomate_win32._kernel32()`` is ``functools.cache``-d and checks
+    ``sys.platform`` on its first call. A test that fakes ``sys.platform`` to
+    ``"linux"`` and then launches a real child through a Windows job object
+    (the sandbox-preflight override tests in ``test_agent_launcher``) made
+    that first call under the fake and raised "the Win32 API is only
+    available on Windows" whenever it happened to run first on its worker.
+    Calling it here, before any test body can patch the platform, makes
+    every such test order-independent on native Windows; elsewhere the
+    handle is never called.
+    """
+    if sys.platform == "win32":
+        import _robomate_win32
+
+        _robomate_win32._kernel32()
+
+
 @pytest.fixture(autouse=True)
 def isolated_machine_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#264, #492: launcher selection and identity must not reach code under test.
