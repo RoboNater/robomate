@@ -1337,3 +1337,73 @@ def test_an_unreadable_temporary_directory_is_reported_not_a_traceback(
             locked += list(parent.glob("install-tool.py-*/staged-tools/robomate/locked-probe"))
             for path in locked:
                 path.chmod(0o700)
+
+
+def test_local_release_selection_and_downgrade_guard(fakes: FakeTools) -> None:
+    """Use real Git history and the fake uv's on-disk tool on both CI platforms."""
+    repo = fakes.root / "repo"
+    repo.mkdir()
+    env = fakes.environment()
+    env["PATH"] = os.environ["PATH"]
+    env["UV"] = str(fakes.uv)
+    fakes.set_uv(robomate_version="0.10.0")
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+            cwd=repo,
+            encoding="utf-8",
+            timeout=LIVENESS_S,
+        ).strip()
+
+    def install_at(sha: str, *args: str) -> str:
+        result = fakes.run("--repository", str(repo), *args, env=env)
+        assert result.returncode == 0, result.stderr
+        assert f"Commit: {sha}" in result.stdout
+        return result.stdout
+
+    git("init", "-b", "main")
+    (repo / "pyproject.toml").write_text('[project]\nname = "robomate"\n', encoding="utf-8")
+    git("add", "pyproject.toml")
+    git("commit", "-m", "first")
+    first = git("rev-parse", "HEAD")
+    assert "No final release tags" in install_at(first)
+    git("tag", "v0.9.0-rc.1")
+    assert "No final release tags" in install_at(first)
+    git("tag", "v0.9.0")
+    assert "v0.9.0" in install_at(first)
+
+    git("commit", "--allow-empty", "-m", "release")
+    release = git("rev-parse", "HEAD")
+    git("tag", "-a", "v0.10.0", "-m", "final")
+    git("commit", "--allow-empty", "-m", "newer main with unchanged version")
+    newest = git("rev-parse", "HEAD")
+    git("tag", "v1.0.0-rc.1")
+    assert "v0.10.0" in install_at(release)
+    assert "robomate 0.10.0" in install_at(newest, "--ref", "main")
+    (metadata,) = fakes.tools.rglob("direct_url.json")
+    before = metadata.read_bytes()
+    assert json.loads(before)["vcs_info"]["commit_id"] == newest
+    calls = len(install_calls(fakes))
+    refused = fakes.run("--repository", str(repo), env=env)
+    assert refused.returncode == 1
+    assert "newer" in refused.stderr and "--ref main" in refused.stderr
+    assert "--ref v0.10.0" in refused.stderr and "not changed" in refused.stderr
+    assert metadata.read_bytes() == before
+    assert len(install_calls(fakes)) == calls + 1  # staged only
+    install_at(release, "--ref", "v0.10.0")
+    install_at(first, "--ref", first)
+
+
+def test_default_refuses_higher_package_version_or_missing_provenance(fakes: FakeTools) -> None:
+    fakes.set_uv(robomate_version="0.10.0")
+    assert fakes.run("--ref", NEW_SHA).returncode == 0
+    fakes.set_git(tags={"v0.9.0": {"object": NEW_SHA}})
+    fakes.set_uv(robomate_version="0.9.0")
+    refused = fakes.run()
+    assert refused.returncode == 1 and "newer" in refused.stderr
+    (metadata,) = fakes.tools.rglob("direct_url.json")
+    metadata.unlink()
+    refused = fakes.run()
+    assert refused.returncode == 1 and "could not verify" in refused.stderr
+    assert "--ref v0.9.0" in refused.stderr and not metadata.exists()

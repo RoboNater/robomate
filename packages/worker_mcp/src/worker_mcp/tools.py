@@ -181,11 +181,17 @@ def create_worker_mcp(
         return await invoke(resolved, "whoami", resolved.whoami(), {})
 
     @server.tool()
-    async def get_role_guide(role: str, page: int | None = None) -> str:
+    async def get_role_guide(role: str, page: int | None = None, force: bool = False) -> str:
         """Fetch a role guide. For the orchestrator, request pages starting at 1.
 
         Each page reports the total; read every page, including the forge appendix.
-        Worker calls without a page retain the full guide response.
+        Worker calls without a page retain the full guide response, except that
+        with `force=False` (the default) a guide already delivered this session
+        is fetched conditionally: an unchanged guide returns the compact
+        `unchanged (<sha256>)` text, which satisfies the fresh-guide check.
+        Pass `force=True` to always receive the full text (for example after
+        compaction). Paged fetches validate the session copy on page 1 and
+        serve later pages from it without re-downloading (#22 Step 4).
         """
         resolved = await resolve()
         if resolved.standing_role is StandingRole.ORCHESTRATOR:
@@ -208,11 +214,17 @@ def create_worker_mcp(
             require_joined(resolved)
         if page is not None and page < 1:
             raise ValueError(PAGE_MINIMUM_ERROR)
-        guide = await invoke(
-            resolved, "get_role_guide", resolved.get_role_guide(role), {"role": role, "page": page}
-        )
+        arguments = {"role": role, "page": page, "force": force}
         if page is None:
-            return guide
+            return await invoke(
+                resolved, "get_role_guide", resolved.get_role_guide(role, force=force), arguments
+            )
+        guide = await invoke(
+            resolved,
+            "get_role_guide",
+            resolved.get_role_guide_full(role, force=force, validate=(page == 1)),
+            arguments,
+        )
         return guide_page(guide, page)
 
     @server.tool()

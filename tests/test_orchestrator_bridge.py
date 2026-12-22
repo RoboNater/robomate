@@ -26,7 +26,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from packaging.requirements import Requirement
-from timing import LIVENESS_S, FrozenClock, wait_until
+from timing import LIVENESS_S, FrozenClock, wait_until, wait_until_sync
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
 from worker_mcp.orchestrator import (
@@ -752,14 +752,30 @@ async def test_stdio_bridges_drive_one_task_against_a_live_hub(tmp_path: Path) -
         )
         assert "'guide_sha256':" in joined_cli.stdout
         assert "'role': 'orchestrator'" in joined_cli.stdout
-        with sqlite3.connect(hub_state(repo) / "hub.db") as connection:
-            rows = connection.execute(
-                "SELECT tool, content_bytes FROM call_log "
-                "WHERE boundary = 'mcp' AND actor = 'alice'"
-            ).fetchall()
+
+        def flushed_rows() -> list[tuple[str, int | None]]:
+            with sqlite3.connect(hub_state(repo) / "hub.db") as connection:
+                return [
+                    (tool, content_bytes)
+                    for tool, content_bytes in connection.execute(
+                        "SELECT tool, content_bytes FROM call_log "
+                        "WHERE boundary = 'mcp' AND actor = 'alice'"
+                    ).fetchall()
+                ]
+
+        def rows_ready() -> list[tuple[str, int | None]]:
+            rows = flushed_rows()
+            if any(
+                tool == "join" and (content_bytes or 0) > 0 for tool, content_bytes in rows
+            ) and any(
+                tool == "start_workflow" and (content_bytes or 0) > 0
+                for tool, content_bytes in rows
+            ):
+                return rows
+            return []
+
+        rows = wait_until_sync(rows_ready, "smoke CLI call_log rows to flush")
         assert rows
-        assert any(tool == "join" and content_bytes > 0 for tool, content_bytes in rows)
-        assert any(tool == "start_workflow" and content_bytes > 0 for tool, content_bytes in rows)
     finally:
         stop(repo, env, hub)
 
@@ -1093,5 +1109,78 @@ async def test_prepared_bridge_pages_guide(settings: Any, tmp_path: Path) -> Non
             assert "".join(parts) == full
             with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
                 await _call(server, "get_role_guide", role="worker", page=1)
+        finally:
+            await bridge.close()
+
+
+class _CountingTransport(httpx.AsyncBaseTransport):
+    """Record guide GETs (path, If-None-Match, status, body bytes) through an ASGI app."""
+
+    def __init__(self, app: FastAPI) -> None:
+        self._inner = httpx.ASGITransport(app=app)
+        self.requests: list[tuple[str, str | None, int, int]] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self._inner.handle_async_request(request)
+        await response.aread()
+        self.requests.append(
+            (
+                request.url.path,
+                request.headers.get("if-none-match"),
+                response.status_code,
+                len(response.content),
+            )
+        )
+        return response
+
+
+async def test_orchestrator_bridge_pages_make_one_guide_download(
+    settings: Any, tmp_path: Path
+) -> None:
+    """#22 Step 4: paging 1..N downloads the guide once; repeat page 1 is a 304."""
+
+    from dataclasses import replace
+
+    from agent_hub.app import create_app
+
+    hub = create_app(replace(settings, guides_dir=Path(__file__).resolve().parents[1] / "guides"))
+    counting = _CountingTransport(hub)
+    async with (
+        hub.router.lifespan_context(hub),
+        httpx.AsyncClient(
+            transport=counting,
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        bridge = OrchestratorBridge(cwd=tmp_path, http_client=http)
+        try:
+            server = create_orchestrator_mcp(bridge)
+            await _call(server, "join", name="alice", role="orchestrator")
+            page = 1
+            pages = None
+            while pages is None or page <= pages:
+                result = await _call(server, "get_role_guide", role="orchestrator", page=page)
+                header = result["result"].split("\n", 1)[0]
+                pages = int(header.split("/")[1])
+                page += 1
+            guide_gets = [r for r in counting.requests if r[0] == "/guides/orchestrator.md"]
+            assert len(guide_gets) == 1
+            assert guide_gets[0][1] is None
+            assert guide_gets[0][2] == 200
+            assert guide_gets[0][3] > 0
+
+            await _call(server, "get_role_guide", role="orchestrator", page=1)
+            guide_gets = [r for r in counting.requests if r[0] == "/guides/orchestrator.md"]
+            assert len(guide_gets) == 2
+            assert guide_gets[1][1] is not None
+            assert guide_gets[1][2:] == (304, 0)
+
+            await _call(server, "get_role_guide", role="orchestrator", page=1, force=True)
+            guide_gets = [r for r in counting.requests if r[0] == "/guides/orchestrator.md"]
+            assert len(guide_gets) == 3
+            assert guide_gets[2][1] is None
+            assert guide_gets[2][2] == 200
+            assert guide_gets[2][3] == guide_gets[0][3]
         finally:
             await bridge.close()

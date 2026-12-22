@@ -719,6 +719,42 @@ if argv == ["--help"]:
 if argv == ["--version"]:
     print(os.environ.get("FAKE_OPENCODE_VERSION", "1.19.5"))
     sys.exit(0)
+if argv == ["login", "--status"]:
+    sys.exit(int(os.environ.get("FAKE_AGY_LOGIN_EXIT", "0")))
+if argv[:1] == ["auth"]:
+    import sqlite3
+    from pathlib import Path
+
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    action = argv[1]
+    record = {"argv": argv, "data_home": str(data)}
+    if action == "export":
+        payload = [
+            {"id": "cred_synthetic", "integration_id": "provider", "value": "synthetic-secret"}
+        ]
+        if len(argv) > 3:
+            payload = [item for item in payload if item["integration_id"] == argv[3]]
+        print(json.dumps(payload))
+    elif action == "import":
+        payload = json.load(sys.stdin)
+        marker = data.with_name(data.name + ".cleanup.json")
+        record["marker_before_import"] = json.loads(marker.read_text(encoding="utf-8"))
+        record["mode"] = stat.S_IMODE(data.stat().st_mode)
+        record["marker_mode"] = stat.S_IMODE(marker.stat().st_mode)
+        db = data / "opencode" / "opencode.db"
+        db.parent.mkdir()
+        with sqlite3.connect(db) as connection:
+            connection.execute("CREATE TABLE credential (id TEXT, integration_id TEXT, value TEXT)")
+            connection.executemany(
+                "INSERT INTO credential VALUES (:id, :integration_id, :value)", payload
+            )
+        record["providers"] = [row["integration_id"] for row in payload]
+    elif action == "logout":
+        marker = data.with_name(data.name + ".cleanup.json")
+        record["credential_ids"] = json.loads(marker.read_text(encoding="utf-8"))["credential_ids"]
+    with open(os.environ["FAKE_AUTH_LOG"], "a", encoding="utf-8") as stream:
+        print(json.dumps(record), file=stream)
+    sys.exit(int(os.environ.get("FAKE_AUTH_IMPORT_EXIT", "0")) if action == "import" else 0)
 if argv[:2] == ["debug", "agents"]:
     raw_agents = os.environ.get("FAKE_OPENCODE_AGENTS")
     if raw_agents is None:
@@ -751,8 +787,11 @@ if argv[:1] == ["models"]:
     isolated = (
         "--standalone" in argv
         and bool(data_home)
-        and os.path.dirname(data_home) == os.path.dirname(config_home)
-        and os.path.basename(data_home) == "data"
+        and (
+            os.path.basename(data_home).startswith("robomate-doctor-")
+            or os.path.dirname(data_home) == os.path.dirname(config_home)
+            and os.path.basename(data_home) == "data"
+        )
         and os.path.basename(config_home) == "config"
     )
     probe = {
@@ -1617,12 +1656,9 @@ def test_windows_sandbox_warning_once_per_start_and_manual_resume(
     capsys: pytest.CaptureFixture[str],
     platform: str,
 ) -> None:
-    if sys.platform == "win32":
-        # Warm the cached kernel32 handle before monkeypatching sys.platform="linux",
-        # so Windows HarnessJob setup works even when this test runs first on an xdist worker.
-        import _robomate_win32
-
-        _robomate_win32._kernel32()
+    # The conftest `warm_windows_kernel32` fixture (#1104) has already cached the
+    # kernel32 handle under the real platform, so faking "linux" here cannot make
+    # the first `_kernel32()` call raise on Windows.
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
@@ -3896,6 +3932,10 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
         pytest_workers=2,
         workspace_setup=setup,
     )
+    bridge = area["sessions"] / "bob-bridge.jsonl"
+    previous_bridge = '{"event":"session_started","session_id":"previous"}\n'
+    bridge.write_text(previous_bridge, encoding="utf-8")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
     live = workflow(created=(now - timedelta(minutes=5)).isoformat())
     status = after_launches(
         area,
@@ -3929,6 +3969,14 @@ def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
     }
     assert launch["env"]["UV_CACHE_DIR"] == str(cache)
     assert launch["env"]["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "2"
+    assert launch["env"]["HUB_TELEMETRY_LOG"] == str(bridge)
+    telemetry = bridge.read_text(encoding="utf-8")
+    assert telemetry.startswith(previous_bridge)
+    assert json.loads(telemetry.splitlines()[-1]) == {
+        "event": "tool_call",
+        "tool": "join",
+        "phase": "success",
+    }
     # resume --interactive keeps the interactive label; a headless resume of the
     # saved Claude Code launch keeps print (#771).
     assert launch["env"]["HUB_HARNESS_MODE"] == ("interactive" if interactive else "print")
@@ -3981,6 +4029,68 @@ def test_interactive_start_does_not_resume_but_records_the_session(
     assert [row["event"] for row in log] == ["start", "exit"]
     assert all(row["interactive"] and row["run_id"] == RUN for row in log)
     assert log[1]["exit_code"] == 3
+
+
+def test_interactive_launch_diagnostics_and_session_evidence(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("FAKE_PLAN", '["exit:3"]')
+    monkeypatch.setenv("FAKE_ID_LINE", "interactive harness output")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("HUB_TELEMETRY_LOG", str(area["root"] / "ambient.jsonl"))
+    log = area["root"] / "bob.log"
+    log.write_text("earlier diagnostics\n", encoding="utf-8")
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": []}))
+
+    code = invoke(
+        start_words(
+            area, "bob", "implementer", "codex", "--interactive", "--launcher-log", str(log)
+        ),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 3
+    captured = capfd.readouterr()
+    assert "interactive harness output" in captured.out
+    diagnostics = log.read_text(encoding="utf-8")
+    assert diagnostics.startswith("earlier diagnostics\n")
+    assert "bob start (codex) pid " in diagnostics
+    assert "bob interactive codex exited with code 3" in diagnostics
+    assert "interactive harness output" not in diagnostics
+    assert "bob interactive codex exited with code 3" in captured.err
+    assert [row["event"] for row in rows(area)] == ["start", "exit"]
+    bridge = area["sessions"] / "bob-bridge.jsonl"
+    (launch,) = launches(area)
+    assert launch["env"]["HUB_TELEMETRY_LOG"] == str(bridge)
+    assert f"mcp_servers.robomate.env.HUB_TELEMETRY_LOG={json.dumps(str(bridge))}" in launch["argv"]
+    bridge_rows = [json.loads(line) for line in bridge.read_text(encoding="utf-8").splitlines()]
+    assert bridge_rows[0]["event"] == "session_started"
+    assert bridge_rows[-1] == {"event": "tool_call", "tool": "join", "phase": "success"}
+
+
+def test_interactive_launcher_log_records_refusal_before_harness_start(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise ValueError("MCP entry refused")
+
+    monkeypatch.setattr(CLI, "check_mcp_entry", refuse)
+    log = area["root"] / "bob.log"
+    code = invoke(
+        start_words(
+            area, "bob", "implementer", "codex", "--interactive", "--launcher-log", str(log)
+        ),
+        programs=programs(area),
+    )
+
+    assert code == 2
+    assert log.is_file()
+    assert log.read_text(encoding="utf-8") == "agent-launcher: MCP entry refused\n"
+    assert launches(area) == []
+    assert not (area["sessions"] / "bob.jsonl").exists()
+    assert not (area["sessions"] / "bob-bridge.jsonl").exists()
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
@@ -5030,7 +5140,8 @@ def test_post_run_resumes_run_scoped_charlie_with_sandbox_and_no_hub(
     args = launch["argv"]
     assert args[:5] == ["--model", "sonnet", "--resume", POST_RUN_CONVERSATION, "--fork-session"]
     settings_index = args.index("--settings")
-    assert args[5:settings_index] == [
+    directory_start = args.index("--add-dir")
+    assert args[5:directory_start] == [
         "--restricted",
         "--tools",
         "Bash",
@@ -5146,6 +5257,10 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     (closeout / "index.json").write_text("{}", encoding="utf-8")
     (closeout / "unrelated.md").touch()
     custom_logs = area["root"] / "run logs"
+    custom_logs.mkdir()
+    (custom_logs / "hub.log").touch()
+    (modern_state / "logs").mkdir()
+    (modern_state / "logs" / "hub.log").touch()
     CLI.denise.write_joined_settings(run_dir, {}, logs_dir=custom_logs)
     monkeypatch.chdir(closeout)
     monkeypatch.setenv("FAKE_POST_RUN_REPORT", "First report")
@@ -5181,17 +5296,20 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         f"cat -- '{(closeout / 'report-0001.md').as_posix()}'",
         f"cat -- '{(closeout / 'index.json').as_posix()}'",
         "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md",
-        "git ls-remote --heads origin",
     ]
     assert set(allowed) == {
         *(f"Bash({command})" for command in evidence_commands),
+        "Bash(gh api repos/example/target/git/matching-refs/heads/* --method GET)",
         "Bash(gh issue view *)",
+        "Bash(gh issue list *)",
         "Bash(gh pr view *)",
         "Bash(gh pr checks *)",
         "Bash(gh pr diff *)",
         "Bash(gh run view *)",
+        "Bash(gh search issues *)",
     }
     assert "Bash(gh api *)" not in allowed
+    assert not any("git ls-remote" in rule for rule in allowed)
     for command in evidence_commands:
         assert command in first["stdin"]
     assert str(modern_state.parent / "token") in policy["denyRead"]
@@ -5207,11 +5325,16 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
         "Prefer plain, single commands",
         "`gh pr diff`",
         "`gh run view`",
-        "GitHub Actions step-log downloads are\noutside the post-run review scope",
-        "The sandbox may deny searches of the listed run logs or `git grep` on\n`origin/main`",
+        "`gh issue list --search` or `gh search issues`",
+        "GitHub Actions step-log\ndownloads are outside the post-run review scope",
+        "The listed run evidence directories are available to the review, "
+        "except that a\nlegacy top-level state hub log may stay outside the "
+        "working directories. Where\nthe harness uses a shell sandbox, its read "
+        "and write denials still apply inside\nthem",
         "Evidence line for the batch review",
         "verify whether that exact",
-        "Run `git ls-remote --heads origin` without adding\narguments",
+        "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        "Any other lookup failure is unverified, not deleted.",
         "example/target#42",
         "https://github.com/example/target/pull/6",
         "a" * 40,
@@ -5245,6 +5368,177 @@ def test_post_run_fresh_renders_optional_sections_and_keeps_first_report(
     assert first_record["conversation_source"] == "launcher"
 
 
+def test_post_run_and_sessions_dirs_use_agent_dir_mode_and_preserve_windows_acls(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1064: post-run/, rerun-*/, and sessions/ preserve Windows ACLs while token/ stays 0o700."""
+
+    from agent_hub_common import load_or_create_token
+    from agent_hub_common.discovery import HubPlacement, create_hub_dirs
+    from windows_acl import assert_windows_dacl_inherits, assert_windows_dacl_owner_only
+
+    namespace = area["root"] / "acl-hub"
+    placement = HubPlacement(
+        state_dir=namespace / "state",
+        token_file=namespace / "token" / "token",
+        new=False,
+        name=None,
+        worktree_root=None,
+        git_common_dir=None,
+    )
+    create_hub_dirs(placement)
+    load_or_create_token(None, placement.token_file)
+
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    probed_post_run = placement.state_dir / "runs" / "probe" / "post-run"
+    probed_post_run.mkdir(parents=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        probed_rerun = CLI._create_post_run_rerun_dir(probed_post_run)
+    assert (probed_rerun, 0o755) in calls
+
+    # Real launcher run creates sessions/ using agent_dir_mode().
+    custom_sessions = placement.state_dir / "sessions"
+    bob_active = {"workflow": workflow(), "agents": [agent_row("idle", context="c1")]}
+    bob_done = {"workflow": workflow(), "agents": [agent_row("released", context="c1")]}
+    done_hub = FakeHub(after_launches(area, bob_active, bob_done), "bob")
+    with monkeypatch.context() as patch:
+        patch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        assert (
+            invoke(
+                start_words(
+                    area,
+                    "bob",
+                    "implementer",
+                    "codex",
+                    "--workdir",
+                    str(area["worktree"]),
+                    "--sessions-dir",
+                    str(custom_sessions),
+                ),
+                programs=programs(area),
+                reader=done_hub,
+                workspace=workspace_of(area),
+            )
+            == 0
+        )
+    assert (custom_sessions, 0o755) in calls
+
+    # Real post-run + rerun under create_hub_dirs() state/.
+    original = _write_run_manifest(area, RUN)
+    manifest = json.loads((original / "manifest.json").read_text(encoding="utf-8"))
+    (placement.state_dir / "hub.json").write_text(json.dumps(manifest["hub"]), encoding="utf-8")
+    run_dir = placement.state_dir / "runs" / RUN
+    run_dir.mkdir(parents=True, mode=CLI.agent_dir_mode())
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Probe post-run/ directory creation with sentinel agent_dir_mode().
+    probe_run_id = "20260417_probeacl"
+    probe_run_dir = placement.state_dir / "runs" / probe_run_id
+    probe_run_dir.mkdir(parents=True)
+    probe_manifest = {**manifest, "run_id": probe_run_id}
+    (probe_run_dir / "manifest.json").write_text(json.dumps(probe_manifest), encoding="utf-8")
+
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Codex ACL check.")
+    monkeypatch.setenv("FAKE_CODEX_MCP_LIST", "[]")
+    monkeypatch.setenv(
+        "FAKE_CODEX_STARTUP_CONFIG", json.dumps({"configRequirements": {"requirements": None}})
+    )
+    monkeypatch.chdir(probe_run_dir)
+    with monkeypatch.context() as patch:
+        patch.setattr(CLI, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        assert (
+            invoke(
+                ["post-run", "--agent", "fresh", "--harness", "codex"],
+                programs=programs(area),
+                reader=no_hub(),
+            )
+            == 0
+        )
+    assert (probe_run_dir / "post-run", 0o755) in calls
+
+    # Real un-monkeypatched post-run + rerun + sessions check.
+    real_sessions = placement.state_dir / "real-sessions"
+    real_bob_hub = FakeHub(
+        after_launches(area, *([bob_active] * (len(launches(area)) + 1)), bob_done),
+        "bob",
+    )
+    assert (
+        invoke(
+            start_words(
+                area,
+                "bob",
+                "implementer",
+                "codex",
+                "--workdir",
+                str(area["worktree"]),
+                "--sessions-dir",
+                str(real_sessions),
+            ),
+            programs=programs(area),
+            reader=real_bob_hub,
+            workspace=workspace_of(area),
+        )
+        == 0
+    )
+    session_file = real_sessions / "bob.jsonl"
+    assert session_file.is_file()
+
+    monkeypatch.chdir(run_dir)
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    assert (
+        invoke(
+            ["post-run", "--agent", "fresh", "--harness", "codex"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+        == 0
+    )
+    output = run_dir / "post-run"
+    (rerun,) = output.glob("rerun-*")
+    if sys.platform == "win32":
+        assert_windows_dacl_owner_only(placement.token_file.parent)
+        assert_windows_dacl_owner_only(placement.token_file)
+        for path in (
+            real_sessions,
+            session_file,
+            output,
+            output / "prompt.md",
+            output / "report.md",
+            output / "record.json",
+            rerun,
+            rerun / "prompt.md",
+            rerun / "report.md",
+            rerun / "record.json",
+        ):
+            assert_windows_dacl_inherits(path)
+    else:
+        assert placement.token_file.parent.stat().st_mode & 0o777 == 0o700
+        assert real_sessions.stat().st_mode & 0o777 == 0o700
+        assert output.stat().st_mode & 0o777 == 0o700
+        assert rerun.stat().st_mode & 0o777 == 0o700
+        assert all(p.stat().st_mode & 0o777 == 0o600 for p in rerun.iterdir())
+
+
 @pytest.mark.parametrize(
     ("given", "rendered"),
     [
@@ -5268,6 +5562,10 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
 ) -> None:
     run_dir = _write_run_manifest(area, RUN)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    area["sessions"].mkdir(exist_ok=True)
+    for agent in CLI.POST_RUN_AGENTS:
+        (area["sessions"] / f"{agent}.jsonl").touch()
+        (area["sessions"] / f"{agent}-bridge.jsonl").touch()
     args = argparse.Namespace(
         sessions_dir=None,
         prompt_file=None,
@@ -5354,6 +5652,462 @@ def test_post_run_prompt_renders_run_first_checks_and_session_telemetry(
     assert "Re-fetch https://github.com/RoboNater/robomate/issues/800 and check" in prompt
     assert "##3" not in prompt
     assert "Re-fetch #https" not in prompt
+
+
+def test_post_run_prompt_lists_existing_agent_artifacts_and_marks_gaps(
+    area: dict[str, Path],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    logs = area["root"] / "launcher logs"
+    logs.mkdir()
+    sessions = area["root"] / "operator sessions"
+    sessions.mkdir()
+    CLI.denise.write_joined_settings(run_dir, {}, logs_dir=logs)
+    for name in ("alice.log", "alice.err.log", "charlie.out.log", "charlie.err.log"):
+        (logs / name).touch()
+    for name in ("alice.jsonl", "bob.1.jsonl", "charlie-bridge.jsonl", "bob.2-other.jsonl"):
+        (sessions / name).touch()
+    # The active file path may be unusable even though a directory has its name.
+    (logs / "bob.log").mkdir()
+    args = argparse.Namespace(
+        sessions_dir=str(sessions),
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+
+    prompt, rendered_logs = CLI.post_run_prompt(args, manifest, run_dir)
+
+    assert rendered_logs == logs
+    lines = prompt.splitlines()
+    assert "- Hub log: Unavailable." in lines
+    assert "- Hub launcher log: Unavailable." in lines
+    assert f"- alice: {logs / 'alice.log'}, {logs / 'alice.err.log'}" in lines
+    assert "- bob: Unavailable." in lines
+    assert f"- charlie: {logs / 'charlie.out.log'}, {logs / 'charlie.err.log'}" in lines
+    assert f"- alice launcher session: {sessions / 'alice.jsonl'}" in lines
+    assert f"- bob launcher session: {sessions / 'bob.1.jsonl'}" in lines
+    assert "- bob bridge telemetry: Unavailable." in lines
+    assert "- charlie launcher session: Unavailable." in lines
+    assert f"- charlie bridge telemetry: {sessions / 'charlie-bridge.jsonl'}" in lines
+
+
+@pytest.mark.parametrize(
+    ("hub", "expected"),
+    [
+        (
+            {"forge": "github", "origin": "https://github.com/example/target.git"},
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"forge": "github", "origin": "git@github.com:example/target.git"},
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {
+                "forge": "github",
+                "origin": "https://user:secret@github.com/example/target.git/",
+            },
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"forge": "github", "origin": "https://ghe.example.com/Owner/Repo.git"},
+            "gh api --hostname=ghe.example.com "
+            "repos/Owner/Repo/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"origin": "https://github.com/example/target.git"},
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            {"forge": "gitlab", "origin": "https://gitlab.com/group/sub/project.git"},
+            "glab api --hostname gitlab.com "
+            "projects/group%2Fsub%2Fproject/repository/branches/<branch> --method GET",
+        ),
+        (
+            {
+                "forge": "gitlab",
+                "origin": "git@gitlab-box.local:RoboNater/robomate-glab-sandbox.git",
+            },
+            "glab api --hostname gitlab-box.local "
+            "projects/RoboNater%2Frobomate-glab-sandbox/repository/branches/<branch> --method GET",
+        ),
+        ({"forge": "github", "origin": "/srv/git/target.git"}, None),
+        ({"forge": "unknown", "origin": "https://gitlab-box.local/group/project.git"}, None),
+        ({"forge": "github", "origin": "file:///srv/git/target.git"}, None),
+        ({"forge": "github", "origin": "https://github.com/owner/only/extra.git"}, None),
+    ],
+)
+def test_post_run_remote_heads_command_uses_forge_api(
+    hub: dict[str, str], expected: str | None
+) -> None:
+    command = CLI.post_run_remote_heads_command({"hub": hub})
+    assert command == expected
+    rule = CLI.post_run_remote_heads_allow_rule(command)
+    if expected is None:
+        assert rule is None
+    else:
+        assert command is not None
+        assert "git ls-remote" not in command
+        assert "secret" not in command
+        assert rule == f"Bash({command.replace('<branch>', '*')})"
+
+
+@pytest.mark.parametrize(
+    ("forge", "origin", "command_fragment"),
+    [
+        (
+            "github",
+            "https://github.com/example/target.git",
+            "gh api repos/example/target/git/matching-refs/heads/<branch> --method GET",
+        ),
+        (
+            "gitlab",
+            "git@gitlab-box.local:RoboNater/robomate-glab-sandbox.git",
+            "glab api --hostname gitlab-box.local "
+            "projects/RoboNater%2Frobomate-glab-sandbox/repository/branches/<branch> --method GET",
+        ),
+    ],
+)
+def test_post_run_prompt_renders_forge_api_branch_check(
+    area: dict[str, Path],
+    forge: str,
+    origin: str,
+    command_fragment: str,
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["hub"].update(forge=forge, origin=origin)
+    args = argparse.Namespace(
+        sessions_dir=None,
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+    prompt, _ = CLI.post_run_prompt(args, manifest, run_dir)
+    assert command_fragment in prompt
+    assert "Any other lookup failure is unverified, not deleted." in prompt
+    assert "git ls-remote" not in prompt
+
+
+def test_post_run_prompt_reports_unavailable_forge_branch_check(
+    area: dict[str, Path],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["hub"].update(forge="unknown", origin="/srv/git/target.git")
+    args = argparse.Namespace(
+        sessions_dir=None,
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+    prompt, _ = CLI.post_run_prompt(args, manifest, run_dir)
+    assert "No forge API check is available for this origin" in prompt
+    assert "gh api repos/" not in prompt
+    assert "glab api" not in prompt
+    assert "git ls-remote" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("hub", "expected_rule"),
+    [
+        (
+            {"forge": "github", "origin": "https://github.com/example/target.git"},
+            "Bash(gh api repos/example/target/git/matching-refs/heads/* --method GET)",
+        ),
+        (
+            {
+                "forge": "gitlab",
+                "origin": "git@gitlab-box.local:RoboNater/robomate-glab-sandbox.git",
+            },
+            "Bash(glab api --hostname gitlab-box.local "
+            "projects/RoboNater%2Frobomate-glab-sandbox/repository/branches/* --method GET)",
+        ),
+        ({"forge": "unknown", "origin": "/srv/git/target.git"}, None),
+    ],
+)
+def test_post_run_claude_allow_rules_use_forge_api_branch_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    hub: dict[str, str],
+    expected_rule: str | None,
+) -> None:
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    checkout = (tmp_path / "checkout").resolve()
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    origin = str(tmp_path / "local.git") if hub["origin"].startswith("/") else hub["origin"]
+    git(checkout, "remote", "add", "origin", origin)
+    state = (tmp_path / "hub" / "state").resolve()
+    token_file = (tmp_path / "hub" / "token" / "token").resolve()
+    token_file.parent.mkdir(parents=True)
+    token_file.write_text("secret-token-value\n", encoding="utf-8")
+    logs_dir = (tmp_path / "logs").resolve()
+    logs_dir.mkdir()
+    manifest = {"hub": {"hub_id": HUB, "checkout": str(checkout), **hub, "origin": origin}}
+    argv = CLI.post_run_claude_argv(
+        ["claude"],
+        checkout,
+        checkout,
+        state,
+        token_file,
+        logs_dir,
+        state / "sessions",
+        "sonnet",
+        "",
+        None,
+        session_id="launcher-session",
+        unsandboxed=False,
+        artifact_commands=[],
+        remote_heads_command=CLI.post_run_remote_heads_command(manifest),
+    )
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    allowed = set(settings["permissions"]["allow"])
+    assert not any("git ls-remote" in rule for rule in allowed)
+    assert "Bash(gh api *)" not in allowed
+    if expected_rule is None:
+        assert not any("matching-refs" in rule or "repository/branches" in rule for rule in allowed)
+    else:
+        assert expected_rule in allowed
+        if hub["forge"] == "github":
+            assert not any("glab api" in rule for rule in allowed)
+        else:
+            assert not any("matching-refs" in rule for rule in allowed)
+
+
+def _prompt_evidence_paths(prompt: str, root: Path) -> set[Path]:
+    paths: set[Path] = set()
+    root_forms = sorted({str(root), root.as_posix()}, key=len, reverse=True)
+    for line in prompt.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("cat -- "):
+            command = shlex.split(stripped)
+            assert command[:2] == ["cat", "--"]
+            paths.add(Path(command[2]))
+            continue
+        for form in root_forms:
+            for match in re.finditer(re.escape(form) + r"[^\n,()]*", line):
+                raw = match.group(0).rstrip()
+                if raw:
+                    paths.add(Path(raw))
+    return paths
+
+
+def _covered(path: Path, roots: list[Path]) -> bool:
+    path = path.resolve()
+    return any(path == root or path.is_relative_to(root) for root in roots)
+
+
+@pytest.mark.parametrize("layout", ["modern", "legacy"])
+@pytest.mark.parametrize("external_sessions", [False, True])
+@pytest.mark.parametrize("top_level_hub_log", [False, True])
+def test_post_run_claude_argv_adds_evidence_directories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    layout: str,
+    external_sessions: bool,
+    top_level_hub_log: bool,
+) -> None:
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    root = tmp_path / "evidence"
+    checkout = (root / "checkout").resolve()
+    checkout.mkdir(parents=True)
+    git(checkout, "init", "-q")
+    git(checkout, "remote", "add", "origin", "https://github.com/example/target.git")
+    workdir = checkout
+    if layout == "modern":
+        state = (root / "hub" / "state").resolve()
+        token_file = (root / "hub" / "token" / "token").resolve()
+    else:
+        state = (root / "legacy" / ".robomate").resolve()
+        token_file = (state / "token").resolve()
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("secret-token-value\n", encoding="utf-8")
+    run_dir = state / "runs" / RUN
+    closeout = run_dir / "closeout"
+    closeout.mkdir(parents=True)
+    for path in (
+        run_dir / "manifest.json",
+        run_dir / "report.md",
+        closeout / "index.json",
+        closeout / "report-0001.md",
+    ):
+        path.write_text("{}\n", encoding="utf-8")
+    logs_dir = (root / "launcher-logs").resolve()
+    logs_dir.mkdir()
+    for name in ("hub.log", "alice.log", "bob.log", "charlie.log"):
+        (logs_dir / name).write_text("log line\n", encoding="utf-8")
+    if top_level_hub_log:
+        (state / "hub.log").write_text("legacy hub log\n", encoding="utf-8")
+    else:
+        (state / "logs").mkdir(parents=True, exist_ok=True)
+        (state / "logs" / "hub.log").write_text("hub log\n", encoding="utf-8")
+    sessions = (root / "external-sessions" if external_sessions else state / "sessions").resolve()
+    sessions.mkdir(parents=True)
+    for agent in ("alice", "bob", "charlie"):
+        (sessions / f"{agent}.jsonl").write_text("{}\n", encoding="utf-8")
+        (sessions / f"{agent}-bridge.jsonl").write_text("{}\n", encoding="utf-8")
+    CLI.denise.write_joined_settings(run_dir, {}, logs_dir=logs_dir)
+    manifest = {
+        "run_id": RUN,
+        "workflow_id": f"wf-{RUN}",
+        "status": "done",
+        "hub": {
+            "hub_id": HUB,
+            "name": "hub",
+            "checkout": str(checkout),
+            "origin": "https://github.com/example/target.git",
+            "forge": "github",
+            "url": "http://127.0.0.1:9",
+        },
+        "agents": [
+            {"name": "alice", "harness": "codex"},
+            {"name": "bob", "harness": "codex"},
+            {"name": "charlie", "harness": "claude-code"},
+        ],
+    }
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    artifact_commands = CLI.post_run_artifact_commands(run_dir)
+    args = argparse.Namespace(
+        sessions_dir=str(sessions) if external_sessions else None,
+        prompt_file=None,
+        lessons_issue=None,
+        nits_issue=None,
+        live_validation_issue=None,
+    )
+    prompt, prompt_logs_dir = CLI.post_run_prompt(args, manifest, run_dir, artifact_commands)
+    assert prompt_logs_dir == logs_dir
+    argv = CLI.post_run_claude_argv(
+        ["claude"],
+        workdir,
+        checkout,
+        state,
+        token_file,
+        prompt_logs_dir,
+        sessions,
+        "sonnet",
+        "",
+        None,
+        session_id="launcher-session",
+        unsandboxed=False,
+        artifact_commands=artifact_commands,
+        remote_heads_command=CLI.post_run_remote_heads_command(manifest),
+    )
+    add_dirs = [Path(argv[index + 1]) for index, word in enumerate(argv) if word == "--add-dir"]
+    assert len(add_dirs) == len(set(add_dirs))
+    add_roots = [path.resolve() for path in add_dirs]
+    assert logs_dir in add_roots
+    token_dir = token_file.parent
+    assert token_dir not in add_roots
+    assert not _covered(token_file, add_roots)
+    if layout == "modern":
+        assert state in add_roots
+    else:
+        # Legacy state holds the token, so add its evidence subdirectories only.
+        assert state not in add_roots
+        assert (state / "runs").resolve() in add_roots
+        if top_level_hub_log:
+            assert not _covered(state / "hub.log", add_roots)
+        else:
+            assert (state / "logs").resolve() in add_roots
+    if external_sessions:
+        assert sessions in add_roots
+    else:
+        assert _covered(sessions, add_roots)
+
+    prompt_paths = _prompt_evidence_paths(prompt, root)
+    assert prompt_paths
+    assert all(token_file != path.resolve() for path in prompt_paths)
+    evidence_dirs = {
+        path.resolve() if path.is_dir() else path.resolve().parent for path in prompt_paths
+    }
+    if layout == "legacy" and top_level_hub_log:
+        # The legacy top-level hub log's directory is the token directory.
+        assert state in evidence_dirs
+        assert not _covered(state / "hub.log", add_roots)
+        evidence_dirs.remove(state)
+    for directory in evidence_dirs:
+        assert _covered(directory, add_roots), directory
+    cat_commands = [
+        line.strip() for line in prompt.splitlines() if line.strip().startswith("cat -- ")
+    ]
+    assert cat_commands
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    allowed = set(settings["permissions"]["allow"])
+    assert "Bash(gh api repos/example/target/git/matching-refs/heads/* --method GET)" in allowed
+    assert "Bash(git ls-remote --heads origin)" not in allowed
+    for command in cat_commands:
+        path = Path(shlex.split(command)[2])
+        assert _covered(path, add_roots)
+        assert f"Bash({command})" in allowed
+    # Structured jq queries target the launcher logs and session bridge logs.
+    query_paths = {
+        path.resolve()
+        for path in prompt_paths
+        if path.suffix == ".log" or path.name.endswith(".jsonl")
+    }
+    if layout == "legacy" and top_level_hub_log:
+        query_paths.discard((state / "hub.log").resolve())
+    assert query_paths
+    for path in query_paths:
+        assert _covered(path, add_roots), path
+
+    filesystem = settings["sandbox"]["filesystem"]
+    token_deny = token_file if token_file.parent == state else token_file.parent
+    assert filesystem["denyRead"] == [
+        str(token_deny),
+        *(str(state / f"hub.db{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
+    ]
+    git_common = CLI.git_text(workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    expected_deny_write = list(
+        dict.fromkeys(
+            [
+                str(workdir),
+                str(checkout),
+                str(state),
+                str(logs_dir),
+                *([git_common] if git_common else []),
+            ]
+        )
+    )
+    if external_sessions:
+        expected_deny_write.append(str(sessions))
+    assert filesystem["denyWrite"] == expected_deny_write
+    for add_root in add_roots:
+        assert any(
+            add_root == Path(rule).resolve() or add_root.is_relative_to(Path(rule).resolve())
+            for rule in filesystem["denyWrite"]
+        ), add_root
+
+
+def test_post_run_evidence_dirs_skips_token_directory_and_ancestors(tmp_path: Path) -> None:
+    hub = tmp_path / "hub"
+    state = hub / "state"
+    state.mkdir(parents=True)
+    token_file = hub / "token" / "token"
+    token_file.parent.mkdir(parents=True)
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    direct = CLI.post_run_evidence_dirs(state, token_file, logs_dir, token_file.parent)
+    assert token_file.parent.resolve() not in direct
+    inside = (token_file.parent / "sub").resolve()
+    inside_dirs = CLI.post_run_evidence_dirs(state, token_file, logs_dir, inside)
+    assert inside not in inside_dirs
+    assert token_file.parent.resolve() not in inside_dirs
+    assert not _covered(inside, inside_dirs)
+    ancestor = CLI.post_run_evidence_dirs(state, token_file, logs_dir, hub)
+    assert hub.resolve() not in ancestor
+    assert token_file.parent.resolve() not in ancestor
+    assert not _covered(token_file, ancestor)
+    assert state.resolve() in ancestor
+    assert logs_dir.resolve() in ancestor
 
 
 @pytest.mark.parametrize("reported", [False, True])
@@ -7088,6 +7842,97 @@ def test_stop_terminates_setsid_descendant_writing_to_file(
                 print(process.stderr.read())
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+def test_harness_subreaper_leaves_existing_child_to_its_owner(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    ) as unrelated:
+        try:
+            with LAUNCHER.harness_subreaper() as active:
+                assert active is False
+            assert "already has children" in capsys.readouterr().err
+            assert unrelated.poll() is None
+        finally:
+            if unrelated.poll() is None:
+                unrelated.kill()
+                unrelated.wait(timeout=LIVENESS_S)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+def test_finish_adopted_children_fails_when_a_child_outlasts_cleanup_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter((0.0, LAUNCHER.CHILD_KILL_AFTER_S))
+    monkeypatch.setattr(
+        LAUNCHER.time, "monotonic", lambda: next(clock, LAUNCHER.CHILD_KILL_AFTER_S)
+    )
+    monkeypatch.setattr(LAUNCHER.os, "waitpid", lambda *_args: (0, 0))
+    with pytest.raises(OSError, match="timed out cleaning up adopted harness descendants"):
+        LAUNCHER.finish_adopted_children()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux child subreaper (#938)")
+@pytest.mark.parametrize("exit_code", [0, -signal.SIGTERM], ids=["clean-exit", "crash"])
+def test_harness_self_exit_reaps_setsid_descendants(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fake_supervision: Any,
+    exit_code: int,
+) -> None:
+    allow_exit = area["root"] / "allow-exit"
+    harness = area["root"] / "self-exiting-harness.py"
+    harness.write_text(
+        "import os, signal, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "mode = sys.argv[1]\n"
+        "if mode != 'harness':\n"
+        "    os.setsid()\n"
+        "    assert os.getsid(0) == os.getpid()\n" + fake_harness.CHILD_PID_RECORD + "\n"
+        "if mode != 'leaf':\n"
+        "    next_mode = 'branch' if mode == 'harness' else 'leaf'\n"
+        "    subprocess.Popen([sys.executable, __file__, next_mode], "
+        "env={k: v for k, v in os.environ.items() if k != 'ROBOMATE_HARNESS_GROUP'})\n"
+        "if mode != 'harness':\n"
+        "    while True:\n"
+        "        signal.pause()\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        "from timing import wait_until_sync\n"
+        f"wait_until_sync(Path({str(allow_exit)!r}).exists, 'the test allows harness exit')\n"
+        f"if {exit_code} < 0:\n"
+        f"    os.kill(os.getpid(), {-exit_code})\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    with spawn_background_launcher(
+        area, monkeypatch, command=[sys.executable, str(harness), "harness"]
+    ) as process:
+        try:
+            start = wait_for_launch(area)
+
+            descendants = wait_until_sync(
+                lambda: (
+                    pids
+                    if len(pids := set(live_own_pids(fake_supervision.pids)) - {start["pid"]}) == 2
+                    else None
+                ),
+                "both descendants record themselves after entering their own sessions",
+            )
+            assert descendants is not None
+            allow_exit.touch()
+            assert wait_until_sync(
+                lambda: exit_codes(area["sessions"] / "bob.jsonl"), "the launcher records the exit"
+            ) == [exit_code]
+            assert not live_own_pids(fake_supervision.pids)
+            assert all(not Path(f"/proc/{pid}").exists() for pid in descendants)
+            process.wait(timeout=LIVENESS_S)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=LIVENESS_S)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX descendant walk (#879)")
 def test_collect_and_expand_descendants_walk_tree_and_never_escape_it() -> None:
     """#879: walks follow only verified parent links and exclude unrelated trees."""
@@ -8125,6 +8970,7 @@ def test_doctor_grants_the_guide_and_run_logs_read_only(
             "status": "ready",
             "skip_reason": "",
         },
+        clean_login=True,
         logs_dir=logs,
     )
 
@@ -8752,6 +9598,7 @@ def test_doctor_opencode_effort_version_gate(
         RUN,
         "--harness",
         "opencode",
+        "--clean-login",
         "--model",
         "provider/model",
         "--effort",
@@ -8786,6 +9633,7 @@ def test_doctor_opencode_model_variant_takes_precedence_over_effort(
         RUN,
         "--harness",
         "opencode",
+        "--clean-login",
         "--model",
         "provider/model#low",
         "--effort",
@@ -8821,6 +9669,7 @@ def test_doctor_refuses_an_opencode_model_the_profile_cannot_use(
                 RUN,
                 "--harness",
                 "opencode",
+                "--clean-login",
                 "--model",
                 "opencode-go/glm-5.3",
             ],
@@ -8860,6 +9709,7 @@ def test_doctor_accepts_an_opencode_model_the_profile_lists(
                 RUN,
                 "--harness",
                 "opencode",
+                "--clean-login",
                 "--model",
                 "opencode-go/glm-5.3",
             ],
@@ -8910,6 +9760,7 @@ def test_doctor_refuses_an_opencode_model_it_cannot_verify(
                 RUN,
                 "--harness",
                 "opencode",
+                "--clean-login",
                 "--model",
                 "opencode-go/glm-5.3",
             ],
@@ -9271,3 +10122,346 @@ sys.exit(1)
     assert len(launches(area)) == 1
     stop_row = next(row for row in reversed(rows(area)) if row["event"] == "stop")
     assert stop_row["reason"] == "model_switched"
+
+
+def test_operator_relaunch_uses_launcher_profile(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from robomate import cli
+
+    hub = discovery.LocalHub(
+        area["checkout"], {"hub_id": HUB}, area["state"], area["state"] / "token"
+    )
+    endpoint = discovery.HubEndpoint("http://localhost:9", "bridge")
+
+    def connect(selector: str) -> tuple[discovery.HubEndpoint, discovery.LocalHub]:
+        assert selector == "selected"
+        return endpoint, hub
+
+    def replace(
+        url: str, token: str, method: str, *, operator_token: str, params: dict[str, str]
+    ) -> dict[str, Any]:
+        assert (url, token, method, operator_token) == (
+            endpoint.url,
+            "bridge",
+            "hub.replace_agent",
+            "operator",
+        )
+        assert params == {"agent": "bob", "harness": "claude-code", "model": "new-model"}
+        return {"new_task_id": "next", "standing_role": "implementer", "new_profile": params}
+
+    launcher = ROOT / "scripts/agent-launcher.py"
+
+    def launch(argv: list[str]) -> int:
+        assert argv[:4] == [sys.executable, str(launcher), "start", "bob"]
+        active = {"workflow": workflow(), "agents": [agent_row("busy")]}
+        released = {"workflow": workflow(), "agents": [agent_row("released")]}
+        return invoke(
+            argv[2:],
+            programs=programs(area),
+            reader=FakeHub(after_launches(area, active, released)),
+            workspace=workspace_of(area),
+        )
+
+    monkeypatch.setenv("HUB_MODEL", "old-model")
+    monkeypatch.setattr(cli, "_connect", connect)
+    monkeypatch.setattr(cli, "_rpc", replace)
+    monkeypatch.setattr(cli, "operator_token_path", lambda: area["root"] / "operator")
+    monkeypatch.setattr(cli, "read_token_file", lambda *args: "operator")
+    monkeypatch.setattr(subprocess, "call", launch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "robomate",
+            "agent",
+            "replace",
+            "bob",
+            "--hub",
+            "selected",
+            "--harness",
+            "claude-code",
+            "--model",
+            "new-model",
+            "--relaunch",
+            str(launcher),
+        ],
+    )
+    cli.main()
+    (child,) = launches(area)
+    assert child["env"]["HUB_MODEL"] == "new-model"
+    assert child["env"]["HUB_HARNESS"] == "claude-code"
+    assert Path(child["cwd"]) == area["worktree"]
+    assert any(row.get("model") == "new-model" for row in rows(area))
+
+
+@pytest.fixture
+def doctor_auth_area(area: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    auth_log = area["harness_dir"] / "auth.jsonl"
+    temporary = area["root"] / "doctor temp"
+    temporary.mkdir(mode=0o700)
+    monkeypatch.setattr(CLI.doctor_cleanup.tempfile, "tempdir", str(temporary))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.setenv("FAKE_AUTH_LOG", str(auth_log))
+    monkeypatch.setenv("FAKE_OPENCODE_VERSION", "opencode v2.4.2")
+    monkeypatch.setenv("FAKE_OPENCODE_CONFIG", "[]")
+    return auth_log, temporary.resolve()
+
+
+def doctor_words(area: dict[str, Path], harness: str = "opencode") -> list[str]:
+    return ["doctor", "--hub", str(area["checkout"]), "--run", RUN, "--harness", harness]
+
+
+@pytest.mark.parametrize("consent", ["n", "", "eof", "non-tty", "clean"])
+def test_doctor_does_not_export_without_consent(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    consent: str,
+) -> None:
+    def answer(prompt: str) -> str:
+        assert prompt.strip() == "Share this OpenCode login into Denise's ephemeral profile? [y/N]"
+        if consent == "eof":
+            raise EOFError
+        return consent
+
+    auth_log, temporary = doctor_auth_area
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: consent != "non-tty")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", answer)
+    words = doctor_words(area)
+    if consent == "clean":
+        words.append("--clean-login")
+    assert invoke(words, programs=programs(area), reader=no_hub()) == (
+        2 if consent == "non-tty" else 0
+    )
+    captured = capsys.readouterr()
+    assert not auth_log.exists()
+    assert list(temporary.iterdir()) == []
+    if consent == "clean":
+        records = launches(area)
+        assert len(records) == 1
+        (launch,) = records
+        assert launch["env"]["XDG_DATA_HOME"] == str(
+            run["denise"] / "configs" / "opencode" / "data"
+        )
+        assert "Ephemeral destination" not in captured.out
+    else:
+        assert not launches(area)
+        assert "--clean-login" in captured.out + captured.err
+        assert "Ephemeral destination" in captured.out
+    if consent == "non-tty":
+        assert "--no-warning-on-shared-credentials" in captured.err
+    elif consent != "clean":
+        context = json.loads((doctor_briefing(run) / "context.json").read_bytes())
+        assert context["credential_sharing"]["mode"] == "declined"
+        assert "/connect" in captured.out and "auth login" in captured.out
+
+
+@pytest.mark.parametrize("skip_prompt", [False, True])
+def test_doctor_shares_opencode_login_and_removes_the_private_copy(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    skip_prompt: bool,
+) -> None:
+    auth_log, temporary = doctor_auth_area
+    source = area["root"] / "operator data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(source))
+    words = doctor_words(area)
+    if skip_prompt:
+        words.append("--no-warning-on-shared-credentials")
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    else:
+        words.extend(["--model", "provider/model"])
+
+        def consent(prompt: str) -> str:
+            assert prompt.strip().endswith("[y/N]")
+            assert not auth_log.exists()
+            return "y"
+
+        monkeypatch.setattr("builtins.input", consent)
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 0
+    records = [json.loads(line) for line in auth_log.read_bytes().splitlines()]
+    assert len(records) == 3
+    exported, imported, logged_out = records
+    provider = None if skip_prompt else "provider"
+    assert exported["argv"] == ["auth", "export", "--standalone"] + ([provider] if provider else [])
+    assert exported["data_home"] == str(source)
+    assert imported["argv"] == ["auth", "import", "--standalone"]
+    assert imported["providers"] == ["provider"]
+    data = Path(imported["data_home"])
+    assert data.parent == temporary
+    assert data.name == "robomate-doctor-" + doctor_briefing(run).name
+    marker = imported["marker_before_import"]
+    assert marker["pid"] == os.getpid()
+    assert marker["ephemeral_dir"] == str(data)
+    assert marker["integration_id"] == provider
+    assert marker["credential_ids"] == []
+    if os.name != "nt":
+        assert imported["mode"] == 0o700
+        assert imported["marker_mode"] == 0o600
+    assert logged_out["argv"] == ["auth", "logout", "--standalone", "provider", "cred_synthetic"]
+    assert logged_out["credential_ids"] == ["cred_synthetic"]
+    assert logged_out["data_home"] == str(data)
+    assert launches(area)[0]["env"]["XDG_DATA_HOME"] == str(data)
+    if provider:
+        (probe,) = models_probes(area)
+        assert probe["xdg_data_home"] == str(data)
+    assert not list(temporary.iterdir())
+    assert not (run["denise"] / "configs" / "opencode" / "data").exists()
+    context_raw = (doctor_briefing(run) / "context.json").read_text(encoding="utf-8")
+    sharing = json.loads(context_raw)["credential_sharing"]
+    assert sharing["mode"] == "imported"
+    assert sharing["provider"] == provider
+    assert sharing["prompt_skipped"] is skip_prompt
+    assert bool(sharing["consented_at"]) is not skip_prompt
+    assert "ephemeral" in (doctor_briefing(run) / "startup.md").read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    for private in ("cred_synthetic", "synthetic-secret"):
+        assert private not in context_raw + captured.err + captured.out
+
+
+@pytest.mark.parametrize(
+    "signum",
+    [signal.SIGINT, signal.SIGTERM, *([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])],
+)
+def test_doctor_signal_cleans_up_imported_credentials(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    signum: int,
+) -> None:
+    def interrupt(*args: Any) -> None:
+        handler = signal.getsignal(signum)
+        assert callable(handler)
+        handler(signum, None)
+
+    auth_log, temporary = doctor_auth_area
+    original = signal.getsignal(signum)
+    monkeypatch.setattr(CLI, "call_shared_doctor", interrupt)
+    words = [*doctor_words(area), "--no-warning-on-shared-credentials"]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 128 + signum
+    assert signal.getsignal(signum) == original
+    rows = [json.loads(line) for line in auth_log.read_bytes().splitlines()]
+    assert rows[-1]["argv"] == ["auth", "logout", "--standalone", "provider", "cred_synthetic"]
+    assert not list(temporary.iterdir())
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_doctor_checks_antigravity_login_before_launch(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+) -> None:
+    monkeypatch.setenv("FAKE_AGY_LOGIN_EXIT", str(status))
+    assert (
+        invoke(doctor_words(area, "antigravity"), programs=programs(area), reader=no_hub())
+        == status * 2
+    )
+    captured = capsys.readouterr()
+    if status:
+        assert not launches(area)
+        assert all(
+            item in captured.err for item in ("agy login", "--no-browser", "D-Bus", "AGY_ADC_AUTH")
+        )
+    else:
+        assert len(launches(area)) == 1
+        assert "OS keyring" in captured.out
+        context = json.loads((doctor_briefing(run) / "context.json").read_bytes())
+        assert context["credential_sharing"]["mode"] == "keyring"
+
+
+@pytest.mark.parametrize("command", ["doctor", "post-run"])
+def test_denise_sweeps_stale_credential_storage_before_launch(
+    area: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    _, temporary = doctor_auth_area
+    cleanup = CLI.doctor_cleanup
+    assert temporary in cleanup.cleanup_roots()
+    data = temporary / "robomate-doctor-stale"
+    cleanup.create_pending(data, None)
+    monkeypatch.setattr(cleanup, "process_alive", lambda _: False)
+    words = [command, "--hub", str(area["checkout"]), "--run", RUN]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    assert not data.exists()
+    assert not cleanup.marker_path(data).exists()
+
+
+def test_doctor_cleans_up_after_partial_import(
+    area: dict[str, Path],
+    run: dict[str, Path],
+    doctor_auth_area: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    auth_log, temporary = doctor_auth_area
+    monkeypatch.setenv("FAKE_AUTH_IMPORT_EXIT", "1")
+    words = [*doctor_words(area), "--no-warning-on-shared-credentials"]
+    assert invoke(words, programs=programs(area), reader=no_hub()) == 2
+    calls = [json.loads(line)["argv"] for line in auth_log.read_bytes().splitlines()]
+    assert calls[-1] == ["auth", "logout", "--standalone", "provider", "cred_synthetic"]
+    assert not launches(area)
+    assert not list(temporary.iterdir())
+    assert "Could not share the OpenCode login" in capsys.readouterr().err
+
+
+def test_shared_doctor_terminates_its_live_child_on_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = getattr(sys, "_base_executable", sys.executable)
+    started = tmp_path / "started"
+    words = [
+        executable,
+        "-c",
+        "import pathlib, sys, threading\n"
+        "pathlib.Path(sys.argv[1]).touch()\n"
+        "threading.Event().wait()\n",
+        str(started),
+    ]
+    original_popen = subprocess.Popen
+    launched: list[subprocess.Popen[bytes]] = []
+
+    def open_child(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = original_popen(argv, **kwargs)
+        if argv == words:
+            launched.append(child)
+            original_wait = child.wait
+            interrupted = False
+
+            def wait(timeout: float | None = None) -> int:
+                nonlocal interrupted
+                if not interrupted:
+                    interrupted = True
+                    wait_until_sync(started.is_file, "the doctor child started")
+                    assert child.poll() is None
+                    raise CLI.DoctorInterrupted(signal.SIGTERM)
+                return original_wait(timeout)
+
+            monkeypatch.setattr(child, "wait", wait)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", open_child)
+    try:
+        with pytest.raises(CLI.DoctorInterrupted):
+            CLI.call_shared_doctor(words, str(tmp_path), dict(os.environ))
+        assert len(launched) == 1
+        assert launched[0].poll() is not None
+    finally:
+        for child in launched:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=LIVENESS_S)

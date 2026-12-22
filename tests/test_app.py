@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from importlib.metadata import version
 from pathlib import Path
 from typing import cast
 
@@ -19,12 +20,15 @@ from fastapi.testclient import TestClient
 
 
 def test_app_initializes_state_and_serves_agent_card(settings: HubSettings) -> None:
-    with TestClient(create_app(settings)) as client:
+    app = create_app(settings)
+    assert app.version == version("agent-hub")
+    with TestClient(app) as client:
         response = client.get("/.well-known/agent-card.json")
         health = client.get("/healthz")
 
     assert response.status_code == 200
     card = response.json()
+    assert card["version"] == version("agent-hub")
     assert card["name"] == "Agent Comms Hub"
     assert card["url"] == "http://hub.example:8420/a2a"
     assert card["capabilities"]["streaming"] is True

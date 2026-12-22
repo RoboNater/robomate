@@ -66,9 +66,10 @@ uv run --project <robomate checkout> python scripts/agent-launcher.py start bob 
 
 `start` creates or reuses the worktree with `robomate workspace <agent>` (the
 operator credential), starts the harness there with a first prompt naming the
-join, next step, and turn rule, and writes nothing
-but `sessions/<agent>.jsonl` (with its `.lock`, and Devin's export) in the
-hub's state directory. The harness finds the hub through its static
+join, next step, and turn rule. The launcher writes `sessions/<agent>.jsonl`
+(with its `.lock`, and Devin's export) in the hub's state directory. It also
+passes an absolute `HUB_TELEMETRY_LOG` path for `sessions/<agent>-bridge.jsonl`
+on both start and resume. The harness finds the hub through its static
 `robomate mcp` entry and the worktree's binding: there is no rendered config,
 prompt file or run directory. An inherited `ROBOMATE_HUB_URL` or
 `ROBOMATE_TOKEN*` would override that binding, so the launcher clears them
@@ -101,6 +102,15 @@ at launch (`process`). The launcher prints that PID with every launch, for
 example `start (claude-code) pid N, conversation pending; launcher pid M`.
 Starting an agent on a different harness keeps the earlier harness's log
 beside it as `<agent>.<n>.jsonl`.
+
+The launcher writes a session row once it starts the harness. A refusal
+before that point can leave the session file absent. The MCP bridge creates
+its telemetry file when it starts with `HUB_TELEMETRY_LOG` configured. A
+direct harness launch, including one that rejoins with `takeover=true`,
+bypasses the launcher session log. To collect bridge telemetry from a direct
+launch, set `HUB_TELEMETRY_LOG` in the harness's robomate MCP server environment
+to the absolute path of `sessions/<agent>-bridge.jsonl` on the host running
+the bridge. A recorded check-in can exist independently of either local file.
 
 The served role guides direct agents to submit team retrospectives to the hub.
 When the run finishes or is abandoned, the hub writes the run report and any
@@ -214,7 +224,11 @@ workflow or agent state. When a launcher is attached (its OS lock is held),
 reports the rows written. On POSIX the launcher exits 130 through its normal
 interrupt path, so the log gains the child's `exit` before the `stop`. When
 an owned POSIX harness exits, the launcher cleans up descendants in its private
-process group. Interactive harnesses get a private controlling terminal. The
+process group. On Linux, the headless launcher also adopts orphaned harness
+descendants as a child subreaper. It kills and reaps them before recording the
+exit or starting another attempt, even when the harness exits on its own and
+its descendants have entered separate sessions. Interactive harnesses get a
+private controlling terminal. The
 launcher relays terminal input and output and keeps the operator terminal's
 foreground group in place. Before signalling a live leader's group on POSIX, the stop
 path also walks parent links from the harness PID to capture descendants that
@@ -339,7 +353,14 @@ prints that fallback in its resume hint). Appends are whole lines under a
 sibling `<agent>.log.lock`, so they stay safe while `start-run.py`'s launcher
 still has the same file open in append mode, on Windows as well as POSIX. If
 the log cannot be opened or written, the launcher warns and the resume
-continues. Interactive resumes and `ask` are not logged.
+continues. The interactive harness stays attached to its terminal on both
+Windows and POSIX. Standard-run interactive start commands pass
+`--launcher-log PATH` to append launcher diagnostics such as startup refusals
+and exit codes to the same `<agent>.log`. Use the same option for a standalone
+`start` when you want those diagnostics saved. Interactive resumes and `ask`
+show their terminal output without a launcher log copy. A shell or external
+launcher that redirects stdout and stderr can produce separate
+`<agent>.out.log` and `<agent>.err.log` files.
 
 ### Adapter matrix
 
@@ -457,9 +478,32 @@ use is a **prompt instruction**. Forge credential scopes remain in effect.
 | OpenCode or Claude Code on native Windows | Requires explicit `--allow-unsandboxed`. The launcher warns that OS-level shell read/write sandboxing is absent. |
 | AntiGravity or Devin | Use `--agent fresh --harness codex` or choose another supported harness. |
 
+For Claude Code, the launcher adds the listed run evidence directories to its
+working directories with `--add-dir`, never the token directory or an ancestor
+of it. In the legacy layout where the token file shares the state directory, a
+top-level `<state>/hub.log` stays outside the working directories rather than
+exposing the state directory. The sandbox `denyRead` (token and `hub.db*`) and
+`denyWrite` rules remain in force inside the added directories, including an
+external sessions directory.
+
 Codex needs named permission profiles and startup configuration probing. If
 managed settings would substitute a different security policy, the launcher
-refuses the review before starting Codex.
+refuses the review before starting Codex. On native Windows (Python 3.12.4+),
+`token/` (and any legacy shared `.robomate/` state/token directory) keeps
+`mode=0o700` so its protected `OWNER RIGHTS` DACL blocks Codex's unelevated
+restricted-token sandbox from reading the bearer token. In the modern layout
+where `state/` and `token/` are separate directories, `state/` and its evidence
+subdirectories (`runs/`, `runs/<run_id>/closeout/`, `runs/<run_id>/post-run/`,
+`logs/`, and `sessions/`) preserve inherited NTFS ACLs via `agent_dir_mode()`
+while remaining `0o700` on POSIX, so Codex's `read-only` sandbox can read
+exported run evidence while keeping writes blocked. Because `hub.db*` lives
+directly inside `state/`, on native Windows it inherits `state/`'s NTFS ACL
+rather than a `0o700` protected DACL, matching the launcher's existing warning
+that Codex post-run has no per-path `denyRead` for `hub.db`. Existing Windows
+hubs whose `state/` directory was created before this change keep their
+protected `D:P` `OWNER RIGHTS` DACL (`create_hub_dirs` does not rewrite ACLs on
+existing directories); to repair an existing hub without touching `token/`,
+reset inherited ACLs on `state/` only (`icacls <state_dir> /reset /T`).
 
 For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
 `--post-run-allow-unsandboxed` when you intend to use OpenCode or native
@@ -523,8 +567,10 @@ not read by this command.
 
 Claude Code gets explicit Bash permissions for the exported run artifacts,
 the Git ledger and remote-head commands in the prompt, and the GitHub CLI
-issue, PR and check reads. `gh issue view --json title,body,comments` provides
-the GraphQL `isMinimized` field for the live validation issue.
+issue, PR and check reads (`gh issue view`, `gh issue list`, `gh search
+issues`, `gh pr view`, `gh pr checks`, `gh pr diff` and `gh run view`).
+`gh issue view --json title,body,comments` provides the GraphQL `isMinimized`
+field for the live validation issue.
 
 The default limit is one hour. Set `--timeout-s` to a
 different limit in seconds. At the limit the launcher stops the harness,

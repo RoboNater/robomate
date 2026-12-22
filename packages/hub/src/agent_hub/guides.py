@@ -27,6 +27,25 @@ ROLE_PATTERN = re.compile(r"[a-z][a-z0-9-]*")
 MEDIA_TYPE = "text/markdown; charset=utf-8"
 
 
+def guide_etag(content: bytes) -> str:
+    """The quoted SHA-256 ETag of a composed guide's exact bytes (#22 Step 4)."""
+
+    return '"' + hashlib.sha256(content).hexdigest() + '"'
+
+
+def if_none_match_matches(header: str | None, etag: str) -> bool:
+    """Whether an `If-None-Match` header matches `etag` (quoted digest, `*`, or a list)."""
+
+    if not header:
+        return False
+    digest = etag.strip('"')
+    for token in header.split(","):
+        token = token.strip().removeprefix("W/")
+        if token == "*" or token == etag or token.strip('"') == digest:
+            return True
+    return False
+
+
 def _not_found(role: str) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no guide for role {role!r}")
 
@@ -73,17 +92,16 @@ def guide_response(guides_dir: Path, role: str, forge: str | None = None) -> Res
         raise _not_found(role)
 
     content = path.read_bytes()
-    if forge is None:
-        return Response(content=content, media_type=MEDIA_TYPE)
-    if not ROLE_PATTERN.fullmatch(forge):
-        raise _not_found(role)
-    appendix_name = f"orchestrator-{forge}" if role == "orchestrator" else forge
-    appendix_path = (root / "forge" / f"{appendix_name}.md").resolve()
-    if not appendix_path.is_file() or not appendix_path.is_relative_to(root):
-        raise _appendix_not_found(role, forge, appendix_name)
-    content = content + b"\n\n" + appendix_path.read_bytes()
+    if forge is not None:
+        if not ROLE_PATTERN.fullmatch(forge):
+            raise _not_found(role)
+        appendix_name = f"orchestrator-{forge}" if role == "orchestrator" else forge
+        appendix_path = (root / "forge" / f"{appendix_name}.md").resolve()
+        if not appendix_path.is_file() or not appendix_path.is_relative_to(root):
+            raise _appendix_not_found(role, forge, appendix_name)
+        content = content + b"\n\n" + appendix_path.read_bytes()
 
-    return Response(content=content, media_type=MEDIA_TYPE)
+    return Response(content=content, media_type=MEDIA_TYPE, headers={"ETag": guide_etag(content)})
 
 
 def effective_forge(hub_info: Mapping[str, object] | None, role: str) -> str:

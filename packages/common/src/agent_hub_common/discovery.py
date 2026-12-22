@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from .agent_dirs import agent_dir_mode
 from .sharing import SHARING_RETRY_DELAYS_S, retry_sharing_violation
 
 
@@ -660,7 +661,7 @@ def read_hub_json(state: Path) -> dict[str, Any] | None:
 
 
 def write_hub_json(state: Path, value: Mapping[str, Any]) -> None:
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state.mkdir(mode=agent_dir_mode(), parents=True, exist_ok=True)
     _write_json_atomically(state, "hub.json", value)
 
 
@@ -924,14 +925,27 @@ def plan_hub_placement(
 
 
 def create_hub_dirs(placement: HubPlacement) -> None:
-    """Create a hub's directories: `state/` and `token/` apart, both owner-only (spec §4, §12)."""
+    """Create a hub's directories: `state/` and `token/` apart (spec §4, §12).
+
+    `token/` (and any legacy shared state/token directory) stays `0o700`,
+    which sets a protected `OWNER RIGHTS` DACL on Python 3.12.4+ Windows.
+    When `state/` is separate from `token/`, it uses `agent_dir_mode()` so
+    Windows NTFS ACL inheritance stays intact for post-run evidence under
+    `state/runs/`, `state/logs/`, and `state/sessions/` (#1064) while remaining
+    `0o700` on POSIX.
+    """
 
     if placement.new:
         assert placement.worktree_root is not None and placement.git_common_dir is not None
         claim_worktree_root(placement.worktree_root, placement.git_common_dir)
-    for directory in {placement.state_dir, placement.token_file.parent}:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(directory, 0o700)
+    token_dir = placement.token_file.parent
+    token_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(token_dir, 0o700)
+    if placement.state_dir != token_dir:
+        mode = agent_dir_mode()
+        placement.state_dir.mkdir(mode=mode, parents=True, exist_ok=True)
+        if os.name != "nt":
+            os.chmod(placement.state_dir, mode)
 
 
 @dataclass(frozen=True)

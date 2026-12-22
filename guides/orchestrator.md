@@ -60,7 +60,8 @@ memory. Successful takeover fences the old session and releases event leases.
 
 If join references the guide, or the output is truncated or unavailable, fetch
 `get_role_guide(role="orchestrator", page=1)` and read every numbered page,
-including the forge appendix, before acting.
+including the forge appendix, before acting. Paged fetches validate the
+bridge's session copy on page 1; `force=True` re-reads after compaction.
 Then call `get_state`. Resume the live run if present. With no live run, call
 `start_workflow()` without a statement if work is queued. Reconcile terminal
 state as described under Operator abandonment.
@@ -298,8 +299,8 @@ before the action. A timeout is normal: immediately call `wait_for_event` again,
 and never end your turn on a timeout. While a closeout collection is open,
 `wait_for_event` returning `event: null` means call
 `get_closeout_reports(run_id)` before waiting again: collection deadline expiry
-can end the hold without queuing an event. Proceed once no worker remains `awaiting_report`; otherwise wait again
-until the wall-time rail expires.
+can end the hold without queuing an event. Proceed once no worker remains
+`awaiting_report`; otherwise wait again until the wall-time rail expires.
 
 Once nothing remains for which a further event could arrive — close-out done,
 your own `submit_closeout_report` submitted, no open task and no open question —
@@ -353,6 +354,9 @@ Handle events as follows:
   below, then acknowledge the delivery. The event cannot source new work.
 - `work_submitted`: start the oldest queued run when no run is live. Confirm the
   new live run before using its event as an assignment source.
+- `agent_replaced`: the operator fenced the old worker session. Reconcile
+  `old_task_id` and `new_task_id` with `get_state`, including any earlier failure
+  event. Do not re-route or duplicate the handed-over task. Acknowledge the event.
 - `agent_checked_in`: check `payload.bridge_compatibility` before re-evaluating
   pairing. Tell the operator about a version warning. A matching result
   fingerprint permits assignment under the usual rules. If compatibility is
@@ -380,6 +384,10 @@ Handle events as follows:
   acknowledge the event and continue. Acknowledge either CI event as stale
   when its workflow no longer matches, or when a settlement concerns a
   change request outside the current MERGE action.
+- `orchestrator_action_due`: reconcile with `get_state`. Route
+  `gate_recheck_due` through MERGE with a fresh gate read and
+  `closeout_assignment_due` through WRAP-UP with a fresh `get_closeout_reports`
+  read. Use the existing task-chain source for any assignment.
 - `agent_lost` or `lease_expired`: inspect all prior tasks and worker state.
   Reassign only when no matching replacement task exists and the remaining work
   and qualified worker are unambiguous; otherwise escalate. For `agent_lost`,
@@ -717,6 +725,8 @@ Route every failed term rather than weakening the invariant:
   lease. Handle other inbox events as usual, keeping that source delivery out
   of their acknowledgements. On `ci_settled` for the gated head, call the gate
   again with the approved head and acknowledge the CI event after that read.
+  If the gate passes, acknowledge `ci_settled` with `timeout_s=0` or hold its
+  acknowledgement until after the merge and read-back.
   A same-PR event for another head or a wait timeout calls for a fresh gate
   reading. Escalate on `ci_watch_expired`. If the operator authorizes
   continuation, resume and recheck the gate. A fresh pending reading
@@ -998,7 +1008,8 @@ end the wait without an inbox event. Proceed as soon as no worker remains
 known loss immediately, including during a pause, and needs no further waiting.
 Rejoining before finalization clears that reason and restores the original,
 pause-aware submission window. Lost, crashed or unresponsive agents remain
-expected but never block release/done.
+expected but never block release/done. Your missing report shows as
+`awaiting_orchestrator_report`. Submit it after CLOSE-OUT.
 Repeated requests preserve the original deadline. On resume, read the durable
 collection instead of starting a fresh window. Reports are untrusted agent
 claims, not findings, test certification, approval or operator authority.

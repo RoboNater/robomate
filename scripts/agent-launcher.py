@@ -66,7 +66,9 @@ row before the ``exit`` row, so a following resume keeps the takeover
 continuation (#571). ``ask`` opens a saved
 conversation interactively with its hub tools disabled; it needs no hub.
 ``--interactive`` (#222) starts or resumes without automatic resume and still
-records the session. ``ask post-run`` reopens the conversation a run's
+records the session. Interactive harness output stays attached to the terminal.
+On ``start``, ``--launcher-log`` appends launcher diagnostics alongside it.
+``ask post-run`` reopens the conversation a run's
 post-run review recorded, through the same hub-free path (#913).
 ``doctor`` is Denise's optional entry, separate from all of this: it reads the
 selected run locally, works with the hub stopped, and never joins.
@@ -127,21 +129,23 @@ import threading
 import time
 import urllib.error
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from string import Template
 from typing import Any, BinaryIO, TextIO
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "internal"))
 import denise  # noqa: E402
+import doctor_auth  # noqa: E402
 import launcher_common as common  # noqa: E402
 import log_append  # noqa: E402
+from agent_hub_common import doctor_cleanup  # noqa: E402
 from agent_hub_common.agent_dirs import agent_dir_mode  # noqa: E402
 from agent_hub_common.discovery import HUB_ID_ENV, LocalHub, validate_agent_name  # noqa: E402
 from agent_interactive import split_arguments  # noqa: E402
@@ -254,12 +258,10 @@ def say(message: str) -> None:
 class RunLog:
     """Whole-line appends to a run's ``logs/<agent>.log`` beside the terminal (#791).
 
-    ``start-run.py`` sends each launcher's output to that file, but a hand
-    ``resume`` is not started by it, so its output would only reach the
-    operator's terminal. The same append a redirected launcher writes is kept
-    here through ``log_append.LockedLog``: one complete line per acquisition of
-    the log's cross-process lock, so an append-mode writer in ``start-run.py``
-    cannot split or interleave within a line.
+    Headless ``start-run.py`` launches redirect output to that file. A hand
+    ``resume`` or ``start --launcher-log`` uses this append handle beside the
+    terminal. ``log_append.LockedLog`` writes one whole line per acquisition of
+    the same cross-process lock the redirected launcher uses.
     """
 
     def __init__(self, path: Path, log: log_append.LockedLog) -> None:
@@ -348,7 +350,7 @@ class RunLogTee:
 
 @contextmanager
 def appended_output(run_log: RunLog | None) -> Iterator[None]:
-    """Also append this launcher's stderr to ``run_log`` while it runs (#791)."""
+    """Also append this launcher's stderr to ``run_log`` while it runs."""
 
     if run_log is None:
         yield
@@ -2417,6 +2419,7 @@ def run_interactive(
             common.log_session(
                 log, event=event, pid=child.pid, interactive=True, **row, **tree, **ownership
             )
+            say(f"{row['agent']} {event} ({row['harness']}) pid {child.pid}; session log {log}")
             if terminal is None:
                 try:
                     code = child.wait()
@@ -2449,6 +2452,7 @@ def run_interactive(
                 )
             )
     common.log_session(log, event="exit", exit_code=code, interactive=True, **row, **tree)
+    say(f"{row['agent']} interactive {row['harness']} exited with code {code}")
     if interrupted:
         common.log_session(
             log, event="stop", reason="interrupted", exit_code=common.EXIT_INTERRUPTED, **row
@@ -2619,7 +2623,7 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         workdir = tools.workspace(args.agent, place.selector).resolve()
     if not workdir.is_dir():
         raise Usage(f"the worktree {workdir} does not exist")
-    place.sessions.mkdir(parents=True, exist_ok=True)
+    place.sessions.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
     log = log_path(place.sessions, args.agent)
     program = program_for(tools, args.harness)
     oc_v2 = args.harness == "opencode" and is_opencode_v2(program, os.environ, workdir)
@@ -3479,7 +3483,7 @@ def verify_doctor_opencode_model(
         return
     raise Usage(
         f"Denise's OpenCode profile {profile} cannot use model {wanted!r}: provider "
-        f"{provider!r} is not signed in there. {remedy}"
+        f"{provider!r} did not list it. Check the model identifier and provider login. {remedy}"
     )
 
 
@@ -3725,7 +3729,179 @@ def read_run_manifest(run_dir: Path, run_id: str, hub_id: str | None) -> dict[st
     return manifest
 
 
+class DoctorInterrupted(Exception):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+
+
+@contextmanager
+def doctor_signals() -> Iterator[None]:
+    previous = {}
+    interrupted = False
+
+    def interrupt(signum: int, _frame: Any) -> None:
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise DoctorInterrupted(signum)
+
+    signals = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGBREAK"):
+        signals.append(signal.SIGBREAK)
+    try:
+        for signum in signals:
+            previous[signum] = signal.signal(signum, interrupt)
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def opencode_share_consent(data: Path, provider: str | None, skip_warning: bool) -> bool:
+    print(
+        f"OpenCode login: {provider or 'all stored integrations'}. "
+        f"Ephemeral destination: {data}. Denise and processes running as your OS user "
+        "can access the copy during this consultation. The launcher removes it on exit "
+        "or sweeps it after a crash.",
+        flush=True,
+    )
+    if skip_warning:
+        return True
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise Usage(
+            "OpenCode login sharing needs an interactive terminal. "
+            "Use --no-warning-on-shared-credentials to share without prompting, or "
+            "--clean-login to use a separate login."
+        )
+    try:
+        return input(
+            "Share this OpenCode login into Denise's ephemeral profile? [y/N] "
+        ).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def doctor_credential_metadata(
+    mode: str, provider: str | None = None, *, prompt_skipped: bool = False
+) -> dict[str, Any]:
+    return {
+        "mode": mode,
+        "provider": provider,
+        "prompt_skipped": prompt_skipped,
+        "consented_at": datetime.now(UTC).isoformat()
+        if mode == "imported" and not prompt_skipped
+        else None,
+    }
+
+
+@contextmanager
+def doctor_shared_data(
+    data: Path,
+    provider: str | None,
+    program: list[str],
+    source: dict[str, str],
+    environment: dict[str, str],
+    workdir: Path,
+) -> Iterator[None]:
+    credentials: list[tuple[str, str]] = []
+    try:
+        doctor_cleanup.create_pending(data, provider)
+    except OSError as exc:
+        raise Usage(f"Could not prepare private OpenCode login storage at {data}: {exc}") from None
+    try:
+        environment["XDG_DATA_HOME"] = str(data)
+        try:
+            copied = doctor_auth.transfer_opencode_login(
+                program, source, environment, workdir, provider
+            )
+        except (OSError, subprocess.SubprocessError):
+            copied = False
+        if not copied:
+            raise Usage(
+                "Could not share the OpenCode login. Check your OpenCode login or retry "
+                "with --clean-login and sign in using /connect."
+            )
+        credentials = doctor_auth.imported_credentials(data)
+        try:
+            doctor_cleanup.write_pending(data, provider, [key for _, key in credentials])
+        except OSError:
+            raise Usage(f"Could not update the OpenCode cleanup marker at {data}.") from None
+        yield
+    finally:
+        try:
+            remaining = doctor_auth.imported_credentials(data)
+            doctor_auth.logout_credentials(
+                program, list(dict.fromkeys([*credentials, *remaining])), environment, workdir
+            )
+        finally:
+            try:
+                doctor_cleanup.remove_pending(data)
+            except OSError:
+                say(f"Could not remove OpenCode login storage {data}. Cleanup will retry later.")
+
+
+def verify_doctor_agy_login(program: list[str], environment: dict[str, str], cwd: Path) -> None:
+    try:
+        status = subprocess.run(
+            [*program, "login", "--status"],
+            cwd=cwd,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        status = 1
+    if status:
+        raise Usage(
+            "AntiGravity login could not be verified. Run `agy login` or "
+            "`agy login --no-browser`. On headless Linux, check D-Bus and the "
+            "Secret Service keyring, or configure AGY_ADC_AUTH."
+        )
+    print(
+        "AntiGravity uses the OS keyring for this consultation. No login files are copied.",
+        flush=True,
+    )
+
+
+def call_shared_doctor(argv: list[str], cwd: str, environment: dict[str, str]) -> int:
+    child = subprocess.Popen(argv, cwd=cwd, env=environment)
+    try:
+        return child.wait()
+    except DoctorInterrupted:
+        if child.poll() is None:
+            if os.name == "nt":
+                stop_post_run_child(child)
+            else:
+                identity = common.posix_process_identity(child.pid)
+                descendants = common.collect_descendants(child.pid)
+                with suppress(ProcessLookupError):
+                    child.terminate()
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+                common.terminate_descendants(
+                    descendants, root_pid=child.pid, root_identity=identity
+                )
+        raise
+
+
 def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
+    doctor_cleanup.sweep_pending()
+    try:
+        with ExitStack() as stack:
+            return launch_doctor(args, extra, tools, stack)
+    except DoctorInterrupted as exc:
+        return 128 + exc.signum
+
+
+def launch_doctor(
+    args: argparse.Namespace, extra: list[str], tools: Tools, stack: ExitStack
+) -> int:
     """Denise's optional entry: local reads only, no join, no MCP, no supervision."""
 
     if extra:
@@ -3750,6 +3926,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             model=args.model,
             effort=args.effort,
             clean_login=args.clean_login,
+            no_warning_on_shared_credentials=args.no_warning_on_shared_credentials,
         )
     except ValueError as exc:
         raise Usage(str(exc)) from None
@@ -3812,6 +3989,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         hub_selection=hub_selection,
     )
     doctor_dir = context["doctor"]
+    source_environment = environment
     environment = common.launch_environment(
         doctor_dir["workdir"],
         {
@@ -3883,9 +4061,45 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             )
             environment.update({key: str(profile) for key in ("HOME", "USERPROFILE", "AGY_HOME")})
             login = f"Denise's AntiGravity home is {profile}. Follow the agy sign-in prompt."
+    workdir = Path(doctor_dir["workdir"])
+    workdir.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
+    consultation_id = None
+    sharing = oc_v2 and not effective_clean_login
+    if sharing:
+        provider, separator, _ = settings["model"].partition("/")
+        provider = provider if separator else None
+        if provider is not None and not doctor_auth.AUTH_ID.fullmatch(provider):
+            raise Usage("Invalid provider in the requested OpenCode model.")
+        consultation_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex
+        try:
+            data = doctor_cleanup.private_data_path(run_dir, consultation_id)
+        except OSError as exc:
+            raise Usage(str(exc)) from None
+        skip_warning = settings["no_warning_on_shared_credentials"]
+        if not opencode_share_consent(data, provider, skip_warning):
+            context["credential_sharing"] = doctor_credential_metadata("declined", provider)
+            denise.render_joined(context, consultation_id=consultation_id)
+            print(
+                doctor_opencode_sign_in(Path(doctor_dir["profile"]), provider or "")
+                + " Use --clean-login to keep using the separate login.",
+                flush=True,
+            )
+            return 0
+        context["credential_sharing"] = doctor_credential_metadata(
+            "imported", provider, prompt_skipped=skip_warning
+        )
+        stack.enter_context(doctor_signals())
+        stack.enter_context(
+            doctor_shared_data(data, provider, program, source_environment, environment, workdir)
+        )
+        login = ""
+    elif harness == "antigravity":
+        verify_doctor_agy_login(program, environment, workdir)
+        context["credential_sharing"] = doctor_credential_metadata("keyring")
+        login = ""
+    elif effective_clean_login and (oc_v2 or harness != "opencode"):
+        context["credential_sharing"] = doctor_credential_metadata("clean_login")
     if harness == "opencode" and settings["model"]:
-        workdir = Path(doctor_dir["workdir"])
-        workdir.mkdir(parents=True, mode=agent_dir_mode(), exist_ok=True)
         verify_doctor_opencode_model(
             program,
             environment,
@@ -3894,7 +4108,7 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             profile=Path(doctor_dir["profile"]),
             v2=oc_v2,
         )
-    report = denise.render_joined(context)
+    report = denise.render_joined(context, consultation_id=consultation_id)
     prompt = f"Read {doctor_dir['startup']} and follow the instructions in it"
     flags = model_flags(
         harness, settings["model"], settings["effort"], interactive=True, opencode_v2=oc_v2
@@ -3943,6 +4157,8 @@ def doctor(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     if login:
         print(login, flush=True)
     try:
+        if sharing:
+            return call_shared_doctor(argv, doctor_dir["workdir"], environment)
         return subprocess.call(argv, cwd=doctor_dir["workdir"], env=environment)
     except OSError as exc:
         raise Usage(f"could not start {harness}: {exc}. Check the harness installation.") from None
@@ -3999,7 +4215,101 @@ def issue_reference(value: str) -> str:
 POST_RUN_LEDGER = (
     "git --no-pager show --no-ext-diff --no-textconv origin/main:docs/development/lessons.md"
 )
-POST_RUN_REMOTE_HEADS = "git ls-remote --heads origin"
+# The post-run sandbox can hide SSH keys, so the remote branch check uses the
+# forge API through the operator's existing CLI login instead of `git ls-remote`.
+POST_RUN_ORIGIN_SCP = re.compile(r"(?:[^@/:]+@)?(?P<host>[^@/:]+):(?P<path>[^/].*)")
+POST_RUN_HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
+POST_RUN_OWNER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
+POST_RUN_REPO_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
+POST_RUN_PROJECT_SEGMENT_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
+POST_RUN_BRANCH_PLACEHOLDER = "<branch>"
+
+
+def _post_run_origin(origin: str) -> tuple[str, tuple[str, ...]] | None:
+    """Split a GitHub/GitLab origin into its host and project path segments.
+
+    Origin credentials are never returned, so a URL with a token cannot leak
+    into the prompt or the generated allow rule.
+    """
+    text = origin.strip()
+    if not text:
+        return None
+    if "://" in text:
+        try:
+            parts = urlsplit(text)
+            hostname = parts.hostname
+            port = parts.port
+        except ValueError:
+            return None
+        scheme = parts.scheme.lower()
+        if scheme not in ("https", "ssh") or port not in (
+            None,
+            443 if scheme == "https" else 22,
+        ):
+            return None
+        path = parts.path.lstrip("/")
+    else:
+        match = POST_RUN_ORIGIN_SCP.fullmatch(text)
+        if match is None:
+            return None
+        hostname, path = match.group("host"), match.group("path")
+    host = (hostname or "").lower().rstrip(".")
+    if not POST_RUN_HOST_RE.fullmatch(host):
+        return None
+    path = path.rstrip("/").removesuffix(".git")
+    segments = tuple(path.split("/"))
+    if len(segments) < 2 or any(
+        segment in (".", "..") or not POST_RUN_PROJECT_SEGMENT_RE.fullmatch(segment)
+        for segment in segments
+    ):
+        return None
+    return host, segments
+
+
+def post_run_remote_heads_command(manifest: Mapping[str, Any]) -> str | None:
+    """The sandbox-safe forge API branch check for a run's origin (#945).
+
+    The returned command carries a literal ``<branch>`` placeholder for the
+    reviewer to replace with the exact remote branch name. A local or unknown
+    origin has no API check and returns ``None``.
+    """
+    hub = manifest.get("hub")
+    if not isinstance(hub, Mapping):
+        return None
+    parsed = _post_run_origin(str(hub.get("origin") or ""))
+    if parsed is None:
+        return None
+    host, segments = parsed
+    forge = str(hub.get("forge") or "").strip().lower()
+    if forge in ("", "unknown"):
+        forge = "github" if host == "github.com" else "gitlab" if host == "gitlab.com" else ""
+    if forge == "github":
+        if (
+            len(segments) != 2
+            or not POST_RUN_OWNER_RE.fullmatch(segments[0])
+            or not POST_RUN_REPO_RE.fullmatch(segments[1])
+            or segments[1] in (".", "..")
+        ):
+            return None
+        hostname = "" if host == "github.com" else f"--hostname={host} "
+        return (
+            f"gh api {hostname}repos/{segments[0]}/{segments[1]}"
+            f"/git/matching-refs/heads/{POST_RUN_BRANCH_PLACEHOLDER} --method GET"
+        )
+    if forge == "gitlab":
+        project = quote("/".join(segments), safe="")
+        return (
+            f"glab api --hostname {host} projects/{project}"
+            f"/repository/branches/{POST_RUN_BRANCH_PLACEHOLDER} --method GET"
+        )
+    return None
+
+
+def post_run_remote_heads_allow_rule(command: str | None) -> str | None:
+    """The read-only Claude Code allow rule for the forge API branch check."""
+    if not command or POST_RUN_BRANCH_PLACEHOLDER not in command:
+        return None
+    return f"Bash({command.replace(POST_RUN_BRANCH_PLACEHOLDER, '*')})"
 
 
 def post_run_artifact_commands(run_dir: Path) -> list[str]:
@@ -4020,6 +4330,90 @@ def post_run_artifact_commands(run_dir: Path) -> list[str]:
         for path in files
         if not path.is_symlink() and path.is_file() and not re.search(r"[*\r\n]", path.as_posix())
     ]
+
+
+def post_run_hub_log(state_dir: Path) -> Path:
+    """The hub log path the post-run prompt lists."""
+    hub_log = state_dir / "logs" / "hub.log"
+    if not hub_log.is_file() and (state_dir / "hub.log").is_file():
+        hub_log = state_dir / "hub.log"
+    return hub_log
+
+
+def post_run_files(paths: Iterable[Path]) -> str:
+    """List the evidence files present on this host when the prompt is generated."""
+
+    available = []
+    for path in paths:
+        with suppress(OSError):
+            if path.is_file():
+                available.append(str(path))
+    return ", ".join(available) or "Unavailable."
+
+
+def post_run_agent_evidence(
+    agents: Iterable[str], logs_dir: Path, sessions: Path
+) -> tuple[str, str]:
+    launcher_logs = []
+    session_logs = []
+    for agent in agents:
+        launcher = post_run_files(
+            logs_dir / f"{agent}{suffix}" for suffix in (".log", ".out.log", ".err.log")
+        )
+        launcher_logs.append(f"- {agent}: {launcher}")
+        earlier = [
+            path
+            for path in sorted(sessions.glob(f"{agent}.[0-9]*.jsonl"))
+            if path.stem.rsplit(".", 1)[-1].isdigit()
+        ]
+        launcher_session = post_run_files([log_path(sessions, agent), *earlier])
+        bridge = post_run_files([sessions / f"{agent}-bridge.jsonl"])
+        session_logs.extend(
+            (
+                f"- {agent} launcher session: {launcher_session}",
+                f"- {agent} bridge telemetry: {bridge}",
+            )
+        )
+    return "\n".join(launcher_logs), "\n".join(session_logs)
+
+
+def post_run_evidence_dirs(
+    state: Path,
+    token_file: Path,
+    logs_dir: Path,
+    sessions_dir: Path,
+) -> list[Path]:
+    """Evidence directories the post-run prompt lists, for Claude Code --add-dir.
+
+    The legacy layout stores the token file inside the hub state directory, so
+    add the narrower evidence subdirectories instead of the state directory
+    itself; a legacy top-level hub log stays outside the added directories
+    because its directory is the token directory. Never add the token
+    directory, an ancestor of it, or (when it is separate from the evidence
+    state) a directory inside it.
+    """
+    state = state.resolve()
+    token_dir = token_file.resolve().parent
+    shared_state = state == token_dir or token_dir.is_relative_to(state)
+    candidates = [state / "runs", post_run_hub_log(state).parent] if shared_state else [state]
+    candidates.append(logs_dir.resolve())
+    evidence: list[Path] = []
+
+    def add(candidate: Path) -> None:
+        resolved = candidate.resolve()
+        if token_dir.is_relative_to(resolved) or (
+            not shared_state and resolved.is_relative_to(token_dir)
+        ):
+            return
+        if resolved not in evidence:
+            evidence.append(resolved)
+
+    for candidate in candidates:
+        add(candidate)
+    sessions = sessions_dir.resolve()
+    if not any(sessions == root or sessions.is_relative_to(root) for root in evidence):
+        add(sessions)
+    return evidence
 
 
 def post_run_prompt(
@@ -4053,15 +4447,9 @@ def post_run_prompt(
             with suppress(ValueError):
                 validate_agent_name(name)
                 agents[name] = None
-    agent_logs = "\n".join(f"- {logs_dir / (agent + '.log')}" for agent in agents)
     sessions = Path(args.sessions_dir).resolve() if args.sessions_dir else state_dir / "sessions"
-    agent_sessions = "\n".join(
-        f"- {agent}: {sessions / (agent + '.jsonl')}, {sessions / (agent + '-bridge.jsonl')}"
-        for agent in agents
-    )
-    hub_log = state_dir / "logs" / "hub.log"
-    if not hub_log.is_file() and (state_dir / "hub.log").is_file():
-        hub_log = state_dir / "hub.log"
+    agent_logs, agent_sessions = post_run_agent_evidence(agents, logs_dir, sessions)
+    hub_log = post_run_hub_log(state_dir)
     optional = []
     if args.lessons_issue:
         lessons = issue_reference(args.lessons_issue)
@@ -4109,6 +4497,19 @@ def post_run_prompt(
             "artifacts (not discarded temporary logs), when this run's PR introduces a live "
             "check whose failure would be silent and that ordinary runs can hit.\n"
         )
+    remote_heads_command = post_run_remote_heads_command(manifest)
+    remote_heads_instruction = (
+        "Use the forge API: "
+        f"`{remote_heads_command}` (replace `{POST_RUN_BRANCH_PLACEHOLDER}` with the "
+        "exact branch name; on GitLab URL-encode `/` as `%2F`). A successful "
+        "response naming the exact branch or exact `refs/heads/` ref means the "
+        "branch still exists. A definite 404, or a successful GitHub "
+        "matching-refs response without that exact ref, confirms it is absent. "
+        "On GitLab a 404 may appear in the response body even when `glab api` "
+        "exits 0. Any other lookup failure is unverified, not deleted."
+        if remote_heads_command
+        else "No forge API check is available for this origin; say the check cannot be verified."
+    )
     values = {
         "run_id": manifest["run_id"],
         "status": manifest["status"],
@@ -4127,9 +4528,11 @@ def post_run_prompt(
             else ""
         ),
         "ledger_command": POST_RUN_LEDGER,
-        "remote_heads_command": POST_RUN_REMOTE_HEADS,
-        "hub_log": hub_log,
-        "launcher_hub_log": logs_dir / "hub.log",
+        "remote_heads_command": remote_heads_command
+        or "unavailable (no GitHub or GitLab origin recorded)",
+        "remote_heads_instruction": remote_heads_instruction,
+        "hub_log": post_run_files([hub_log]),
+        "launcher_hub_log": post_run_files([logs_dir / "hub.log"]),
         "agent_logs": agent_logs,
         "agent_sessions": agent_sessions,
         "sessions_dir": sessions,
@@ -4154,6 +4557,7 @@ def post_run_claude_argv(
     state: Path,
     token_file: Path,
     logs_dir: Path,
+    sessions_dir: Path,
     model: str,
     effort: str,
     conversation: str | None,
@@ -4161,21 +4565,26 @@ def post_run_claude_argv(
     session_id: str,
     unsandboxed: bool,
     artifact_commands: Sequence[str],
+    remote_heads_command: str | None,
 ) -> list[str]:
     # Legacy state stores the token beside the evidence, so deny that file only.
     token_deny = token_file if token_file.parent == state else token_file.parent
+    evidence_dirs = post_run_evidence_dirs(state, token_file, logs_dir, sessions_dir)
     settings_flag, raw = grants("claude-code", checkout, token_file)
     settings = json.loads(raw)
+    remote_heads_rule = post_run_remote_heads_allow_rule(remote_heads_command)
     settings["permissions"] = {
         "allow": [
             *(f"Bash({command})" for command in artifact_commands),
             f"Bash({POST_RUN_LEDGER})",
-            f"Bash({POST_RUN_REMOTE_HEADS})",
+            *([remote_heads_rule] if remote_heads_rule else []),
             "Bash(gh issue view *)",
+            "Bash(gh issue list *)",
             "Bash(gh pr view *)",
             "Bash(gh pr checks *)",
             "Bash(gh pr diff *)",
             "Bash(gh run view *)",
+            "Bash(gh search issues *)",
         ]
     }
     sandbox = settings["sandbox"]
@@ -4188,18 +4597,23 @@ def post_run_claude_argv(
         *(str(state / f"hub.db{suffix}") for suffix in ("", "-wal", "-shm", "-journal")),
     ]
     git_common = git_text(workdir, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    filesystem["denyWrite"] = list(
-        dict.fromkeys(
-            [
-                str(workdir),
-                str(checkout),
-                str(state),
-                str(logs_dir),
-                *([git_common] if git_common else []),
-            ]
-        )
-    )
+    deny_write = [
+        str(workdir),
+        str(checkout),
+        str(state),
+        str(logs_dir),
+        *([git_common] if git_common else []),
+    ]
+    # --add-dir is also Claude Code's write-root mechanism, so deny writes to
+    # any added evidence directory not already covered by the existing rules.
+    for directory in evidence_dirs:
+        if not any(directory.is_relative_to(Path(root)) for root in deny_write):
+            deny_write.append(str(directory))
+    filesystem["denyWrite"] = list(dict.fromkeys(deny_write))
     flags = model_flags("claude-code", model, effort, interactive=False)
+    directory_flags = [
+        word for directory in evidence_dirs for word in ("--add-dir", str(directory))
+    ]
     # A saved review keeps its resumed conversation. A fresh review takes the
     # launcher's exact new session ID, so the follow-up can reopen it, and
     # without --no-session-persistence it stays resumable (#913).
@@ -4220,6 +4634,7 @@ def post_run_claude_argv(
         "mcp__*",
         "--permission-mode",
         "dontAsk",
+        *directory_flags,
         settings_flag,
         json.dumps(settings, separators=(",", ":")),
         "--output-format",
@@ -4526,8 +4941,28 @@ def post_run_conversation_record(
     )
 
 
+def _create_post_run_rerun_dir(parent: Path) -> Path:
+    """Create a unique `rerun-*` directory using `agent_dir_mode()`.
+
+    `tempfile.mkdtemp()` hardcodes `mode=0o700`, which sets a protected
+    `OWNER RIGHTS` DACL on Python 3.12.4+ Windows (#1064).
+    """
+    mode = agent_dir_mode()
+    for _ in range(32):
+        candidate = parent / f"rerun-{uuid.uuid4().hex[:8]}"
+        try:
+            candidate.mkdir(mode=mode)
+        except FileExistsError:
+            continue
+        if os.name == "posix":
+            candidate.chmod(mode)
+        return candidate
+    raise Usage(f"Could not create a unique rerun directory under {parent}.")
+
+
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Run one offline, report-only review of a terminal workflow."""
+    doctor_cleanup.sweep_pending()
     if extra:
         raise Usage("post-run does not accept --harness-args.")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
@@ -4641,21 +5076,26 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             hub.state_dir.resolve(),
             hub.token_file.resolve(),
             logs_dir,
+            sessions,
             model,
             effort,
             conversation,
             session_id=session_id,
             unsandboxed=isolation == "unsandboxed",
             artifact_commands=artifact_commands,
+            remote_heads_command=post_run_remote_heads_command(manifest),
         )
         read_message = post_run_claude_message
     directory = run_dir / "post-run"
     try:
-        directory.mkdir(mode=0o700)
+        mode = agent_dir_mode()
+        directory.mkdir(mode=mode)
+        if os.name == "posix":
+            directory.chmod(mode)
     except FileExistsError:
         if directory.is_symlink() or not directory.is_dir():
             raise Usage(f"{directory} must be a directory inside the selected run.") from None
-        directory = Path(tempfile.mkdtemp(prefix="rerun-", dir=directory))
+        directory = _create_post_run_rerun_dir(directory)
     prompt_path = directory / "prompt.md"
     write_post_run_file(prompt_path, prompt)
     started = datetime.now(UTC).isoformat()
@@ -4834,6 +5274,9 @@ def parser() -> argparse.ArgumentParser:
     )
     begin.add_argument("--uv-cache-dir", help="the agent's own isolated UV_CACHE_DIR (#285)")
     begin.add_argument(
+        "--launcher-log", type=Path, help="also append launcher diagnostics to this file"
+    )
+    begin.add_argument(
         "--workspace-setup",
         default=common.WORKSPACE_SETUP_AUTO,
         help="shell command to prepare the worktree before launch; 'auto' (the default, "
@@ -4930,8 +5373,20 @@ def parser() -> argparse.ArgumentParser:
         "--clean-login",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="separate Claude Code or Codex login; OpenCode and AntiGravity always use one "
+        help="use a separate Claude Code, Codex or OpenCode login "
         "(default: run's saved Denise settings, else false)",
+    )
+    warning = check.add_mutually_exclusive_group()
+    warning.add_argument(
+        "--no-warning-on-shared-credentials",
+        action="store_true",
+        default=None,
+        help="share OpenCode 2.x credentials without prompting",
+    )
+    warning.add_argument(
+        "--warning-on-shared-credentials",
+        action="store_false",
+        dest="no_warning_on_shared_credentials",
     )
     check.add_argument("--model", default="")
     check.add_argument(
@@ -5035,23 +5490,26 @@ def main(
     common.safe_output_streams()
     log_append.install_stdout_locking()
     tools = Tools(programs or {}, reader, workspace or robomate_workspace)
-    try:
-        args, extra = parse(sys.argv[1:] if argv is None else argv)
-        action = {
-            "start": start,
-            "resume": resume,
-            "stop": stop_agent,
-            "ask": ask,
-            "doctor": doctor,
-            "post-run": post_run,
-        }[args.action]
-        return action(args, extra, tools)
-    except Usage as exc:
-        say(str(exc))
-        return 2
-    except common.Stop as stop:
-        say(str(stop))
-        return stop.code
+    with ExitStack() as stack:
+        try:
+            args, extra = parse(sys.argv[1:] if argv is None else argv)
+            if args.action == "start" and args.launcher_log is not None:
+                stack.enter_context(appended_output(RunLog.open(args.launcher_log, args.agent)))
+            action = {
+                "start": start,
+                "resume": resume,
+                "stop": stop_agent,
+                "ask": ask,
+                "doctor": doctor,
+                "post-run": post_run,
+            }[args.action]
+            return action(args, extra, tools)
+        except Usage as exc:
+            say(str(exc))
+            return 2
+        except common.Stop as stop:
+            say(str(stop))
+            return stop.code
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from agent_hub.store import (
 )
 from agent_hub_common import (
     AgentCloseoutReport,
+    EventKind,
     Finding,
     HubSettings,
     ReviewerResult,
@@ -32,7 +33,7 @@ from agent_hub_common import (
     WorkflowStatus,
 )
 from conftest import BASE_URL, TOKEN
-from delivery_support import DeliveredForge, finish_run, seed_delivery
+from delivery_support import HEAD, PR, DeliveredForge, finish_run, seed_delivery
 from fastapi import FastAPI
 from pydantic import ValidationError
 from timing import LIVENESS_S, FrozenClock, wait_until
@@ -320,6 +321,48 @@ def test_orchestrator_report_queues_no_inbox_event(store: HubStore) -> None:
     assert {entry["author"] for entry in reports} == {"alice", "bob"}
 
 
+async def test_idle_nudge_when_worker_reports_are_in_and_closeout_is_unassigned(
+    store: HubStore,
+) -> None:
+    run_id = seed_delivery(store, closeout=False)
+    for author in ("bob", "charlie"):
+        store.register_worker(author, worker_instance_id=f"{author}-instance")
+        task = store.assign_task(author, "implementer", "Build", "Do the work")
+        store.submit_result(task.id, author, TaskState.COMPLETED, "Built")
+    merged = DeliveredForge().reading(PR, HEAD)
+    store.record_gate_reading(PR, HEAD, report=merged, elapsed_s=0)
+    store.request_closeout_reports(run_id, "alice", "alice-session")
+    while (event := store.lease_next_event()) is not None:
+        store.ack_event(event.delivery_id)
+
+    store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
+    bob = await store.wait_for_event(0)
+    assert bob is not None and bob.kind == EventKind.CLOSEOUT_REPORT_SUBMITTED
+    assert await store.wait_for_event(0, ack=bob.delivery_id) is None
+
+    store.submit_closeout_report(run_id, "charlie", "charlie-instance", "worker", report())
+    charlie = await store.wait_for_event(0)
+    assert charlie is not None and charlie.kind == EventKind.CLOSEOUT_REPORT_SUBMITTED
+    missing = [{"author": "alice", "reason": "awaiting_orchestrator_report"}]
+    assert store.get_closeout_reports(run_id)["missing"] == missing
+    assert store.status_summary()["closeout"]["missing"] == missing
+    due = await store.wait_for_event(0, ack=charlie.delivery_id)
+    assert due is not None and due.kind == EventKind.ORCHESTRATOR_ACTION_DUE
+    assert due.run_id == run_id
+    assert due.payload["reason"] == "closeout_assignment_due"
+
+    closeout = store.assign_task("bob", "closeout", "Close out", "Route observations")
+    store.submit_result(
+        closeout.id,
+        "bob",
+        {"outcome": "completed", "summary": "Recorded", "items": [], "steps": []},
+    )
+    assert store.ack_event(due.delivery_id)
+    completed = await store.wait_for_event(0)
+    assert completed is not None and completed.kind == EventKind.TASK_COMPLETED
+    assert await store.wait_for_event(0, ack=completed.delivery_id) is None
+
+
 def test_release_and_done_follow_final_report_without_a_wait(store: HubStore) -> None:
     """#610: after Alice's own report, release and done need no inbox hold."""
     run_id = prepare(store)
@@ -348,7 +391,10 @@ def test_pause_expiry_restart_and_missing(store: HubStore) -> None:
     now = store._now()
     store.set_workflow_status(WorkflowStatus.PAUSED, "Pause", actor="alice", session=None)
     store.clock = lambda: now + timedelta(seconds=300)
-    assert store.get_closeout_reports(run_id)["missing"][0]["reason"] == "awaiting_report"
+    assert store.get_closeout_reports(run_id)["missing"] == [
+        {"author": "alice", "reason": "awaiting_orchestrator_report"},
+        {"author": "bob", "reason": "awaiting_report"},
+    ]
     restarted = HubStore(store.path, clock=store.clock)
     restarted.set_workflow_status(WorkflowStatus.ACTIVE, "Resume", actor="alice", session=None)
     resumed = restarted.get_closeout_reports(run_id)
@@ -461,7 +507,7 @@ def test_host_pause_shifts_deadline_before_expiry(store: HubStore) -> None:
     store.monotonic_clock = lambda: mono + 1
     shifted = store.get_closeout_reports(run_id)
     assert shifted["deadline"] > first
-    assert all(m["reason"] == "awaiting_report" for m in shifted["missing"])
+    assert {"author": "bob", "reason": "awaiting_report"} in shifted["missing"]
     store.submit_closeout_report(run_id, "bob", "bob-instance", "worker", report())
 
 
@@ -636,6 +682,7 @@ async def test_accounted_shared_worker_submission(
             {"id": 1, "result": {"structuredContent": result, "content": []}}, 80
         )
         await alice.flush_accounting()
+        app.state.accounting.flush()
         with database(hub_store.path) as connection:
             rows = connection.execute(
                 "SELECT boundary, actor, tool, bytes_in, bytes_out FROM call_log"
@@ -785,10 +832,9 @@ def test_closeout_default_uses_policy_300_and_explicit_overrides(
     # The default window expires only after 300 s on the frozen clock.
     frozen_clock.install(default_store)
     frozen_clock.advance(299)
-    assert all(
-        m["reason"] == "awaiting_report"
-        for m in default_store.get_closeout_reports(default_run)["missing"]
-    )
+    assert {"author": "bob", "reason": "awaiting_report"} in default_store.get_closeout_reports(
+        default_run
+    )["missing"]
     frozen_clock.advance(2)
     assert (
         next(
@@ -851,16 +897,16 @@ def test_closeout_pause_with_longer_window_uses_advance(
     first = store.get_closeout_reports(run_id)["deadline"]
     store.set_workflow_status(WorkflowStatus.PAUSED, "Pause", actor="alice", session=None)
     frozen_clock.advance(400)
-    assert all(
-        m["reason"] == "awaiting_report" for m in store.get_closeout_reports(run_id)["missing"]
-    )
+    assert {"author": "bob", "reason": "awaiting_report"} in store.get_closeout_reports(run_id)[
+        "missing"
+    ]
     store.set_workflow_status(WorkflowStatus.ACTIVE, "Resume", actor="alice", session=None)
     resumed = store.get_closeout_reports(run_id)["deadline"]
     assert resumed > first
     frozen_clock.advance(299)
-    assert all(
-        m["reason"] == "awaiting_report" for m in store.get_closeout_reports(run_id)["missing"]
-    )
+    assert {"author": "bob", "reason": "awaiting_report"} in store.get_closeout_reports(run_id)[
+        "missing"
+    ]
     frozen_clock.advance(2)
     assert (
         next(
@@ -894,7 +940,7 @@ def test_closeout_host_pause_shifts_longer_window(
     frozen_clock.advance(601)
     shifted = hub_store.get_closeout_reports(run_id)
     assert shifted["deadline"] > first
-    assert all(m["reason"] == "awaiting_report" for m in shifted["missing"])
+    assert {"author": "bob", "reason": "awaiting_report"} in shifted["missing"]
 
 
 def test_closeout_submit_policy_override_600() -> None:
@@ -1055,3 +1101,95 @@ async def test_inbox_hold_ends_at_collection_deadline(
             await next_hold
     finally:
         pending.cancel()
+
+
+def test_exported_run_evidence_preserves_windows_acls_while_token_stays_owner_only(
+    tmp_path: Path,
+) -> None:
+    """#1064: run evidence under state/ inherits Windows ACLs while token/ stays private."""
+
+    import sys
+
+    from agent_hub.database import initialize_database
+    from agent_hub_common import AgentProfile, load_or_create_token
+    from agent_hub_common.discovery import HubPlacement, create_hub_dirs
+    from agent_hub_common.logging_setup import (
+        clear_hub_logging,
+        default_log_file,
+        setup_hub_logging,
+    )
+    from windows_acl import assert_windows_dacl_inherits, assert_windows_dacl_owner_only
+
+    namespace = tmp_path / "hub-acl"
+    placement = HubPlacement(
+        state_dir=namespace / "state",
+        token_file=namespace / "token" / "token",
+        new=False,
+        name=None,
+        worktree_root=None,
+        git_common_dir=None,
+    )
+    create_hub_dirs(placement)
+    load_or_create_token(None, placement.token_file)
+
+    log_file = default_log_file(placement.state_dir)
+    try:
+        setup_hub_logging("INFO", log_file)
+        local_store = HubStore(placement.state_dir / "hub.db")
+        initialize_database(local_store.path)
+        local_store.join_orchestrator("alice", "alice-s1", AgentProfile())
+        bob_agent = local_store.register_worker("bob", AgentProfile(), standing_role="implementer")
+        local_store.start_workflow("Work", policy={"closeout": True, "deliver": "pr"})
+        run_id = str(local_store.get_state()["workflow"]["run_id"])
+        local_store.request_closeout_reports(run_id, "alice", "alice-s1")
+        local_store.submit_closeout_report(
+            run_id,
+            "bob",
+            bob_agent.worker_instance_id,
+            "worker",
+            report(),
+        )
+        local_store.submit_closeout_report(
+            run_id,
+            "alice",
+            "alice-s1",
+            "orchestrator",
+            report("Done."),
+        )
+        finish_run(local_store, "Done", actor="alice", session="alice-s1")
+
+        run_dir = placement.state_dir / "runs" / run_id
+        closeout_dir = run_dir / "closeout"
+        exported_reports = sorted(closeout_dir.glob("report-*.md"))
+        assert len(exported_reports) == 2
+        evidence = [
+            placement.state_dir,
+            local_store.path,
+            log_file.parent,
+            log_file,
+            run_dir,
+            run_dir / "manifest.json",
+            run_dir / "report.md",
+            closeout_dir,
+            closeout_dir / "index.json",
+            *exported_reports,
+        ]
+        assert all(path.exists() for path in evidence)
+        if sys.platform == "win32":
+            assert_windows_dacl_owner_only(placement.token_file.parent)
+            assert_windows_dacl_owner_only(placement.token_file)
+            for path in evidence:
+                assert_windows_dacl_inherits(path)
+        else:
+            assert placement.token_file.parent.stat().st_mode & 0o777 == 0o700
+            assert placement.token_file.stat().st_mode & 0o777 == 0o600
+            assert placement.state_dir.stat().st_mode & 0o777 == 0o700
+            assert log_file.parent.stat().st_mode & 0o777 == 0o700
+            assert log_file.stat().st_mode & 0o777 == 0o600
+            assert run_dir.stat().st_mode & 0o777 == 0o700
+            assert closeout_dir.stat().st_mode & 0o777 == 0o700
+            assert (run_dir / "report.md").stat().st_mode & 0o777 == 0o600
+            assert (closeout_dir / "index.json").stat().st_mode & 0o777 == 0o600
+            assert all(p.stat().st_mode & 0o777 == 0o600 for p in exported_reports)
+    finally:
+        clear_hub_logging()

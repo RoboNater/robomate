@@ -1,10 +1,5 @@
 name: Publish Installer
 
-# Attaches the Windows wizard to a release the owner has published (#993).
-# The owner creates the tag and the release with its notes (#998); this
-# workflow never creates, edits or retags a release. The wizard is pinned
-# to the tag's commit, as Build Installer pins it to a dispatched commit.
-
 on:
   release:
     types: [published]
@@ -23,16 +18,11 @@ jobs:
     outputs:
       version: ${{ steps.release.outputs.version }}
     steps:
-      - name: Checkout wizard
+      # The release event SHA is the commit of the tagged release.
+      - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          persist-credentials: false
-
-      - name: Checkout release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: refs/tags/${{ github.event.release.tag_name }}
-          path: release
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Resolve release commit and version
@@ -40,18 +30,14 @@ jobs:
         shell: bash
         env:
           TAG: ${{ github.event.release.tag_name }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]] || {
-            echo "::error::Release tag $TAG is not vX.Y.Z or vX.Y.Z-rc.N (#998)"
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::Expected a release tag in vX.Y.Z or vX.Y.Z-rc.N format"
             exit 1
-          }
-          if [[ "$TAG" == *-rc.* && "$PRERELEASE" != true ]]; then
-            echo "::warning::$TAG is a release candidate but its release is not marked pre-release"
           fi
-          sha=$(git -C release rev-parse --verify 'HEAD^{commit}')
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          git -C release cat-file -e "$sha:scripts/install-tool.py"
+          git cat-file -e "$sha:scripts/install-tool.py"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "Building installer $TAG for robomate commit $sha"
@@ -63,12 +49,12 @@ jobs:
           ROBOMATE_SHA: ${{ steps.release.outputs.sha }}
           ROBOMATE_VERSION: ${{ steps.release.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           choco install nsis --version=3.12.0 -y --no-progress
           $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
           & $makensis /WX "/DROBOMATE_REF=$env:ROBOMATE_SHA" "/DROBOMATE_VERSION=$env:ROBOMATE_VERSION" robomate-setup.nsi
-          $exe = "robomate-setup-$env:ROBOMATE_VERSION.exe"
-          if (-not (Test-Path $exe -PathType Leaf)) { throw "makensis did not produce $exe" }
+          Get-FileHash -Algorithm SHA256 "robomate-setup-$env:ROBOMATE_VERSION.exe" | Format-List
 
       - name: Upload release artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -92,11 +78,11 @@ jobs:
           name: robomate-setup-${{ needs.build.outputs.version }}
 
       - name: Attach to release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
           EXE: robomate-setup-${{ needs.build.outputs.version }}.exe
         run: |
-          set -euo pipefail
-          gh release upload "$TAG" "$EXE" --clobber
+          gh release upload "$TAG" "$EXE"

@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .agent_dirs import agent_dir_mode
+
 # Size-bounded rotation with a fixed number of backups: five 5 MiB files
 # (`hub.log.1`..`hub.log.5`, newest first) bound the state directory's growth
 # while keeping enough history to debug a failed start.
@@ -85,9 +87,10 @@ def setup_hub_logging(level: str, log_file: Path | None) -> None:
     root.addHandler(stderr_handler)
 
     if log_file is not None:
-        # 0700 on creation (the umask can only clear bits); the file itself is
-        # opened 0600 by the handler.
-        log_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # 0700 on POSIX (the umask can only clear bits) and inherited ACLs on
+        # Windows so post-run sandboxes can read `state/logs/hub.log` (#1064);
+        # the file itself is opened 0600 by the handler.
+        log_file.parent.mkdir(mode=agent_dir_mode(), parents=True, exist_ok=True)
         file_handler = _PrivateRotatingFileHandler(
             log_file,
             maxBytes=LOG_FILE_MAX_BYTES,

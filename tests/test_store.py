@@ -45,7 +45,8 @@ from agent_hub_common import (
 )
 from delivery_support import HEAD as DELIVERY_HEAD
 from delivery_support import MERGED as DELIVERY_MERGED
-from delivery_support import finish_run
+from delivery_support import PR as DELIVERY_PR
+from delivery_support import DeliveredForge, finish_run, seed_delivery
 from timing import LIVENESS_S, FrozenClock, wait_until
 
 CLAUDE = AgentProfile(
@@ -3664,6 +3665,132 @@ def _drain(store: HubStore) -> None:
         if pending is None:
             break
         store.ack_event(pending.delivery_id)
+
+
+async def test_idle_nudge_after_approval_with_no_followup_task(store: HubStore) -> None:
+    store.register_worker("bob")
+    _drain(store)
+    assert await store.wait_for_event(0) is None
+    run_id = seed_delivery(store, closeout=False)
+    task_id = assign(store)
+    assert await store.wait_for_event(0) is None
+    store.submit_result(task_id, "bob", TaskState.COMPLETED, "No further work needed")
+
+    completed = await store.wait_for_event(0)
+    assert completed is not None and completed.kind == EventKind.TASK_COMPLETED
+    due = await store.wait_for_event(0, ack=completed.delivery_id)
+    assert due is not None and due.kind == EventKind.ORCHESTRATOR_ACTION_DUE
+    assert due.run_id == run_id
+    assert due.payload == {
+        "workflow_id": due.workflow_id,
+        "run_id": run_id,
+        "reason": "gate_recheck_due",
+        "pr_url": DELIVERY_PR,
+        "head_sha": DELIVERY_HEAD,
+    }
+    assert await store.wait_for_event(0) is None  # One outstanding nudge.
+    with pytest.raises(ConflictError, match="cannot source new work"):
+        store.assign_task("bob", "implementer", "Build", "Do it", source_event_id=due.id)
+    store.expire_event_leases(due.delivery_id)
+    store.register_worker("charlie")
+    checkin = await store.wait_for_event(0)
+    assert checkin is not None and checkin.kind == EventKind.AGENT_CHECKED_IN
+    repeat = await store.wait_for_event(0, ack=checkin.delivery_id)
+    assert repeat is not None and repeat.id == due.id and repeat.delivery_attempts == 2
+
+
+async def test_idle_nudge_requires_approval_for_a_bound_pr(store: HubStore) -> None:
+    store.register_worker("bob")
+    _drain(store)
+    task_id = assign(store)
+    store.submit_result(
+        task_id,
+        "bob",
+        {
+            "outcome": "completed",
+            "summary": "Opened the PR for review",
+            "pr_url": DELIVERY_PR,
+            "head_sha": DELIVERY_HEAD,
+        },
+    )
+    run = store.status_summary()["run"]
+    assert run["pr_url"] == DELIVERY_PR and run["approved_sha"] is None
+    completed = await store.wait_for_event(0)
+    assert completed is not None and completed.kind == EventKind.TASK_COMPLETED
+    assert await store.wait_for_event(0, ack=completed.delivery_id) is None
+
+
+async def test_idle_nudge_after_passing_gate_with_inactive_watch(store: HubStore) -> None:
+    seed_delivery(store, closeout=False)
+    passed = DeliveredForge(PrState.OPEN).reading(DELIVERY_PR, DELIVERY_HEAD)
+    pending = replace(passed, ci=CiStatus.PENDING)
+    store.record_gate_reading(DELIVERY_PR, DELIVERY_HEAD, report=pending, elapsed_s=0)
+    assert store.active_ci_watches()
+    assert await store.wait_for_event(0) is None
+
+    store.record_gate_reading(DELIVERY_PR, DELIVERY_HEAD, report=passed, elapsed_s=0)
+    with database(store.path) as connection:
+        assert connection.execute("SELECT active FROM ci_watch").fetchone()[0] == 0
+    settled = await store.wait_for_event(0)
+    assert settled is not None and settled.kind == EventKind.CI_SETTLED
+    due = await store.wait_for_event(0, ack=settled.delivery_id)
+    assert due is not None and due.kind == EventKind.ORCHESTRATOR_ACTION_DUE
+    assert due.payload["reason"] == "gate_recheck_due"
+
+    merged_url = DELIVERY_PR.replace("octo/sandbox", "Octo/Sandbox")
+    merged = DeliveredForge().reading(merged_url, DELIVERY_HEAD)
+    store.record_gate_reading(merged_url, DELIVERY_HEAD, report=merged, elapsed_s=0)
+    assert await store.wait_for_event(0, ack=due.delivery_id) is None
+
+
+async def test_idle_nudge_after_expired_watch_and_authorized_continuation(
+    store: HubStore, frozen_clock: FrozenClock
+) -> None:
+    seed_delivery(store, closeout=False)
+    pending = replace(
+        DeliveredForge(PrState.OPEN).reading(DELIVERY_PR, DELIVERY_HEAD), ci=CiStatus.PENDING
+    )
+    store.record_gate_reading(DELIVERY_PR, DELIVERY_HEAD, report=pending, elapsed_s=0)
+    [watch] = store.active_ci_watches()
+    assert watch.deadline is not None
+    frozen_clock.advance((watch.deadline - frozen_clock()).total_seconds() + 1)
+    store.record_ci_watch_poll(watch, None)
+    expired = await store.wait_for_event(0)
+    assert expired is not None and expired.kind == EventKind.CI_WATCH_EXPIRED
+    assert store.active_ci_watches() == []
+
+    question = store.ask_user(
+        "Continue past the wall-time limit?", None, actor="alice", session=None
+    )
+    assert await store.wait_for_event(0, ack=expired.delivery_id) is None
+    store.answer_operator_question(question, "Continue")
+    answer = await store.wait_for_event(0)
+    assert answer is not None and answer.kind == EventKind.USER_ANSWERED
+    assert await store.wait_for_event(0, ack=answer.delivery_id) is None
+
+    store.set_workflow_status(
+        WorkflowStatus.ACTIVE, "Continue as authorized", actor="alice", session=None
+    )
+    due = await store.wait_for_event(0)
+    assert due is not None and due.kind == EventKind.ORCHESTRATOR_ACTION_DUE
+    assert due.payload["reason"] == "gate_recheck_due"
+
+
+async def test_idle_nudge_respects_escalation_with_an_approved_head(store: HubStore) -> None:
+    seed_delivery(store, closeout=False)
+    question = store.ask_user("Hold this run?", None, actor="alice", session=None)
+    assert await store.wait_for_event(0) is None
+    store.answer_operator_question(question, "Continue")
+    answer = await store.wait_for_event(0)
+    assert answer is not None and answer.kind == EventKind.USER_ANSWERED
+    assert await store.wait_for_event(0, ack=answer.delivery_id) is None
+
+    store.set_workflow_status(WorkflowStatus.ACTIVE, "Resume", actor="alice", session=None)
+    due = await store.wait_for_event(0)
+    assert due is not None and due.kind == EventKind.ORCHESTRATOR_ACTION_DUE
+    store.expire_event_leases(due.delivery_id)
+    store.ask_user("Hold again?", None, actor="alice", session=None)
+    assert await store.wait_for_event(0) is None  # Suppress the earlier nudge too.
 
 
 def test_attribution_work_submitted(tmp_path: Path) -> None:

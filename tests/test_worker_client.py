@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import subprocess
 from collections.abc import AsyncIterator, Callable
@@ -538,11 +539,12 @@ async def test_a_declared_model_is_used_only_when_the_launcher_names_none(
     assert agent["model_mismatch"] is False
 
 
-async def test_get_role_guide_no_cache(
+async def test_get_role_guide_conditional_fetch(
     client: httpx.AsyncClient,
     worker_settings: WorkerSettings,
     settings: HubSettings,
 ) -> None:
+    """#22 Step 4: a repeat fetch is conditional; edits and force return full text."""
     settings.guides_dir.mkdir(parents=True, exist_ok=True)
     guide_file = settings.guides_dir / "implementer.md"
     guide_file.write_text("# Implementer Guide\nDo the work.", encoding="utf-8")
@@ -561,14 +563,34 @@ async def test_get_role_guide_no_cache(
     with pytest.raises(FileNotFoundError, match="report the missing guide to the operator"):
         await worker.get_role_guide("reviewer")
 
-    # Fetch guide
+    # Fetch guide: first delivery is the full composed text.
     content = await worker.get_role_guide("implementer")
     assert "Implementer Guide" in content
+    assert "# Appendix" in content
 
-    # Modify guide file and verify no local cache (fetches freshly each time)
+    # An unchanged repeat fetch validates conditionally and returns the exact
+    # compact text naming the composed guide's digest.
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    unchanged = await worker.get_role_guide("implementer")
+    assert unchanged == (
+        f"unchanged ({digest}): the copy you received earlier in this session "
+        "still applies; call get_role_guide(role=implementer, force=True) "
+        "if your context was compacted"
+    )
+
+    # force=True returns the full text even when unchanged.
+    forced = await worker.get_role_guide("implementer", force=True)
+    assert forced == content
+
+    # Editing the file on disk changes the ETag: the next conditional fetch
+    # delivers the full updated text, and the one after names the new digest.
     guide_file.write_text("# Updated Guide\nNew instructions.", encoding="utf-8")
     updated = await worker.get_role_guide("implementer")
-    assert "Updated Guide" in updated
+    assert "# Updated Guide" in updated
+    assert "New instructions." in updated
+    updated_digest = hashlib.sha256(updated.encode("utf-8")).hexdigest()
+    assert updated_digest != digest
+    assert (await worker.get_role_guide("implementer")).startswith(f"unchanged ({updated_digest})")
 
 
 async def test_await_assignment_and_release(

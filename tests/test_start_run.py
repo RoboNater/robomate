@@ -881,6 +881,11 @@ def test_each_agent_starts_headless_with_its_harness_model_effort_and_bounds(
         assert (option("--effort") if effort else None) == (effort or None)
         interactive = START.launch_words(run, agent, interactive=True)
         assert interactive[-1] == "--interactive" and "--max-resumes" not in interactive
+        assert "--launcher-log" not in words
+        assert interactive[interactive.index("--launcher-log") + 1] == str(
+            run.logs_dir / f"{agent}.log"
+        )
+        assert run.logs_dir.is_dir()
 
 
 def test_workspace_setup_defaults_to_auto_and_none_disables(tmp_path: Path) -> None:
@@ -2319,6 +2324,7 @@ def test_denise_hint_adds_run_flag_only_when_other_runs_exist_and_prints_after_j
         "--denise-settings-from",
         "charlie",
         "--denise-clean-login",
+        "--denise-no-warning-on-shared-credentials",
     )
     run = START.Run(
         values, policy, tmp_path, tmp_path / "checkout", "test", run_id=run_id, state_dir=state
@@ -2333,6 +2339,7 @@ def test_denise_hint_adds_run_flag_only_when_other_runs_exist_and_prints_after_j
         "medium",
     )
     assert saved["clean_login"] is True
+    assert saved["no_warning_on_shared_credentials"] is True
 
     # Single run -> no --run flag.
     START.print_denise_hint(run)
