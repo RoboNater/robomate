@@ -53,6 +53,7 @@ exclude-dependencies = ["pywin32"]
 # `uv run`, whose compile pass cost ~150 ms per launch (#647 r1-1, #694).
 
 [tool.uv.sources]
+a2a-sdk = { index = "nexus" }
 agent-hub = { workspace = true }
 agent-hub-common = { workspace = true }
 robomate-cli = { workspace = true }
@@ -97,3 +98,8 @@ exclude = ["docs/historical/**"]
 python_version = "3.12"
 strict = true
 files = ["packages", "tests"]
+
+[[tool.uv.index]]
+name = "nexus"
+url = "https://nexus.global.lmco.com/repository/pypi-proxy/simple/"
+explicit = true
