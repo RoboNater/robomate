@@ -1,8 +1,7 @@
-import re
 import json
-import urllib.request
 import os
-import sys
+import re
+import urllib.request
 
 INTERNAL_PACKAGE = "a2a-sdk"
 NEXUS_URL_PREFIX = "https://nexus.global.lmco.com/repository/pypi-proxy/packages/"
@@ -23,9 +22,10 @@ def get_pypi_url(package, version, filename):
 
 def neutralize():
     print("Starting Neutralization...", flush=True)
-    if not os.path.exists("uv.lock"): return
+    if not os.path.exists("uv.lock"):
+        return
 
-    with open("uv.lock", "r", encoding="utf-8") as f:
+    with open("uv.lock", encoding="utf-8") as f:
         content = f.read()
 
     url_pattern = re.compile(r"\"(https://nexus\.global\.lmco\.com/repository/pypi-proxy/packages/[^\"]+)\"")
@@ -42,18 +42,26 @@ def neutralize():
                 if pypi_url:
                     content = content.replace(f"\"{url}\"", f"\"{pypi_url}\"")
 
-    content = content.replace("https://nexus.global.lmco.com/repository/pypi-proxy/simple/", PUBLIC_INDEX)
+    content = content.replace(
+        "https://nexus.global.lmco.com/repository/pypi-proxy/simple/", 
+        PUBLIC_INDEX
+    )
 
     # Absolute removal of a2a-sdk
-    content = re.sub(r"\[\[package\]\]\s+name = \"" + re.escape(INTERNAL_PACKAGE) + r"\"[\s\S]*?(?=\n\[\[package\]\]|\Z)", "", content, flags=re.MULTILINE)
+    pattern = (
+        r"\[\[package\]\]\s+name = \"" + 
+        re.escape(INTERNAL_PACKAGE) + 
+        r"\"[\s\S]*?(?=\n\[\[package\]\]|\Z)"
+    )
+    content = re.sub(pattern, "", content, flags=re.MULTILINE)
     lines = content.splitlines()
-    content = "\n".join([l for l in lines if INTERNAL_PACKAGE not in l])
+    content = "\n".join([line for line in lines if INTERNAL_PACKAGE not in line])
 
     with open("uv.lock", "w", encoding="utf-8") as f:
         f.write(content)
     
     if os.path.exists("pyproject.toml"):
-        with open("pyproject.toml", "r", encoding="utf-8") as f:
+        with open("pyproject.toml", encoding="utf-8") as f:
             t = f.read()
         t = re.sub(r"\"a2a-sdk\"[^,\n\]]*,\s*", "", t)
         t = re.sub(r"\"a2a-sdk\"[^,\n\]]*", "", t)
@@ -65,4 +73,3 @@ def neutralize():
 
 if __name__ == "__main__":
     neutralize()
-

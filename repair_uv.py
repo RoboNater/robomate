@@ -1,7 +1,7 @@
-import re
 import json
-import urllib.request
+import re
 import urllib.parse
+import urllib.request
 
 INTERNAL_PACKAGE = "a2a-sdk"
 NEXUS_URL_PREFIX = "https://nexus.global.lmco.com/repository/pypi-proxy/packages/"
@@ -20,7 +20,7 @@ def get_pypi_url(package, version, filename):
     return None
 
 def repair_lockfile(file_path):
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open(file_path, encoding="utf-8") as f:
         content = f.read()
 
     url_pattern = re.compile(r"\"(https?://[^\"]+)\"")
