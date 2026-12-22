@@ -872,7 +872,10 @@ async def test_join_guide_can_be_retrieved_separately(
                         for target in node.targets
                     )
                 )
-                assert joined[1]["turn_instruction"] == "Call await_assignment next. " + rule
+                assert joined[1]["turn_instruction"] == (
+                    "Call await_assignment without timeout_s next. " + rule
+                )
+                assert "Call await_assignment without timeout_s" in joined[1]["turn_instruction"]
                 assert "Every reply must contain a tool call" in rule
                 assert "release: true" in rule
                 assert "If you wait for CI or other work, wait in the foreground" in rule

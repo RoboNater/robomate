@@ -1048,10 +1048,10 @@ class WorkerHubClient:
             "next_call": "await_assignment",
             "turn_instruction": (
                 # Kept in sync with the standard-library launcher by test_worker_tools.
-                "Call await_assignment next. Every reply must contain a tool call until "
-                "await_assignment returns release: true. If you wait for CI or other work, "
-                "wait in the foreground. Do not end your turn until await_assignment returns "
-                "release: true."
+                "Call await_assignment without timeout_s next. Every reply must contain "
+                "a tool call until await_assignment returns release: true. If you wait for CI "
+                "or other work, wait in the foreground. Do not end your turn until "
+                "await_assignment returns release: true."
             ),
             "agent": clean_name,
             "role": standing_role.value,

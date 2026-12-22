@@ -1218,7 +1218,14 @@ def test_worker_first_prompt_and_continuations_share_turn_rule(role: str) -> Non
         assert "If you wait for CI or other work, wait in the foreground" in text
         assert "Wait for CI" + " and other work in the foreground" not in text
         assert "Do not end your turn until await_assignment returns release: true" in text
-    assert "Then await your assignment with await_assignment" in first
+        assert "await_assignment without timeout_s" in text
+    assert "Then await your assignment with await_assignment without timeout_s" in first
+    assert "return to await_assignment without timeout_s" in CLI.continuation(
+        "bob", role, joined=True
+    )
+    assert "Then await your assignment with await_assignment without timeout_s" in CLI.continuation(
+        "bob", role, joined=False
+    )
     assert "\n" not in first
 
 
