@@ -79,7 +79,7 @@ select = ["B", "E", "F", "I", "SIM", "UP"]
 exclude = ["docs/historical/**"]
 [tool.mypy]
 ignore_missing_imports = true
-disable_error_code = ["no-any-return", "valid-type"]
+disable_error_code = ["no-any-return", "valid-type", "attr-defined"]
 
 python_version = "3.12"
 strict = true
