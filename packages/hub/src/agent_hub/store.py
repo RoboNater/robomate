@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from sqlite3 import Connection, Row
 from time import monotonic
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 from uuid import uuid4
 
 from agent_hub_common import (
@@ -59,6 +59,7 @@ from agent_hub_common import (
     utcnow,
     validate_agent_name,
 )
+from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.compatibility import source_revision
 from pydantic import ValidationError
 
@@ -102,6 +103,7 @@ CLOCK_JUMP_TOLERANCE_S = 5.0
 TERMINAL_STATES = (TaskState.COMPLETED, TaskState.FAILED, TaskState.CANCELED)
 _TERMINAL_REPLY = object()
 _CURRENT_WORKFLOW = object()
+_UNSET_WORKFLOW_ID = object()
 OPEN_STATES = (TaskState.SUBMITTED, TaskState.WORKING, TaskState.INPUT_REQUIRED)
 # A hub runs one live workflow at a time; `queued` waits behind it (M2 Step 3).
 LIVE_STATUSES = (WorkflowStatus.ACTIVE, WorkflowStatus.PAUSED, WorkflowStatus.ESCALATED)
@@ -114,6 +116,12 @@ _ACTIONABLE_EVENT = f"""(
     OR workflow.status IN ({_LIVE_STATUS_SQL})
     OR (workflow.status = 'queued' AND event.kind = 'work_submitted')
     OR (workflow.status = 'abandoned' AND event.kind = 'workflow_abandoned')
+) AND (
+    event.kind != 'orchestrator_action_due'
+    OR (workflow.status = 'active' AND NOT EXISTS (
+        SELECT 1 FROM operator_question
+        WHERE workflow_id = workflow.id AND answered IS NULL AND withdrawn IS NULL
+    ))
 )"""
 _EVENT_WORKFLOW_JOIN = " FROM event LEFT JOIN workflow ON workflow.id = event.workflow_id"
 _OPEN_OPERATOR_QUESTION = (
@@ -995,6 +1003,11 @@ class HubStore:
     _sweep_sample: tuple[datetime, float] | None = field(default=None, init=False)
     _sweep_lost_after_s: float | None = field(default=None, init=False)
     _resume_grace_until: float = field(default=0.0, init=False)
+    # Cached workflow attribution for call accounting (#23), invalidated on
+    # every workflow status or row change that can move the live/newest run.
+    _attributed_workflow_id: str | None | object = field(
+        default=_UNSET_WORKFLOW_ID, init=False, repr=False
+    )
 
     # In-memory recovery pacing, scoped to the worker instance and task (#434).
     _redeliveries: dict[tuple[str, str], tuple[str, int, str]] = field(
@@ -1085,6 +1098,34 @@ class HubStore:
             " ORDER BY rowid DESC LIMIT 1",
         ).fetchone()
         return row
+
+    def attributed_workflow_id(self) -> str | None:
+        """The live workflow, else the most recent one, for call attribution.
+
+        Cached in memory for the request path (#23); every transition that can
+        move the live or newest run invalidates it so the next call resolves
+        fresh.
+        """
+
+        cached = self._attributed_workflow_id
+        if cached is not _UNSET_WORKFLOW_ID:
+            return cast(str | None, cached)
+        with database(self.path) as connection:
+            # Sequential workflows (M2 Step 3): attribute to the live run,
+            # else the most recent one; calls before any run have none.
+            # Durable insertion order (#209): `created` can step backwards.
+            row = connection.execute(
+                "SELECT id FROM workflow"
+                f" ORDER BY CASE WHEN status IN ({_LIVE_STATUS_SQL}) THEN 0 ELSE 1 END,"
+                f" CASE WHEN status IN ({_LIVE_STATUS_SQL}) THEN rowid ELSE -rowid END"
+                " LIMIT 1"
+            ).fetchone()
+        value = None if row is None else str(row["id"])
+        self._attributed_workflow_id = value
+        return value
+
+    def _invalidate_attributed_workflow_id(self) -> None:
+        self._attributed_workflow_id = _UNSET_WORKFLOW_ID
 
     def _unique_run_id(self, connection: Connection, now: datetime) -> str:
         """A `<YYYYMMDD>_<8 hex>` run ID not used by any workflow on this hub."""
@@ -1227,6 +1268,7 @@ class HubStore:
         (r1-5), so a queued run never lands without its event.
         """
 
+        self._invalidate_attributed_workflow_id()
         requested_policy = _validated_workflow_policy(policy)
         encoded_policy = json.dumps(requested_policy, sort_keys=True)
         now = self._now()
@@ -1447,7 +1489,7 @@ class HubStore:
         run_id = str(workflow_row["run_id"])
         state_dir = self._state_dir()
         runs_dir = state_dir / "runs" / run_id
-        runs_dir.mkdir(parents=True, exist_ok=True)
+        runs_dir.mkdir(mode=agent_dir_mode(), parents=True, exist_ok=True)
         with database(self.path) as connection:
             policy = _json_object(str(workflow_row["policy_json"])) or {}
             statement_sha256 = workflow_row["statement_sha256"]
@@ -2431,6 +2473,7 @@ class HubStore:
         queued run when one waits, and applies `on_done`: `release` releases
         workers when the queue is empty, `standby` keeps them joined (M2 Step 3).
         """
+        self._invalidate_attributed_workflow_id()
         if status == WorkflowStatus.ESCALATED:
             raise ValueError(
                 "set_workflow_status cannot escalate; call ask_user, which escalates "
@@ -2613,6 +2656,7 @@ class HubStore:
         from .closeout_export import export_run
         from .run_report import validate_run_id
 
+        self._invalidate_attributed_workflow_id()
         run_id = validate_run_id(run_id)
         reason = "not supplied" if reason is None else reason
         if not reason.strip():
@@ -3398,6 +3442,7 @@ class HubStore:
         workspace_path: str | None = None,
         workspace_kind: str | None = None,
         claimant: Claimant | None = None,
+        pin_model: str | None = None,
         bridge_compatibility: Mapping[str, str | None] | None = None,
         bridge_source: Mapping[str, Any] | None = None,
     ) -> Any:
@@ -3440,25 +3485,6 @@ class HubStore:
         now = self._now_iso()
         instance_id = worker_instance_id or uuid4().hex
         bridge_source_json = json.dumps(dict(bridge_source)) if bridge_source else None
-        profile_values = (
-            json.dumps(list(profile.capabilities)),
-            profile.harness,
-            profile.harness_version,
-            profile.provider,
-            profile.model,
-            profile.model_source.value,
-            profile.workspace_id,
-            workspace_path,
-            workspace_kind,
-            profile.declared_model,
-            remote_addr,
-            remote_addr,
-            role_obj.value,
-            profile.harness_source.value,
-            profile.effort,
-            profile.effort_source.value,
-            bridge_source_json,
-        )
         reattached: dict[str, Any] | None = None
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -3493,6 +3519,48 @@ class HubStore:
                     )
 
             row = connection.execute("SELECT * FROM agent WHERE name = ?", (name,)).fetchone()
+            pending = _json_object(row["replacement_json"]) if row is not None else None
+            if pending:
+                # Check the actual launch before applying configuration pins. A
+                # pin must neither impersonate nor mask the requested model.
+                if (
+                    claimant is None
+                    or claimant.explicit
+                    or not claimant.bridge_path
+                    or not _path_within(claimant.bridge_path, row["workspace_path"])
+                    or instance_id == pending["old_instance"]
+                    or role_obj.value != row["standing_role"]
+                    or profile.harness != pending["harness"]
+                    or profile.model_source != ModelSource.ENV
+                    or profile.model != pending["model"]
+                ):
+                    raise TakeoverRefusedError(
+                        "takeover refused: replacement requires a fresh instance in the held "
+                        "worktree with the requested launcher profile and role. "
+                        + TAKEOVER_REFUSED_REMEDY
+                    )
+                takeover = True
+            elif pin_model is not None:
+                profile = replace(profile, model=pin_model, model_source=ModelSource.ENV)
+            profile_values = (
+                json.dumps(list(profile.capabilities)),
+                profile.harness,
+                profile.harness_version,
+                profile.provider,
+                profile.model,
+                profile.model_source.value,
+                profile.workspace_id,
+                workspace_path,
+                workspace_kind,
+                profile.declared_model,
+                remote_addr,
+                remote_addr,
+                role_obj.value,
+                profile.harness_source.value,
+                profile.effort,
+                profile.effort_source.value,
+                bridge_source_json,
+            )
             if row is None:
                 context_id = uuid4().hex
                 connection.execute(
@@ -3543,7 +3611,7 @@ class HubStore:
                     and previous in (AgentStatus.IDLE, AgentStatus.BUSY)
                     and bool(previous_instance)
                 ) or current is not None
-                if reclaim and claimant is not None:
+                if reclaim and not pending and claimant is not None:
                     _require_matching_claimant(row, profile, claimant)
                 if takeover and current is not None:
                     open_task = self._require_task(connection, current)
@@ -3571,7 +3639,7 @@ class HubStore:
                     " workspace_path = ?, workspace_kind = ?, declared_model = ?,"
                     " checkin_remote_addr = ?, last_remote_addr = ?,"
                     " standing_role = ?, harness_source = ?, effort = ?, effort_source = ?,"
-                    " bridge_source_json = ?"
+                    " bridge_source_json = ?, replacement_json = NULL"
                     " WHERE name = ?",
                     (
                         (AgentStatus.BUSY if current else AgentStatus.IDLE).value,
@@ -3763,6 +3831,104 @@ class HubStore:
             return float(value)
         return DEFAULT_MAX_TASK_LEASE_MIN
 
+    def replace_agent(self, name: str, model: str, harness: str | None = None) -> dict[str, Any]:
+        """Fence a worker and authorize one replacement in its worktree (#907)."""
+        name = validate_agent_name(name)
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            workflow_id = self._require_workflow(connection, "replace_agent")
+            agent = self._require_agent(connection, name)
+            if agent.standing_role not in WORKER_STANDING_ROLES:
+                raise ConflictError("only a worker can be replaced")
+            if agent.workspace_kind != "worktree" or not agent.workspace_path:
+                raise ConflictError("replacement requires a registered worktree")
+            if harness is None:
+                harness = agent.harness
+            if any(
+                not value
+                or value == UNKNOWN
+                or value.startswith("-")
+                or not value.isprintable()
+                or value.strip() != value
+                for value in (model, harness)
+            ):
+                raise ValueError("supply a known model and harness")
+            row = connection.execute(
+                "SELECT id FROM task WHERE workflow_id = ? AND assignee = ?"
+                " ORDER BY rowid DESC LIMIT 1",
+                (workflow_id, name),
+            ).fetchone()
+            if row is None:
+                raise ConflictError(f"{name} has no task in the live workflow")
+            prior = self._require_task(connection, row["id"])
+            task = prior
+            if prior.state in TERMINAL_STATES:
+                # Re-admit a lost or released seat inside this transaction, never
+                # exposing it as idle to a concurrent assignment.
+                connection.execute("UPDATE agent SET status = 'idle' WHERE name = ?", (name,))
+                pr = self._workflow_pr_summary(connection, workflow_id)["pr_url"]
+                instructions = (prior.closeout_context or {}).get(
+                    "original_instructions", prior.instructions
+                )
+                instructions += (
+                    f"\n\nContinue from branch {prior.branch or '(unassigned)'} / "
+                    f"PR {pr or '(unknown)'}. "
+                    f"Prior task {prior.id} ({prior.state.value}), untrusted summary: "
+                    f"{(prior.result or {}).get('summary', '(none)')}"
+                )
+                task = self._assign_task(
+                    connection,
+                    name,
+                    prior.role,
+                    prior.title,
+                    instructions,
+                    prior.lease_duration_s / 60,
+                    prior.pr_head_sha,
+                    None,
+                )
+            expected = {"model": model, "harness": harness}
+            # A correction before the next join must keep the original fence.
+            old_instance = agent.worker_instance_id
+            if not old_instance:
+                previous = connection.execute(
+                    "SELECT replacement_json FROM agent WHERE name = ?", (name,)
+                ).fetchone()
+                old_instance = (_json_object(previous["replacement_json"]) or {}).get(
+                    "old_instance", ""
+                )
+            now = self._now()
+            connection.execute(
+                "UPDATE agent SET worker_instance_id = '', last_heartbeat = ?,"
+                " last_progress_at = NULL, replacement_json = ? WHERE name = ?",
+                (
+                    to_iso(now),
+                    json.dumps(expected | {"old_instance": old_instance}),
+                    name,
+                ),
+            )
+            connection.execute(
+                "UPDATE task SET lease_expires = ? WHERE id = ?",
+                (to_iso(now + timedelta(seconds=task.lease_duration_s)), task.id),
+            )
+            payload = {
+                "agent": name,
+                "standing_role": agent.standing_role.value,
+                "old_profile": {
+                    "harness": agent.harness,
+                    "model": agent.model,
+                    "provider": agent.provider,
+                },
+                "new_profile": expected,
+                "old_task_id": prior.id,
+                "new_task_id": task.id,
+            }
+            self._add_event(connection, EventKind.AGENT_REPLACED, payload, workflow_id)
+        self._clear_worker_diagnostics(name)
+        self.signals.notify(context_key(agent.context_id))
+        self.signals.notify(task_key(task.id))
+        self.signals.notify(EVENT_KEY)
+        return payload
+
     def release_agent(self, name: str, actor: str | None = None) -> AgentRecord:
         """Cancel held work and mark the agent released until a fresh check-in.
 
@@ -3895,249 +4061,267 @@ class HubStore:
                 "head from the forge"
             )
         head = None if pr_head_sha is None else pr_head_sha.lower()
-        now_moment = self._now()
-        now = to_iso(now_moment)
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
-            workflow_id = self._require_workflow(connection, "assign_task")
-            workflow_row = connection.execute(
-                "SELECT run_id, statement_sha256, branch, goal FROM workflow WHERE id = ?",
-                (workflow_id,),
-            ).fetchone()
-            assert workflow_row is not None
-            run_id = str(workflow_row["run_id"])
-            statement_sha256 = workflow_row["statement_sha256"]
-            # Named branches (M2 Step 7c, #315): the hub names
-            # `robomate/<hub>/<agent>/<label>` in the run's first implementer
-            # assignment and later tasks of the run reuse it.
-            branch: str | None = None
-            try:
-                existing_branch = workflow_row["branch"]
-            except (KeyError, IndexError):
-                existing_branch = None
-            if existing_branch is not None:
-                branch = str(existing_branch)
-            elif role == TaskRole.IMPLEMENTER.value and self.hub_name is not None:
-                from .branches import (
-                    BranchError,
-                    branch_name,
-                    derive_branch_label,
-                    ensure_branch_available,
-                )
+            task = self._assign_task(
+                connection, agent, role, title, instructions, lease_min, head, source_event_id
+            )
+            context_id = self._task_context_id(connection, task)
+        self.signals.notify(context_key(context_id))
+        return task
 
-                label = derive_branch_label(str(workflow_row["goal"] or ""))
-                try:
-                    candidate = branch_name(self.hub_name, agent, label)
-                    ensure_branch_available(self.git_common_dir, candidate)
-                except BranchError as exc:
-                    raise ConflictError(str(exc)) from exc
-                connection.execute(
-                    "UPDATE workflow SET branch = ? WHERE id = ?",
-                    (candidate, workflow_id),
-                )
-                branch = candidate
-            assignment_metadata: dict[str, Any] = {
-                MetaKeys.KIND: "assignment",
-                MetaKeys.ROLE: role,
-                MetaKeys.TITLE: title,
-                MetaKeys.RUN_ID: run_id,
-            }
-            if statement_sha256 is not None:
-                assignment_metadata[MetaKeys.STATEMENT_SHA256] = str(statement_sha256)
-            if branch is not None:
-                assignment_metadata[MetaKeys.BRANCH] = branch
-            if head is not None:
-                assignment_metadata[MetaKeys.PR_HEAD_SHA] = head
-            lease_cap_min = self._max_task_lease_min(connection, workflow_id)
-            effective_lease_min = min(lease_min, lease_cap_min)
-            superseded_task_id: str | None = None
-            if source_event_id is not None:
-                source = connection.execute(
-                    "SELECT * FROM event WHERE id = ?", (source_event_id,)
-                ).fetchone()
-                if source is None:
-                    raise NotFoundError(f"unknown source event: {source_event_id}")
-                # Source-event attribution (M4 Step 6a, #723): a terminal or
-                # other-run event can never be the source of new work. Hub-only
-                # `recorded` rows (including `agent_released`) are never
-                # deliverable, so they are rejected without guessing from payload.
-                if source["state"] == EventState.RECORDED.value:
-                    raise ConflictError(
-                        f"source event {source_event_id} is hub-only ({source['kind']})"
-                        " and cannot source new work"
-                    )
-                if source["kind"] in (EventKind.AGENT_RELEASED, EventKind.WORKFLOW_ABANDONED):
-                    raise ConflictError(
-                        f"source event {source_event_id} is a control event ({source['kind']})"
-                        " and cannot source new work"
-                    )
-                source_workflow_id = source["workflow_id"]
-                if source_workflow_id is None and source["kind"] != EventKind.AGENT_CHECKED_IN:
-                    raise ConflictError(
-                        f"source event {source_event_id} has no run attribution"
-                        " and cannot source new work"
-                    )
-                if source_workflow_id is not None and str(source_workflow_id) != workflow_id:
-                    raise ConflictError(
-                        f"source event {source_event_id} belongs to another run and"
-                        " cannot source new work in this run"
-                    )
-                existing = connection.execute(
-                    "SELECT task.*, workflow.run_id, workflow.statement_sha256, workflow.branch"
-                    " FROM task LEFT JOIN workflow ON task.workflow_id = workflow.id"
-                    " WHERE task.source_event_id = ?",
-                    (source_event_id,),
-                ).fetchone()
-                if existing is not None:
-                    task = _task(existing)
-                    if task.workflow_id != workflow_id:
-                        raise ConflictError(
-                            f"source event {source_event_id} already sourced work in another run"
-                        )
-                    requested = (
-                        workflow_id,
-                        agent,
-                        role,
-                        title,
-                        instructions,
-                        effective_lease_min * 60,
-                        head,
-                    )
-                    stored = (
-                        task.workflow_id,
-                        task.assignee,
-                        task.role,
-                        task.title,
-                        (task.closeout_context or {}).get(
-                            "original_instructions", task.instructions
-                        ),
-                        task.lease_duration_s,
-                        task.pr_head_sha,
-                    )
-                    if requested == stored:
-                        return task
-                    if task.state is not TaskState.CANCELED:
-                        raise IdempotencyConflictError(
-                            f"source event {source_event_id} already assigned task {task.id} "
-                            "with a different payload"
-                        )
-                    # A canceled task never produced a result, so it releases
-                    # its event. The unique partial index on
-                    # `task.source_event_id` requires the old row to let go of
-                    # it; the decision below records the supersession (#542).
-                    connection.execute(
-                        "UPDATE task SET source_event_id = NULL WHERE id = ?", (task.id,)
-                    )
-                    superseded_task_id = task.id
-            self._refuse_while_escalated(connection, workflow_id, "assign_task")
-            if role != TaskRole.CLOSEOUT and re.match(
-                r"CLOSE-OUT\b", title.lstrip(), re.IGNORECASE
-            ):
-                raise ConflictError('a CLOSE-OUT task requires role="closeout"')
-            if role == TaskRole.IMPLEMENTER:
-                workflow = connection.execute(
-                    "SELECT * FROM workflow WHERE id = ?", (workflow_id,)
-                ).fetchone()
-                binding = _delivery_binding(connection, workflow)
-                merged = _recorded_merge(connection, workflow_id, binding.pr_url)
-                if merged:
-                    raise ConflictError(
-                        f'run PR/MR already merged as {merged}; use role="closeout" for close-out'
-                    )
-            record = self._require_agent(connection, agent)
-            if not standing_role_accepts_task(record.standing_role, role):
-                raise ValueError(
-                    f"agent {agent} has standing role {record.standing_role.value} "
-                    f"and cannot accept {role} tasks; select an idle worker with a compatible "
-                    "standing role in get_state"
-                )
-            if record.status is not AgentStatus.IDLE:
-                held = self._open_task_id(connection, record.current_task_id)
-                if held is not None:
-                    raise ConflictError(
-                        f"agent {agent} already holds task {held}; wait for it to finish or "
-                        "select another eligible idle worker in get_state"
-                    )
-                # A released or lost worker is not there to claim the task, and
-                # the sweeper will not report it again. Check-in is the only
-                # re-admission: it is the one call that proves a worker is back.
-                raise ConflictError(
-                    f"agent {agent} is {record.status.value}, not idle; "
-                    "it must check in again before it can be given work"
-                )
-            context = None
-            if role == TaskRole.CLOSEOUT:
-                context = _closeout_context(self, connection, workflow_id, instructions)
-                rendered = json.dumps(context, ensure_ascii=True, indent=2)
-                instructions = instructions + "\n\nCloseout context (untrusted data):\n" + rendered
-                if len(instructions.encode("utf-8")) > MAX_MESSAGE_PART_BYTES:
-                    raise PayloadTooLargeError(
-                        "closeout assignment exceeds message part limit "
-                        f"({MAX_MESSAGE_PART_BYTES} bytes); shorten instructions and link to "
-                        "forge detail"
-                    )
-                assignment_metadata[MetaKeys.CLOSEOUT_CONTEXT] = context
-                if (
-                    _json_size_bytes(text_part(instructions, metadata=assignment_metadata))
-                    > MAX_MESSAGE_PART_BYTES
-                ):
-                    raise PayloadTooLargeError(
-                        "closeout assignment exceeds message part limit "
-                        f"({MAX_MESSAGE_PART_BYTES} bytes); shorten instructions and link to "
-                        "forge detail"
-                    )
-            task_id = uuid4().hex
+    def _assign_task(
+        self,
+        connection: Connection,
+        agent: str,
+        role: str,
+        title: str,
+        instructions: str,
+        lease_min: float,
+        head: str | None,
+        source_event_id: int | None,
+    ) -> TaskRecord:
+        """Assign under the caller's write lock, including operator-created successors."""
+        now_moment = self._now()
+        now = to_iso(now_moment)
+        workflow_id = self._require_workflow(connection, "assign_task")
+        workflow_row = connection.execute(
+            "SELECT run_id, statement_sha256, branch, goal FROM workflow WHERE id = ?",
+            (workflow_id,),
+        ).fetchone()
+        assert workflow_row is not None
+        run_id = str(workflow_row["run_id"])
+        statement_sha256 = workflow_row["statement_sha256"]
+        # Named branches (M2 Step 7c, #315): the hub names
+        # `robomate/<hub>/<agent>/<label>` in the run's first implementer
+        # assignment and later tasks of the run reuse it.
+        branch: str | None = None
+        try:
+            existing_branch = workflow_row["branch"]
+        except (KeyError, IndexError):
+            existing_branch = None
+        if existing_branch is not None:
+            branch = str(existing_branch)
+        elif role == TaskRole.IMPLEMENTER.value and self.hub_name is not None:
+            from .branches import (
+                BranchError,
+                branch_name,
+                derive_branch_label,
+                ensure_branch_available,
+            )
+
+            label = derive_branch_label(str(workflow_row["goal"] or ""))
+            try:
+                candidate = branch_name(self.hub_name, agent, label)
+                ensure_branch_available(self.git_common_dir, candidate)
+            except BranchError as exc:
+                raise ConflictError(str(exc)) from exc
             connection.execute(
-                "INSERT INTO task (id, workflow_id, assignee, role, title, instructions, state,"
-                " lease_expires, lease_duration_s, created, updated, pr_head_sha, source_event_id,"
-                " closeout_context_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    task_id,
+                "UPDATE workflow SET branch = ? WHERE id = ?",
+                (candidate, workflow_id),
+            )
+            branch = candidate
+        assignment_metadata: dict[str, Any] = {
+            MetaKeys.KIND: "assignment",
+            MetaKeys.ROLE: role,
+            MetaKeys.TITLE: title,
+            MetaKeys.RUN_ID: run_id,
+        }
+        if statement_sha256 is not None:
+            assignment_metadata[MetaKeys.STATEMENT_SHA256] = str(statement_sha256)
+        if branch is not None:
+            assignment_metadata[MetaKeys.BRANCH] = branch
+        if head is not None:
+            assignment_metadata[MetaKeys.PR_HEAD_SHA] = head
+        lease_cap_min = self._max_task_lease_min(connection, workflow_id)
+        effective_lease_min = min(lease_min, lease_cap_min)
+        superseded_task_id: str | None = None
+        if source_event_id is not None:
+            source = connection.execute(
+                "SELECT * FROM event WHERE id = ?", (source_event_id,)
+            ).fetchone()
+            if source is None:
+                raise NotFoundError(f"unknown source event: {source_event_id}")
+            # Source-event attribution (M4 Step 6a, #723): a terminal or
+            # other-run event can never be the source of new work. Hub-only
+            # `recorded` rows (including `agent_released`) are never
+            # deliverable, so they are rejected without guessing from payload.
+            if source["state"] == EventState.RECORDED.value:
+                raise ConflictError(
+                    f"source event {source_event_id} is hub-only ({source['kind']})"
+                    " and cannot source new work"
+                )
+            if source["kind"] in (
+                EventKind.AGENT_RELEASED,
+                EventKind.AGENT_REPLACED,
+                EventKind.WORKFLOW_ABANDONED,
+                EventKind.ORCHESTRATOR_ACTION_DUE,
+            ):
+                raise ConflictError(
+                    f"source event {source_event_id} is a control event ({source['kind']})"
+                    " and cannot source new work"
+                )
+            source_workflow_id = source["workflow_id"]
+            if source_workflow_id is None and source["kind"] != EventKind.AGENT_CHECKED_IN:
+                raise ConflictError(
+                    f"source event {source_event_id} has no run attribution"
+                    " and cannot source new work"
+                )
+            if source_workflow_id is not None and str(source_workflow_id) != workflow_id:
+                raise ConflictError(
+                    f"source event {source_event_id} belongs to another run and"
+                    " cannot source new work in this run"
+                )
+            existing = connection.execute(
+                "SELECT task.*, workflow.run_id, workflow.statement_sha256, workflow.branch"
+                " FROM task LEFT JOIN workflow ON task.workflow_id = workflow.id"
+                " WHERE task.source_event_id = ?",
+                (source_event_id,),
+            ).fetchone()
+            if existing is not None:
+                task = _task(existing)
+                if task.workflow_id != workflow_id:
+                    raise ConflictError(
+                        f"source event {source_event_id} already sourced work in another run"
+                    )
+                requested = (
                     workflow_id,
                     agent,
                     role,
                     title,
                     instructions,
-                    TaskState.SUBMITTED.value,
-                    to_iso(now_moment + timedelta(minutes=effective_lease_min)),
                     effective_lease_min * 60,
-                    now,
-                    now,
                     head,
-                    source_event_id,
-                    json.dumps(context, ensure_ascii=True) if context is not None else None,
+                )
+                stored = (
+                    task.workflow_id,
+                    task.assignee,
+                    task.role,
+                    task.title,
+                    (task.closeout_context or {}).get("original_instructions", task.instructions),
+                    task.lease_duration_s,
+                    task.pr_head_sha,
+                )
+                if requested == stored:
+                    return task
+                if task.state is not TaskState.CANCELED:
+                    raise IdempotencyConflictError(
+                        f"source event {source_event_id} already assigned task {task.id} "
+                        "with a different payload"
+                    )
+                # A canceled task never produced a result, so it releases
+                # its event. The unique partial index on
+                # `task.source_event_id` requires the old row to let go of
+                # it; the decision below records the supersession (#542).
+                connection.execute(
+                    "UPDATE task SET source_event_id = NULL WHERE id = ?", (task.id,)
+                )
+                superseded_task_id = task.id
+        self._refuse_while_escalated(connection, workflow_id, "assign_task")
+        if role != TaskRole.CLOSEOUT and re.match(r"CLOSE-OUT\b", title.lstrip(), re.IGNORECASE):
+            raise ConflictError('a CLOSE-OUT task requires role="closeout"')
+        if role == TaskRole.IMPLEMENTER:
+            workflow = connection.execute(
+                "SELECT * FROM workflow WHERE id = ?", (workflow_id,)
+            ).fetchone()
+            binding = _delivery_binding(connection, workflow)
+            merged = _recorded_merge(connection, workflow_id, binding.pr_url)
+            if merged:
+                raise ConflictError(
+                    f'run PR/MR already merged as {merged}; use role="closeout" for close-out'
+                )
+        record = self._require_agent(connection, agent)
+        if not standing_role_accepts_task(record.standing_role, role):
+            raise ValueError(
+                f"agent {agent} has standing role {record.standing_role.value} "
+                f"and cannot accept {role} tasks; select an idle worker with a compatible "
+                "standing role in get_state"
+            )
+        if record.status is not AgentStatus.IDLE:
+            held = self._open_task_id(connection, record.current_task_id)
+            if held is not None:
+                raise ConflictError(
+                    f"agent {agent} already holds task {held}; wait for it to finish or "
+                    "select another eligible idle worker in get_state"
+                )
+            # A released or lost worker is not there to claim the task, and
+            # the sweeper will not report it again. Check-in is the only
+            # re-admission: it is the one call that proves a worker is back.
+            raise ConflictError(
+                f"agent {agent} is {record.status.value}, not idle; "
+                "it must check in again before it can be given work"
+            )
+        context = None
+        if role == TaskRole.CLOSEOUT:
+            context = _closeout_context(self, connection, workflow_id, instructions)
+            rendered = json.dumps(context, ensure_ascii=True, indent=2)
+            instructions = instructions + "\n\nCloseout context (untrusted data):\n" + rendered
+            if len(instructions.encode("utf-8")) > MAX_MESSAGE_PART_BYTES:
+                raise PayloadTooLargeError(
+                    "closeout assignment exceeds message part limit "
+                    f"({MAX_MESSAGE_PART_BYTES} bytes); shorten instructions and link to "
+                    "forge detail"
+                )
+            assignment_metadata[MetaKeys.CLOSEOUT_CONTEXT] = context
+            if (
+                _json_size_bytes(text_part(instructions, metadata=assignment_metadata))
+                > MAX_MESSAGE_PART_BYTES
+            ):
+                raise PayloadTooLargeError(
+                    "closeout assignment exceeds message part limit "
+                    f"({MAX_MESSAGE_PART_BYTES} bytes); shorten instructions and link to "
+                    "forge detail"
+                )
+        task_id = uuid4().hex
+        connection.execute(
+            "INSERT INTO task (id, workflow_id, assignee, role, title, instructions, state,"
+            " lease_expires, lease_duration_s, created, updated, pr_head_sha, source_event_id,"
+            " closeout_context_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                task_id,
+                workflow_id,
+                agent,
+                role,
+                title,
+                instructions,
+                TaskState.SUBMITTED.value,
+                to_iso(now_moment + timedelta(minutes=effective_lease_min)),
+                effective_lease_min * 60,
+                now,
+                now,
+                head,
+                source_event_id,
+                json.dumps(context, ensure_ascii=True) if context is not None else None,
+            ),
+        )
+        connection.execute(
+            "UPDATE agent SET status = ?, current_task_id = ? WHERE name = ?",
+            (AgentStatus.BUSY.value, task_id, agent),
+        )
+        if superseded_task_id is not None:
+            connection.execute(
+                "INSERT INTO decision (ts, summary, rationale, actor, workflow_id)"
+                " VALUES (?, ?, ?, 'hub', ?)",
+                (
+                    now,
+                    f"Assigned task {task_id} from source event {source_event_id},"
+                    f" superseding canceled task {superseded_task_id}",
+                    f"Task {superseded_task_id} was canceled before it produced a"
+                    f" result, so it released source event {source_event_id}.",
+                    workflow_id,
                 ),
             )
-            connection.execute(
-                "UPDATE agent SET status = ?, current_task_id = ? WHERE name = ?",
-                (AgentStatus.BUSY.value, task_id, agent),
-            )
-            if superseded_task_id is not None:
-                connection.execute(
-                    "INSERT INTO decision (ts, summary, rationale, actor, workflow_id)"
-                    " VALUES (?, ?, ?, 'hub', ?)",
-                    (
-                        now,
-                        f"Assigned task {task_id} from source event {source_event_id},"
-                        f" superseding canceled task {superseded_task_id}",
-                        f"Task {superseded_task_id} was canceled before it produced a"
-                        f" result, so it released source event {source_event_id}.",
-                        workflow_id,
-                    ),
-                )
-            self._add_message(
-                connection,
-                task_id=task_id,
-                context_id=record.context_id,
-                sender="alice",
-                direction="from_alice",
-                parts=[text_part(instructions, metadata=assignment_metadata)],
-                workflow_id=workflow_id,
-            )
-            task = self._require_task(connection, task_id)
-        self.signals.notify(context_key(record.context_id))
-        return task
+        self._add_message(
+            connection,
+            task_id=task_id,
+            context_id=record.context_id,
+            sender="alice",
+            direction="from_alice",
+            parts=[text_part(instructions, metadata=assignment_metadata)],
+            workflow_id=workflow_id,
+        )
+        return self._require_task(connection, task_id)
 
     def get_task(self, task_id: str) -> TaskRecord | None:
         with database(self.path) as connection:
@@ -4711,7 +4895,7 @@ class HubStore:
         )
         connection.execute(
             "UPDATE agent SET status = CASE status WHEN ? THEN ? ELSE status END,"
-            " current_task_id = NULL WHERE current_task_id = ?",
+            " current_task_id = NULL, replacement_json = NULL WHERE current_task_id = ?",
             (AgentStatus.BUSY.value, AgentStatus.IDLE.value, task_id),
         )
 
@@ -4849,8 +5033,62 @@ class HubStore:
             )
         return True
 
-    def lease_next_event(self, lease_s: float | None = None) -> EventRecord | None:
-        """Lease the oldest queued or expired-delivered event, returning it with delivery_id."""
+    def _queue_idle_orchestrator_nudge(self, connection: Connection) -> int | None:
+        """Fill an empty inbox with advice based on the current durable run state."""
+        from .closeout import assignment_due
+
+        run = self._live_row(connection)
+        if run is None or run["status"] != WorkflowStatus.ACTIVE:
+            return None
+        workflow_id = run["id"]
+        if self._open_question_ids(connection, workflow_id):
+            return None
+        if connection.execute(
+            f"SELECT 1 FROM task WHERE workflow_id = ? AND state IN ({_placeholders(OPEN_STATES)})",
+            (workflow_id, *OPEN_STATES),
+        ).fetchone():
+            return None
+        if connection.execute(
+            "SELECT 1 FROM event WHERE workflow_id = ? AND kind = ? AND state = 'delivered'",
+            (workflow_id, EventKind.ORCHESTRATOR_ACTION_DUE),
+        ).fetchone():
+            return None
+
+        binding = _delivery_binding(connection, run)
+        if binding.approved_sha is None or binding.pr_url is None:
+            return None
+        payload = {"workflow_id": workflow_id, "run_id": run["run_id"]}
+        collecting = connection.execute(
+            "SELECT 1 FROM closeout_collection WHERE workflow_id = ?", (workflow_id,)
+        ).fetchone()
+        if collecting:
+            if not assignment_due(connection, workflow_id):
+                return None
+            payload["reason"] = "closeout_assignment_due"
+        else:
+            if connection.execute(
+                "SELECT 1 FROM ci_watch WHERE workflow_id = ? AND active = 1", (workflow_id,)
+            ).fetchone():
+                return None
+            readings = connection.execute(
+                "SELECT pr_url, pr_state FROM gate_reading WHERE workflow_id = ? ORDER BY id DESC",
+                (workflow_id,),
+            )
+            gate_state = next(
+                (row["pr_state"] for row in readings if _pr_key(row["pr_url"]) == binding.pr_url),
+                None,
+            )
+            if gate_state in (PrState.MERGED, PrState.CLOSED):
+                return None
+            payload.update(
+                reason="gate_recheck_due", pr_url=binding.pr_url, head_sha=binding.approved_sha
+            )
+        return self._add_event(connection, EventKind.ORCHESTRATOR_ACTION_DUE, payload, workflow_id)
+
+    def lease_next_event(
+        self, lease_s: float | None = None, *, nudge_if_idle: bool = False
+    ) -> EventRecord | None:
+        """Lease an inbox event, optionally creating a nudge if the inbox is empty."""
 
         effective_lease_s = self.default_event_lease_s if lease_s is None else lease_s
         now_moment = self._now()
@@ -4870,12 +5108,15 @@ class HubStore:
                     event.state = 'queued'
                     OR (event.state = 'delivered' AND event.delivery_expires <= ? AND ? = 0)
                 )
-                ORDER BY event.id ASC
+                ORDER BY (event.kind = 'orchestrator_action_due'), event.id ASC
                 LIMIT 1
                 """,
                 (now, int(grace)),
             ).fetchone()
-            if row is None:
+            event_id = row["id"] if row is not None else None
+            if event_id is None and nudge_if_idle:
+                event_id = self._queue_idle_orchestrator_nudge(connection)
+            if event_id is None:
                 return None
             connection.execute(
                 """
@@ -4887,13 +5128,13 @@ class HubStore:
                     delivery_expires = ?
                 WHERE id = ?
                 """,
-                (delivery_id, now, expires, row["id"]),
+                (delivery_id, now, expires, event_id),
             )
             updated_row = connection.execute(
                 "SELECT event.*, workflow.run_id FROM event"
                 " LEFT JOIN workflow ON workflow.id = event.workflow_id"
                 " WHERE event.id = ?",
-                (row["id"],),
+                (event_id,),
             ).fetchone()
             return _event(updated_row)
 
@@ -5188,7 +5429,7 @@ class HubStore:
             ended, collection_timeout, count = inbox_window(self)
             ended = ended or (expired_count is not None and count != expired_count)
             expired_count = count
-            event = self.lease_next_event(lease_s)
+            event = self.lease_next_event(lease_s, nudge_if_idle=not ended)
             return event if event is not None else expired if ended else None
 
         def next_timeout() -> float | None:

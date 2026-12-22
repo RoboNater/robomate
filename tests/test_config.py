@@ -323,6 +323,61 @@ def test_call_accounting_settings_are_validated(
         HubSettings.from_env({"HUB_STATE_DIR": str(tmp_path), **env})
 
 
+def test_call_log_retention_defaults_and_overrides(tmp_path: Path) -> None:
+    base = {"HUB_STATE_DIR": str(tmp_path)}
+    defaults = HubSettings.from_env(base)
+    assert defaults.call_log_retain_runs == 20
+    assert defaults.call_log_retain_days == 30
+
+    custom = HubSettings.from_env(
+        {
+            **base,
+            "HUB_CALL_LOG_RETAIN_RUNS": " 5 ",
+            "HUB_CALL_LOG_RETAIN_DAYS": "7",
+        }
+    )
+    assert custom.call_log_retain_runs == 5
+    assert custom.call_log_retain_days == 7
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"HUB_CALL_LOG_RETAIN_RUNS": "0"}, "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer"),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": "-2"},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": "1.5"},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": "many"},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_RUNS": ""},
+            "HUB_CALL_LOG_RETAIN_RUNS must be a positive integer",
+        ),
+        ({"HUB_CALL_LOG_RETAIN_DAYS": "0"}, "HUB_CALL_LOG_RETAIN_DAYS must be a positive integer"),
+        (
+            {"HUB_CALL_LOG_RETAIN_DAYS": "-1"},
+            "HUB_CALL_LOG_RETAIN_DAYS must be a positive integer",
+        ),
+        (
+            {"HUB_CALL_LOG_RETAIN_DAYS": "30d"},
+            "HUB_CALL_LOG_RETAIN_DAYS must be a positive integer",
+        ),
+    ],
+)
+def test_call_log_retention_rejects_non_positive_integers(
+    tmp_path: Path, env: dict[str, str], message: str
+) -> None:
+    with pytest.raises(ConfigurationError, match=message):
+        HubSettings.from_env({"HUB_STATE_DIR": str(tmp_path), **env})
+
+
 def test_detect_host_pauses_defaults_to_true_and_respects_env(tmp_path: Path) -> None:
     base = {"HUB_STATE_DIR": str(tmp_path)}
     assert HubSettings.from_env(base).detect_host_pauses is True
@@ -435,3 +490,41 @@ def test_uvicorn_log_config_carries_the_level_without_handlers_of_its_own() -> N
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         assert settings["loggers"][name] == {"level": "WARNING", "propagate": True}
     assert "handlers" not in settings
+
+
+def test_setup_hub_logging_uses_agent_dir_mode_and_preserves_windows_acls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1064: state/logs/ uses agent_dir_mode() so Codex post-run can read hub.log on Windows."""
+
+    from agent_hub_common import logging_setup
+    from windows_acl import assert_windows_dacl_inherits
+
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    probed_log = tmp_path / "probed" / "logs" / "hub.log"
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(logging_setup, "agent_dir_mode", lambda: 0o755)
+            patch.setattr(Path, "mkdir", record_mkdir)
+            setup_hub_logging("INFO", probed_log)
+        assert (probed_log.parent, 0o755) in calls
+
+        real_log = tmp_path / "real" / "logs" / "hub.log"
+        setup_hub_logging("INFO", real_log)
+        logging.getLogger("test.logging_setup").info("acl check")
+        if sys.platform == "win32":
+            assert_windows_dacl_inherits(real_log.parent)
+            assert_windows_dacl_inherits(real_log)
+        else:
+            assert real_log.parent.stat().st_mode & 0o777 == 0o700
+            assert real_log.stat().st_mode & 0o777 == 0o600
+    finally:
+        clear_hub_logging()

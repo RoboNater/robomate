@@ -23,6 +23,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.accounting import CallRecord
 from agent_hub_common.clock import utcnow_iso
+from agent_hub_common.compatibility import installed_version
 from agent_hub_common.discovery import repository_dir
 from agent_hub_common.startup import stage
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
@@ -34,12 +35,13 @@ from .accounting import (
     a2a_tool,
     begin_a2a,
     counted_stream,
+    prune_call_log,
 )
 from .card import build_agent_card
 from .database import initialize_database
 from .gitlab_gate import GitLabGate, GitLabGateError, GitLabProject, UnboundGitLabGate
 from .guides import effective_forge as guide_forge
-from .guides import guide_response
+from .guides import guide_response, if_none_match_matches
 from .merge_gate import ForgeGate, GitHubProject, MergeGate, MergeGateError, UnboundGitHubGate
 from .orchestrator import OrchestratorOps
 from .protocol import A2AProtocol, parse_error_response
@@ -73,6 +75,19 @@ async def _initialize_store(store: HubStore, settings: HubSettings) -> None:
             initialize_database(settings.database_path, settings.state_dir)
             stage("closeout export retry started")
             store.retry_closeout_exports()
+            try:
+                removed = prune_call_log(
+                    settings.database_path,
+                    now=store.clock(),
+                    retain_runs=settings.call_log_retain_runs,
+                    retain_days=settings.call_log_retain_days,
+                )
+            except Exception:
+                # Housekeeping must not abort startup; the sweeper retries hourly.
+                logger.exception("Call log prune failed at startup")
+            else:
+                if removed:
+                    logger.info("Pruned %d call_log row(s) outside retention window", removed)
         except BaseException as exc:
             result.set_exception(exc)
         else:
@@ -172,6 +187,7 @@ def create_app(
         resolved.database_path,
         enabled=resolved.call_accounting,
         jsonl_path=resolved.call_log_jsonl,
+        workflow_lookup=store.attributed_workflow_id,
     )
     dispatcher = RpcDispatcher(
         orchestrator,
@@ -232,17 +248,25 @@ def create_app(
             logger.info("Bearer token ready at %s", resolved.token_file)
         else:
             logger.info("Bearer token loaded from HUB_TOKEN")
-        sweeper = start_sweeper(store, resolved.sweep_interval_s, resolved.lost_after_s)
+        sweeper = start_sweeper(
+            store,
+            resolved.sweep_interval_s,
+            resolved.lost_after_s,
+            retain_runs=resolved.call_log_retain_runs,
+            retain_days=resolved.call_log_retain_days,
+        )
         ci_watcher = asyncio.create_task(run_ci_watcher(store, gate), name="hub-ci-watcher")
+        accounting.start()
         stage("lifespan ready")
         try:
             yield
         finally:
             await asyncio.gather(stop_sweeper(sweeper), stop_sweeper(ci_watcher))
+            accounting.close()
 
     app = FastAPI(
         title="Agent Comms Hub",
-        version="0.1.0",
+        version=installed_version("agent-hub"),
         lifespan=lifespan,
         # Every route is hand-written and excluded from the schema, so the
         # generated docs would describe nothing while widening the public
@@ -308,8 +332,9 @@ def create_app(
     async def whoami(request: Request) -> Response:
         call = begin_a2a("whoami") if accounting.enabled else None
         claimed = request.headers.get(AGENT_HEADER, "")
-        if call is not None and claimed and store.agent_by_name(claimed) is not None:
-            call.actor = claimed
+        agent = store.agent_by_name(claimed) if claimed else None
+        if call is not None and agent is not None:
+            call.actor = agent.name
         info = dict(hub_info or {})
         hub_name = info.get("name") or info.get("hub_name") or "hub"
         checkout = info.get("checkout") or info.get("repo_root")
@@ -330,7 +355,6 @@ def create_app(
             }
             for a in store.agents()
         ]
-        agent = store.agent_by_name(claimed) if claimed else None
         current_task = None
         if agent and agent.current_task_id:
             task = store.get_task(agent.current_task_id)
@@ -392,8 +416,19 @@ def create_app(
             appendix_forge: str | None = forge
         else:
             appendix_forge = guide_forge(hub_info, role)
+        if_none_match = request.headers.get("if-none-match")
+
+        def serve() -> Response:
+            # Conditional fetch (#22 Step 4): a matching If-None-Match is a
+            # 304 with an empty body; the ETag still names the current bytes.
+            composed = guide_response(resolved.guides_dir, role, forge=appendix_forge)
+            etag = composed.headers.get("ETag", "")
+            if if_none_match_matches(if_none_match, etag):
+                return Response(status_code=304, headers={"ETag": etag})
+            return composed
+
         if not accounting.enabled:
-            return guide_response(resolved.guides_dir, role, forge=appendix_forge)
+            return serve()
         call = begin_a2a("get_role_guide")
         # The guide route carries no A2A identity. worker-mcp names itself in a
         # header, which is counted only when it is a registered agent's name.
@@ -401,11 +436,13 @@ def create_app(
         if claimed and store.agent_by_name(claimed) is not None:
             call.actor = claimed
         try:
-            response = guide_response(resolved.guides_dir, role, forge=appendix_forge)
+            response = serve()
         except HTTPException as exc:
             call.outcome = "not_found"
             record_http(call, exc.status_code, 0, len(json.dumps({"detail": exc.detail})))
             raise
+        if response.status_code == 304:
+            call.outcome = "unchanged"
         return measured(call, 0, response)
 
     @app.post("/a2a", include_in_schema=False, dependencies=[Depends(require_bearer)])

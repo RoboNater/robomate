@@ -17,10 +17,28 @@ Run one command, the same on POSIX and Windows:
 uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
 ```
 
-It installs the tip of `main`, prints the full commit SHA it installed, and
-verifies the result. Pass `--ref <sha|branch|tag>` to install a reviewed
-revision, or `--repository <url|path>` for a fork. From a checkout, run
-`uv run --no-project scripts/install-tool.py`.
+The script selects the highest final `vX.Y.Z` tag by number, ignoring release
+candidates. Until a final tag exists it announces that it will install `main`.
+It prints the chosen ref and full commit and verifies the result. Run
+`robomate --version` anywhere to see the version and commit when known.
+
+Append `--ref main` for the newest code, or `--ref <sha|branch|tag>` for a
+full commit SHA, branch or tag. Use `--repository <url|path>` for a fork.
+From a checkout, run `uv run --no-project scripts/install-tool.py`. The URL
+above always fetches the script from `main`, so it must continue to install
+older releases.
+
+Without `--ref`, the installer leaves a newer installation unchanged. It also
+stops if it cannot verify that the installed version is no higher and the
+installed commit is the target or its ancestor. A build from `main` can be
+ahead even at the same version. Choose `--ref main` to stay current or, for
+example, `--ref v0.2.0` to move explicitly to that release.
+
+**Before downgrading**, stop hubs and agents and back up hub state. The
+installer changes only the tool. It never rolls back a hub database. If newer
+code has upgraded the schema beyond what the older hub supports, that hub
+refuses to start. Reinstall the compatible newer code or restore a matching
+pre-upgrade backup while stopped. Restoring loses changes since the backup.
 
 The script exports the revision's locked runtime pins and applies them to the
 tool environment, so the installed versions are the ones the dependency license
@@ -33,9 +51,21 @@ the real install is reported so you can stop hubs and agents and run the
 command again.
 
 The same command upgrades and repairs an install. Stop hubs and agents first:
-the script does not stop or detect them, and a tool that is still running can
-make the install fail. A failure names the step, shows uv's or git's own error,
-and says whether the existing install was left alone.
+the script never stops them, and a robomate process that is still running can
+make the install fail. On Windows, just before replacing the install, the script
+checks for programs running from the robomate tool environment or its
+`robomate` launcher (other programs in uv's tool bin directory, uv included,
+don't count). If it finds any, it leaves the existing install unchanged, exits
+1 with step 5 not started, and lists each one with a `taskkill -F -PID <pid>`
+command to stop it. When the program that started it, such as an agent or a
+background service, is still running, the list names it (by PID alone when its
+path can't be read). That agent or service may need restarting or reloading
+afterwards (for OpenCode, `opencode reload`). If the install command itself runs
+inside robomate, for example in a shell that robomate started, the script
+offers no kill command for that process, since stopping it would stop the
+install too: run the command again from a shell that robomate did not start. On
+POSIX, and for anything the check can't see, a failure names the step, shows
+uv's or git's own error, and says whether the existing install was left alone.
 
 `uv tool upgrade robomate` is not the upgrade path: it does not apply the
 locked pins and does not verify the result.
@@ -47,25 +77,41 @@ and can run after you remove any temporary checkout.
 
 ### Windows installer preview
 
-The **Build Installer** workflow produces a seven-day test artifact for a
-selected commit, branch, or tag. The wizard displays the resolved commit and
-uses the same supported installer and optional source checkout at that commit.
-When the owner publishes a release, the **Publish Installer** workflow attaches
-`robomate-setup-<version>.exe`, built for the release tag's commit, to that
-release. It only uploads: the owner creates the tag, the release and its notes.
-Release downloads are gated on [Windows desktop validation](https://github.com/RoboNater/robomate/issues/993).
+Download `robomate-setup-<version>.exe` from the intended version's **Assets**
+on [GitHub Releases](https://github.com/RoboNater/robomate/releases). The
+`v0.2.0` release predates wizard publishing. A version ending in `-rc.N` is
+a release candidate. The **Build Installer** workflow also produces a
+seven-day test artifact for a selected commit, branch, or tag. The wizard
+displays the resolved commit and uses the supported installer and optional
+source checkout at that commit.
 
-For preview testing, install MSYS2 and Git for Windows first and make Git and
+The wizard is unsigned. Windows SmartScreen may display **Windows protected
+your PC** when you open the download. Check that the file came from the
+intended robomate release before choosing **More info** and **Run anyway**,
+if your Windows policy allows it.
+
+Install MSYS2 and Git for Windows first and make Git and
 any harness CLIs available on Windows PATH. Install `curl` and `unzip` in
 MSYS2 if you need the wizard to bootstrap standalone uv. The wizard can also
 install Python 3.12 through uv and configure the harnesses it finds. Stop
 running hubs and agents before replacing an existing installation.
 
 Use the absolute path to a new or empty directory for the optional checkout.
-The corporate certificate option lets uv use Windows system trust. The uv
-bootstrap uses MSYS2 curl's trust configuration. If your proxy requires
-Windows certificate trust, install standalone uv beforehand. Git reads the
-Windows profile's Git configuration. Setup logs to
+The corporate certificate option lets uv trust certificates in the Windows
+certificate store during setup. This is for HTTPS connections through a
+corporate proxy. Git and the uv bootstrap have their own trust configuration.
+If your proxy requires Windows certificate trust:
+
+- Install standalone uv beforehand. The bootstrap uses MSYS2 curl's own trust
+  configuration.
+- Check that `git config --get http.sslBackend` prints `schannel`. If it
+  doesn't, run `git config --global http.sslBackend schannel`, or point Git's
+  `http.sslCAInfo` at your CA bundle. Otherwise setup stops at the Git fetch
+  with `unable to get local issuer certificate`.
+- If programs need `HTTPS_PROXY` to reach the proxy, set it as a user
+  environment variable before opening the wizard.
+
+Setup logs to
 `%LOCALAPPDATA%\robomate\setup.log` and
 offers to open it after a successful run. Open a new terminal before trying
 `robomate --help`.
@@ -389,9 +435,14 @@ to the run directory's name and appears in branch names
 agents' worktrees beside the clone, in `<hub_name>.robomate/<hub_name>/`. An
 existing clone is reused only if its origin is `repository`; a live hub of
 that clone is reused and left running, and a hub with a live or queued run is
-refused. Each agent's launcher writes to `<run_dir>/logs/<agent>.log` (view or
-follow it with `python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`), and
-the hub's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
+refused. Each headless agent's launcher captures output in
+`<run_dir>/logs/<agent>.log` (view or follow it with
+`python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`). The
+interactive commands printed with `auto_start = false` append launcher
+diagnostics to that file while the harness output stays on the terminal. Both
+modes use `sessions/<agent>.jsonl` and `sessions/<agent>-bridge.jsonl` for
+[session and bridge evidence](development/agent-recovery.md#starting-under-the-launcher).
+The hub launcher's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
 appends its whole-line output to the same agent log, using the log directory
 the run's Denise settings record, while still printing it; a tiny
 `<agent>.log.lock` beside it coordinates whole-line appends with
@@ -532,8 +583,8 @@ user-facing docs link back to this single statement.
 | --- | --- |
 | Claude Code and Codex | Use the operator's login by default. Choose `--clean-login` for a separate per-run profile. The launcher passes selected directories, disables MCP and requests interactive permissions. Actual Claude Code shell containment on Windows depends on the installation. |
 | OpenCode 1.x (**deprecated**: kept in the code but not tested, not fixed, and not covered by acceptance runs; use OpenCode 2.x — see [OpenCode version support](#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518)) | Uses a separate per-run profile. Use `/connect` if the provider needs login. The launcher checks `opencode debug config` for enabled MCP, approves the selected external directories at the tool layer and asks for other external access. Shell commands retain OS access. Use on a trusted host. |
-| AntiGravity (`agy`) | Uses a separate per-run home; follow the sign-in prompt there. The launcher configures an empty MCP profile, review prompts and scoped workspace directories. On Linux (`agy` 1.5.18), treat it as trusted-only across **all** tools, not only the terminal sandbox: an outside-root `read_file` and a `run_command` `touch` both succeeded (`exit 0`). `agy` also rewrote `settings.json`, dropping `toolPermission` and `allowNonWorkspaceAccess` while keeping `agentMode: ""`, `colorScheme`, `enableTerminalSandbox: true`, `permissions.deny: ["mcp(*)"]` and `trustedWorkspaces`; whether the CLI or our key names cause the rewrite is not established ([#783](https://github.com/RoboNater/robomate/issues/783)). On native Windows, the sandbox blocked the outside write (`Access denied`, `exit 1`). |
-| OpenCode 2.x | An isolated doctor consultation completed on native Windows (`2.4.2`) after manual model selection and startup-file approval. The earlier `2.4.1` doctor checks on Linux and native Windows were a partial pass because OpenCode repeatedly prompted on granted run roots ([#740](https://github.com/RoboNater/robomate/issues/740)). Doctor uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. Use `/connect` if the provider needs login. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with tool read and write access on the selected roots and read-only access to the Denise guide and the run's indexed log directory, and passes `model` via `OPENCODE_CONFIG_CONTENT`. Before launch it lists `opencode models --standalone` and refuses when the requested model is not usable in that profile or the list cannot be verified, naming the profile's sign-in step, instead of letting OpenCode fall back to another model. The interactive grant is fixture-tested; its live check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783). Shell commands prompt and retain OS access. Use on a trusted host. |
+| AntiGravity (`agy`) | Uses a separate per-run home and checks `agy login --status` before launch. Keyring-backed sign-ins remain available with `--clean-login`. The launcher configures an empty MCP profile, review prompts and scoped workspace directories. On Linux (`agy` 1.5.18), treat it as trusted-only across **all** tools, not only the terminal sandbox: an outside-root `read_file` and a `run_command` `touch` both succeeded (`exit 0`). `agy` also rewrote `settings.json`, dropping `toolPermission` and `allowNonWorkspaceAccess` while keeping `agentMode: ""`, `colorScheme`, `enableTerminalSandbox: true`, `permissions.deny: ["mcp(*)"]` and `trustedWorkspaces`; whether the CLI or our key names cause the rewrite is not established ([#783](https://github.com/RoboNater/robomate/issues/783)). On native Windows, the sandbox blocked the outside write (`Access denied`, `exit 1`). |
+| OpenCode 2.x | An isolated doctor consultation completed on native Windows (`2.4.2`) after manual model selection and startup-file approval. The earlier `2.4.1` doctor checks on Linux and native Windows were a partial pass because OpenCode repeatedly prompted on granted run roots ([#740](https://github.com/RoboNater/robomate/issues/740)). Doctor uses a separate per-run profile with `--standalone` so the shared background service cannot leak global config or MCP servers. The launcher prompts before importing the selected provider login into private temporary storage and removes the copy on exit. Use `--clean-login` with `/connect` for a separate login, or `--no-warning-on-shared-credentials` to share without a prompt. The launcher verifies `opencode debug config --standalone` has no enabled `mcp.servers` entries, sets ordered tool permissions asking by default with tool read and write access on the selected roots and read-only access to the Denise guide and the run's indexed log directory, and passes `model` via `OPENCODE_CONFIG_CONTENT`. Before launch it lists `opencode models --standalone` and refuses when the requested model is not usable in that profile or the list cannot be verified, naming the profile's sign-in step, instead of letting OpenCode fall back to another model. The interactive grant is fixture-tested; its live check is tracked in [#783](https://github.com/RoboNater/robomate/issues/783). Shell commands prompt and retain OS access. Use on a trusted host. |
 | Devin and a doctor terminal on a worker-only host | Deferred. Run the doctor on the hub host with a supported harness. |
 
 With OpenCode 2.x, doctor passes the effort as a model variant when a model is
@@ -641,7 +692,7 @@ Key run options
 | `forge` | Passed to `robomate up --forge`. Empty (the new default) detects the forge from the origin. |
 | `allow_closed_issue` | Default `false`. An issue run reads the issue from the forge before anything starts, prints its number and title, and refuses a closed issue or an open one a merged change request already closes. Warnings also name a run directory or hub name with a different `i<N>`. Set `true` (`--allow-closed-issue`) to start anyway; an unreadable forge only warns. |
 | `alice_*`, `bob_*`, `charlie_*` harness, model, effort | Passed to `agent-launcher.py start`. The run TOML's `<agent>_model` and `<agent>_effort` hold only the starting model and effort; mid-run switches use `agent-launcher.py resume <agent> --model <id> [--effort <level>]` (after stopping any running supervisor), which updates both harness flags and `HUB_MODEL`/`HUB_EFFORT`/`HUB_PROVIDER` and records the new values in the session log for later plain resumes. Names and roles stay fixed: Alice orchestrator, Bob implementer, Charlie reviewer. |
-| `denise_settings_from`, `denise_*` | Defaults to Bob's settings. Choose Alice, Bob, Charlie or `none`; `none` requires an explicit `denise_harness`. Model and effort inherit only when the harness matches. Empty overrides select the harness defaults when changing harnesses. Effective settings and the log directory are saved to `runs/<run_id>/denise/settings.json`; the doctor command is printed once the team joins and again in the final report. `denise_clean_login = true` (`--denise-clean-login`) requests a separate login for Claude Code or Codex; OpenCode and AntiGravity already use one. See [Consulting Denise](#consulting-denise-about-a-run). |
+| `denise_settings_from`, `denise_*` | Defaults to Bob's settings. Choose Alice, Bob, Charlie or `none`; `none` requires an explicit `denise_harness`. Model and effort inherit only when the harness matches. Empty overrides select the harness defaults when changing harnesses. Effective settings and the log directory are saved to `runs/<run_id>/denise/settings.json`; the doctor command is printed once the team joins and again in the final report. `denise_clean_login = true` (`--denise-clean-login`) requests a separate login for Claude Code, Codex, or OpenCode 2.x. `denise_no_warning_on_shared_credentials = true` (`--denise-no-warning-on-shared-credentials`) skips the OpenCode 2.x sharing prompt. AntiGravity can reuse the OS keyring. See [Consulting Denise](#consulting-denise-about-a-run). |
 | `auto_start` | `false` prints each agent's `agent-launcher.py start ... --interactive` command, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
 | `allow_unsandboxed` | Linux only, default `[]` (repeatable CLI `--allow-unsandboxed AGENT`). Names the agent(s) (`alice`, `bob`, `charlie`) allowed to continue if sandbox preflight fails; other agents keep the refusal. Still runs the verifier, prints a loud warning at startup and in the final report, records the override in the session log, and includes `--allow-unsandboxed` in printed resume hints only for the named agent(s). See [Ubuntu 24.04 host setup](#ubuntu-2404-host-setup). |
 | `pytest_workers` | Sets the agents' `PYTEST_XDIST_AUTO_NUM_WORKERS`; 0 clears an inherited value. |
@@ -1133,6 +1184,28 @@ reports as sensitive. Store them under
 a private directory or per-user ACL, and review the contents before sharing.
 Deleting an exported file or run directory leaves the stored data in `hub.db`
 and the hub will respect the deletion once export completed.
+
+### Archiving completed `start-run.py` runs
+
+`scripts/archive-run.py` collects one completed `start-run.py` directory
+(`--run-dir`) or a batch of directories (`--runs-root`) into private `0o700`
+archive folders (requires Python 3.12+ on POSIX and Python 3.12.4+ on native
+Windows for private NTFS directory ACLs). Each archive places the hub state
+under `<archive>/state/` so `scripts/hub-report.py --state-dir <archive>/state`
+works directly without rearranging files or supplying `--telemetry`.
+
+```sh
+uv run --locked python scripts/archive-run.py --run-dir ~/rbm-runs/my-run --output ~/rbm-archive
+uv run --locked python scripts/archive-run.py --runs-root ~/rbm-runs --output ~/rbm-archive \
+  --extras ~/rbm-archive-inputs
+uv run --locked python scripts/hub-report.py --state-dir ~/rbm-archive/my-run/state
+```
+
+Read `<archive>/inventory.json` for run IDs, delivery metadata, collected
+artifacts, missing/failed gaps, and matched native harness transcripts. See
+[`docs/development/run-archives.md`](development/run-archives.md) for the full
+on-disk layout, exclusions, inventory schema, Windows sandbox notes, and
+`--run-id` selection on shared-hub archives.
 
 ### Abandoning a live run
 

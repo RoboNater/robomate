@@ -7,6 +7,7 @@ from a2a.types import (
     HTTPAuthSecurityScheme,
     SecurityScheme,
 )
+from agent_hub_common.compatibility import installed_version
 
 
 def build_agent_card(public_url: str) -> AgentCard:
@@ -16,7 +17,7 @@ def build_agent_card(public_url: str) -> AgentCard:
         name="Agent Comms Hub",
         description="Coordinates pull-based implementer and reviewer workers.",
         url=f"{public_url}/a2a",
-        version="0.1.0",
+        version=installed_version("agent-hub"),
         capabilities=AgentCapabilities(streaming=True),
         default_input_modes=["text/plain", "application/json"],
         default_output_modes=["text/plain", "application/json"],

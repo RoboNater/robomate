@@ -28,7 +28,10 @@ the approved changes unchanged. If you are unsure whether a file counts, list it
    confirm that `git rev-parse HEAD` equals `pr_head_sha`. If it does not,
    someone else has pushed since the approval. Stop and submit
    `outcome: blocked`, and say so in the blocker. Do not rebase a head nobody
-   approved.
+   approved. Call `get_role_guide(role)` for this assignment as the worker
+   protocol requires; an `unchanged (<sha256>)` reply satisfies that fresh
+   check, and `force=True` returns the full guide when the earlier copy is no
+   longer in your context (for example after compaction).
 2. **Bring in the base.** Fetch the base branch (usually `main`) and either
    merge it into the change-request branch (`git merge origin/main`) or rebase
    onto it. A merge keeps the approved commits intact and needs no force-push,

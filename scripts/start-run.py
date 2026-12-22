@@ -30,7 +30,8 @@ state, token and worktrees beside it, in ``<hub_name>.robomate/``. The command
 stays in the foreground until the run is done (or its agents are released),
 even after every launcher it started has exited, then stops the hub if it
 started it; a launcher the operator resumed by hand therefore keeps its hub.
-Agents' output goes to ``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
+Headless agent output and interactive launcher diagnostics go to
+``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
 ``auto`` for an offline review after shutdown, or ``interactive`` to run that
 review and then open its conversation for a follow-up in the same terminal.
 """
@@ -108,6 +109,7 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "denise_model": "",
     "denise_effort": "",
     "denise_clean_login": False,
+    "denise_no_warning_on_shared_credentials": False,
     "auto_start": True,
     "allow_unsandboxed": [],
     "pytest_workers": 0,
@@ -157,7 +159,8 @@ COMMENTS = {
     "denise_model": "Doctor model override. Inherits from the source when the harness matches.",
     "denise_effort": "Doctor effort override. OpenCode requires version 2.x and a model.",
     "denise_clean_login": "Use a separate per-run login for Claude Code or Codex. "
-    "OpenCode and AntiGravity always use separate profiles.",
+    "Skip OpenCode 2.x login sharing. AntiGravity uses the OS keyring.",
+    "denise_no_warning_on_shared_credentials": "Share OpenCode 2.x login without prompting.",
     "auto_start": "false prints each agent's interactive start command instead.",
     "allow_unsandboxed": "Linux only: agent names (alice, bob, charlie) allowed to continue if "
     "sandbox preflight fails. Named agents run without proper sandboxing and may not work at all.",
@@ -1442,7 +1445,8 @@ def launch_words(run: Run, agent: str, *, interactive: bool) -> list[str]:
     if agent in values["allow_unsandboxed"]:
         words += ["--allow-unsandboxed"]
     if interactive:
-        return [*words, "--interactive"]
+        run.logs_dir.mkdir(parents=True, exist_ok=True)
+        return [*words, "--launcher-log", str(run.logs_dir / f"{agent}.log"), "--interactive"]
     if values["max_resumes"] >= 0:
         words += ["--max-resumes", str(values["max_resumes"])]
     for key in FLOAT_KEYS:
@@ -1866,6 +1870,9 @@ def persist_denise_settings(run: Run, state_dir: Path | None = None) -> Path | N
         target_state / "runs" / run.run_id,
         doctor,
         clean_login=bool(run.values["denise_clean_login"]),
+        no_warning_on_shared_credentials=bool(
+            run.values["denise_no_warning_on_shared_credentials"]
+        ),
         logs_dir=run.logs_dir,
     )
 
@@ -1922,6 +1929,8 @@ def print_denise_hint(
                 words += [f"--{key}", doctor[key]]
         if run.values["denise_clean_login"]:
             words += ["--clean-login"]
+        if run.values["denise_no_warning_on_shared_credentials"]:
+            words += ["--no-warning-on-shared-credentials"]
     say("consult Denise about this run with: " + command_line(words))
 
 

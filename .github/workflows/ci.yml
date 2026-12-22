@@ -114,14 +114,14 @@ jobs:
             }
           }
 
-          function Install-WithScript([string] $ref, [string] $repository) {
-            uv run --no-project $raw --ref $ref --repository $repository
+          function Install-WithScript([string] $ref, [string] $repository, [string] $uv = 'uv') {
+            & $uv run --no-project $raw --ref $ref --repository $repository
           }
 
-          function Invoke-ExpectedFailure([string] $ref, [string] $repository, [string] $log) {
+          function Invoke-ExpectedFailure([string] $ref, [string] $repository, [string] $log, [string] $uv = 'uv') {
             $previous = $PSNativeCommandUseErrorActionPreference
             $PSNativeCommandUseErrorActionPreference = $false
-            & uv run --no-project $raw --ref $ref --repository $repository *> $log
+            & $uv run --no-project $raw --ref $ref --repository $repository *> $log
             $code = $LASTEXITCODE
             $PSNativeCommandUseErrorActionPreference = $previous
             return $code
@@ -181,9 +181,14 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Repair after a bare install: $repair."
 
           # 5. Upgrade while an installed robomate mcp process is held open (Windows only).
+          # uv runs from the tool bin directory, as the standalone uv installer and the
+          # Windows installer arrange it: only robomate may block the upgrade, never uv.
           if ($IsWindows) {
             Use-ScratchTool 'running'
-            Install-WithScript $base $baseSource
+            New-Item -ItemType Directory -Force $env:UV_TOOL_BIN_DIR | Out-Null
+            Copy-Item (Get-Command uv).Source $env:UV_TOOL_BIN_DIR
+            $binUv = Join-Path $env:UV_TOOL_BIN_DIR 'uv.exe'
+            Install-WithScript $base $baseSource $binUv
             $startInfo = New-Object System.Diagnostics.ProcessStartInfo
             $startInfo.FileName = (Get-ToolExecutable)
             $startInfo.ArgumentList.Add('mcp')
@@ -194,23 +199,32 @@ jobs:
               Start-Sleep -Seconds 3
               if ($mcp.HasExited) { throw "robomate mcp exited with code $($mcp.ExitCode)" }
               $runningLog = Join-Path $scratch.FullName running.log
-              $code = Invoke-ExpectedFailure $head $headSource $runningLog
+              $code = Invoke-ExpectedFailure $head $headSource $runningLog $binUv
               if ($code -ne 1) {
                 throw "the upgrade exited $code while robomate mcp ran, not 1"
               }
-              if (-not (Select-String -Path $runningLog -SimpleMatch 'step 5 (install) failed' -Quiet)) {
-                throw 'the blocked upgrade did not name step 5'
+              if (-not (Select-String -Path $runningLog -SimpleMatch 'step 5 (install) not started' -Quiet)) {
+                throw 'the blocked upgrade did not report step 5 as not started'
               }
-              if (-not (Select-String -Path $runningLog -SimpleMatch 'Stop-Process -Id' -Quiet)) {
+              if (-not (Select-String -Path $runningLog -SimpleMatch "PID $($mcp.Id): " -Quiet)) {
+                throw 'the blocked upgrade did not name the robomate mcp process'
+              }
+              if (-not (Select-String -Path $runningLog -SimpleMatch "taskkill -F -PID $($mcp.Id)" -Quiet)) {
                 throw 'the blocked upgrade did not identify how to stop the running program'
+              }
+              if (Select-String -Path $runningLog -SimpleMatch 'uv.exe' -Quiet) {
+                throw 'the blocked upgrade listed uv from the tool bin directory'
+              }
+              if (Select-String -Path $runningLog -SimpleMatch 'uv tool uninstall' -Quiet) {
+                throw 'the blocked upgrade gave the uninstall advice'
               }
               & (Get-ToolExecutable) --help | Out-Null
               if ($LASTEXITCODE -ne 0) { throw 'the blocked upgrade broke robomate --help' }
               $mcp.StandardInput.Close()
               if (-not $mcp.WaitForExit(10000)) { $mcp.Kill($true); $mcp.WaitForExit() }
               $mcp = $null
-              Install-WithScript $head $headSource
-              $running = 'was blocked before step 5 while robomate mcp ran; robomate --help survived and the rerun succeeded'
+              Install-WithScript $head $headSource $binUv
+              $running = 'was blocked before step 5 while robomate mcp ran, with uv in the tool bin directory not listed; robomate --help survived and the rerun succeeded'
               Assert-Installed $head
             } finally {
               if ($null -ne $mcp -and -not $mcp.HasExited) {

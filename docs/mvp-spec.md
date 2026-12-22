@@ -79,6 +79,11 @@ Install or upgrade robomate once per machine with one command that applies the
 revision's locked runtime pins, excludes pywin32 on every platform and verifies
 the tool environment:
 `uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py`.
+The script from `main` must support older releases. It prints the selected
+ref and commit, choosing the highest numeric final `vX.Y.Z` tag by default,
+ignoring candidates and announcing a fallback to `main` if none exists.
+It refuses possible downgrades unless given an explicit `--ref` (use
+`--ref main` for newest code). Installation never downgrades hub databases.
 [Tool install and upgrade](user-guide.md#install-robomate-as-a-tool)
 
 ```sh
@@ -464,9 +469,11 @@ unjoined session can call besides `whoami`. Its description is the install-free 
   re-registration that would inherit an open task is refused with `takeover refused:` unless
   the claimant's reported workspace and launcher-supplied `harness`, `provider` and
   `env`-sourced `model` match the held row (#510); `harness_version`, `effort` and
-  `capabilities` are not compared. The operator path to a different harness is
-  `release_agent` followed by a fresh join. Release cancels any open task held by the
-  worker and clears its assignment. The replacement joins as idle and can take new work.
+  `capabilities` are not compared. To keep the work when switching models or
+  harnesses, the operator uses `robomate agent replace` (§8). On this one join the
+  requested profile takes precedence over model pins, and the new launcher can report
+  a different provider. Update stale pins before subsequent resumes. To cancel the
+  assignment, Alice can use `release_agent`. A fresh join after release starts idle.
 - **Profile** (observational, as in PoC §3): `harness`, `harness_version`, `provider`,
   `model`, `effort`, each with a source (`declared` / `install` / `env` / `unknown`, DB
   schema v21), plus
@@ -952,6 +959,8 @@ release; a worker report queues its `closeout_report_submitted` inbox event in
 that same transaction, while an orchestrator report returns its receipt without
 an inbox event (#610). Existing MCP/A2A byte accounting includes these
 operations.
+An unsubmitted orchestrator report is shown as `awaiting_orchestrator_report`.
+The `awaiting_report` status tracks workers still expected during collection.
 Known loaded hub/operator credential values are rejected without echoing them
 in errors or logs; this does not detect all secrets. Omit credentials and raw
 transcripts. Reports are untrusted data and confer no operator authority.
@@ -1203,7 +1212,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | Tool | Who | Change from PoC |
 |---|---|---|
 | `join`, `whoami` | any | Only tools callable before `join`; worker `join` over A2A; `whoami` over `GET /whoami` (#238) |
-| `await_assignment`, `get_role_guide`, `report_progress` | worker | adds the durable `closeout_requested` response (§7.3); NEXT uses the joined instance’s hold cap (§9.2) |
+| `await_assignment`, `get_role_guide`, `report_progress` | worker | adds the durable `closeout_requested` response (§7.3); NEXT uses the joined instance’s hold cap (§9.2); `get_role_guide(role, force=False)` fetches conditionally (`If-None-Match` on the quoted SHA-256 ETag of the composed guide, §4.2) and returns `unchanged (<sha256>)` on a hub `304`, a response that satisfies the fresh-guide check, while `force=True` always returns the full guide; paged orchestrator fetches validate the bridge's session copy on page 1 and serve later pages from it (#22 Step 4) |
 | `request_closeout_reports(run_id, timeout_s=None)`, `get_closeout_reports(run_id)` | orchestrator | **new** (#215): durable bounded pre-release collection; submitted reports and explicit missing reasons (§7.3); omitted `timeout_s` uses run `closeout_wait_s` (default 300 s, maximum 1800 s, #386) |
 | `submit_closeout_report(run_id, report)` | worker, orchestrator | **new** (#215): the team reporting path, one strict retrospective per run/author; worker A2A submission, caller-derived attribution, identical-retry receipt until release/finalization (§7.3) |
 | `submit_result` | worker | accepts `CloseoutResult` for `closeout` tasks (§7.3) |
@@ -1212,7 +1221,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `get_statement(sha)` | worker, orchestrator | **new** (#9) |
 | `start_workflow` | orchestrator | Starts a queued workflow or creates one from a statement |
 | `get_state` | orchestrator | adds run summary, queue, close-out status, listening state; compact by default |
-| `wait_for_event` | orchestrator | new event kinds `work_submitted`, `user_answered` (payload `question_id`, `answer`; #129), `ci_settled` (payload `workflow_id`, `pr_url`, `head_sha`, `ci`, `checks`; #621), and `ci_watch_expired` (payload `workflow_id`, `pr_url`, `head_sha`, `deadline`; #621); waits use the joined session’s hold cap (§9.2) |
+| `wait_for_event` | orchestrator | new event kinds `work_submitted`, `user_answered` (payload `question_id`, `answer`; #129), `ci_settled` (payload `workflow_id`, `pr_url`, `head_sha`, `ci`, `checks`; #621), `ci_watch_expired` (payload `workflow_id`, `pr_url`, `head_sha`, `deadline`; #621), and `orchestrator_action_due` (#937); waits use the joined session’s hold cap (§9.2) |
 | `assign_task` | orchestrator | adds `statement_sha256` and role `closeout` (hub snapshots and appends pending findings and steps); refuses incompatible standing role (-32602, naming the agent's standing role; #238); refused (-32002) while `escalated`, naming the open question ids (#132) |
 | `reply`, `set_task_state`, `release_agent`, `log_decision` | orchestrator | unchanged |
 | `set_workflow_status` | orchestrator | `done` requires `run_id`, fresh delivery evidence and typed close-out (§7.3); `escalated` refused (-32602), since only `ask_user` escalates; leaving `escalated` refused (-32002) while any operator question is open, and its decision row distinguishes answered and withdrawn questions, each tied to it by `operator_question.resumed_by` (DB schema v16); with none open, a legacy escalation resumes (#132) |
@@ -1221,6 +1230,34 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `withdraw_question(question_id, reason, event_id)` | orchestrator | Closes the asking session's bound question on a later matching completion or check-in event. The hub records the withdrawal without granting operator authority. Resume remains explicit. |
 | `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` |
 | `robomate answer <id> <text>` / `--option N` | operator (CLI, not MCP) | **new** (#130): answers one question through `hub.answer` with the operator credential and prints a confirmation; `robomate status` shows the open-question count |
+| `robomate agent replace <agent> --model <id> [--harness <h>] [--hub <name>]` | operator (CLI only) | `hub.replace_agent` fences a worker's session and reserves its live-run task for a fresh join from its worktree (#907). |
+
+When the orchestrator polls an idle inbox, the hub can deliver
+`orchestrator_action_due` for an active run with an approved head, no open
+task, and no open operator question. The `gate_recheck_due` reason prompts a
+fresh gate read when no CI watch is active. The `closeout_assignment_due`
+reason prompts WRAP-UP when worker collection is settled and CLOSE-OUT needs
+assignment. The event carries the run identity and is advisory. MERGE and
+CLOSE-OUT still use their existing evidence and task-chain source.
+
+Stop the predecessor before letting another process write to the worktree.
+Fencing rejects hub calls but cannot stop local edits. The harness defaults to
+the last one recorded. Start the worker with the same standing role and the
+requested launcher model (`HUB_MODEL`). A plain join returns `reattached_task`.
+For a local hub with the old launcher stopped, append
+`--relaunch /path/to/robomate/scripts/agent-launcher.py` to run the launcher's
+`start` command in the foreground. This starts a fresh conversation. If startup
+fails, check `robomate status` and retry the launcher while the task is still open.
+The normal lost-worker and lease deadlines apply.
+
+The hub queues `agent_replaced` for Alice with both profiles and task IDs.
+The worker must have a task in the live run. Check its latest task before
+replacing it. An open task keeps its ID. A failed, canceled or completed task
+gets a successor with the prior instructions and a continuation note on the
+same branch. This can repeat a completed review or close-out, so use replacement
+only when the work should continue. The replacement event cannot source new work.
+The next matching check-in consumes the reservation and records actual model
+usage. Finishing the task also clears any unused reservation.
 
 `agent_released` is a hub-only event record (#20). `release_agent` and the
 `on_done: release` sweep write one record in the same transaction for each agent whose
@@ -1648,7 +1685,50 @@ remedies; real harness grants and versions stay with Steps 8–9.
   adds the status, PR/MR URL,
   and approved and merged SHAs. The terminal report sits beside the manifest.
 - **Accounting on by default** (#7); `call_log` retention bounded (#23), since hubs now live
-  for days.
+  for days. `HUB_CALL_LOG_RETAIN_RUNS` (default 20) keeps the newest that many terminal
+  (`done`, `abandoned`) workflows, ranked by durable insertion order (`workflow.rowid DESC`,
+  #209); `HUB_CALL_LOG_RETAIN_DAYS` (default 30) drops rows of terminal workflows older than
+  that many days and pre-workflow (`workflow_id IS NULL`) rows older than that many days. A
+  terminal workflow's age comes from `MAX(call_log.finished)` for its rows, falling back to
+  `COALESCE(workflow.delivery_verified_at, workflow.abandoned_at, workflow.created)` when it
+  has none. Rows belonging to `active`, `paused`, `escalated`, or `queued` workflows are never
+  pruned. Pruning runs once at hub startup and hourly from the sweeper on the hub's injected
+  clock; schema v39 adds `idx_call_log_workflow_started ON call_log(workflow_id, started)` for
+  per-run reports and pruning. `dev/bench-call-accounting.py` measures hub request latency
+  (p50/p95/max) and SQLite lock errors with `HUB_CALL_ACCOUNTING=0` vs `1` at 4 workers
+  heartbeating every 30 s plus bursty A2A/RPC calls and held streams. Synchronous per-row
+  writes exceeded the plan's threshold (p95 added latency > 5 ms on the development host), so
+  `CallAccounting.record` buffers rows in memory (attributing `workflow_id` from the hub's
+  cached live-workflow ID, with a single-query fallback) and a writer thread flushes at 64
+  rows or every 5 s, with synchronous flushes on terminal (`done`, `abandoned`) workflow
+  transitions and hub shutdown; the buffer is bounded (1024 rows, synchronous backpressure).
+  With that outcome the default 30 s benchmark measured off p50 18.946 ms / p95 30.886 ms /
+  max 49.020 ms and on p50 22.183 ms / p95 33.584 ms / max 36.381 ms: added p50 3.237 ms,
+  added p95 2.698 ms, zero SQLite lock errors.
+- **Per-run report, baseline diff and setup timing (`scripts/hub-report.py`):** `--run-id
+  <run_id>` resolves `workflow.id` from `workflow.run_id` (erroring clearly on an unknown id)
+  and filters `call_log`, `task`, `event`, `decision`, and `gate_reading` to that workflow.
+  The run's time window starts at `workflow.created` (or the previous run's end when later),
+  so a queued run keeps pre-activation setup: `agent_checked_in` events with a NULL
+  `workflow_id` inside that window are attributed to the run, and worker telemetry is
+  filtered to that window or the run's `task_id` set; without `--run-id` the whole-hub
+  single-run report is unchanged. Text, Markdown and JSON output add a per-tool table grouped
+  by `boundary`, `actor` and `tool` (`calls`, `bytes_in`, `bytes_out`, `content_bytes`,
+  `repeat_bytes`, `out/call`, `empty_outcomes` with the `timeout`/`null_event` share) and raw
+  plus per-task/per-round normalized role totals. `--compare-baseline <path.json>` renders
+  another report's per-role raw and normalized bytes beside the run's figures with percentage
+  deltas, with extra `join` calls and `get_role_guide` calls between each extra join and the
+  actor's next assignment-delivering `await_assignment` broken out separately when present.
+  `--setup-timing` (with optional `--up-started <ISO-8601>` or `--up-log <path>`) records
+  `robomate up`'s captured **stderr** `stage command started at` and `stage serving at` lines
+  (or `hub.json`'s `started_at` when `--up-log` is omitted), `first_join`/`all_joined` (from
+  `agent_checked_in` events at or before first assignment; `all_joined` is the latest earliest
+  check-in among those agents, and a note reports when they are unavailable) and
+  `work_submitted` from `hub.db` events, `first_task_created` from `task.created`, and first
+  assignment delivery from the earliest run `call_log` row with `tool='await_assignment' AND
+  outcome='assignment'`, cross-checked against worker telemetry's `assigned` timestamp; it
+  reports segmented seconds from `up_started → serving`, `serving → all_joined`,
+  `all_joined → first_assignment`, and the total `up_started → first_assignment`.
 - Alice's bridge measures MCP request, response, content, and repeat bytes on its
   stdio stream, then sends compact rows to `hub.record_calls`. The hub records
   them as `boundary=mcp` with the orchestrator actor. The HTTP hub records its
@@ -1657,8 +1737,14 @@ remedies; real harness grants and versions stay with Steps 8–9.
   flush measurements of completed calls; this does not reclaim the active
   orchestrator session.
 - **Token levers (#22):** longer holds where the harness allows; minimal timeout payloads;
-  compact `get_state`; guides returned as "unchanged (hash)" when the bridge has already
-  delivered them this session (with `force` to re-fetch); smaller tool schemas;
+  compact `get_state`; guides fetched conditionally: the hub emits a quoted SHA-256
+  `ETag` on `GET /guides/{role}.md` and answers a matching `If-None-Match` with
+  `304 Not Modified` (empty body, recorded in `call_log` with outcome `unchanged`), and
+  the bridge then returns `unchanged (<sha256>)` instead of re-delivering a guide it
+  already delivered this session (`force=True` re-fetches in full, for example after
+  compaction); paged orchestrator guide fetches download the guide once and serve
+  pages 2..N from the bridge's session copy after validating its digest on page 1
+  (#22 Step 4); smaller tool schemas;
   `on_done: release`. Baseline first, then a target.
 
 ---

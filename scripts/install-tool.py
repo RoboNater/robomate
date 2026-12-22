@@ -7,13 +7,15 @@
 
 The same command works on POSIX and Windows:
 
-    uv run --no-project https://raw.githubusercontent.com/ghcaveman/robomate/main/scripts/install-tool.py
+    uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
 
 Options:
 
-    --ref <sha|branch|tag>   Revision to install (default: main).
-    --repository <url|path>  Git source (default: https://github.com/ghcaveman/robomate).
+    --ref <sha|branch|tag>   Choose explicitly, including a downgrade.
+    --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
 
+By default choose the highest final vX.Y.Z tag, falling back to main before
+the first release. Refuse possible downgrades unless --ref is explicit.
 A revision other than a full 40-character commit SHA is resolved as a branch,
 then as a tag. The install is first staged in a temporary tool directory and
 verified there, so a failure never touches the existing robomate tool. The real
@@ -37,10 +39,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 PROG = "install-tool.py"
-DEFAULT_REF = "main"
-DEFAULT_REPOSITORY = "https://github.com/ghcaveman/robomate"
+DEFAULT_REPOSITORY = "https://github.com/RoboNater/robomate"
 MINIMUM_UV = (0, 12, 18)
 
 # uv reads these from the caller's environment; the flags this script passes
@@ -78,6 +80,15 @@ UNINSTALL = (
     "The install does not match the requested revision. Run `uv tool uninstall robomate`, "
     "then run the command again."
 )
+# What an agent or service that started robomate needs once robomate is stopped.
+RESTART_STARTER = (
+    "An agent or service that started robomate may need restarting or reloading after the "
+    "upgrade to use robomate again (for OpenCode, run `opencode reload`)."
+)
+
+# robomate's own launchers in the uv tool bin directory. That directory is shared
+# with other tools, and often with uv itself, so nothing else in it is robomate.
+ROBOMATE_LAUNCHERS = ("robomate.exe", "robomate.cmd", "robomate.bat")
 
 # Run with the installed interpreter and `-I`, so only the tool environment's
 # distributions are visible. The placeholder is replaced with PYWIN32_FILES.
@@ -164,17 +175,24 @@ print(json.dumps({"version": robomate.version, "commit": commit}))
 
 
 class Failure(Exception):
-    """A numbered step failed, with the operator-facing cause and detail."""
+    """A numbered step failed, with the operator-facing cause and detail.
 
-    def __init__(self, step: int, cause: str, detail: str | None = None) -> None:
+    ``not_started`` marks a step refused before it changed anything: it is
+    reported as not started, with the unchanged-install guidance.
+    """
+
+    def __init__(
+        self, step: int, cause: str, detail: str | None = None, *, not_started: bool = False
+    ) -> None:
         super().__init__(cause)
         self.step = step
         self.cause = cause
         self.detail = detail
+        self.not_started = not_started
 
 
-def fail(step: int, cause: str, detail: str | None = None) -> None:
-    raise Failure(step, cause, detail)
+def fail(step: int, cause: str, detail: str | None = None, *, not_started: bool = False) -> None:
+    raise Failure(step, cause, detail, not_started=not_started)
 
 
 def output_of(done: subprocess.CompletedProcess[str]) -> str:
@@ -187,6 +205,7 @@ def run(
     *,
     env: dict[str, str] | None = None,
     cwd: Path | None = None,
+    not_started: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
@@ -199,7 +218,7 @@ def run(
             check=False,
         )
     except OSError as exc:
-        fail(step, f"could not run {command[0]}: {exc}")
+        fail(step, f"could not run {command[0]}: {exc}", not_started=not_started)
 
 
 def uv_environment(overrides: dict[str, str] | None = None) -> dict[str, str]:
@@ -252,6 +271,20 @@ def ls_remote(git: str, repository: str, kind: str, *patterns: str) -> list[tupl
         if sha and name:
             refs.append((name, sha))
     return refs
+
+
+def default_revision(git: str, repository: str) -> tuple[str, str]:
+    tags = dict(ls_remote(git, repository, "--tags"))
+    finals = {
+        tuple(map(int, match.groups())): name
+        for name in tags
+        if (match := re.fullmatch(r"refs/tags/v([0-9]+)\.([0-9]+)\.([0-9]+)", name))
+    }
+    if not finals:
+        print("No final release tags found. Installing main.")
+        return "main", resolve_ref(git, repository, "main")
+    name = finals[max(finals)]
+    return name.removeprefix("refs/tags/"), tags.get(name + "^{}", tags[name])
 
 
 def resolve_ref(git: str, repository: str, ref: str) -> str:
@@ -430,22 +463,30 @@ def verify(
 
 
 def uv_tool_dirs(uv: str) -> tuple[Path, Path]:
-    done = run([uv, "tool", "dir"], 6, env=uv_environment())
-    if done.returncode != 0:
-        fail(6, f"uv tool dir exited {done.returncode}", output_of(done))
-    tool_dir = Path(done.stdout.strip()).resolve()
-    done = run([uv, "tool", "dir", "--bin"], 6, env=uv_environment())
-    if done.returncode != 0:
-        fail(6, f"uv tool dir --bin exited {done.returncode}", output_of(done))
-    return tool_dir, Path(done.stdout.strip()).resolve()
+    """The real tool and bin directories, read just before step 5 changes anything."""
+
+    dirs: list[Path] = []
+    for command in ([uv, "tool", "dir"], [uv, "tool", "dir", "--bin"]):
+        done = run(command, 5, env=uv_environment(), not_started=True)
+        if done.returncode != 0:
+            words = " ".join(command[1:])
+            fail(5, f"uv {words} exited {done.returncode}", output_of(done), not_started=True)
+        dirs.append(Path(done.stdout.strip()).resolve())
+    return dirs[0], dirs[1]
+
+
+def normalized(path: str | Path) -> str:
+    """A path in the form two spellings of the same file compare equal in."""
+
+    return os.path.normcase(os.path.realpath(path))
 
 
 def is_in_tool_location(executable: str, locations: tuple[Path, ...]) -> bool:
-    """Return whether an executable is under a tool environment or launcher directory."""
+    """Return whether an executable is the location itself or anywhere under it."""
 
-    candidate = os.path.normcase(os.path.realpath(executable))
+    candidate = normalized(executable)
     for location in locations:
-        root = os.path.normcase(os.path.realpath(location))
+        root = normalized(location)
         try:
             if os.path.commonpath((candidate, root)) == root:
                 return True
@@ -455,8 +496,29 @@ def is_in_tool_location(executable: str, locations: tuple[Path, ...]) -> bool:
     return False
 
 
-def windows_process_images() -> list[tuple[int, str]]:
-    """Read accessible process image paths without relying on PowerShell or WMIC."""
+class RunningProcess(NamedTuple):
+    """One process in the snapshot; ``image`` and ``created`` are None when unreadable."""
+
+    pid: int
+    parent: int
+    image: str | None
+    created: int | None = None
+    """Creation time as a Windows FILETIME count, to validate the parent link."""
+
+
+class Blocker(NamedTuple):
+    """A robomate program that would make step 5 fail, and what started it."""
+
+    pid: int
+    image: str
+    starter: RunningProcess | None
+    """The nearest running ancestor that is not robomate itself, if any."""
+    ancestor: bool
+    """Whether this install command runs inside it, so it cannot be stopped first."""
+
+
+def windows_processes() -> list[RunningProcess]:
+    """Snapshot processes, their parents and readable image paths, without PowerShell or WMIC."""
 
     if os.name != "nt":
         return []
@@ -497,46 +559,131 @@ def windows_process_images() -> list[tuple[int, str]]:
         ctypes.POINTER(wintypes.DWORD),
     ]
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    filetime = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, filetime, filetime, filetime, filetime]
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
     snapshot = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
     if snapshot == invalid_handle_value:
         return []
-    images: list[tuple[int, str]] = []
+    processes: list[RunningProcess] = []
+    path = ctypes.create_unicode_buffer(32768)
+    times = [wintypes.FILETIME() for _ in range(4)]
     try:
         entry = ProcessEntry()
         entry.dwSize = ctypes.sizeof(entry)
         more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
             pid = int(entry.th32ProcessID)
-            if pid and pid != os.getpid():
+            image = None
+            created = None
+            if pid:
                 process = kernel32.OpenProcess(process_query_limited_information, False, pid)
                 if process:
                     try:
-                        path = ctypes.create_unicode_buffer(32768)
                         size = wintypes.DWORD(len(path))
                         if kernel32.QueryFullProcessImageNameW(
                             process, 0, path, ctypes.byref(size)
                         ):
-                            images.append((pid, path.value))
+                            image = path.value
+                        if kernel32.GetProcessTimes(process, *map(ctypes.byref, times)):
+                            created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
                     finally:
                         kernel32.CloseHandle(process)
+            parent = int(entry.th32ParentProcessID)
+            processes.append(RunningProcess(pid, parent, image, created))
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
-    return images
+    return processes
 
 
-def running_tool_programs(tool_dir: Path, bin_dir: Path) -> list[tuple[int, str]]:
-    """Return accessible Windows programs running from the current tool install."""
+def running_tool_programs(tool_dir: Path, bin_dir: Path) -> list[Blocker]:
+    """Return the Windows robomate programs running from the current tool install.
 
-    locations = (tool_dir / "robomate", bin_dir)
+    Only the ``<tool_dir>/robomate`` environment and robomate's own launcher
+    files count: the bin directory also holds uv and other tools. Each one
+    names the nearest running ancestor that is not robomate, which an agent or
+    service usually is. A robomate program among this command's own ancestors
+    is marked, because stopping it would stop this command too.
+    """
+
+    processes = windows_processes()
+    by_pid = {process.pid: process for process in processes}
+    environment = (tool_dir / "robomate",)
+    launchers = {normalized(bin_dir / name) for name in ROBOMATE_LAUNCHERS}
+
+    def is_robomate(process: RunningProcess) -> bool:
+        if process.image is None:
+            return False
+        # The environment is a tree; a launcher is one file, never a directory.
+        return normalized(process.image) in launchers or is_in_tool_location(
+            process.image, environment
+        )
+
+    def parent_of(process: RunningProcess) -> RunningProcess | None:
+        # A recorded parent may have exited and its PID been reused by a later
+        # process: a parent created after its child is not the real one.
+        parent = by_pid.get(process.parent)
+        if parent is None or not parent.pid:
+            return None
+        stale = (
+            parent.created is not None
+            and process.created is not None
+            and parent.created > process.created
+        )
+        return None if stale else parent
+
+    def ancestors(process: RunningProcess) -> list[RunningProcess]:
+        # Unreadable creation times cannot rule out reuse, so also stop at the
+        # first PID seen twice.
+        chain: list[RunningProcess] = []
+        seen = {process.pid}
+        parent = parent_of(process)
+        while parent is not None and parent.pid not in seen:
+            chain.append(parent)
+            seen.add(parent.pid)
+            parent = parent_of(parent)
+        return chain
+
+    own = by_pid.get(os.getpid())
+    own_ancestors = {process.pid for process in ancestors(own)} if own else set()
     return [
-        (pid, executable)
-        for pid, executable in windows_process_images()
-        if is_in_tool_location(executable, locations)
+        Blocker(
+            process.pid,
+            str(process.image),
+            next((up for up in ancestors(process) if not is_robomate(up)), None),
+            process.pid in own_ancestors,
+        )
+        for process in processes
+        if process.pid != os.getpid() and is_robomate(process)
     ]
+
+
+def blocking_report(blockers: list[Blocker]) -> tuple[str, str]:
+    """The cause and detail lines for robomate programs found before step 5."""
+
+    lines = []
+    for blocker in blockers:
+        line = f"PID {blocker.pid}: {blocker.image}"
+        starter = blocker.starter
+        if starter is not None:
+            line += f", started by PID {starter.pid}"
+            line += f": {starter.image}" if starter.image else ""
+        if blocker.ancestor:
+            # Stopping it would stop this command: no kill command for it.
+            lines.append(f"{line} (this install command runs inside it)")
+        else:
+            lines.append(f"{line} (stop with: taskkill -F -PID {blocker.pid})")
+    if any(blocker.ancestor for blocker in blockers):
+        cause = "this install command runs inside robomate"
+        lines.append("Run the install command again from a shell that robomate did not start.")
+    else:
+        cause = "robomate is running from the existing tool environment or launcher"
+    lines.append(RESTART_STARTER)
+    return cause, "\n".join(lines)
 
 
 def existing_install_status(bin_dir: Path) -> str:
@@ -597,12 +744,70 @@ def on_path(directory: Path) -> bool:
     return any(entry and os.path.normcase(os.path.realpath(entry)) == target for entry in entries)
 
 
-def run_install(ref: str, repository: str) -> None:
+def is_ancestor(git: str, source: Path, commit: str, sha: str) -> bool:
+    # Pin export fetched only the target commit. Fetch its history for ancestry,
+    # including installs from main with an identical version.
+    for args in (
+        ["fetch", "--unshallow", "--no-tags", "origin", sha],
+        ["merge-base", "--is-ancestor", commit, sha],
+    ):
+        if run([git, *args], 5, cwd=source, not_started=True).returncode:
+            return False
+    return True
+
+
+def guard_upgrade(git: str, source: Path, tool_dir: Path, ref: str, target: dict[str, str]) -> None:
+    """Allow unattended replacement only when the installed build precedes the target."""
+    if not (tool_dir / "robomate").exists():
+        return
+
+    # The existing tool may predate --version. Read its isolated metadata without
+    # importing robomate or writing bytecode into the installation.
+    probe = """
+import importlib.metadata, json
+tool = importlib.metadata.distribution("robomate")
+commit = json.loads(tool.read_text("direct_url.json"))["vcs_info"]["commit_id"]
+print(tool.version, commit)
+"""
+    try:
+        python = tool_python(5, tool_dir)
+        done = run([str(python), "-IB", "-c", probe], 5)
+        installed = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+) ([0-9a-fA-F]{40})", done.stdout.strip())
+    except Failure:
+        installed = None
+    reason = "could not verify the installed version and commit"
+    if (
+        installed
+        and done.returncode == 0
+        and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", target["version"])
+    ):
+        version, commit = installed.groups()
+        sha = target["commit"]
+        reason = f"installed robomate {version} ({commit}) may be newer than {ref} ({sha})"
+        current = tuple(map(int, version.split(".")))
+        requested = tuple(map(int, target["version"].split(".")))
+        if current <= requested and (
+            commit.lower() == sha.lower() or is_ancestor(git, source, commit, sha)
+        ):
+            return
+
+    choice = "Use --ref main for newest code"
+    if ref != "main":
+        choice += f" or --ref {ref} to explicitly install {ref}"
+    fail(5, reason, f"Refusing a possible downgrade. {choice}.", not_started=True)
+
+
+def run_install(ref: str | None, repository: str) -> None:
     git = find_git()
     uv = find_uv()
     require_uv_version(uv)
     location = repository_location(repository)
-    sha = resolve_ref(git, location, ref)
+    automatic = ref is None
+    if ref is None:
+        ref, sha = default_revision(git, location)
+    else:
+        sha = resolve_ref(git, location, ref)
+    print(f"Ref: {ref}")
     print(f"Installing robomate {sha} from {location}", flush=True)
 
     scratch = Path(tempfile.mkdtemp(prefix=f"{PROG}-"))
@@ -613,25 +818,15 @@ def run_install(ref: str, repository: str) -> None:
         staged_tools = scratch / "staged-tools"
         staged_bin = scratch / "staged-bin"
         install(uv, 4, location, sha, constraints, excludes, staged_tools, staged_bin)
-        verify(4, staged_tools, staged_bin, sha, constraints, source, scratch)
+        target = verify(4, staged_tools, staged_bin, sha, constraints, source, scratch)
 
         tool_dir, bin_dir = uv_tool_dirs(uv)
-        programs = running_tool_programs(tool_dir, bin_dir)
-        if programs:
-            detail = "\n".join(
-                [
-                    *(
-                        f"PID {pid}: {executable} (stop with: Stop-Process -Id {pid})"
-                        for pid, executable in programs
-                    ),
-                    UNCHANGED,
-                ]
-            )
-            fail(
-                5,
-                "robomate is running from the existing tool environment or launcher",
-                detail,
-            )
+        if automatic:
+            guard_upgrade(git, source, tool_dir, ref, target)
+        blockers = running_tool_programs(tool_dir, bin_dir)
+        if blockers:
+            cause, detail = blocking_report(blockers)
+            fail(5, cause, detail, not_started=True)
         try:
             install(uv, 5, location, sha, constraints, excludes)
         except Failure as failure:
@@ -668,12 +863,13 @@ def run_install(ref: str, repository: str) -> None:
 
 def report(failure: Failure) -> None:
     title = STEP_TITLES[failure.step]
-    print(f"{PROG}: step {failure.step} ({title}) failed: {failure.cause}", file=sys.stderr)
+    outcome = "not started" if failure.not_started else "failed"
+    print(f"{PROG}: step {failure.step} ({title}) {outcome}: {failure.cause}", file=sys.stderr)
     if failure.detail:
         print(file=sys.stderr)
         print(failure.detail, file=sys.stderr)
     print(file=sys.stderr)
-    if failure.step < 5:
+    if failure.step < 5 or failure.not_started:
         print(UNCHANGED, file=sys.stderr)
     elif failure.step == 5:
         print(STOP_FIRST, file=sys.stderr)
@@ -688,8 +884,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--ref",
-        default=DEFAULT_REF,
-        help="revision to install: a full commit SHA, a branch, or a tag (default: main)",
+        help="explicit full commit SHA, branch or tag (allows downgrades). Default: highest "
+        "final vX.Y.Z tag, ignoring candidates, or main if none. Use --ref main for newest code.",
     )
     parser.add_argument(
         "--repository",

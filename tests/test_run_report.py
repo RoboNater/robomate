@@ -495,3 +495,73 @@ def test_run_report_lists_every_model_used_by_workers_and_alice(tmp_path: Path) 
     alice_first = alice_section.index("antigravity / google / gemini-4-argon (effort: medium)")
     alice_second = alice_section.index("antigravity / anthropic / claude-opus-5-5 (effort: high)")
     assert alice_first < alice_second
+
+
+def test_manifest_and_run_report_use_agent_dir_mode_and_preserve_windows_acls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1064: runs/<run_id>/, manifest.json, and report.md inherit Windows ACLs."""
+
+    import sys
+
+    from agent_hub import closeout_export
+    from agent_hub import store as store_mod
+    from agent_hub_common import load_or_create_token
+    from agent_hub_common.discovery import HubPlacement, create_hub_dirs
+    from windows_acl import assert_windows_dacl_inherits, assert_windows_dacl_owner_only
+
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    probed_state = tmp_path / "probed" / "state"
+    probed_state.mkdir(parents=True)
+    probed_store = HubStore(probed_state / "hub.db")
+    initialize_database(probed_store.path)
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(closeout_export, "agent_dir_mode", lambda: 0o755)
+        patch.setattr(Path, "mkdir", record_mkdir)
+        probed_store.start_workflow("Work", policy={"closeout": False, "deliver": "pr"})
+        probed_run_id = str(probed_store.get_state()["workflow"]["run_id"])
+        probed_run_dir = probed_state / "runs" / probed_run_id
+        assert (probed_run_dir, 0o755) in calls
+        calls.clear()
+        finish_run(probed_store, "Done", actor="alice", session=None)
+    assert (probed_run_dir, 0o755) in calls
+
+    namespace = tmp_path / "real"
+    placement = HubPlacement(
+        state_dir=namespace / "state",
+        token_file=namespace / "token" / "token",
+        new=False,
+        name=None,
+        worktree_root=None,
+        git_common_dir=None,
+    )
+    create_hub_dirs(placement)
+    load_or_create_token(None, placement.token_file)
+    real_store = HubStore(placement.state_dir / "hub.db")
+    initialize_database(real_store.path)
+    real_store.start_workflow("Work", policy={"closeout": False, "deliver": "pr"})
+    run_id = str(real_store.get_state()["workflow"]["run_id"])
+    finish_run(real_store, "Done", actor="alice", session=None)
+
+    run_dir = placement.state_dir / "runs" / run_id
+    manifest = run_dir / "manifest.json"
+    report = run_dir / "report.md"
+    assert manifest.is_file() and report.is_file()
+    if sys.platform == "win32":
+        assert_windows_dacl_owner_only(placement.token_file.parent)
+        assert_windows_dacl_inherits(run_dir)
+        assert_windows_dacl_inherits(manifest)
+        assert_windows_dacl_inherits(report)
+    else:
+        assert placement.token_file.parent.stat().st_mode & 0o777 == 0o700
+        assert run_dir.stat().st_mode & 0o777 == 0o700
+        assert report.stat().st_mode & 0o777 == 0o600

@@ -7,6 +7,15 @@ PAGE_MINIMUM_ERROR = (
 )
 
 
+def unchanged_guide_text(role: str, sha256: str) -> str:
+    """The compact reply for a guide the hub confirmed unchanged this session (#22 Step 4)."""
+
+    return (
+        f"unchanged ({sha256}): the copy you received earlier in this session still applies; "
+        f"call get_role_guide(role={role}, force=True) if your context was compacted"
+    )
+
+
 def guide_page(guide: str, page: int) -> str:
     """Return a numbered page; its JSON-escaped content is at most 18 KB."""
     if page < 1:

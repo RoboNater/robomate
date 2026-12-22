@@ -826,8 +826,6 @@ class A2AProtocol:
         join_setup, pin_model, pin_effort = _join_layers(
             self.settings, self.worktree_manager, agent_name
         )
-        if pin_model is not None:
-            profile = replace(profile, model=pin_model, model_source=ModelSource.ENV)
         if pin_effort is not None:
             profile = replace(profile, effort=pin_effort, effort_source=ModelSource.ENV)
         # Explicit `HUB_WORKSPACE` vs the bridge-cwd fallback (r2-2 on #244):
@@ -892,6 +890,7 @@ class A2AProtocol:
                 "harness_version": profile.harness_version,
                 "provider": profile.provider,
                 "model": profile.model,
+                **({"pin_model": pin_model} if pin_model is not None else {}),
                 "model_source": profile.model_source.value,
                 "declared_model": profile.declared_model,
                 "effort": profile.effort,
@@ -956,6 +955,7 @@ class A2AProtocol:
             workspace_path=workspace_path,
             workspace_kind=workspace_kind,
             claimant=claimant,
+            pin_model=pin_model,
             bridge_compatibility=compatibility,
             bridge_source=bridge_source,
         )

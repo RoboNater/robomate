@@ -14,7 +14,9 @@ from sqlite3 import Connection, Row
 from typing import TYPE_CHECKING, Any
 
 from agent_hub_common import to_iso
+from agent_hub_common.agent_dirs import agent_dir_mode
 
+from .closeout import pending_report_reason
 from .database import database
 
 if TYPE_CHECKING:
@@ -93,7 +95,9 @@ def status_projection(
                 reason = {"lost": "worker_lost", "released": "agent_released"}.get(
                     row["status"], "deadline_expired"
                 )
-            result["missing"].append({"author": author, "reason": reason or "awaiting_report"})
+            result["missing"].append(
+                {"author": author, "reason": reason or pending_report_reason(row["author_kind"])}
+            )
     result["submitted_count"] = len(result["submitted"])
     result["expected_count"] = len(rows)
     return result
@@ -190,9 +194,10 @@ def export_run(store: HubStore, run_id: str) -> None:
 
 
 def _private_directory(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mode = agent_dir_mode()
+    path.mkdir(mode=mode, parents=True, exist_ok=True)
     if os.name == "posix":
-        path.chmod(0o700)
+        path.chmod(mode)
 
 
 def _export_retrospectives(directory: Path, run_id: str, rows: list[Row]) -> None:

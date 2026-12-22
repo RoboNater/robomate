@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -31,6 +32,8 @@ from agent_hub_common import (
     read_token_file,
     reserve_stdout,
 )
+from agent_hub_common.compatibility import installed_version, source_revision
+from agent_hub_common.constants import UNKNOWN
 from agent_hub_common.discovery import (
     BINDING_FILENAME,
     HUB_ID_ENV,
@@ -94,8 +97,6 @@ if TYPE_CHECKING:
     from agent_hub.forge_preflight import PreflightCheck
     from agent_hub.gitlab_gate import GitLabProject
     from agent_hub.merge_gate import GitHubProject
-
-VERSION = "0.1.0"
 
 
 DEFAULT_BASE_PORT = 8420
@@ -561,7 +562,7 @@ async def _run_up(args: argparse.Namespace, repo: Repository, placement: HubPlac
             "port": port,
             "pid": os.getpid(),
             "started_at": datetime.now(UTC).isoformat(),
-            "robomate_version": VERSION,
+            "robomate_version": installed_version("robomate-cli"),
         }
 
         def started() -> None:
@@ -2511,6 +2512,54 @@ def _inbox(as_json: bool, selector: str | None) -> None:
         print(line)
 
 
+def _replace_agent(args: argparse.Namespace) -> None:
+    """Commit the handoff before optionally starting a fresh launcher."""
+    escape_unencodable_output()
+    endpoint, hub = _connect(args.hub)
+    if args.relaunch and (hub is None or not args.relaunch.is_file()):
+        raise ValueError("--relaunch requires a local hub and a path to agent-launcher.py")
+    params = {"agent": args.agent, "model": args.model}
+    if args.harness is not None:
+        params["harness"] = args.harness
+    result = _rpc(
+        endpoint.url,
+        endpoint.token,
+        "hub.replace_agent",
+        operator_token=read_token_file(operator_token_path(), "operator token"),
+        params=params,
+    )
+    profile = result["new_profile"]
+    print(
+        f"Reserved task {result['new_task_id']} for {args.agent} "
+        f"on {_printable(profile['harness'])} / {_printable(profile['model'])}. "
+        "The previous session is fenced. Stop its process before using the worktree.",
+        flush=True,
+    )
+    if args.relaunch:
+        assert hub is not None
+        code = subprocess.call(
+            [
+                sys.executable,
+                str(args.relaunch),
+                "start",
+                args.agent,
+                "--role",
+                result["standing_role"],
+                "--harness",
+                profile["harness"],
+                "--model",
+                profile["model"],
+                "--hub",
+                str(hub.checkout),
+            ]
+        )
+        if code:
+            raise RuntimeError(
+                f"launcher exited with code {code} after replacement. Check robomate status "
+                "before retrying the launcher"
+            )
+
+
 def _answer(question_id: int, text: str | None, option: int | None, selector: str | None) -> None:
     """Answer one open question with the operator credential (#130)."""
 
@@ -2803,6 +2852,8 @@ def _relocate(selector: str | None) -> None:
 def _clean(selector: str | None, *, safe: bool = False) -> None:
     """Operator-only cleanup; serialize with startup and require a stopped hub."""
 
+    from agent_hub_common.doctor_cleanup import sweep_pending
+
     from robomate.clean import clean_temp_areas, clean_worktrees, cleanup_target
 
     escape_unencodable_output()
@@ -2824,6 +2875,7 @@ def _clean(selector: str | None, *, safe: bool = False) -> None:
         # Temp areas hold no unmerged work, so both modes remove them before
         # worktree cleanup, which --safe may refuse. Temp cleanup refuses any
         # registered worktree so those guards stay in charge.
+        sweep_pending()
         clean_temp_areas(repo, hub)
         clean_worktrees(repo, hub, safe=safe)
     print(f"Cleaned {hub.label()}; hub state and runs were kept.")
@@ -2968,8 +3020,36 @@ async def _mcp(args: argparse.Namespace, stdout: Any) -> None:
     )
 
 
+class _ShowVersion(argparse.Action):
+    """Resolve the commit only for --version, never from the caller's checkout."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        package = Path(__file__).resolve().parent
+        root = next(
+            (
+                parent
+                for parent in package.parents
+                if package == parent / "packages/cli/src/robomate"
+            ),
+            None,
+        )
+        revision = source_revision(root)
+        suffix = "" if revision == UNKNOWN else f" ({revision})"
+        print(f"robomate {installed_version('robomate-cli')}{suffix}")
+        parser.exit()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="robomate")
+    parser.add_argument(
+        "--version", action=_ShowVersion, nargs=0, help="show version and known commit"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     up = commands.add_parser("up", help="run this checkout's hub in the foreground")
     up.add_argument(
@@ -3109,6 +3189,19 @@ def main() -> None:
     inbox.add_argument("--json", action="store_true")
     abandon = commands.add_parser("abandon", help="end the selected hub's live run")
     abandon.add_argument("--reason", metavar="TEXT", help="record the reason in the run report")
+    agent = commands.add_parser("agent", help="manage a worker seat")
+    replace_agent = agent.add_subparsers(dest="operation", required=True).add_parser(
+        "replace", help="fence a worker and hand its task to a new profile (operator-only)"
+    )
+    replace_agent.add_argument("agent")
+    replace_agent.add_argument("--model", required=True)
+    replace_agent.add_argument("--harness", help="default to the worker's current harness")
+    replace_agent.add_argument(
+        "--relaunch",
+        type=Path,
+        metavar="PATH",
+        help="after stopping the old process, start a fresh session via this agent-launcher.py",
+    )
     answer = commands.add_parser("answer", help="answer a question from robomate inbox")
     answer.add_argument("question_id", type=int, metavar="id")
     answer.add_argument("text", nargs="?", help="the answer; quote it")
@@ -3230,6 +3323,7 @@ def main() -> None:
         abandon,
         log_cmd,
         inbox,
+        replace_agent,
         answer,
         submit,
         relocate,
@@ -3419,6 +3513,8 @@ def main() -> None:
             )
         elif args.command == "inbox":
             _inbox(args.json, args.hub)
+        elif args.command == "agent":
+            _replace_agent(args)
         elif args.command == "answer":
             _answer(args.question_id, args.text, args.option, args.hub)
         elif args.command == "submit":

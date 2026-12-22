@@ -269,17 +269,34 @@ approval entries; the launch checks still apply. `start-run.py` accepts
 `denise/settings.json`, which `doctor` reads by default unless overridden with
 `--clean-login` or `--no-clean-login`. The default is false.
 
-OpenCode and AntiGravity always use separate profiles under `denise/configs/`.
-Use OpenCode's `/connect` to sign in to a provider in that profile, or follow
-the AntiGravity CLI sign-in prompt. OpenCode uses isolated XDG directories and
-checks the effective MCP config before opening the consultation. On OpenCode
-2.x it also lists the profile's available models and refuses before launch when
-the requested model is unavailable there or its list cannot be verified, so a
-signed-out profile never runs a fallback model: sign it in with `/connect`
-first. Its selected external directories are tool grants; the guide file and
+OpenCode 2.x offers to share the operator's saved provider login. The
+launcher displays the destination and asks for consent before transferring
+credentials. Sharing is scoped to the chosen model's provider, or to all
+stored integrations when a provider is unspecified. Credentials go into a
+private temporary data directory outside the run. Denise and any process
+running as your OS user can access that copy while it exists. The launcher
+removes the copy on exit and sweeps stale copies at the next doctor, post-run,
+or clean command. It never writes refreshed credentials back to the operator's
+profile. Removing the copy leaves the original credential valid with its provider.
+
+Use `--clean-login` and `/connect` to use Denise's separate OpenCode login.
+For unattended sharing, pass `--no-warning-on-shared-credentials`. Set
+`--denise-no-warning-on-shared-credentials` or
+`denise_no_warning_on_shared_credentials = true` at run setup to save that
+choice. The default is false and `--warning-on-shared-credentials` restores the
+prompt for one consultation. OpenCode 1.x uses its separate login and `/connect`.
+
+OpenCode checks effective MCP configuration before opening the consultation.
+OpenCode 2.x also verifies the requested model against the isolated profile's
+model list before opening the TUI. Its selected external directories are tool grants; the guide file and
 the run's recorded log directory are read-only tool grants. Shell commands still
 have the OS user's access and need interactive review. AntiGravity uses a separate home, an
-empty MCP map and review settings. The launcher adds the run's directories
+empty MCP map and review settings. The launcher checks `agy login --status`
+and reports when the OS keyring is in use. On keyring-backed hosts,
+`--clean-login` leaves AntiGravity's OS keyring login available. Run
+`agy login` or `agy login --no-browser` to sign in. On headless Linux, check
+D-Bus and Secret Service availability or configure `AGY_ADC_AUTH`.
+The launcher adds the run's directories
 to the workspace. Verify containment before depending on it. On Linux,
 `agy` 1.5.18 is trusted-only across all tools, not only shell commands: an
 outside-root read and an outside `run_command` write both succeeded. Native
