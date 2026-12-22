@@ -242,6 +242,15 @@ its bound: `LIVENESS_S`, never a fixed budget (#372).
   reproduction without a soak loop, and the companion `assert` fails loudly if a
   constant change ever makes the pinned base stop exercising the rounding edge
   (#397 / PR #405).
+- **Scope fake `asyncio.sleep` hooks to the caller, not the delay value (#1048).**
+  A test that drives `WorkerHubClient._heartbeat_loop` by patching
+  `worker_client.asyncio.sleep` must intercept only calls made directly by
+  `_heartbeat_loop`, never by matching `delay == heartbeat_s`. Any HTTP retry
+  backoff in `_request_with_retry` (including during shutdown `detach()` or a
+  heartbeat's own retry inside `worker-heartbeat-<agent>`) also calls
+  `worker_client.asyncio.sleep`, so a delay-equality hook deadlocks whenever a
+  retry delay equals `heartbeat_s`. Use `HeartbeatTimer` in
+  [`tests/timing.py`](../../tests/timing.py).
 
 ## In CI and review
 
