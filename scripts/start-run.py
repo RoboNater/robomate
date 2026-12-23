@@ -34,6 +34,8 @@ Headless agent output and interactive launcher diagnostics go to
 ``<run_dir>/logs/<agent>.log``. Set ``post_run_mode`` to
 ``auto`` for an offline review after shutdown, or ``interactive`` to run that
 review and then open its conversation for a follow-up in the same terminal.
+``post_run_launcher_wait_s`` (default 120) bounds how long the review waits for
+the team launchers to release their locks; 0 refuses at once.
 """
 
 from __future__ import annotations
@@ -132,9 +134,15 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "post_run_nits_issue": "",
     "post_run_live_validation_issue": "",
     "post_run_timeout_s": 0.0,
+    "post_run_launcher_wait_s": 120.0,
 }
 FLOAT_KEYS = ("resume_delay_s", "resume_max_delay_s", "resume_total_s", "resume_series_reset_s")
-SECONDS_KEYS = (*FLOAT_KEYS, "join_window_s", "post_run_timeout_s")
+SECONDS_KEYS = (
+    *FLOAT_KEYS,
+    "join_window_s",
+    "post_run_timeout_s",
+    "post_run_launcher_wait_s",
+)
 PATH_KEYS = ("run_parent_dir", "lane_tmp_root", "work_file", "post_run_prompt_file")
 #: Legacy top-level policy keys; this reads them into ``[policy]``.
 POLICY_SHORTHANDS = ("stall_after_min", "stall_action_after_min")
@@ -186,6 +194,10 @@ COMMENTS = {
     "post_run_nits_issue": "Optional issue reference for the nits check.",
     "post_run_live_validation_issue": "Optional issue reference for the live validation check.",
     "post_run_timeout_s": "Review time limit in seconds. 0 uses the launcher's default.",
+    "post_run_launcher_wait_s": (
+        "Seconds post-run waits for the agent launchers to exit before refusing; "
+        "0 refuses immediately."
+    ),
 }
 POLICY_COMMENT = """\
 # Workflow policy for this run, over the hub, repository and user
@@ -2001,6 +2013,8 @@ def review_after_shutdown(run: Run) -> None:
     ):
         if value := run.values[f"post_run_{option}"]:
             args.append(f"--{option.replace('_', '-')}={value}")
+    wait_s = float(run.values["post_run_launcher_wait_s"])
+    args.append(f"--launcher-wait-s={wait_s:g}")
     script = str(SCRIPTS / "agent-launcher.py")
     retry = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
     workflow = run.status.get("workflow")
@@ -2023,6 +2037,8 @@ def review_after_shutdown(run: Run) -> None:
     else:
         # The launcher checks the selected run's manifest and any standby locks.
         say(f"starting post-run review for {run.run_id}")
+        if wait_s > 0:
+            say(f"post-run will wait up to {wait_s:g} s for the agent launchers to exit")
         try:
             result = subprocess.run(
                 [sys.executable, script, *args],

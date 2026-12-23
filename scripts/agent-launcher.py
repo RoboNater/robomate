@@ -73,7 +73,10 @@ post-run review recorded, through the same hub-free path (#913).
 ``doctor`` is Denise's optional entry, separate from all of this: it reads the
 selected run locally, works with the hub stopped, and never joins.
 ``post-run`` uses the same local run selection to write a headless review after
-the workflow ends. It prints the report path, and returns 124 at its time limit.
+the workflow ends. ``--launcher-wait-s`` waits for the team launchers' locks
+to clear before it refuses (default 0: refuse at once), polling every ~2 s and
+printing the agents still holding a lock on the first poll and about every
+15 s. It prints the report path, and returns 124 at its time limit.
 
 Supervision is per workflow (#465, M3 Step 6): the launcher pins the workflow
 it first sees (never an earlier done one), follows it through terminal state
@@ -236,6 +239,10 @@ _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 POST_RUN_AGENTS = ("charlie", "alice", "bob")
 POST_RUN_TIMEOUT_S = 3600.0
 POST_RUN_TIMEOUT_EXIT = 124
+#: How often ``post-run --launcher-wait-s`` polls launcher locks (#1024).
+POST_RUN_LAUNCHER_POLL_S = 2.0
+#: How often the waiting post-run reports the launchers still holding locks (#1024).
+POST_RUN_LAUNCHER_PROGRESS_S = 15.0
 #: The xdist budget a scripted run gives each agent (``pytest_workers``).
 PYTEST_WORKERS = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 #: How long ``stop`` waits for a signalled launcher's stop row (#534).
@@ -4974,6 +4981,46 @@ def _create_post_run_rerun_dir(parent: Path) -> Path:
     raise Usage(f"Could not create a unique rerun directory under {parent}.")
 
 
+def launcher_lock_message(log: Path) -> str:
+    return f"The {log.stem} launcher holds its lock. Wait for it to exit and retry."
+
+
+def wait_for_launcher_locks(lock_logs: Sequence[Path], wait_s: float) -> None:
+    """Wait up to ``wait_s`` for the team's launcher locks to clear (#1024)."""
+
+    if wait_s <= 0:
+        for log in lock_logs:
+            if launcher_attached(log):
+                raise Usage(launcher_lock_message(log))
+        return
+    started = time.monotonic()
+    deadline = started + wait_s
+    next_progress = started
+    attached: list[Path] = []
+    try:
+        while True:
+            attached = [log for log in lock_logs if launcher_attached(log)]
+            if not attached:
+                return
+            now = time.monotonic()
+            if now >= next_progress:
+                names = ", ".join(log.stem for log in attached)
+                print(
+                    f"post-run: waiting for {names} to exit "
+                    f"({int(now - started)} s of {wait_s:g} s)",
+                    flush=True,
+                )
+                next_progress = now + POST_RUN_LAUNCHER_PROGRESS_S
+            if now >= deadline:
+                raise Usage(launcher_lock_message(attached[0]))
+            time.sleep(min(POST_RUN_LAUNCHER_POLL_S, max(0.0, deadline - now)))
+    except KeyboardInterrupt:
+        held = attached[0] if attached else lock_logs[0]
+        raise common.Stop(
+            common.EXIT_INTERRUPTED, "interrupted", launcher_lock_message(held)
+        ) from None
+
+
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Run one offline, report-only review of a terminal workflow."""
     doctor_cleanup.sweep_pending()
@@ -4981,6 +5028,8 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         raise Usage("post-run does not accept --harness-args.")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
         raise Usage("--timeout-s must be a finite positive number.")
+    if not math.isfinite(args.launcher_wait_s) or args.launcher_wait_s < 0:
+        raise Usage("--launcher-wait-s must be a finite, non-negative number of seconds.")
     if args.agent != "fresh" and (args.harness or args.model or args.effort):
         raise Usage("--harness, --model and --effort require --agent fresh.")
     env = {
@@ -5001,9 +5050,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         Path(args.sessions_dir).resolve() if args.sessions_dir else hub.state_dir / "sessions"
     )
     lock_logs = [log_path(sessions, agent) for agent in POST_RUN_AGENTS]
-    for log in lock_logs:
-        if launcher_attached(log):
-            raise Usage(f"The {log.stem} launcher holds its lock. Wait for it to exit and retry.")
+    wait_for_launcher_locks(lock_logs, args.launcher_wait_s)
 
     checkout = hub.checkout.resolve()
     workdir = checkout
@@ -5438,6 +5485,13 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=POST_RUN_TIMEOUT_S,
         help="maximum review time in seconds (default: 3600)",
+    )
+    review.add_argument(
+        "--launcher-wait-s",
+        type=float,
+        default=0.0,
+        help="seconds to wait for the agent launchers' locks to clear before refusing "
+        "(default: 0, refuse at once)",
     )
     return top
 

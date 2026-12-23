@@ -150,15 +150,18 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
     default_values = tomllib.loads(defaults.read_text(encoding="utf-8"))
     assert default_values["post_run_mode"] == "off"
     assert default_values["post_run_allow_unsandboxed"] is False
+    assert default_values["post_run_launcher_wait_s"] == 120
     config = write(
         tmp_path / "run.toml",
         'post_run_mode = "auto"\npost_run_agent = "fresh"\n'
         'post_run_harness = "opencode"\npost_run_allow_unsandboxed = true\n'
-        'post_run_prompt_file = "review prompt.md"\npost_run_timeout_s = 30\n',
+        'post_run_prompt_file = "review prompt.md"\npost_run_timeout_s = 30\n'
+        "post_run_launcher_wait_s = 30\n",
     )
     generated = tmp_path / "generated.toml"
     assert START.main([
         "--config", str(config), "--post-run-timeout-s", "42.5",
+        "--post-run-launcher-wait-s", "12.5",
         "--post-run-model", "review-model", "--generate-config", str(generated),
     ]) == 0  # fmt: skip
     values, _ = settings("--config", str(generated))
@@ -167,6 +170,7 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
     assert values["post_run_agent"] == "fresh"
     assert values["post_run_model"] == "review-model"
     assert values["post_run_timeout_s"] == 42.5
+    assert values["post_run_launcher_wait_s"] == 12.5
     assert values["post_run_allow_unsandboxed"] is True
     overridden, _ = settings(
         "--config",
@@ -174,9 +178,12 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
         "--post-run-mode",
         "off",
         "--no-post-run-allow-unsandboxed",
+        "--post-run-launcher-wait-s",
+        "0",
     )
     assert overridden["post_run_mode"] == "off"
     assert overridden["post_run_allow_unsandboxed"] is False
+    assert overridden["post_run_launcher_wait_s"] == 0
 
 
 @pytest.mark.parametrize(
@@ -189,6 +196,9 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
         ("post_run_timeout_s = -1", "finite, non-negative"),
         ("post_run_timeout_s = inf", "finite, non-negative"),
         ("post_run_timeout_s = true", "number of seconds"),
+        ("post_run_launcher_wait_s = -1", "finite, non-negative"),
+        ("post_run_launcher_wait_s = inf", "finite, non-negative"),
+        ("post_run_launcher_wait_s = true", "number of seconds"),
     ],
 )
 def test_post_run_invalid_config(tmp_path: Path, config_text: str, message: str) -> None:
@@ -2878,7 +2888,7 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         'post_run_model = "test-model"\npost_run_effort = "high"\n'
         'post_run_prompt_file = "prompt with spaces.md"\npost_run_lessons_issue = "#3"\n'
         'post_run_nits_issue = "#4"\npost_run_live_validation_issue = "#805"\n'
-        "post_run_timeout_s = 42.5\n",
+        "post_run_timeout_s = 42.5\npost_run_launcher_wait_s = 7.5\n",
     )
     values, policy = settings(
         "--config", str(config), "--repository", "unused", "--run-dir", str(run_dir),
@@ -2937,6 +2947,7 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
     if skip:
         assert not marker.exists()
         assert skip in out
+        assert "post-run will wait" not in out
     else:
         record = json.loads(marker.read_text(encoding="utf-8"))
         assert record == {
@@ -2945,12 +2956,14 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
                 "--agent=fresh", "--harness=opencode", "--model=test-model", "--effort=high",
                 f"--prompt-file={tmp_path / 'prompt with spaces.md'}", "--lessons-issue=#3",
                 "--nits-issue=#4", "--live-validation-issue=#805", "--timeout-s=42.5",
+                "--launcher-wait-s=7.5",
             ],
             "cwd": str(checkout),
             "pwd": str(checkout),
             "selection": None,
             "shutdown": "hub stopped",
         }  # fmt: skip
+        assert "post-run will wait up to 7.5 s for the agent launchers to exit" in out
         if review_exit == 2:
             assert "launcher holds its lock" in err
         else:
@@ -2978,8 +2991,40 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         assert str(review) in out
         assert run_id in out
         assert "--timeout-s=42.5" in out
+        assert "--launcher-wait-s=7.5" in out
     else:
         assert "retry post-run" not in out
+
+
+def test_post_run_launcher_wait_zero_is_passed_without_a_wait_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = tmp_path / "scripted run"
+    checkout = run_dir / "scripted"
+    run_id = "20261202_12345678"
+    values, policy = settings(
+        "--post-run-mode", "auto", "--post-run-launcher-wait-s", "0",
+        "--repository", "unused", "--run-dir", str(run_dir),
+        "--hub-name", "scripted", "--account", "test", "--issue", "1024",
+    )  # fmt: skip
+    run = START.Run(values, policy, run_dir, checkout, "scripted")
+    run.run_id = run_id
+    run.hub = object()
+    run.status = {"workflow": {"run_id": run_id, "status": "done"}}
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+    START.review_after_shutdown(run)
+
+    assert len(calls) == 1
+    assert calls[0][-1] == "--launcher-wait-s=0"
+    out = capsys.readouterr().out
+    assert "starting post-run review" in out
+    assert "post-run will wait" not in out
 
 
 def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
