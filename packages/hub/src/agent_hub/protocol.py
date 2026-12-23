@@ -1342,7 +1342,9 @@ def _validate(model: type[Any], payload: Any) -> Any:
         raise ProtocolError(InvalidParamsError(message=_first_error(exc))) from exc
 
 
-def _first_error(exc: ValidationError) -> str:
-    first = exc.errors(include_input=False, include_context=False)[0]
-    location = ".".join(str(part) for part in first["loc"])
-    return f"{location}: {first['msg']}" if location else first["msg"]
+def _first_error(exc: ValidationError | ValueError) -> str:
+    if isinstance(exc, ValidationError):
+        first = exc.errors(include_input=False, include_context=False)[0]
+        location = ".".join(str(part) for part in first["loc"])
+        return f"{location}: {first["msg"]}" if location else first["msg"]
+    return str(exc)
