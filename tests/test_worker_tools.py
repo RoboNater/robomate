@@ -486,7 +486,7 @@ async def test_worker_mcp_tool_boundary_writes_telemetry(tmp_path: Path) -> None
 async def test_worker_get_role_guide_telemetry_carries_the_guide_digest(
     tmp_path: Path,
 ) -> None:
-    """#814: a worker's guide fetch names the text the bridge received."""
+    """#814/#927: a worker's guide fetch names its role, page and received text."""
 
     telemetry_path = tmp_path / "worker.jsonl"
     settings = WorkerSettings(
@@ -499,17 +499,104 @@ async def test_worker_get_role_guide_telemetry_carries_the_guide_digest(
     client._joined = True
     guide = guide_text("# Implementer\n")
     client.get_role_guide = AsyncMock(return_value=guide)  # type: ignore[method-assign]
+    client.get_role_guide_full = AsyncMock(return_value=guide)  # type: ignore[method-assign]
     server = create_worker_mcp(client)
 
     result = await server.call_tool("get_role_guide", {"role": "implementer"})
+    paged = await server.call_tool("get_role_guide", {"role": " implementer ", "page": 1})
 
     assert isinstance(result, tuple) and result[1] == {"result": "# Implementer\n"}
-    success = next(
+    assert isinstance(paged, tuple) and paged[1]["result"].startswith("Page 1/1\n")
+    successes = [
         record
         for record in _bridge_rows(telemetry_path)
         if record.get("tool") == "get_role_guide" and record.get("phase") == "success"
+    ]
+    expected = hashlib.sha256(guide.encode("utf-8")).hexdigest()
+    assert len(successes) == 2
+    unpaged_record, paged_record = successes
+    assert unpaged_record.get("guide_sha256") == expected
+    assert unpaged_record.get("role") == "implementer"
+    assert "page" not in unpaged_record
+    assert paged_record.get("guide_sha256") == expected
+    assert paged_record.get("role") == "implementer"
+    assert paged_record.get("page") == 1
+
+
+async def test_worker_get_role_guide_page_render_failure_is_error_telemetry(
+    tmp_path: Path,
+) -> None:
+    """#927 r1-1: an out-of-range page is an observed error, not a success."""
+
+    telemetry_path = tmp_path / "worker.jsonl"
+    settings = WorkerSettings(
+        hub_url="http://hub.example",
+        token="tok",
+        agent_name="bob",
+        telemetry_log=telemetry_path,
     )
-    assert success["guide_sha256"] == hashlib.sha256(guide.encode("utf-8")).hexdigest()
+    client = WorkerHubClient(settings)
+    client._joined = True
+    client.get_role_guide_full = AsyncMock(  # type: ignore[method-assign]
+        return_value=guide_text("# One page\n")
+    )
+    server = create_worker_mcp(client)
+
+    with pytest.raises(ToolError, match="page exceeds guide page count"):
+        await server.call_tool("get_role_guide", {"role": "implementer", "page": 2})
+
+    finishes = [
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("event") == "tool_call"
+        and record.get("tool") == "get_role_guide"
+        and record.get("phase") in {"success", "error"}
+    ]
+    assert len(finishes) == 1
+    error = finishes[0]
+    assert error.get("phase") == "error"
+    assert error.get("role") == "implementer"
+    assert error.get("page") == 2
+    assert error.get("error_type") == "ValueError"
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_worker_get_role_guide_error_telemetry_carries_role(
+    app: FastAPI, tmp_path: Path
+) -> None:
+    """#927: a failed worker guide fetch names the validated role it requested."""
+
+    telemetry_path = tmp_path / "worker.jsonl"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        bob = WorkerHubClient(
+            WorkerSettings.unjoined(
+                cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}
+            ),
+            http,
+        )
+        server = create_worker_mcp(bob)
+        try:
+            joined = await server.call_tool("join", {"name": "bob", "role": "implementer"})
+            assert isinstance(joined, tuple)
+            with pytest.raises(ToolError, match="not found"):
+                await server.call_tool("get_role_guide", {"role": " denise "})
+        finally:
+            await bob.close()
+
+    error = next(
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("tool") == "get_role_guide" and record.get("phase") == "error"
+    )
+    assert error.get("role") == "denise"
+    assert "page" not in error
 
 
 @pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
@@ -540,20 +627,30 @@ async def test_orchestrator_get_role_guide_telemetry_digests_the_full_guide(
         try:
             joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
             assert isinstance(joined, tuple) and joined[1]["status"] == "registered"
-            result = await server.call_tool("get_role_guide", {"role": "orchestrator", "page": 1})
-            assert isinstance(result, tuple)
+            pages = 0
+            while True:
+                pages += 1
+                result = await server.call_tool(
+                    "get_role_guide", {"role": "orchestrator", "page": pages}
+                )
+                assert isinstance(result, tuple)
+                header = result[1]["result"].split("\n", 1)[0]
+                if pages >= int(header.split("/")[1]):
+                    break
         finally:
             await alice.close()
 
     expected = hashlib.sha256(
         bytes(guide_response(guides, "orchestrator", forge="github").body)
     ).hexdigest()
-    success = next(
+    successes = [
         record
         for record in _bridge_rows(telemetry_path)
         if record.get("tool") == "get_role_guide" and record.get("phase") == "success"
-    )
-    assert success["guide_sha256"] == expected
+    ]
+    assert [record.get("role") for record in successes] == ["orchestrator"] * pages
+    assert [record.get("page") for record in successes] == list(range(1, pages + 1))
+    assert all(record.get("guide_sha256") == expected for record in successes)
 
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
