@@ -1,0 +1,54 @@
+# Lane 4 live checks: #664, #946 and #1032 (2026-12-22)
+
+Operator-authorized, assistant-run session under WSL2 (Ubuntu 24.04.2 LTS, kernel 6.18.58.1), with the Windows checks on native Windows 10.0.26300. The runs used the disposable `RoboNater/robo-agents-sandbox` repository. Run IDs carry the UTC date, 2026-12-23.
+
+| Issue | Outcome |
+|---|---|
+| #664 Work left running after a tree kill | Devin passes on Linux and native Windows. All five harnesses are now measured on both hosts |
+| #946 Bridge revision mismatch warning | All three items pass |
+| #1032 Claude Code post-run review reads run evidence | The strict Linux `jq` check passes |
+
+## #664: Devin process trees
+
+Devin ran a heartbeat command in the foreground of a disposable worktree. It was stopped after at least five beats and inspected 10 s and 30 s later.
+
+| Host | Stop | Beats at stop / +10 s / +30 s | Survivors at +10 s / +30 s |
+|---|---|---|---|
+| Linux, 3000.18.2 | Process-group kill alone, for comparison | 5 / 15 / 35 | 1 / 1 |
+| Linux, 3000.18.2 | Shipped stop, which also ends collected descendants | 5 / 5 / 5 | 0 / 0 |
+| Native Windows, 3000.11.3 | Shipped stop: `start_in_job`, then `stop_named_job` | 7 / 7 / 7 | 0 / 0 of 9 |
+
+- **Executable:** `~/.local/bin/devin` on Linux and `%LOCALAPPDATA%\devin\cli\bin\devin.exe` on Windows. Neither is a shell shim.
+- **Linux tree:** `devin` starts `devin acp --process-model=in-process`, which starts `robomate mcp` and the tool shell. The shell has its own session, so a process-group kill alone misses it.
+- **Host daemon:** none took part. Devin has a daemon mode (`--process-model=daemon`), which wasn't used or tested.
+
+The other four harnesses passed earlier: Linux in [session 1](lane4-session1-gitlab-box-20261207.md) and native Windows in [session 2](lane4-session2-windows-20261215.md).
+
+## #946: Bridge revision mismatch
+
+Run `20261223_1023631a` had a deliberate skew. The hub ran from `53d256998045c4816ea1e3cb0b375ab76ff0836e`, and all three bridges ran the installed `f567972a9e838304452962b6e223cecbf443b643`.
+
+| Item | Observed |
+|---|---|
+| `manifest.json` | `bridges.alice`, `bridges.bob` and `bridges.charlie` each record revision `f567972a…`; `git_revision` is `53d25699…` |
+| `hub.log` | A `bridge revision mismatch` warning for alice's join and for bob's and charlie's registrations |
+| Join payload | `bridge_compatibility.warning` was set in the joins of alice (Claude Code) and charlie (Codex). Bob's Devin payload wasn't inspected |
+
+The hub log line reads:
+
+```text
+Worker charlie registration: bridge revision mismatch (bridge f567972a9e838304452962b6e223cecbf443b643, hub 53d256998045c4816ea1e3cb0b375ab76ff0836e). Ask the operator to verify the bridge install matches the hub
+```
+
+The result schemas matched, so `status` stayed `compatible` and the run finished normally.
+
+## #1032: Strict Linux post-run review
+
+Claude Code 2.1.357 (`claude-haiku-5-5`) reviewed run `20261223_ab5c6fd0` with robomate `f567972a9e838304452962b6e223cecbf443b643`. Both reviews recorded `isolation: strict` and `sandbox_check: passed`.
+
+| Review | `jq` on run evidence | Denied commands | Outcome |
+|---|---|---|---|
+| First | Not used, so it doesn't count | 0 | `completed` |
+| Rerun | `jq -c 'select(.tool=="submit_result")'` on the alice, bob and charlie bridge logs; all allowed | 0 | `completed` |
+
+The rerun's prompt asked for those three queries, because the default prompt hadn't led the reviewer to use `jq`. The issue's optional standalone reproduction wasn't run.
