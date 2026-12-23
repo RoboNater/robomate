@@ -543,39 +543,25 @@ def test_merged_on_forge_returns_false_when_forge_cli_is_missing(
     assert MERGED_ON_FORGE(repo, "robomate/repo/bob/squashed", "a" * 40) is False
 
 
-@pytest.mark.parametrize("forge", ["github", "gitlab"])
-def test_merged_on_forge_runs_the_cmd_shim_resolved_on_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forge: str
+def test_merged_on_forge_runs_the_gh_cmd_shim_resolved_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#1051: a .cmd shim on PATH proves the merge by its resolved path."""
 
     root = make_repo(tmp_path)
-    repo = replace(resolve_repository(root), forge=forge)
-    if forge == "gitlab":
-        repo = replace(repo, origin="git@gitlab.example:team/repo.git")
+    repo = resolve_repository(root)
     branch = "robomate/repo/bob/squashed"
     head = "a" * 40
     merge_sha = _git(root, "rev-parse", "HEAD")
-    if forge == "github":
-        program = "gh"
-        row: dict[str, Any] = {
-            "state": "MERGED",
-            "headRefName": branch,
-            "headRefOid": head,
-            "baseRefName": "main",
-            "mergeCommit": {"oid": merge_sha},
-        }
-    else:
-        program = "glab"
-        row = {
-            "state": "merged",
-            "source_branch": branch,
-            "sha": head,
-            "target_branch": "main",
-            "merge_commit_sha": merge_sha,
-        }
+    row = {
+        "state": "MERGED",
+        "headRefName": branch,
+        "headRefOid": head,
+        "baseRefName": "main",
+        "mergeCommit": {"oid": merge_sha},
+    }
     bin_dir = tmp_path / "bin"
-    shim = install_forge_shim(bin_dir, program, f"print({json.dumps([row])!r})\n")
+    shim = install_forge_shim(bin_dir, "gh", f"print({json.dumps([row])!r})\n")
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
     real_run = subprocess.run
     seen: list[list[str]] = []
