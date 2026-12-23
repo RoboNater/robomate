@@ -32,14 +32,16 @@ PACKAGE_SOURCES = sorted((ROOT / "packages").glob("*/src/**/*.py"))
 
 SUBPROCESS_CALLS = frozenset({"run", "Popen", "check_output", "check_call", "call"})
 ASYNCIO_CALLS = frozenset({"create_subprocess_exec", "create_subprocess_shell"})
-# ``run``/``check_output``/``check_call`` accept ``input=`` and turn it into
-# ``stdin=PIPE`` (passing both ``input`` and ``stdin`` is a ValueError), so a
-# non-None ``input=`` already keeps the child off the parent's stdin.
-# ``Popen``/``call``/the asyncio spawners accept no ``input=``.
-INPUT_FORCES_STDIN_PIPE = frozenset({"run", "check_output", "check_call"})
 # ``path:line`` -> one-line reason. Keyed by line so a moved call fails the
-# test (as a stale entry) instead of silently staying exempt.
+# test (as a stale entry) instead of silently staying exempt. An ``input=``
+# keyword never substitutes for ``stdin=`` here: ``run(input=payload)`` only
+# forces ``stdin=PIPE`` when ``payload`` is not None at runtime, and
+# ``check_call``/``call``/``Popen`` reject ``input=`` outright (r1-1).
 STDIN_EXEMPTIONS = {
+    "packages/cli/src/robomate/certify.py:244": (
+        "`input=body` with `body: bytes` makes `subprocess.run` set "
+        "`stdin=PIPE`; passing `stdin=` alongside `input=` is a ValueError"
+    ),
     "packages/cli/src/robomate/cli.py:2540": (
         "operator-only `agent replace --relaunch` runs from the operator "
         "terminal, never inside the MCP stdio bridge, and inherits that "
@@ -132,8 +134,10 @@ def missing_stdin_calls(source: str) -> list[tuple[int, str]]:
 
     ``stdin=`` must be visible at the call site: ``stdin=None`` inherits the
     parent's stdin and a ``**`` unpacking proves nothing, so neither counts.
-    For the ``run`` family a non-None ``input=`` counts instead, because
-    ``subprocess.run`` turns it into ``stdin=PIPE``.
+    An ``input=`` keyword never counts either (r1-1): ``run(input=payload)``
+    forces ``stdin=PIPE`` only when ``payload`` is not None at runtime, and
+    ``check_call``/``call``/``Popen`` reject ``input=`` outright. A call that
+    legitimately cannot take ``stdin=`` belongs in ``STDIN_EXEMPTIONS``.
     """
 
     tree = ast.parse(source)
@@ -149,12 +153,6 @@ def missing_stdin_calls(source: str) -> list[tuple[int, str]]:
             keyword.arg: keyword.value for keyword in node.keywords if keyword.arg is not None
         }
         if "stdin" in supplied and not _is_none_constant(supplied["stdin"]):
-            continue
-        if (
-            target.split(".", 1)[1] in INPUT_FORCES_STDIN_PIPE
-            and "input" in supplied
-            and not _is_none_constant(supplied["input"])
-        ):
             continue
         missing.append((node.lineno, target))
     return missing
@@ -174,7 +172,9 @@ subprocess.run(["x"], stdin=subprocess.DEVNULL)
 subprocess.run(["x"], stdin=None)
 subprocess.run(["x"], **options)
 subprocess.run(["x"], input=b"data")
+subprocess.run(["x"], input=payload)
 subprocess.check_output(["x"], input="data")
+subprocess.check_call(["x"], input=b"data")
 subprocess.run(["x"], input=None)
 subprocess.call(["x"], input=b"data")
 Popen(["x"])
@@ -188,10 +188,14 @@ run(["x"])
         (6, "subprocess.run"),
         (8, "subprocess.run"),
         (9, "subprocess.run"),
-        (12, "subprocess.run"),
-        (13, "subprocess.call"),
-        (14, "subprocess.Popen"),
-        (16, "asyncio.create_subprocess_exec"),
+        (10, "subprocess.run"),
+        (11, "subprocess.run"),
+        (12, "subprocess.check_output"),
+        (13, "subprocess.check_call"),
+        (14, "subprocess.run"),
+        (15, "subprocess.call"),
+        (16, "subprocess.Popen"),
+        (18, "asyncio.create_subprocess_exec"),
     ]
 
 
@@ -218,7 +222,6 @@ def test_every_package_subprocess_call_passes_stdin() -> None:
     offenders = [offender for offender in raw if offender.split(": ", 1)[0] not in STDIN_EXEMPTIONS]
     assert not offenders and not stale, (
         "subprocess call in packages/*/src without stdin=; pass "
-        "stdin=subprocess.DEVNULL (a non-None input= on run/check_output/"
-        "check_call already forces stdin=PIPE), or record a one-line "
+        "stdin=subprocess.DEVNULL, or record a one-line "
         "exemption in STDIN_EXEMPTIONS (#950):\n" + "\n".join([*offenders, *stale])
     )
