@@ -1523,7 +1523,8 @@ exact-session remedy. The per-harness adapter contract is:
 | Claude Code | Join or continuation is the first prompt | The launcher chooses the exact UUID | Supported: `--strict-mcp-config` with no MCP config |
 | Codex | Join or continuation is the first prompt | This launch's new rollout under `CODEX_HOME/sessions`; otherwise the operator's ID | Supported: `mcp_servers.robomate.enabled=false` |
 | OpenCode | Join or continuation is the first prompt | No automatic capture; the operator supplies the exact ID (`opencode session list`) | Supported: the robomate server is disabled in `OPENCODE_CONFIG_CONTENT` (2.x proof) |
-| AntiGravity and Devin CLI | The launcher prints the join or continuation for the operator; resume opens the exact conversation | No automatic capture; the operator supplies the exact ID from the harness session list (a headless Devin launch reads its ATIF export) | Refused until a tested per-launch switch disables the effective robomate MCP entry; reopen in a separate profile |
+| AntiGravity | The launcher prints the join or continuation for the operator; resume opens the exact conversation | No automatic capture; the operator supplies the exact ID from the harness session list | Refused until a tested per-launch switch disables the effective robomate MCP entry; reopen in a separate profile |
+| Devin CLI | The launcher prints the join or continuation for the operator; resume opens the exact conversation | This launch's new session in `devin list`, or a headless launch's ATIF export; otherwise the operator's ID | Refused until a tested per-launch switch disables the effective robomate MCP entry; reopen in a separate profile |
 | Cline and Devin Local | No launcher adapter: hand-start and paste the join or continuation | — | No launcher adapter |
 
 `docs/development/agent-recovery.md#adapter-matrix` carries the operator commands and

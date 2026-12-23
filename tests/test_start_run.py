@@ -2432,8 +2432,27 @@ def test_user_level_mcp_presence(
 
 
 def test_uncheckable_harness_warns(capsys: pytest.CaptureFixture[str]) -> None:
-    START.check_mcp_entry("devin")
+    START.check_mcp_entry("cline")
     assert "warning" in capsys.readouterr().err
+
+
+def test_devin_mcp_entry_is_checked_like_the_other_harnesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Devin loads the user entry robomate installs, so its absence refuses (#663)."""
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / ".config"))
+    with pytest.raises(ValueError, match="robomate install devin"):
+        START.check_mcp_entry("devin", mode="cli")
+    config = tmp_path / ".config" / "devin" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"mcpServers": {"robomate": {"command": sys.executable, "args": []}}}),
+        encoding="utf-8",
+    )
+    START.check_mcp_entry("devin", mode="cli")
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize(

@@ -18,7 +18,7 @@ from robomate.mcp_discovery import (
 )
 from robomate.mcp_timeouts import timeout_problems
 
-_CHECKED_HARNESSES = {"codex", "claude-code", "opencode", "antigravity"}
+_CHECKED_HARNESSES = {"codex", "claude-code", "opencode", "antigravity", "devin"}
 
 
 def check(harness: str, mode: str | None = None) -> None:

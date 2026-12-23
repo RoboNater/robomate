@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import ctypes
 import io
+import itertools
 import json
 import os
 import re
@@ -240,10 +241,14 @@ _OPENCODE_ID = re.compile(r'"sessionI[Dd]"\s*:\s*"(ses_[A-Za-z0-9]+)"')
 _AGY_ID = re.compile(
     r'"(?:conversation_?[iI][dD]|conversationID|session_?[iI][dD]|sessionID)"\s*:\s*"([^"\s]{6,128})"'
 )
-# Unverified until a live run (#224): Devin's print output has no documented
-# format, and a hub tool result relayed there can carry robomate's own
-# session_id, so only the top level of its ATIF export is trusted.
+# Devin's print output is the reply text alone, and a hub tool result relayed
+# there can carry robomate's own session_id, so only the top level of its ATIF
+# export and its own session list are trusted (#663, measured on 3000.18.2).
 _DEVIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,127}")
+#: One ``devin list`` read, and how often and how many times a launch repeats it.
+DEVIN_LIST_TIMEOUT_S = 10.0
+DEVIN_CAPTURE_POLL_S = 2.0
+DEVIN_CAPTURE_POLLS = 30
 
 
 class Stop(Exception):
@@ -411,6 +416,55 @@ def exported_conversation(base: list[str]) -> str | None:
         return None
     found = export.get("session_id") if isinstance(export, dict) else None
     return found if isinstance(found, str) and _DEVIN_ID.fullmatch(found) else None
+
+
+def devin_sessions(
+    argv: list[str], cwd: str | Path, environment: Mapping[str, str]
+) -> set[str] | None:
+    """The sessions Devin itself lists for ``cwd``, or ``None`` when it cannot say (#663).
+
+    ``argv`` is a Devin launch; the words before its first flag are the program.
+    """
+
+    program = list(itertools.takewhile(lambda word: not word.startswith("-"), argv))
+    try:
+        listed = subprocess.run(
+            [*program, "list", "--format", "json"],
+            cwd=cwd,
+            env=dict(environment),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=DEVIN_LIST_TIMEOUT_S,
+            check=True,
+        )
+        rows = json.loads(listed.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    here = Path(cwd).resolve()
+    return {
+        row["id"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and _DEVIN_ID.fullmatch(row["id"])
+        and isinstance(row.get("working_directory"), str)
+        and Path(row["working_directory"]).resolve() == here
+    }
+
+
+def devin_conversation(
+    before: set[str] | None, argv: list[str], cwd: str | Path, environment: Mapping[str, str]
+) -> str | None:
+    """The one session created in ``cwd`` since ``before``; anything else is no capture."""
+
+    if before is None:
+        return None
+    created = (devin_sessions(argv, cwd, environment) or set()) - before
+    return created.pop() if len(created) == 1 else None
 
 
 def log_session(path: Path, **fields: object) -> None:
@@ -770,6 +824,8 @@ class Launcher:
                 trace = PermissionTrace(trace_path, launch_id)
             except OSError:
                 say("permission trace creation failed; local permission observation unavailable")
+        devin_capture = self.harness == "devin" and self.conversation is None
+        devin_before = devin_sessions(argv, cwd, environment) if devin_capture else None
         if os.name != "nt":
             environment[HARNESS_GROUP_ENV] = launch_id
         self.stopped_tree = {}
@@ -813,6 +869,15 @@ class Launcher:
         # shell) cannot hold recovery up after the harness itself exits.
         observation: list[tuple[str | None, ProviderSignature | None]] = []
         self.provider_observation = None
+        child_exited = threading.Event()
+        watcher: threading.Thread | None = None
+        if devin_before is not None:
+            watcher = threading.Thread(
+                target=self.watch_devin_sessions,
+                args=(devin_before, argv, cwd, environment, child_exited),
+                daemon=True,
+            )
+            watcher.start()
         relay = threading.Thread(
             target=self.relay, args=(self.child.stdout, observation), daemon=True
         )
@@ -882,13 +947,46 @@ class Launcher:
         relay.join(RELAY_GRACE_S)
         if not relay.is_alive():
             self.provider_observation = list(observation)
+        child_exited.set()
+        if watcher is not None:
+            watcher.join(DEVIN_LIST_TIMEOUT_S)
         if self.conversation is None and self.harness == "devin":
-            found = exported_conversation(self.base)
+            # Devin writes its export only when a turn ends, so a stopped or
+            # crashed turn is found in its session list instead (#663).
+            found = exported_conversation(self.base) or devin_conversation(
+                devin_before, argv, cwd, environment
+            )
             if found is not None:
-                self.conversation = found
-                self.log("conversation")
-                say(f"conversation {found}")
+                self.record_conversation(found)
         return code
+
+    def record_conversation(self, found: str) -> None:
+        self.conversation = found
+        self.log("conversation")
+        with contextlib.suppress(OSError, UnicodeError):
+            say(f"conversation {found}")
+
+    def watch_devin_sessions(
+        self,
+        before: set[str],
+        argv: list[str],
+        cwd: Path,
+        environment: Mapping[str, str],
+        child_exited: threading.Event,
+    ) -> None:
+        """Record a new Devin session while its first turn runs (#663).
+
+        The turn of a joined agent lasts the whole run, and the ID must
+        outlive a launcher that is killed with it.
+        """
+
+        for _ in range(DEVIN_CAPTURE_POLLS):
+            if child_exited.wait(DEVIN_CAPTURE_POLL_S):
+                return
+            found = devin_conversation(before, argv, cwd, environment)
+            if found is not None:
+                self.record_conversation(found)
+                return
 
     def relay(
         self,
@@ -935,10 +1033,7 @@ class Launcher:
             if self.conversation is None:
                 found = conversation_in(self.harness, line)
                 if found is not None:
-                    self.conversation = found
-                    self.log("conversation")
-                    with contextlib.suppress(OSError, UnicodeError):
-                        say(f"conversation {found}")
+                    self.record_conversation(found)
 
     def stop_child(self, *, wait: bool) -> None:
         """Terminate this launcher's own harness child, killing it after 10 s.
