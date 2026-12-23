@@ -3293,8 +3293,8 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         }
         assert "opening the post-run review follow-up" in out
         assert "Follow-up opened" in out
-        suffix = ".cmd" if os.name == "nt" else ".sh"
-        followup_script = run_dir / "launch" / f"follow-up{suffix}"
+        primary_suffix = ".ps1" if os.name == "nt" else ".sh"
+        followup_script = run_dir / "launch" / f"follow-up{primary_suffix}"
         assert followup_script.is_file()
         content = followup_script.read_text(encoding="utf-8-sig")
         assert "'ask'" in content and "'post-run'" in content and f"'{checkout}'" in content
@@ -3303,10 +3303,11 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         assert not followup.exists()
     if skip or review_exit:
         assert "retry post-run with " in out
-        suffix = ".cmd" if os.name == "nt" else ".sh"
-        post_script = run_dir / "launch" / f"post-run{suffix}"
+        primary_suffix = ".ps1" if os.name == "nt" else ".sh"
+        post_script = run_dir / "launch" / f"post-run{primary_suffix}"
         assert post_script.is_file()
-        assert "retry post-run with " in out and str(post_script) in out
+        printed_script = post_script.with_suffix(".cmd") if os.name == "nt" else post_script
+        assert "retry post-run with " in out and str(printed_script) in out
         content = post_script.read_text(encoding="utf-8-sig")
         assert "'--timeout-s=42.5'" in content
         assert "'--launcher-wait-s=1.999999'" in content
@@ -3385,10 +3386,11 @@ def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
     out = capsys.readouterr().out
     assert "follow-up interrupted" in out
     assert "reopen the follow-up with " in out
-    suffix = ".cmd" if os.name == "nt" else ".sh"
-    followup_script = run_dir / "launch" / f"follow-up{suffix}"
+    primary_suffix = ".ps1" if os.name == "nt" else ".sh"
+    followup_script = run_dir / "launch" / f"follow-up{primary_suffix}"
     assert followup_script.is_file()
-    assert "reopen the follow-up with " in out and str(followup_script) in out
+    printed_script = followup_script.with_suffix(".cmd") if os.name == "nt" else followup_script
+    assert "reopen the follow-up with " in out and str(printed_script) in out
     content = followup_script.read_text(encoding="utf-8-sig")
     assert "'ask'" in content and "'post-run'" in content
     assert f"'{checkout}'" in content and f"'{run_id}'" in content
