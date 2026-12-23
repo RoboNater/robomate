@@ -190,6 +190,15 @@ def _policy_review_fix(
     return None
 
 
+def _flat_cline_entry(entry: Settings) -> Settings:
+    """Cline 4.x nests the launch fields under `transport`, and reads both forms."""
+    transport = entry.get("transport")
+    if not isinstance(transport, dict) or transport.get("type") != "stdio":
+        return entry
+    outer = {key: value for key, value in entry.items() if key != "transport"}
+    return {key: value for key, value in transport.items() if key != "type"} | outer
+
+
 def _read(location: Location, harness: str) -> ConfigEntry:
     try:
         config = location.config()
@@ -201,6 +210,8 @@ def _read(location: Location, harness: str) -> ConfigEntry:
                 raise ValueError("both OpenCode 1.x and 2.x define robomate in this source")
             if old is not None:
                 return ConfigEntry(location, config, old, alternate)
+        if harness == "cline" and isinstance(entry, dict):
+            entry = _flat_cline_entry(entry)
         return ConfigEntry(location, config, entry)
     except (OSError, ValueError) as exc:
         return ConfigEntry(location, {}, None, error=str(exc))
@@ -845,7 +856,11 @@ def _audit_config(
     report.version = version
     if version is None:
         report.verdict = "NOT DETECTED"
-        report.cause = f"{HARNESSES[harness].command} is not on PATH"
+        report.cause = (
+            "code is not on PATH, or VS Code has no Cline extension"
+            if harness == "cline"
+            else f"{HARNESSES[harness].command} is not on PATH"
+        )
         return report
     scopes = supported_scopes(harness, version)
     if not scopes:

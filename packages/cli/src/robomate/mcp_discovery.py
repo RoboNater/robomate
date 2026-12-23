@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -21,6 +22,7 @@ OPENCODE_V1 = ("mcp", "robomate")
 OPENCODE_V2 = ("mcp", "servers", "robomate")
 MCP_SERVERS = ("mcpServers", "robomate")
 CODEX_SERVERS = ("mcp_servers", "robomate")
+CLINE_EXTENSION = "saoudrizwan.claude-dev"
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,7 @@ HARNESSES = {
     "opencode": Harness("opencode", "certification target", (1, 2)),
     "antigravity": Harness("agy", "certification target", (1,)),
     "devin": Harness("devin", "provisional CLI / Local attempt", (3000,)),
-    "cline": Harness("code", "IDE attempt", (3,)),
+    "cline": Harness("code", "IDE attempt", (3, 4)),
 }
 
 
@@ -58,6 +60,37 @@ def cline_path() -> Path | None:
             raise ValueError("CLINE_MCP_SETTINGS_PATH must name the absolute IDE settings file")
         return path
     return None
+
+
+def _vscode_user_dir() -> Path:
+    settings = cline_path()
+    if settings is not None and settings.parent.parent.parent.name == "globalStorage":
+        # Cline 3.x keeps its settings inside the VS Code user directory.
+        return settings.parents[3]
+    home = Path.home()
+    if os.name == "nt":
+        base = home_dir("APPDATA", home / "AppData/Roaming")
+    elif sys.platform == "darwin":
+        base = home / "Library/Application Support"
+    else:
+        base = home_dir("XDG_CONFIG_HOME", home / ".config")
+    return base / "Code/User"
+
+
+def _cline_profile_version() -> str:
+    """Cline's version when only a named VS Code profile has it.
+
+    `code --list-extensions` with a scratch user data directory lists the default
+    profile alone, so read the named profiles' extension lists directly.
+    """
+    versions = set()
+    for listing in sorted((_vscode_user_dir() / "profiles").glob("*/extensions.json")):
+        for item in json.loads(listing.read_text(encoding="utf-8")):
+            if item["identifier"]["id"].lower() == CLINE_EXTENSION:
+                versions.add(item["version"])
+    if len(versions) > 1:
+        raise ValueError(f"VS Code profiles have different Cline versions: {sorted(versions)}")
+    return versions.pop() if versions else ""
 
 
 def _opencode_paths(directory: Path) -> list[Path]:
@@ -155,10 +188,15 @@ def version_for(harness: str) -> tuple[int, int, int] | None:
             (
                 line.split("@", 1)[1]
                 for line in output.splitlines()
-                if line.lower().startswith("saoudrizwan.claude-dev@")
+                if line.lower().startswith(f"{CLINE_EXTENSION}@")
             ),
             "",
         )
+        if not output:
+            try:
+                output = _cline_profile_version()
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                raise ValueError(f"could not read Cline from the VS Code profiles: {exc}") from exc
         if not output:
             return None
     match = re.search(r"(?<![\w.])(\d+)\.(\d+)(?:\.(\d+))?", output.lstrip("vV"))

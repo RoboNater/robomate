@@ -423,6 +423,69 @@ def test_versioned_scope_detection(
     assert mcp_discovery.supported_scopes(harness, version) == scopes
 
 
+@pytest.mark.parametrize("profiles", [["4.1.30"], ["4.1.30"] * 2, ["3.82.0", "4.1.30"], []])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_cline_in_a_named_vs_code_profile(
+    home: Path, monkeypatch: pytest.MonkeyPatch, profiles: list[str], legacy: bool
+) -> None:
+    """The isolated extension listing shows only the default profile (#663)."""
+    monkeypatch.setattr(shutil, "which", lambda command, **_: command)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, "unrelated.id@1.2.3\n", ""),
+    )
+    if legacy:
+        user = home / "custom/User"
+        settings = user / "globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"
+        monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(settings))
+    else:
+        for variable in ("APPDATA", "XDG_CONFIG_HOME"):
+            monkeypatch.setenv(variable, str(home / "config"))
+        monkeypatch.setattr(sys, "platform", "win32" if os.name == "nt" else "linux")
+        user = home / "config/Code/User"
+    other = {"identifier": {"id": "unrelated.id"}, "version": "1.2.3"}
+    for index, version in enumerate(profiles):
+        listing = user / f"profiles/p{index}/extensions.json"
+        listing.parent.mkdir(parents=True)
+        cline = {"identifier": {"id": "saoudrizwan.claude-dev"}, "version": version}
+        listing.write_text(json.dumps([other, cline]), encoding="utf-8")
+
+    if len(set(profiles)) > 1:
+        with pytest.raises(ValueError, match="different Cline versions"):
+            mcp_discovery.version_for("cline")
+    else:
+        assert mcp_discovery.version_for("cline") == ((4, 1, 30) if profiles else None)
+
+
+def test_undetected_cline_does_not_blame_path_alone(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: None)
+    assert install.audit_install("cline", home, None) is None
+    assert "VS Code has no Cline extension" in capsys.readouterr().out
+
+
+def test_cline_4_nested_entry_is_current(
+    fake_bridge: Catalog, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cline 4.x moves the launch fields under `transport` when it migrates (#663)."""
+    monkeypatch.setattr(install, "version_for", lambda _: (4, 1, 30))
+    path = home / ".cline/data/settings/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(path))
+    assert _run("cline") == 0
+    config = Snapshot.read(path).config()
+    entry = config["mcpServers"]["robomate"]
+    transport = {"type": "stdio", "command": entry.pop("command"), "args": entry.pop("args")}
+    entry["transport"] = transport
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert install.audit_install("cline", home, None) is True
+
+    transport["cwd"] = str(home)
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert install.audit_install("cline", home, None) is False
+
+
 def test_provisional_adapters(
     fake_bridge: Catalog,
     home: Path,
