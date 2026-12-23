@@ -136,7 +136,7 @@ _ANTIGRAVITY = HarnessProfile(
     limits="Native Windows SSH support is unverified",
 )
 _DEVIN_CLI = HarnessProfile(
-    supported_client_range="Provisional; measured range pending",
+    supported_client_range="Provisional; holds measured on 3000.17.27 (Linux)",
     max_hold_s=FALLBACK_WAIT_S,
     user_config="~/.config/devin/mcp_config.json or %APPDATA%/devin/mcp_config.json",
     project_config=".devin/mcp_config.json",
@@ -145,7 +145,7 @@ _DEVIN_CLI = HarnessProfile(
     bridge_grants="Read its token and identity; connect to the hub",
     agent_grants="No per-launch token-directory deny in the dangerous launcher mode",
     continuation="Resume needs the recorded exact conversation ID",
-    limits="Long holds are unmeasured",
+    limits="Silent calls of up to 1800 s returned; native Windows holds are unmeasured",
 )
 HARNESS_PROFILES: Mapping[tuple[str, str], HarnessProfile] = {
     ("claude-code", "interactive"): _CLAUDE_INTERACTIVE,
