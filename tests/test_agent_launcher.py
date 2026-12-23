@@ -6677,6 +6677,30 @@ def test_post_run_launcher_wait_zero_refuses_immediately(
 
 
 @pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_omitted_launcher_wait_refuses_immediately(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+    monkeypatch.setattr(CLI, "time", clock)
+
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(["post-run"], programs=programs(area), reader=no_hub())
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert "waiting for" not in captured.out
+    assert clock.sleeps == []
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
 def test_post_run_launcher_wait_ctrl_c_exits_cleanly_with_the_refusal_guidance(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,

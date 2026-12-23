@@ -2014,7 +2014,7 @@ def review_after_shutdown(run: Run) -> None:
         if value := run.values[f"post_run_{option}"]:
             args.append(f"--{option.replace('_', '-')}={value}")
     wait_s = float(run.values["post_run_launcher_wait_s"])
-    args.append(f"--launcher-wait-s={wait_s:g}")
+    args.append(f"--launcher-wait-s={wait_s!r}")
     script = str(SCRIPTS / "agent-launcher.py")
     retry = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
     workflow = run.status.get("workflow")
@@ -2038,7 +2038,7 @@ def review_after_shutdown(run: Run) -> None:
         # The launcher checks the selected run's manifest and any standby locks.
         say(f"starting post-run review for {run.run_id}")
         if wait_s > 0:
-            say(f"post-run will wait up to {wait_s:g} s for the agent launchers to exit")
+            say(f"post-run will wait up to {wait_s!r} s for the agent launchers to exit")
         try:
             result = subprocess.run(
                 [sys.executable, script, *args],

@@ -2888,7 +2888,7 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         'post_run_model = "test-model"\npost_run_effort = "high"\n'
         'post_run_prompt_file = "prompt with spaces.md"\npost_run_lessons_issue = "#3"\n'
         'post_run_nits_issue = "#4"\npost_run_live_validation_issue = "#805"\n'
-        "post_run_timeout_s = 42.5\npost_run_launcher_wait_s = 7.5\n",
+        "post_run_timeout_s = 42.5\npost_run_launcher_wait_s = 1.999999\n",
     )
     values, policy = settings(
         "--config", str(config), "--repository", "unused", "--run-dir", str(run_dir),
@@ -2956,14 +2956,14 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
                 "--agent=fresh", "--harness=opencode", "--model=test-model", "--effort=high",
                 f"--prompt-file={tmp_path / 'prompt with spaces.md'}", "--lessons-issue=#3",
                 "--nits-issue=#4", "--live-validation-issue=#805", "--timeout-s=42.5",
-                "--launcher-wait-s=7.5",
+                "--launcher-wait-s=1.999999",
             ],
             "cwd": str(checkout),
             "pwd": str(checkout),
             "selection": None,
             "shutdown": "hub stopped",
         }  # fmt: skip
-        assert "post-run will wait up to 7.5 s for the agent launchers to exit" in out
+        assert "post-run will wait up to 1.999999 s for the agent launchers to exit" in out
         if review_exit == 2:
             assert "launcher holds its lock" in err
         else:
@@ -2991,7 +2991,7 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         assert str(review) in out
         assert run_id in out
         assert "--timeout-s=42.5" in out
-        assert "--launcher-wait-s=7.5" in out
+        assert "--launcher-wait-s=1.999999" in out
     else:
         assert "retry post-run" not in out
 
@@ -3021,7 +3021,7 @@ def test_post_run_launcher_wait_zero_is_passed_without_a_wait_log(
     START.review_after_shutdown(run)
 
     assert len(calls) == 1
-    assert calls[0][-1] == "--launcher-wait-s=0"
+    assert calls[0][-1] == "--launcher-wait-s=0.0"
     out = capsys.readouterr().out
     assert "starting post-run review" in out
     assert "post-run will wait" not in out
