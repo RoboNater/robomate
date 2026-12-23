@@ -162,8 +162,8 @@ def test_roundtrip_user_and_project_with_rules_and_idempotence(
     for root in install_skills.skill_roots(harness, project, project)["user"]:
         for name in install_skills.ALL_SKILLS:
             assert not install_skills._present(root / name)
-    rule = uninstall._rule_target(harness, "user", None, [user_cfg])
-    assert rule is not None and not rule.exists()
+    rules = uninstall._rule_targets(harness, "user", None, [user_cfg])
+    assert rules and not any(rule.exists() for rule in rules)
     assert _uninstall_backups()
 
     # Second run reports nothing to remove and exits 0
@@ -215,8 +215,8 @@ def test_roundtrip_user_and_project_with_rules_and_idempotence(
     if harness in {"codex", "opencode"}:
         assert (project / "AGENTS.md").read_text(encoding="utf-8") == pre_agents
     else:
-        proj_rule = uninstall._rule_target(harness, "project", project, [proj_cfg])
-        assert proj_rule is not None and not proj_rule.exists()
+        proj_rules = uninstall._rule_targets(harness, "project", project, [proj_cfg])
+        assert proj_rules and not any(rule.exists() for rule in proj_rules)
 
     if harness == "claude-code":
         local_settings = json.loads(
@@ -660,3 +660,23 @@ def test_partial_apply_with_error_reports_removed_with_errors(
     assert rc == 2
     assert "opencode (user): removed with errors" in out
     assert _parse_config(good) == {}
+
+
+def test_uninstall_removes_devin_user_rule_from_both_paths(
+    fake_bridge: Catalog, home: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (3000, 18, 2))
+    folder = _config_file("devin", "user", home, None).parent
+    own = "# My rules\n"
+    agents = _write(folder / "AGENTS.md", own)
+    old = _write(
+        folder / "rules/robomate.md",
+        f"{install._RULE_START}\n{install._RULE}\n{install._RULE_END}\n",
+    )
+    options: dict[str, Any] = {"list_only": False, "with_rules": True, "asserted": None}
+    assert install.run_install("devin", scope="user", **options) == 0
+    assert install._RULE in agents.read_text(encoding="utf-8")
+
+    assert uninstall.run_uninstall("devin", all_harnesses=False, scope="user", dry_run=False) == 0
+    assert agents.read_text(encoding="utf-8") == own
+    assert not old.exists()

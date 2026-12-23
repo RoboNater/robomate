@@ -815,6 +815,15 @@ if argv[:1] == ["models"]:
         raw = model.split("#", 1)[0] if isinstance(model, str) else ""
     print(raw)
     sys.exit(0)
+if argv == ["list", "--format", "json"]:
+    # Devin's own session list; FAKE_DEVIN_STORE holds the rows.
+    store = os.environ.get("FAKE_DEVIN_STORE")
+    if store and os.path.exists(store):
+        with open(store, encoding="utf-8") as stream:
+            print(stream.read())
+    else:
+        print("[]")
+    sys.exit(int(os.environ.get("FAKE_DEVIN_LIST_EXIT", "0")))
 if "mcp" in argv and "list" in argv and "--json" in argv:
     entries = json.loads(os.environ.get("FAKE_MCP_SERVERS", "[]"))
     if any("enabled=false" in word for word in argv) and not os.environ.get("FAKE_IGNORE_MCP_OFF"):
@@ -872,6 +881,17 @@ if bridge_join and telemetry:
                      "error": "this robomate bridge has no hub: unbound"})
     with open(telemetry, "a", encoding="utf-8") as stream:
         stream.write("".join(json.dumps(row) + "\\n" for row in rows))
+if created := json.loads(os.environ.get("FAKE_DEVIN_CREATES", "[]")):
+    store, listed = os.environ["FAKE_DEVIN_STORE"], []
+    if os.path.exists(store):
+        with open(store, encoding="utf-8") as stream:
+            listed = json.load(stream)
+    known = {row["id"] for row in listed}
+    listed += [{"id": row["id"], "working_directory": row.get("cwd", os.getcwd())}
+               for row in created if row["id"] not in known]
+    with open(store + ".new", "w", encoding="utf-8") as stream:
+        json.dump(listed, stream)
+    os.replace(store + ".new", store)
 export = os.environ.get("FAKE_EXPORT_ID")
 if export and "--export" in argv:
     with open(argv[argv.index("--export") + 1], "w", encoding="utf-8") as stream:
@@ -4712,6 +4732,96 @@ def test_interactive_codex_start_captures_its_conversation_for_resume_and_ask(
     assert launches(area)[1]["argv"][-4:] == ["resume", "--json", conversation, "-"]
     assert invoke(["ask", "bob", "--hub", str(area["checkout"])], programs=programs(area)) == 0
     assert launches(area)[2]["argv"][-1] == conversation
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_devin_records_its_session_when_the_turn_never_wrote_an_export(
+    area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interactive: bool
+) -> None:
+    """Devin exports only at turn end, so a crashed turn is found in its list (#663)."""
+
+    store = tmp_path / "devin sessions.json"
+    earlier = {"id": "older-crab", "working_directory": str(area["worktree"].resolve())}
+    store.write_text(json.dumps([earlier]), encoding="utf-8")
+    monkeypatch.setenv("FAKE_DEVIN_STORE", str(store))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_DEVIN_CREATES", json.dumps([{"id": "flowery-crab"}]))
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, active, active, released))
+    words = start_words(area, "bob", "implementer", "devin", *(["--interactive"] * interactive))
+
+    code = invoke(words, programs=programs(area), reader=hub, workspace=workspace_of(area))
+
+    recorded = [row for row in rows(area) if row["event"] == "conversation"]
+    assert [row["conversation_id"] for row in recorded] == ["flowery-crab"]
+    if interactive:
+        assert code == 1
+        assert recorded[0]["conversation_source"] == "devin session list"
+        resume = ["resume", "bob", "--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
+        assert invoke(resume, programs=programs(area), reader=snapshotting(hub)) == 0
+    else:
+        # The supervisor resumed the crashed turn by itself.
+        assert code == 0
+    argv = launches(area)[1]["argv"]
+    assert argv[argv.index("--resume") + 1] == "flowery-crab"
+
+
+@pytest.mark.parametrize("case", ["earlier", "foreign", "two", "unreadable"])
+def test_devin_never_takes_a_session_it_cannot_attribute(
+    area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    store = tmp_path / "devin sessions.json"
+    monkeypatch.setenv("FAKE_DEVIN_STORE", str(store))
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1"]))
+    created: list[dict[str, str]] = {
+        "earlier": [],
+        "foreign": [{"id": "other-crab", "cwd": str(tmp_path)}],
+        "two": [{"id": "first-crab"}, {"id": "second-crab"}],
+        "unreadable": [{"id": "flowery-crab"}],
+    }[case]
+    if case == "earlier":
+        row = {"id": "older-crab", "working_directory": str(area["worktree"].resolve())}
+        store.write_text(json.dumps([row]), encoding="utf-8")
+    if case == "unreadable":
+        monkeypatch.setenv("FAKE_DEVIN_LIST_EXIT", "1")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_DEVIN_CREATES", json.dumps(created))
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": [agent_row()]}))
+    words = start_words(area, "bob", "implementer", "devin")
+
+    assert invoke(words, programs=programs(area), reader=hub, workspace=workspace_of(area)) == 4
+
+    assert len(launches(area)) == 1
+    assert all(row.get("conversation_id") is None for row in rows(area))
+
+
+def test_devin_session_is_recorded_while_its_first_turn_still_runs(
+    area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ID must be on disk before the turn ends: a killed launcher records nothing later."""
+
+    monkeypatch.setattr(LAUNCHER, "DEVIN_CAPTURE_POLL_S", 0.01)
+    monkeypatch.setenv("FAKE_DEVIN_STORE", str(tmp_path / "devin sessions.json"))
+    monkeypatch.setenv("FAKE_DEVIN_CREATES", json.dumps([{"id": "flowery-crab"}]))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["hang"]))
+    seen: list[str] = []
+    record = LAUNCHER.Launcher.record_conversation
+
+    def recorded_mid_turn(self: Any, found: str) -> None:
+        record(self, found)
+        seen.append("exited" if self.child.poll() is not None else "running")
+        self.child.kill()
+
+    monkeypatch.setattr(LAUNCHER.Launcher, "record_conversation", recorded_mid_turn)
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": [agent_row()]}, released))
+    words = start_words(area, "bob", "implementer", "devin")
+
+    assert invoke(words, programs=programs(area), reader=hub, workspace=workspace_of(area)) == 0
+    assert seen == ["running"]
 
 
 @pytest.mark.parametrize("case", ["earlier", "appended", "none", "foreign"])

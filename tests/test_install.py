@@ -442,7 +442,9 @@ def test_provisional_adapters(
     config = mcp_discovery.user_paths("devin")[0]
     entry = Snapshot.read(config).config()["mcpServers"]["robomate"]
     assert entry == {"command": "robomate", "args": ["mcp", "--harness", "devin"]}
-    assert (config.parent / "rules/robomate.md").is_file()
+    # Devin's user rules are one file, and it ignores a rules directory beside it.
+    assert install._RULE in (config.parent / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (config.parent / "rules").exists()
 
     cline = home / "editor/cline_mcp_settings.json"
     monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(cline))
@@ -451,6 +453,22 @@ def test_provisional_adapters(
     assert not cline.exists()
     assert _run("cline") == 0
     assert Snapshot.read(cline).config()["mcpServers"]["robomate"]["autoApprove"] == sorted(TOOLS)
+
+
+def test_devin_project_rule_is_always_on_and_upgrades_an_old_one(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (3000, 18, 2))
+    rule = project / ".devin/rules/robomate.md"
+    block = f"{install._RULE_START}\n{install._RULE}\n{install._RULE_END}\n"
+    expected = f"---\ntrigger: always_on\n---\n{block}"
+    _write(rule, block)  # Robomate 0.4.0 wrote no frontmatter, which Devin treats as manual.
+    for _ in range(2):
+        assert _run("devin", "rule", scope="project") == 0
+        assert rule.read_text(encoding="utf-8") == expected
 
 
 def test_absolute_launcher_migrates_only_when_path_matches(

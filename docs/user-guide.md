@@ -358,8 +358,7 @@ Set workflow policy in the user, repository or hub configuration layer, or pass 
 Before starting, run `robomate install <harness>` for each team harness.
 The joined launcher checks the user-level entry for presence and checks
 the client timeout and bridge budget for headless long-hold profiles. Denise
-runs with MCP servers disabled. The launcher's Devin check reports a warning
-and continues.
+runs with MCP servers disabled.
 
 
 `scripts/start-run.py` (#268) starts the hub of a fresh checkout, the three agents' worktrees, the submitted work and Alice, Bob and

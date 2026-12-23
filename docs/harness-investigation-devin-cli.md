@@ -3,13 +3,26 @@
 **Issue:** [#224](https://github.com/RoboNater/robomate/issues/224)  
 **Precedent:** [#49](https://github.com/RoboNater/robomate/issues/49) / PR #52 ([`harness-investigation-opencode-antigravity.md`](harness-investigation-opencode-antigravity.md))  
 **Branch:** `issue-224-devin-cli`  
-**Status:** Partial. The static questions are answered with evidence below.
-The live questions are **open**: the investigating agent's own harness
-refused to start a live Devin agent session (see [§0](#0-blocker)). By
-operator decision (relayed by Alice on the #224 task), a **prototype** was
-still added to the run path from the verified static findings and Devin's
-documentation, with fake-harness tests ([Prototype](#prototype)). It is
-unverified against a live Devin agent until the live run below is done.
+**Status:** The live questions were answered on 2026-12-22 for #235 (see
+[Live results](#live-results)). The sections after it are the original
+static investigation, and their **open** marks are as of that date. The
+investigating agent's own harness refused to start a live Devin agent session
+then (see [§0](#0-blocker)).
+
+## Live results
+
+The [Devin evidence](evidence/m3-certify-devin-3000.18.2.md) has the versions,
+runs and limits behind these answers.
+
+| Question | Answer |
+| --- | --- |
+| MCP scopes (§1) | `-p` loads the local, project and user files. Local overrides project, and project overrides user. On Linux an isolated `XDG_CONFIG_HOME` works and keeps the sign-in. |
+| Permissions (§2) | Print mode rejects an MCP call that no rule allows, and doesn't hang. An `mcp__robomate__*` allow rule is enough for robomate's tools. `dangerous` also covers shell commands and writes. |
+| Hold limit (§3) | No client timeout appeared for silent calls of up to 1800 s on Linux. Native Windows wasn't measured. The profile keeps 100 s until a change raises it. |
+| Turn end (§4) | Print mode exits when the turn ends. Devin completed work as Bob and as Alice. |
+| Session IDs (§5) | IDs look like `flowery-crab`. The export and `devin list --format json` agree, and `--resume <id>` works in both modes. Devin writes the export only when a turn ends, so the launcher reads the ID from `devin list`. |
+| Writes and forge (§6) | Commit, push, `gh` and writes outside the clone work in `dangerous` mode. |
+| Windows (§8) | Prompts arrive intact from both PowerShells. Devin joined a native hub and a hub in WSL2. |
 
 ## Hosts and versions
 

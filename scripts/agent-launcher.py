@@ -225,8 +225,8 @@ ADAPTERS: dict[str, dict[str, str]] = {
     "devin": {
         "interactive": "start prints the join line for the operator; resume opens the exact "
         "conversation",
-        "capture": "interactive has no automatic capture (operator ID); a headless launch "
-        "reads the ATIF export",
+        "capture": "exact ID of the one session this launch adds to `devin list` for the "
+        "worktree, or a headless launch's ATIF export; else the operator-supplied ID",
         "ask": "refused: no tested per-launch switch disables the effective robomate MCP entry",
     },
 }
@@ -2361,6 +2361,7 @@ def capture_remedy(
     where = {
         "codex": f"run `codex resume` in {workdir} to list its sessions",
         "opencode": f"run `opencode session list` in {workdir}",
+        "devin": f"run `devin list --format json` in {workdir}",
     }.get(harness, f"use {harness}'s own session list for {workdir}")
     flag = " --allow-unsandboxed" if allow_unsandboxed else ""
     return (
@@ -2381,13 +2382,18 @@ def run_interactive(
 ) -> int:
     """One interactive harness, recorded but never resumed automatically (#222).
 
-    A Codex session's ID is looked up in Codex's store after it ends; without
-    an exact capture the operator is told how to supply the ID by hand.
+    A Codex or Devin session's ID is looked up in the harness's own store after
+    it ends; without an exact capture the operator is told how to supply it.
     """
 
     codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
     before = codex_rollouts(codex_home) if row["harness"] == "codex" else set()
     environment = dict(env)
+    devin_before = (
+        common.devin_sessions(argv, cwd, environment)
+        if row["harness"] == "devin" and row["conversation_id"] is None
+        else None
+    )
     if os.name != "nt":
         from launcher_terminal import interactive_terminal
 
@@ -2438,15 +2444,16 @@ def run_interactive(
             if job is not None:
                 job.close()
     if row["conversation_id"] is None:
-        found = None
+        found, source = None, ""
         if row["harness"] == "codex":
-            found = codex_conversation(codex_home, before, cwd)
+            found, source = codex_conversation(codex_home, before, cwd), "codex session store"
+        elif row["harness"] == "devin":
+            found = common.devin_conversation(devin_before, argv, cwd, environment)
+            source = "devin session list"
         if found is not None:
             row = row | {"conversation_id": found}
-            common.log_session(
-                log, event="conversation", conversation_source="codex session store", **row
-            )
-            say(f"conversation {found} (from the Codex session store)")
+            common.log_session(log, event="conversation", conversation_source=source, **row)
+            say(f"conversation {found} (from the {source})")
         else:
             say(
                 "no conversation ID was captured. "
@@ -2698,8 +2705,8 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             print(
                 f"Note: {args.harness} does not tell an interactive launcher its conversation "
                 + (
-                    "ID; the launcher looks for it in the Codex session store afterwards. "
-                    if args.harness == "codex"
+                    "ID; the launcher looks for it in the harness's session store afterwards. "
+                    if args.harness in ("codex", "devin")
                     else "ID. "
                 )
                 + capture_remedy(
