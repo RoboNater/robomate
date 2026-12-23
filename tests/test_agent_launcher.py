@@ -6536,6 +6536,211 @@ def test_post_run_guards_leave_no_review(
     assert remedy in capsys.readouterr().err
 
 
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.sleeps: list[float] = []
+        self.on_sleep: Callable[[float], None] | None = None
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(seconds)
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_waits_for_a_launcher_lock_and_proceeds(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    post_run_transcript(area, monkeypatch)
+    now = datetime.now(UTC)
+    saved_log(area, POST_RUN_CONVERSATION, now, now, "charlie", run_id=RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Waited then reviewed.")
+    held = threading.Event()
+    release = threading.Event()
+    released = threading.Event()
+    lock = area["sessions"] / "charlie.jsonl"
+
+    def fake_launcher() -> None:
+        with CLI.agent_lock(lock):
+            held.set()
+            release.wait(LIVENESS_S)
+        released.set()
+
+    thread = threading.Thread(target=fake_launcher, daemon=True)
+    thread.start()
+    clock = _FakeClock()
+    try:
+        assert held.wait(LIVENESS_S)
+
+        def release_after_a_second(_: float) -> None:
+            if clock.now - 100.0 >= 1.0 and not release.is_set():
+                release.set()
+                assert released.wait(LIVENESS_S)
+
+        clock.on_sleep = release_after_a_second
+        monkeypatch.setattr(CLI, "time", clock)
+        code = invoke(
+            ["post-run", "--launcher-wait-s", "30"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+    finally:
+        release.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert code == 0
+    assert released.is_set()
+    assert clock.sleeps == [CLI.POST_RUN_LAUNCHER_POLL_S]
+    captured = capsys.readouterr()
+    assert "post-run: waiting for charlie to exit (0 s of 30 s)" in captured.out
+    assert "launcher holds its lock" not in captured.err
+    assert (run_dir / "post-run" / "report.md").read_text(encoding="utf-8") == (
+        "Waited then reviewed.\n"
+    )
+    assert len(launches(area)) == 1
+
+
+def _fake_launcher_clock(monkeypatch: pytest.MonkeyPatch, held: set[str]) -> _FakeClock:
+    clock = _FakeClock()
+    monkeypatch.setattr(CLI, "launcher_attached", lambda log: log.stem in held)
+    monkeypatch.setattr(CLI, "time", clock)
+    return clock
+
+
+def test_post_run_launcher_wait_prints_progress_and_refuses_at_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = _fake_launcher_clock(monkeypatch, {"charlie", "alice"})
+    logs = [Path("/sessions") / f"{agent}.jsonl" for agent in CLI.POST_RUN_AGENTS]
+
+    with pytest.raises(CLI.Usage, match="The charlie launcher holds its lock"):
+        CLI.wait_for_launcher_locks(logs, 30.0)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "post-run: waiting for charlie, alice to exit (0 s of 30 s)",
+        "post-run: waiting for charlie, alice to exit (16 s of 30 s)",
+    ]
+    assert clock.sleeps == [CLI.POST_RUN_LAUNCHER_POLL_S] * 15
+
+
+def test_post_run_launcher_wait_never_releases_and_stops_at_a_short_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = _fake_launcher_clock(monkeypatch, {"charlie"})
+    logs = [Path("/sessions") / f"{agent}.jsonl" for agent in CLI.POST_RUN_AGENTS]
+
+    with pytest.raises(CLI.Usage, match="The charlie launcher holds its lock"):
+        CLI.wait_for_launcher_locks(logs, 3.0)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "post-run: waiting for charlie to exit (0 s of 3 s)"
+    ]
+    assert clock.sleeps == [2.0, 1.0]
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_launcher_wait_zero_refuses_immediately(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+    clock.on_sleep = lambda _: pytest.fail("zero launcher wait slept")
+    monkeypatch.setattr(CLI, "time", clock)
+
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(
+            ["post-run", "--launcher-wait-s", "0"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert "waiting for" not in captured.out
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_omitted_launcher_wait_refuses_immediately(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+    monkeypatch.setattr(CLI, "time", clock)
+
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(["post-run"], programs=programs(area), reader=no_hub())
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert "waiting for" not in captured.out
+    assert clock.sleeps == []
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_launcher_wait_ctrl_c_exits_cleanly_with_the_refusal_guidance(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+
+    def interrupt(_: float) -> None:
+        raise KeyboardInterrupt
+
+    clock.on_sleep = interrupt
+    monkeypatch.setattr(CLI, "time", clock)
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(
+            ["post-run", "--launcher-wait-s", "30"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+
+    assert code == CLI.common.EXIT_INTERRUPTED
+    captured = capsys.readouterr()
+    assert "post-run: waiting for charlie to exit (0 s of 30 s)" in captured.out
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+def test_post_run_refuses_invalid_launcher_wait(
+    area: dict[str, Path], capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    assert CLI.main(["post-run", "--launcher-wait-s", value], programs=programs(area)) == 2
+    assert "--launcher-wait-s must be a finite, non-negative number of seconds." in (
+        capsys.readouterr().err
+    )
+
+
 @pytest.mark.usefixtures("strict_post_run_claude")
 def test_post_run_abandoned_without_reports(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
