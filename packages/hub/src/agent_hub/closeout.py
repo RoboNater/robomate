@@ -499,8 +499,14 @@ def pending(store: HubStore, connection: Connection, author: str) -> dict[str, A
         "deadline": row["deadline"],
         "instructions": (
             "Submit one AgentCloseoutReport with submit_closeout_report before release. "
-            "Include summary, outstanding_items (URL or reason, optional finding_id),"
-            " lessons, and claims (verified requires evidence). "
+            "Before writing outstanding_items or making any claim about the change request "
+            "(that it is open, merged, or has checks pending), re-read its current state "
+            "from the forge with your forge appendix's change-request state read and report "
+            "what that read shows, with the time of the read. "
+            "Include summary, outstanding_items (each item needs summary, optional "
+            "finding_id, and a url or a reason; a url must be an absolute HTTPS issue or "
+            "comment reference), lessons (a list of strings), and claims "
+            "(verified requires evidence). "
             "A finding_id must be recorded in a typed review result; cite findings added "
             "later only as PR comments by URL. Omit credentials and transcripts. This worker"
             " retrospective is "
