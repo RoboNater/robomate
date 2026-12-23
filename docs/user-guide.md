@@ -414,6 +414,8 @@ workspace_setup = "auto"
 post_run_mode = "off"
 # Charlie is the default; use "fresh" if Charlie uses Codex.
 post_run_agent = "charlie"
+# Seconds post-run waits for the team launchers to exit before refusing (0: no wait).
+post_run_launcher_wait_s = 120
 
 [policy]
 merge_method = "squash"
@@ -489,9 +491,15 @@ hyphenated names such as `--post-run-agent fresh`. The settings belong to
 | `post_run_prompt_file` | Optional UTF-8 template path, relative to the config file in TOML or the current directory on the command line. |
 | `post_run_lessons_issue`, `post_run_nits_issue`, `post_run_live_validation_issue` | Optional issue references. Empty values omit those checks. |
 | `post_run_timeout_s` | Review limit in seconds. The default `0` uses the launcher's one-hour limit. |
+| `post_run_launcher_wait_s` | Maximum seconds post-run waits for the team launchers' locks to clear before refusing (default `120`). `0` refuses immediately. |
 
 Auto mode runs the review after the launchers exit and the hub started by
-`start-run.py` stops. Interactive mode runs the same review and then opens
+`start-run.py` stops. `start-run.py` passes `post_run_launcher_wait_s` to
+post-run and includes it in the printed retry command; when the wait is
+non-zero, its log says how long post-run will wait. With `auto_start = false`,
+`start-run.py` did not start the launchers, so post-run waits up to that limit
+for their locks to clear and prints which agents still hold them. Interactive
+mode runs the same review and then opens
 `ask post-run` in the same terminal; Ctrl-C at that prompt leaves the saved
 report and prints the command to reopen it. Ctrl-C during the run skips the
 review. A failed or refused review leaves the run's exit code intact and
