@@ -51,11 +51,16 @@ from .config import WorkerSettings
 from .guide_pages import unchanged_guide_text
 from .install_probe import source_identity
 from .orchestrator import OrchestratorBridge
-from .telemetry import GuideText, TelemetryLog, count_http_exchange, count_http_retry
+from .telemetry import (
+    ROLE_SLUG_RE,
+    GuideText,
+    TelemetryLog,
+    count_http_exchange,
+    count_http_retry,
+)
 
 logger = logging.getLogger(__name__)
 
-ROLE_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
 #: #511: an unbound bridge must fail closed, not enumerate the machine's hubs
