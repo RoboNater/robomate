@@ -8,7 +8,8 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from agent_hub.store import HubStore
-from agent_hub_common import AgentProfile
+from agent_hub_common import AgentProfile, HubSettings
 from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.discovery import HubEndpoint
 from robomate import certify, certify_probe, endurance
@@ -763,15 +764,25 @@ async def test_certifier_pause_crosses_deadline_without_failing(
 async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:
-    cfg = configuration(harness=harness, hold_s=3, lost_after_s=6)
+    # certify._drive waits SHORT_HOLD_S + 5 s before the first assignment, and
+    # SHORT_HOLD_S is patched to 0 below.
+    assignment_delay_s = 5
+    heartbeat_s = 2.0
+    lost_after_s = 7.5
+    long_work_s = 8
+    min_elapsed_s = 15
+    # The worker's last heartbeat before cycle 1's tick is its join: that tick
+    # moves the frozen clock assignment_delay_s + heartbeat_s past it before
+    # the heartbeat lands, so a sweep there must not find the worker lost. Cycle
+    # 2's long work must still cross the loss deadline on heartbeats alone (#1115):
+    #   assignment_delay_s + heartbeat_s < lost_after_s < long_work_s
+    assert assignment_delay_s + heartbeat_s < lost_after_s < long_work_s
+    cfg = configuration(harness=harness, hold_s=3, lost_after_s=lost_after_s)
     attempt = Attempt(uuid4().hex, cfg, "Join")
     root = tmp_path / attempt.identity
     announced = asyncio.Event()
     pauses: asyncio.Queue[float] = asyncio.Queue()
     launch: dict[str, Any] = {}
-    heartbeat_s = 2.0
-    long_work_s = 8
-    min_elapsed_s = 15
 
     def announce(
         _attempt: Attempt,
@@ -812,8 +823,22 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     async def tick() -> None:
         await heartbeat_timer.tick(frozen_clock, heartbeat_s)
 
-    async def advance_pause() -> None:
-        frozen_clock.advance(await pauses.get())
+    async def advance_pause() -> float:
+        duration = await pauses.get()
+        frozen_clock.advance(duration)
+        return duration
+
+    @asynccontextmanager
+    async def certifier_error_first(attempt_task: asyncio.Task[None]) -> AsyncIterator[None]:
+        try:
+            yield
+        except Exception:
+            # A certifier failure releases the worker during cleanup, so the
+            # worker side fails only on the unexpected release. Let the certifier
+            # finish, so the TaskGroup reports its own error (#1115).
+            if attempt.evidence.get("Release", "").startswith("Issued during cleanup"):
+                await asyncio.wait({attempt_task}, timeout=LIVENESS_S)
+            raise
 
     async def controlled_idle_hold(
         store: HubStore, context_id: str, timeout_s: float, *, worker_instance_id: str | None = None
@@ -838,11 +863,20 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
         certify._git(launch["worktree"], *args[1:])
         return True
 
+    def parked_sweeper_server(settings: HubSettings, *args: Any) -> Any:
+        # The scratch hub's background sweeper reads the frozen clock, so a pass
+        # can land between an advance and the heartbeat that covers it (#1115).
+        # The test sweeps explicitly wherever it checks liveness, so park the
+        # loop as conftest's hub settings do.
+        return real_server(replace(settings, sweep_interval_s=3600.0), *args)
+
+    real_server = certify._server
     real_drive = certify._drive
     real_pause = certify._pause_while_live
     real_hold = HubStore.await_assignment
     real_event_wait = HubStore.wait_for_event
     monkeypatch.setattr(certify, "_show_launch", announce)
+    monkeypatch.setattr(certify, "_server", parked_sweeper_server)
     monkeypatch.setattr(certify, "_drive", fixture_drive)
     monkeypatch.setattr(certify, "drive_endurance", scaled_endurance)
     monkeypatch.setattr(certify, "_pause_while_live", observed_pause)
@@ -858,7 +892,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     # 3 * LIVENESS_S so 250 ms DB-latency runs have headroom while any hung
     # phase still fails within LIVENESS_S (#1048).
     async with asyncio.timeout(3 * LIVENESS_S), asyncio.TaskGroup() as group:
-        group.create_task(certify._attempt(root, attempt))
+        attempt_task = group.create_task(certify._attempt(root, attempt))
         async with asyncio.timeout(LIVENESS_S):
             await announced.wait()
         worktree = launch["worktree"]
@@ -874,7 +908,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 settings.hub_url, settings.token, settings.token_file
             ),
         )
-        async with WorkerHubClient(settings) as client:
+        async with WorkerHubClient(settings) as client, certifier_error_first(attempt_task):
             server = create_worker_mcp(client)
 
             async def call(tool: str, **args: Any) -> dict[str, Any]:
@@ -888,7 +922,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 joined = await call("join", name=certify.AGENT, role="implementer")
                 assert joined["cwd_inside_workspace"]
                 assert await call("await_assignment", timeout_s=0) == {"timeout": True}
-                await advance_pause()
+                assert await advance_pause() == assignment_delay_s
             store = launch["store"]
             task_ids: list[str] = []
             cycle_2_instructions = ""
