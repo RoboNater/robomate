@@ -177,6 +177,7 @@ def _git(project: Path, *args: str) -> str:
     try:
         return subprocess.run(
             ["git", "-C", str(project), *args],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             encoding="utf-8",
             check=True,

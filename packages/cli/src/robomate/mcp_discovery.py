@@ -139,6 +139,7 @@ def version_for(harness: str) -> tuple[int, int, int] | None:
                 args = ["--user-data-dir", scratch, *args]
             result = subprocess.run(
                 [program, *args],
+                stdin=subprocess.DEVNULL,
                 env=env,
                 capture_output=True,
                 encoding="utf-8",
