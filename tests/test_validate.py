@@ -7,7 +7,9 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -158,6 +160,81 @@ def test_skip_omits_the_named_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert (tmp_path / "alpha").exists()
     assert not (tmp_path / "beta").exists()
     assert (tmp_path / "gamma").exists()
+
+
+def test_log_directory_uses_agent_dir_mode_under_gettempdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1039: the log directory is created with Path.mkdir(mode=agent_dir_mode())."""
+    calls: list[tuple[Path, int]] = []
+    original_mkdir = Path.mkdir
+
+    def record_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        calls.append((path, mode))
+        original_mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(VALIDATE, "STEPS", (("alpha", (stub("print('alpha-output')"),)),))
+    monkeypatch.setattr(VALIDATE, "agent_dir_mode", lambda: 0o755)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(Path, "mkdir", record_mkdir)
+
+    assert VALIDATE.main([]) == 0
+
+    directory = log_path(capsys.readouterr().out, "alpha").parent
+    assert directory.parent == tmp_path
+    assert directory.name.startswith("robomate-validate-")
+    assert calls == [(directory, 0o755)]
+
+
+def test_log_directory_mode_is_private_on_posix_and_inherited_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1039: real agent_dir_mode() keeps 0o700 on POSIX, inherited ACLs on Windows."""
+    monkeypatch.setattr(VALIDATE, "STEPS", (("alpha", (stub("print('alpha-output')"),)),))
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
+    assert VALIDATE.main([]) == 0
+
+    directory = log_path(capsys.readouterr().out, "alpha").parent
+    assert directory.parent == tmp_path
+    assert directory.name.startswith("robomate-validate-")
+    if sys.platform == "win32":
+        from windows_acl import assert_windows_dacl_inherits
+
+        assert_windows_dacl_inherits(directory)
+    else:
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--only", "alpha", "--skip", "alpha"],
+        ["--skip", "alpha", "--skip", "beta"],
+    ],
+    ids=["only-cancelled-by-skip", "skip-all"],
+)
+def test_empty_selection_exits_nonzero_without_running_or_creating_logs(
+    argv: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    steps = tuple(marker_step(tmp_path, name) for name in ("alpha", "beta"))
+    monkeypatch.setattr(VALIDATE, "STEPS", steps)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
+    code = VALIDATE.main(argv)
+    captured = capsys.readouterr()
+
+    assert code == 2
+    assert "no validation steps selected" in captured.err
+    assert "logs " not in captured.out
+    assert not (tmp_path / "alpha").exists()
+    assert not (tmp_path / "beta").exists()
+    assert list(tmp_path.glob("robomate-validate-*")) == []
 
 
 def test_an_unknown_step_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
