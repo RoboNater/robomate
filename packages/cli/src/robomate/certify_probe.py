@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,9 +15,15 @@ def run(*args: str) -> bool:
     if args[0] == "git":
         env = {key: value for key, value in env.items() if not key.upper().startswith("GIT_")}
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+    program = args[0]
+    if program in ("gh", "glab"):
+        executable = shutil.which(program)
+        if executable is None:
+            return False
+        program = executable
     try:
         result = subprocess.run(
-            args,
+            (program, *args[1:]),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

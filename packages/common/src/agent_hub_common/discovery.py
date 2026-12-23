@@ -616,10 +616,10 @@ def detect_forge(
             pass
 
     # 4. Probe glab auth status for the host (only when probe_cli is True, e.g. at `up`)
-    if probe_cli and shutil.which("glab"):
+    if probe_cli and (glab := shutil.which("glab")):
         try:
             proc = subprocess.run(
-                ["glab", "auth", "status", f"--hostname={host}"],
+                [glab, "auth", "status", f"--hostname={host}"],
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
@@ -635,10 +635,10 @@ def detect_forge(
             pass
 
     # 5. Probe gh auth status for the host (only when probe_cli is True, e.g. at `up`)
-    if probe_cli and shutil.which("gh"):
+    if probe_cli and (gh := shutil.which("gh")):
         try:
             proc = subprocess.run(
-                ["gh", "auth", "status", f"--hostname={host}"],
+                [gh, "auth", "status", f"--hostname={host}"],
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",

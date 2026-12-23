@@ -14,6 +14,12 @@ otherwise inherits that process's stdin pipe, which blocks on native Windows
 (the #864 hang reached from bridge join). ``internal/`` and ``scripts/`` are
 out of scope: nothing in ``packages/`` imports them, and their many calls
 without ``stdin`` are a separate decision.
+
+The third check (#1051) walks ``packages/*/src``, ``internal/`` and
+``scripts/`` (excluding the frozen ``scripts/poc/``) and fails when a
+subprocess-spawning call starts with a bare ``gh`` or ``glab`` literal.
+Windows CreateProcessW resolves only ``.exe`` for a bare name, so such a call
+cannot start a ``.cmd`` shim on PATH.
 """
 
 from __future__ import annotations
@@ -224,4 +230,229 @@ def test_every_package_subprocess_call_passes_stdin() -> None:
         "subprocess call in packages/*/src without stdin=; pass "
         "stdin=subprocess.DEVNULL, or record a one-line "
         "exemption in STDIN_EXEMPTIONS (#950):\n" + "\n".join([*offenders, *stale])
+    )
+
+
+# Windows CreateProcessW resolves only `.exe` for a bare program name, so a
+# subprocess call that starts with literal `gh`/`glab` fails to run a `.cmd`
+# shim on native Windows (#1051). The check covers scripts that packages don't
+# import as well; frozen scripts/poc is out of scope.
+FORGE_COMMANDS = frozenset({"gh", "glab"})
+FORGE_SOURCES = sorted(
+    [
+        *PACKAGE_SOURCES,
+        *(ROOT / "internal").rglob("*.py"),
+        *(
+            path
+            for path in (ROOT / "scripts").rglob("*.py")
+            if path.relative_to(ROOT / "scripts").parts[0] != "poc"
+        ),
+    ]
+)
+
+
+def _scope_assignments(nodes: list[ast.stmt]) -> dict[str, list[ast.expr]]:
+    """Values assigned to each local name in one scope, ignoring nested scopes."""
+
+    values: dict[str, list[ast.expr]] = {}
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    values.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            if isinstance(node.target, ast.Name):
+                values.setdefault(node.target.id, []).append(node.value)
+        elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            values.setdefault(node.target.id, []).append(node.value)
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            visit(child)
+
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        visit(node)
+    return values
+
+
+def _scope_calls(
+    nodes: list[ast.stmt], modules: dict[str, str], functions: dict[str, str]
+) -> list[ast.Call]:
+    """Spawner calls directly in one scope, leaving nested scopes to their own pass."""
+
+    calls: list[ast.Call] = []
+
+    def visit(node: ast.AST) -> None:
+        if isinstance(node, ast.Call) and _spawning_target(node, modules, functions) is not None:
+            calls.append(node)
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            visit(child)
+
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        visit(node)
+    return calls
+
+
+def _nested_scopes(
+    nodes: list[ast.stmt],
+) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
+    """Functions and classes defined directly in this scope, not inside them."""
+
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
+
+    def visit(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                found.append(child)
+            elif not isinstance(child, ast.Lambda):
+                visit(child)
+
+    for node in nodes:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            found.append(node)
+        else:
+            visit(node)
+    return found
+
+
+def _scope_params(arguments: ast.arguments) -> frozenset[str]:
+    params = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs]
+    if arguments.vararg is not None:
+        params.append(arguments.vararg)
+    if arguments.kwarg is not None:
+        params.append(arguments.kwarg)
+    return frozenset(param.arg for param in params)
+
+
+def _command_argument(call: ast.Call) -> ast.expr | None:
+    if call.args:
+        return call.args[0]
+    for keyword in call.keywords:
+        if keyword.arg in ("args", "cmd"):
+            return keyword.value
+    return None
+
+
+def _bare_forge_programs(
+    expr: ast.expr,
+    assignments: dict[str, list[ast.expr]],
+    seen: frozenset[str] = frozenset(),
+) -> set[str]:
+    """Bare forge command literals an executable or argv expression starts with."""
+
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return {expr.value} & FORGE_COMMANDS
+    if isinstance(expr, ast.Name):
+        if expr.id in seen:
+            return set()
+        next_seen = seen | {expr.id}
+        found: set[str] = set()
+        for value in assignments.get(expr.id, ()):
+            found |= _bare_forge_programs(value, assignments, next_seen)
+        return found
+    if isinstance(expr, ast.IfExp):
+        return _bare_forge_programs(expr.body, assignments, seen) | _bare_forge_programs(
+            expr.orelse, assignments, seen
+        )
+    if isinstance(expr, (ast.List, ast.Tuple)) and expr.elts:
+        return _bare_forge_programs(expr.elts[0], assignments, seen)
+    if (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id in ("list", "tuple")
+        and expr.args
+    ):
+        return _bare_forge_programs(expr.args[0], assignments, seen)
+    return set()
+
+
+def bare_forge_calls(source: str) -> list[tuple[int, str]]:
+    """``(line, command)`` for each spawner in ``source`` with a bare forge CLI literal."""
+
+    tree = ast.parse(source)
+    modules, functions = _spawning_targets(tree)
+    offenders: list[tuple[int, str]] = []
+
+    def check_scope(
+        nodes: list[ast.stmt],
+        inherited: dict[str, list[ast.expr]],
+        params: frozenset[str] = frozenset(),
+    ) -> None:
+        own = _scope_assignments(nodes)
+        combined = {name: values for name, values in inherited.items() if name not in params}
+        combined.update(own)
+        for call in _scope_calls(nodes, modules, functions):
+            argument = _command_argument(call)
+            if argument is None:
+                continue
+            for program in sorted(_bare_forge_programs(argument, combined)):
+                offenders.append((call.lineno, program))
+        for child in _nested_scopes(nodes):
+            if isinstance(child, ast.ClassDef):
+                check_scope(child.body, combined)
+            else:
+                check_scope(child.body, combined, _scope_params(child.args))
+
+    check_scope(tree.body, {})
+    return sorted(offenders)
+
+
+def bare_forge_calls_in_file(path: Path) -> list[str]:
+    relative = path.relative_to(ROOT).as_posix()
+    return [
+        f"{relative}:{lineno}: subprocess starts with bare {program!r}"
+        for lineno, program in bare_forge_calls(path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_bare_forge_cli_checker_flags_only_unresolved_literals() -> None:
+    source = """\
+import shutil
+import subprocess
+
+subprocess.run(["gh", "api", "user"])
+command = ["glab", "api", "user"]
+subprocess.run(command)
+argv = (["gh", "api"] if True else ["glab", "api"])
+subprocess.run(argv)
+
+
+def resolved() -> None:
+    executable = shutil.which("gh")
+    subprocess.run([executable, "api"])
+    subprocess.run([shutil.which("glab") or "glab", "api"])
+    subprocess.run(["git", "status"])
+
+
+def missing() -> None:
+    other = "gh"
+    subprocess.run([other, "api"])
+
+
+def parameter(command: list[str]) -> None:
+    subprocess.run(command)
+"""
+    assert bare_forge_calls(source) == [
+        (4, "gh"),
+        (6, "glab"),
+        (8, "gh"),
+        (8, "glab"),
+        (20, "gh"),
+    ]
+
+
+def test_no_production_subprocess_call_passes_bare_forge_cli() -> None:
+    """Resolve gh/glab with shutil.which before subprocess so Windows .cmd works (#1051)."""
+
+    offenders = [offender for path in FORGE_SOURCES for offender in bare_forge_calls_in_file(path)]
+    assert not offenders, (
+        "subprocess call starts with bare 'gh' or 'glab'; resolve the executable "
+        "with shutil.which first so Windows .cmd shims work (#1051):\n" + "\n".join(offenders)
     )

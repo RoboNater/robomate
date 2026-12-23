@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -22,6 +23,7 @@ from agent_hub.store import HubStore
 from agent_hub_common import AgentProfile, HubSettings
 from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.discovery import HubEndpoint
+from forge_cli import RECORD_ARGS, install_forge_shim
 from robomate import certify, certify_probe, endurance
 from robomate.certify_report import Attempt, Configuration, record
 from robomate.mcp_probe import bridge_session
@@ -566,6 +568,73 @@ def test_prechecked_forge_record_is_bounded(
     )
     record.symlink_to(outside)
     assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_run_resolves_gh_and_glab_through_which(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(command: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        seen.append((list(command), kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert certify_probe.run(program, "api", "--hostname", "example.test", "user") is True
+    assert seen[0][0] == [f"/tools/{program}", "api", "--hostname", "example.test", "user"]
+    kwargs = seen[0][1]
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["stdout"] is subprocess.DEVNULL
+    assert kwargs["stderr"] is subprocess.DEVNULL
+    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_run_returns_false_when_forge_cli_is_missing(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing executable keeps the old False result without starting a child."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no probe should run when shutil.which finds nothing")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert certify_probe.run(program, "api") is False
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_run_uses_the_cmd_shim_resolved_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    """#1051: a .cmd shim on PATH is started by its resolved path."""
+
+    bin_dir = tmp_path / "bin"
+    shim = install_forge_shim(bin_dir, program, RECORD_ARGS)
+    log = tmp_path / "shim.json"
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("FORGE_SHIM_LOG", str(log))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(
+        command: tuple[str, ...], *args: Any, **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert certify_probe.run(program, "api", "--hostname", "example.test", "user") is True
+    assert json.loads(log.read_text(encoding="utf-8")) == [
+        "api",
+        "--hostname",
+        "example.test",
+        "user",
+    ]
+    assert [Path(command[0]).resolve() for command in seen] == [shim.resolve()]
 
 
 def _bridge_env(config: Configuration, info: dict[str, Any], telemetry: Path) -> dict[str, str]:

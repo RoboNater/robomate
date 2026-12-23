@@ -23,6 +23,7 @@ from agent_hub_common.discovery import (
     write_binding,
 )
 from agent_hub_common.registry import register
+from forge_cli import install_forge_shim
 from test_worktrees import _git, make_manager, make_repo
 
 MERGED_ON_FORGE = cleanup.merged_on_forge
@@ -463,6 +464,8 @@ def test_forge_proof_requires_exact_branch_head_base_and_reachable_merge(
     branch = "robomate/repo/bob/squashed"
     head = "a" * 40
     merge_sha = _git(root, "rev-parse", "HEAD")
+    cli_gh = "/tools/gh"
+    cli_glab = "/tools/glab"
     if forge == "github":
         row: dict[str, Any] = {
             "state": "MERGED",
@@ -500,22 +503,78 @@ def test_forge_proof_requires_exact_branch_head_base_and_reachable_merge(
     run = subprocess.run
 
     def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if command[0] not in ("gh", "glab"):
+        if command[0] in ("gh", "glab"):
+            raise AssertionError(f"forge CLI invoked by bare name {command[0]!r}")
+        if command[0] not in (cli_gh, cli_glab):
             return run(command, **kwargs)
         if forge == "github":
-            assert command[:3] == ["gh", "pr", "list"]
+            assert command[:3] == [cli_gh, "pr", "list"]
             assert "https://github.com/example/repo" in command
             assert command[command.index("--head") + 1] == branch
         else:
-            assert command[:4] == ["glab", "api", "--hostname", "gitlab.example"]
+            assert command[:4] == [cli_glab, "api", "--hostname", "gitlab.example"]
             assert "projects/team%2Frepo/merge_requests?" in command[4]
             assert "source_branch=robomate%2Frepo%2Fbob%2Fsquashed" in command[4]
         return subprocess.CompletedProcess(
             command, 1 if case == "cli-fails" else 0, stdout=payload, stderr=""
         )
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert MERGED_ON_FORGE(repo, branch, head) is (case == "exact")
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_merged_on_forge_returns_false_when_forge_cli_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forge: str
+) -> None:
+    """A missing executable keeps the old False result without starting a child."""
+
+    root = make_repo(tmp_path)
+    repo = replace(resolve_repository(root), forge=forge)
+    if forge == "gitlab":
+        repo = replace(repo, origin="git@gitlab.example:team/repo.git")
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no forge query should run when shutil.which finds nothing")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert MERGED_ON_FORGE(repo, "robomate/repo/bob/squashed", "a" * 40) is False
+
+
+def test_merged_on_forge_runs_the_gh_cmd_shim_resolved_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1051: a .cmd shim on PATH proves the merge by its resolved path."""
+
+    root = make_repo(tmp_path)
+    repo = resolve_repository(root)
+    branch = "robomate/repo/bob/squashed"
+    head = "a" * 40
+    merge_sha = _git(root, "rev-parse", "HEAD")
+    row = {
+        "state": "MERGED",
+        "headRefName": branch,
+        "headRefOid": head,
+        "baseRefName": "main",
+        "mergeCommit": {"oid": merge_sha},
+    }
+    bin_dir = tmp_path / "bin"
+    shim = install_forge_shim(bin_dir, "gh", f"print({json.dumps([row])!r})\n")
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert MERGED_ON_FORGE(repo, branch, head) is True
+    forge_calls = [command for command in seen if Path(command[0]).name != "git"]
+    assert len(forge_calls) == 1
+    assert Path(forge_calls[0][0]).resolve() == shim.resolve()
 
 
 def test_safe_branch_pruning_uses_full_refs_even_when_a_tag_has_the_same_name(
