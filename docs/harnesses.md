@@ -18,11 +18,15 @@ listed below. Scripted fixture runs exercise the certifier itself.
 | OpenCode | 2.4.2 | Native Windows | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [Native Windows measurement](https://github.com/RoboNater/robomate/issues/711) |
 | AntiGravity CLI | 1.2.7 | See investigation | CLI | Early bridge observation. Current launcher token boundary is guide-only. | MVP | Unverified | [Early investigation](harness-investigation-opencode-antigravity.md) |
 | AntiGravity CLI | 1.5.25 | Linux | Headless | `antigravity-linux-skip-permissions-v1`: skip-permissions, guide-only token read boundary | MVP | **Certified** (3/3, 2026-12-07) | [gitlab-box evidence](evidence/m3-certify-antigravity-1.5.25.md) |
-| Devin CLI | 3000.11.3 | Native Windows | CLI | Dangerous mode, guide-only token read boundary | MVP if certified | Unverified | [Devin CLI investigation](harness-investigation-devin-cli.md) |
+| Devin CLI | 3000.18.2 | Linux | CLI | `devin-linux-dangerous-v1`: dangerous mode, guide-only token read boundary | MVP if certified | Unverified (1 of 3 attempts passed, 2026-12-22) | [Devin evidence](evidence/m3-certify-devin-3000.18.2.md) |
+| Devin CLI | 3000.11.3 | Native Windows | CLI | Dangerous mode, guide-only token read boundary | MVP if certified | Unverified (join and stop checks only) | [Devin evidence](evidence/m3-certify-devin-3000.18.2.md) |
 | Devin Local | Unverified | Unverified | Desktop | Unverified; shared CLI install | MVP if certified | Unverified | [Devin Local investigation](harness-investigation-devin-cli.md) |
 | Cline | Unverified | Unverified | IDE | Unverified | MVP if certified | Unverified | [M3 certification plan](development/implementation-plan-mvp-m3.md#certification-and-tiers) |
 | Devin Cloud | Unverified | Cloud | Cloud | Unverified | Post-MVP | Unverified | [MVP tiers](mvp-spec.md#94-tiers) |
 | RooMote | Unverified | Cloud | Cloud | Unverified | Post-MVP | Unverified | [MVP tiers](mvp-spec.md#94-tiers) |
+
+A [real run with an OpenCode orchestrator](evidence/m3-non-claude-20261223_ab5c6fd0.md)
+completed on the joined path. It isn't a certification attempt.
 
 ## Run a certification attempt
 
