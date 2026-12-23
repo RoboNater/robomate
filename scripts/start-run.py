@@ -1402,6 +1402,28 @@ def _bash_word(word: str, *, windows: bool) -> str:
     return word
 
 
+def windows_path_to_posix(path_value: str) -> str:
+    """Convert a Windows semicolon PATH into a Git Bash / MSYS2 POSIX PATH fallback."""
+
+    entries: list[str] = []
+    for raw in path_value.split(";"):
+        entry = raw.strip().strip('"')
+        if not entry:
+            continue
+        match = re.match(r"^([A-Za-z]):(?:[\\/](.*))?$", entry)
+        if match:
+            drive = match.group(1).lower()
+            rest = (match.group(2) or "").replace("\\", "/").strip("/")
+            entries.append(f"/{drive}/{rest}" if rest else f"/{drive}")
+        elif entry.startswith("\\\\"):
+            entries.append("//" + entry.lstrip("\\").replace("\\", "/"))
+        elif entry.startswith("/"):
+            entries.append(entry)
+        else:
+            entries.append(entry.replace("\\", "/"))
+    return ":".join(entries)
+
+
 def powershell_script(
     words: Sequence[str],
     *,
@@ -1473,11 +1495,27 @@ def bash_script(
         "unset VIRTUAL_ENV UV_RUN_RECURSION_DEPTH",
     ]
     if "PATH" in environment:
-        lines.append("export PATH=" + bash_quote(environment["PATH"]))
+        if windows:
+            # Git Bash / MSYS2 PATH is colon-separated POSIX; convert the
+            # Windows PATH with cygpath when present and keep a POSIX fallback.
+            lines += [
+                "__robomate_path=" + bash_quote(environment["PATH"]),
+                "__robomate_posix_path=" + bash_quote(windows_path_to_posix(environment["PATH"])),
+                "if command -v cygpath >/dev/null 2>&1; then",
+                '    __robomate_cygpath="$(cygpath -up "$__robomate_path" 2>/dev/null)" || '
+                "__robomate_cygpath=",
+                '    if [ -n "$__robomate_cygpath" ]; then '
+                '__robomate_posix_path="$__robomate_cygpath"; fi',
+                "fi",
+                'export PATH="$__robomate_posix_path"',
+            ]
+        else:
+            lines.append("export PATH=" + bash_quote(environment["PATH"]))
     else:
         lines.append("unset PATH")
     lines.append("cd -- " + bash_quote(cd_target) + " || exit 1")
     lines.append("export PWD=" + bash_quote(pwd))
+    lines.append("unset __robomate_path __robomate_posix_path __robomate_cygpath")
     lines.append("command=(")
     for word in words:
         lines.append("    " + bash_quote(_bash_word(word, windows=windows)))

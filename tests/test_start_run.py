@@ -1003,6 +1003,30 @@ def write_probe_child(path: Path) -> Path:
     )
 
 
+def git_bash_for_script() -> str:
+    """A real Git Bash/MSYS bash on Windows, never System32's WSL launcher."""
+
+    if os.name != "nt":
+        return "bash"
+    git = shutil.which("git")
+    if git:
+        for parent in Path(git).parents[:3]:
+            for relative in ("usr/bin/bash.exe", "bin/bash.exe"):
+                candidate = parent / relative
+                if candidate.is_file():
+                    return str(candidate)
+    found = shutil.which("bash")
+    if found and not {"system32", "syswow64", "sysnative"}.intersection(
+        part.casefold() for part in Path(found).parts
+    ):
+        return found
+    pytest.skip("Git Bash is unavailable")
+
+
+def normalized_path_entries(value: str) -> list[str]:
+    return [os.path.normcase(os.path.normpath(entry)) for entry in value.split(os.pathsep) if entry]
+
+
 def run_generated_script(
     script: Path, extra: Sequence[str], env: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
@@ -1021,8 +1045,9 @@ def run_generated_script(
                 timeout=LIVENESS_S,
                 check=False,
             )
+    target = script.as_posix() if os.name == "nt" else str(script)
     return subprocess.run(
-        ["bash", str(script), *extra],
+        [git_bash_for_script(), target, *extra],
         env=env,
         capture_output=True,
         text=True,
@@ -1091,6 +1116,18 @@ def test_generated_bash_script_round_trips_argv_and_handles_windows_paths(
     assert "'C:/work dir/it'\\''s.py'" in win_content
     assert "'--prompt-file=C:/prompt dir/p.md'" in win_content
     assert "'--plain=a\\b'" in win_content
+    assert 'cygpath -up "$__robomate_path"' in win_content
+    assert 'export PATH="$__robomate_posix_path"' in win_content
+    win_path_value = START.operator_environment(run_win.checkout)["PATH"]
+    assert "export PATH=" + START.bash_quote(win_path_value) not in win_content
+    assert (
+        "__robomate_posix_path=" + START.bash_quote(START.windows_path_to_posix(win_path_value))
+        in win_content
+    )
+    assert (
+        START.windows_path_to_posix('C:\\Users\\a b;"D:\\Tools";\\\\server\\share\\x;/usr/bin')
+        == "/c/Users/a b:/d/Tools://server/share/x:/usr/bin"
+    )
     assert START.launch_script_invocation(run_win, "alice") == f"bash '{win_path.as_posix()}'"
     assert (run_win.launch_dir / "README.txt").read_text(encoding="utf-8") == (
         "alice.sh - start alice\n"
@@ -1130,11 +1167,18 @@ def test_windows_powershell_script_is_editable_ps1_with_cmd_wrapper(
     )
 
 
+@pytest.mark.parametrize(
+    "launch_scripts",
+    ["powershell", "bash"] if os.name == "nt" else ["powershell"],
+)
 def test_generated_script_sets_start_run_cwd_environment_and_passes_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch_scripts: str
 ) -> None:
-    run = launch_run(tmp_path)
+    run = launch_run(tmp_path, launch_scripts=launch_scripts)
     child = write_probe_child(tmp_path / "arg dir ' quoted" / "probe child.py")
+    tool_bin = tmp_path / "tool bin with spaces"
+    tool_bin.mkdir()
+    monkeypatch.setenv("PATH", str(tool_bin) + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv("ROBOMATE_HUB_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("ROBOMATE_TOKEN_LEAK", "secret-token-value")
     monkeypatch.setenv("ROBOMATE_TOKEN_FILE", "/secret/token-file")
@@ -1171,7 +1215,10 @@ def test_generated_script_sets_start_run_cwd_environment_and_passes_arguments(
     assert record["argv"] == ["arg with spaces", "it's", "extra one", "two words"]
     assert Path(record["cwd"]).resolve() == run.checkout.resolve()
     assert record["pwd"] == expected["PWD"]
-    assert record["path"] == expected["PATH"]
+    assert normalized_path_entries(record["path"]) == normalized_path_entries(expected["PATH"])
+    assert os.path.normcase(os.path.normpath(str(tool_bin))) in normalized_path_entries(
+        record["path"]
+    )
     assert record["hub"] is None
     assert record["tokens"] == []
     assert record["venv"] is None and record["depth"] is None
@@ -1184,8 +1231,14 @@ def test_generated_script_sets_start_run_cwd_environment_and_passes_arguments(
     assert result.returncode == 7
 
 
-def test_edited_script_line_takes_effect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    run = launch_run(tmp_path)
+@pytest.mark.parametrize(
+    "launch_scripts",
+    ["powershell", "bash"] if os.name == "nt" else ["powershell"],
+)
+def test_edited_script_line_takes_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch_scripts: str
+) -> None:
+    run = launch_run(tmp_path, launch_scripts=launch_scripts)
     child = write_probe_child(tmp_path / "probe.py")
     path = START.write_launch_script(
         run,
@@ -1205,7 +1258,6 @@ def test_edited_script_line_takes_effect(tmp_path: Path, monkeypatch: pytest.Mon
     text = text.replace("    '--remove-me'\n", "    # '--remove-me'\n")
     text = text.replace("    'old value'\n", "    'new value'\n")
     path.write_bytes(text.encode(encoding))
-    # Keep the platform's default flavour: Windows uses the .cmd wrapper.
     assert run.launch_dir.joinpath("README.txt").is_file()
     done = run_generated_script(path, ["--extra"], dict(os.environ))
     assert done.returncode == 0, done.stderr

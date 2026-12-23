@@ -450,7 +450,9 @@ command. The script returns the launcher's exit code. On Windows the default
 (run the `.cmd` from cmd or PowerShell; it invokes
 `powershell -NoProfile -ExecutionPolicy Bypass -File` so the default execution
 policy allows it); `launch_scripts = "bash"` (`--launch-scripts bash`) writes
-`.sh` scripts for MSYS2/Git Bash. POSIX hosts always write `.sh`.
+`.sh` scripts for MSYS2/Git Bash, converting the Windows `PATH` to POSIX form
+(`cygpath -up` with a POSIX fallback) before launching the command. POSIX hosts
+always write `.sh`.
 `launch/README.txt` has one line per generated script. A later start-run
 regenerates the scripts, keeping an edited file as `<file>.bak` and saying so.
 Interactive commands also append launcher diagnostics to the agent log while
