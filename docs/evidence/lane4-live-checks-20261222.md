@@ -19,10 +19,15 @@ Devin ran a heartbeat command in the foreground of a disposable worktree. It was
 | Native Windows, 3000.11.3 | Shipped stop: `start_in_job`, then `stop_named_job` | 7 / 7 / 7 | 0 / 0 of 9 |
 
 - **Executable:** `~/.local/bin/devin` on Linux and `%LOCALAPPDATA%\devin\cli\bin\devin.exe` on Windows. Neither is a shell shim.
-- **Linux tree:** `devin` starts `devin acp --process-model=in-process`, which starts `robomate mcp` and the tool shell. The shell has its own session, so a process-group kill alone misses it.
+- **Linux tree:** `devin` starts `devin acp --process-model=in-process`, which runs the agent and starts `robomate mcp` and the tool shell. The shell has its own session, so a process-group kill alone misses it.
 - **Host daemon:** none took part. Devin has a daemon mode (`--process-model=daemon`), which wasn't used or tested.
 
-The other four harnesses passed earlier: Linux in [session 1](lane4-session1-gitlab-box-20261207.md) and native Windows in [session 2](lane4-session2-windows-20261215.md).
+The other four harnesses were measured earlier:
+
+- **Linux:** Claude Code, Codex and OpenCode passed in [session 1](lane4-session1-gitlab-box-20261207.md#664-linux-process-trees-after-the-tree-kill). AntiGravity's tool shell survived the kill there. It passed in [session 1b](lane4-session1b-gitlab-box-20261212.md) after #879 added the descendant stop.
+- **Native Windows:** all four passed in [session 2](lane4-session2-windows-20261215.md).
+
+No measured launch put its work in a host-wide daemon, so there is no conversation to cancel through one and no known limit to document for these launch modes.
 
 ## #946: Bridge revision mismatch
 
