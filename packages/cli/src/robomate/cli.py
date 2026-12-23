@@ -3619,6 +3619,13 @@ def main() -> None:
             )
             if exit_code and args.check_only:
                 raise SystemExit(exit_code)
+        elif args.command == "forge":
+            escape_unencodable_output()
+            from .forge import run as run_forge
+
+            exit_code = run_forge(args)
+            if exit_code:
+                raise SystemExit(exit_code)
         else:
             import anyio
 
