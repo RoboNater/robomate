@@ -89,6 +89,15 @@ pause, by design. The first sweep after a store is created has no baseline,
 so it never records one. To lose a silent worker after an earlier sweep,
 advance in steps shorter than `lost_after_s` and sweep after each.
 
+A served hub, one whose app lifespan runs, also sweeps in the background every
+`sweep_interval_s` of real time, and with `frozen_clock` installed it judges
+liveness in frozen time. A background pass can then land between an `advance`
+and the heartbeat that covers it, and lose a worker the test meant to keep.
+Park the loop (`sweep_interval_s=3600.0`, as the `settings` fixture does) and
+sweep explicitly where the test checks liveness. Also keep the longest advance
+since a worker's last heartbeat, counting the advance before its next one,
+shorter than `lost_after_s` (#1115).
+
 ### Holds use real time
 
 `HubStore._wait_for`, which times `await_assignment`, `ask_orchestrator` and
