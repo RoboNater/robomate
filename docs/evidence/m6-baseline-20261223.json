@@ -5074,6 +5074,113 @@
   "hub_revision": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
   "repository": "RoboNater/robomate-harness-utils"
  },
+ "context_usage": {
+  "agents": [
+   {
+    "agent": "alice",
+    "calls": 68,
+    "first": 15634,
+    "harness": "opencode",
+    "max": 137711,
+    "mean": 75846,
+    "run": "048eee23"
+   },
+   {
+    "agent": "bob",
+    "calls": 135,
+    "first": 16415,
+    "harness": "opencode",
+    "max": 245092,
+    "mean": 163831,
+    "run": "048eee23"
+   },
+   {
+    "agent": "charlie",
+    "calls": 57,
+    "first": 29197,
+    "harness": "claude-code",
+    "max": 188924,
+    "mean": 122116,
+    "run": "048eee23"
+   },
+   {
+    "agent": "alice",
+    "calls": 55,
+    "first": 15839,
+    "harness": "opencode",
+    "max": 120480,
+    "mean": 75836,
+    "run": "ab5c6fd0"
+   },
+   {
+    "agent": "bob",
+    "calls": 32,
+    "first": 20549,
+    "harness": "codex",
+    "max": 65826,
+    "mean": 51726,
+    "run": "ab5c6fd0"
+   },
+   {
+    "agent": "charlie",
+    "calls": 19,
+    "first": 30147,
+    "harness": "claude-code",
+    "max": 73698,
+    "mean": 61813,
+    "run": "ab5c6fd0"
+   },
+   {
+    "agent": "alice",
+    "calls": 34,
+    "first": 29970,
+    "harness": "claude-code",
+    "max": 102617,
+    "mean": 79586,
+    "run": "a5e5e5c8"
+   },
+   {
+    "agent": "bob",
+    "calls": 0,
+    "harness": "devin",
+    "run": "a5e5e5c8"
+   },
+   {
+    "agent": "charlie",
+    "calls": 20,
+    "first": 16638,
+    "harness": "opencode",
+    "max": 41224,
+    "mean": 34702,
+    "run": "a5e5e5c8"
+   },
+   {
+    "agent": "alice",
+    "calls": 0,
+    "harness": "devin",
+    "run": "129867f7"
+   },
+   {
+    "agent": "bob",
+    "calls": 47,
+    "first": 16640,
+    "harness": "opencode",
+    "max": 49455,
+    "mean": 38300,
+    "run": "129867f7"
+   },
+   {
+    "agent": "charlie",
+    "calls": 17,
+    "first": 13414,
+    "harness": "antigravity",
+    "max": 29657,
+    "mean": 22959,
+    "run": "129867f7"
+   }
+  ],
+  "rule": "Input tokens per model call = uncached input + cache read + cache write, from each harness's own log. No log text is included. calls 0 means the harness logs no per-call usage."
+ },
  "per_tool": [
   {
    "actor": "alice",

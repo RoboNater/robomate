@@ -23,7 +23,10 @@ Devin ran a heartbeat command in the foreground of a disposable worktree. It was
 - **Windows executable:** `%LOCALAPPDATA%\devin\cli\bin\devin.exe`, launched by that path.
 - **Linux tree:** `devin` starts `devin acp --process-model=in-process`, which runs the agent and starts `robomate mcp` and the tool shell. The shell has its own session, so a process-group kill alone misses it.
 - **Windows tree:** the second recording saved arguments and parent process IDs. The launched `devin.exe -p` started `devin.exe acp`. That process started `robomate.exe mcp` (the bridge) and the `pwsh.exe` tool shell, which ran the heartbeat script. The other processes were `conhost.exe` and the `python.exe` processes under the bridge and the tool shell.
-- **Model loop on Windows:** it ran inside the launched tree. No Devin process existed before the launch, outside the tree during it, or after the stop. `devin.exe acp` is the likely process, because it started the bridge and the tool shell. Both `devin.exe` processes held outbound HTTPS connections, so the connections don't settle which one called the model.
+- **Model loop on Windows:** it ran in `devin.exe acp` (process 35096). Devin writes one log per process, and both logs from this recording were kept:
+  - The parent (29912) started the ACP process and set up its connections, including one to Devin's cloud service. It logged nothing after 13:09:44.75 UTC.
+  - The ACP process received the `session/prompt` request at 13:09:44 and saved the conversation's messages. It approved the `exec` tool call at 13:09:46 and started the PowerShell command at 13:09:49. At 13:10:00 it saved another message and approved a follow-up `get_output` call. The logs don't record the model requests themselves.
+  - No Devin process existed before the launch, outside the tree during it, or after the stop.
 - **Host daemon:** none took part on either host. Devin's daemon mode (`--process-model=daemon`) wasn't tested.
 
 The other four harnesses were measured earlier:
