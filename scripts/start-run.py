@@ -44,6 +44,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -794,9 +795,12 @@ def _decode_json_output(text: str) -> Any:
 def forge_json(command: Sequence[str]) -> Any:
     """Run one read-only forge CLI command and decode its JSON."""
 
+    executable = shutil.which(command[0])
+    if executable is None:
+        raise IssueReadError(f"could not run {command[0]}: executable not found on PATH")
     try:
         done = subprocess.run(
-            list(command),
+            [executable, *command[1:]],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

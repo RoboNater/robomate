@@ -65,9 +65,12 @@ def merged_on_forge(repo: Repository, branch: str, head: str) -> bool:
 
     try:
         if repo.forge == "github":
+            executable = shutil.which("gh")
+            if executable is None:
+                return False
             project = GitHubProject.from_origin(repo.origin)
             command = [
-                "gh",
+                executable,
                 "pr",
                 "list",
                 "--repo",
@@ -84,9 +87,12 @@ def merged_on_forge(repo: Repository, branch: str, head: str) -> bool:
                 "state,headRefName,headRefOid,baseRefName,mergeCommit",
             ]
         elif repo.forge == "gitlab":
+            executable = shutil.which("glab")
+            if executable is None:
+                return False
             gitlab = GitLabProject.from_origin(repo.origin)
             command = [
-                "glab",
+                executable,
                 "api",
                 "--hostname",
                 gitlab.host,
