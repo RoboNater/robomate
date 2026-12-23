@@ -334,7 +334,9 @@ async def test_m6_scripted_rehearsal_queue_changes_requested_report_and_retentio
     ops1 = OrchestratorOps(
         store, FakeGate(_merged(PR1, HEAD2, MERGED1)), caller=Caller("alice", None)
     )
-    assert await ops1.set_workflow_status(WorkflowStatus.DONE, "Delivered run 1", run1) == {"ok": True}
+    assert await ops1.set_workflow_status(WorkflowStatus.DONE, "Delivered run 1", run1) == {
+        "ok": True
+    }
     rec1.record(
         "mcp", "alice", "set_workflow_status", "ok", 90, 900, content_bytes=800, repeat_bytes=10
     )
@@ -406,7 +408,9 @@ async def test_m6_scripted_rehearsal_queue_changes_requested_report_and_retentio
     ops2 = OrchestratorOps(
         store, FakeGate(_merged(PR2, HEAD3, MERGED2)), caller=Caller("alice", None)
     )
-    assert await ops2.set_workflow_status(WorkflowStatus.DONE, "Delivered run 2", run2) == {"ok": True}
+    assert await ops2.set_workflow_status(WorkflowStatus.DONE, "Delivered run 2", run2) == {
+        "ok": True
+    }
     rec2.record(
         "mcp", "alice", "set_workflow_status", "ok", 95, 950, content_bytes=850, repeat_bytes=20
     )
