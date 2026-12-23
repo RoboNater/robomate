@@ -40,6 +40,9 @@ from .mcp_timeouts import timeout_problems
 _RULE = "When asked to join robomate, use the configured robomate MCP join tool."
 _RULE_START = "<!-- robomate:begin -->"
 _RULE_END = "<!-- robomate:end -->"
+# A rules/robomate.md without this loads only on request in these harnesses.
+_ALWAYS_ON = ("---", "trigger: always_on", "---")
+_ALWAYS_ON_HARNESSES = frozenset({"antigravity", "devin"})
 _CODEX_STARTUP_S = 120
 _CLINE_TIMEOUT_S = 120
 
@@ -548,6 +551,9 @@ def _rule_path(harness: str, path: Path, project: Path | None, scope: str) -> Pa
         return parent / "rules/robomate.md"
     if harness in {"codex", "opencode"}:
         return (project if scope == "project" and project else parent) / "AGENTS.md"
+    if harness == "devin" and scope == "user":
+        # Devin reads one user rule file and ignores a rules directory beside it.
+        return parent / "AGENTS.md"
     if harness in {"antigravity", "devin"}:
         return parent / "rules/robomate.md"
     if harness == "cline":
@@ -560,6 +566,8 @@ def _rule_update(path: Path, harness: str) -> tuple[Snapshot, bytes]:
     text = rule.text()
     nl = newline(text)
     paragraph = nl.join((_RULE_START, _RULE, _RULE_END)) + nl
+    own_file = path.name == "robomate.md"
+    frontmatter = nl.join((*_ALWAYS_ON, "")) if harness in _ALWAYS_ON_HARNESSES else ""
     if text.count(_RULE_START) != text.count(_RULE_END) or text.count(_RULE_START) > 1:
         raise ValueError(f"{path} has mismatched robomate rule markers")
     if _RULE_START in text:
@@ -567,12 +575,11 @@ def _rule_update(path: Path, harness: str) -> tuple[Snapshot, bytes]:
         text, replaced = re.subn(pattern, lambda _: paragraph, text, count=1, flags=re.DOTALL)
         if not replaced:
             raise ValueError(f"{path} has out-of-order robomate rule markers")
-    elif path.name == "robomate.md":
+        if own_file and text.startswith(_RULE_START):
+            text = frontmatter + text  # Written before Devin's rule had frontmatter.
+    elif own_file:
         if text.strip():
             raise ValueError(f"{path} is an unmanaged rule; select a different scope or move it")
-        frontmatter = (
-            nl.join(("---", "trigger: always_on", "---", "")) if harness == "antigravity" else ""
-        )
         text = frontmatter + paragraph
     else:
         if text and not text.endswith(nl * 2):
