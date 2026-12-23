@@ -49,6 +49,27 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   current branch, which fails on a detached checkout. That read can lag a push
   by a few seconds: if it does not match the SHA you pushed, re-read it before
   reporting.
+- **Fetch a change-request head inside a sandbox** (reviewer, implementer):
+  a sandbox can hide the host's SSH keys, so fetch over HTTPS, which needs
+  no SSH key:
+  ```sh
+  git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head
+  ```
+  For a private repository whose plain HTTPS fetch asks for credentials, use
+  the `gh` credential helper form instead:
+  ```sh
+  git -c credential.helper='!gh auth git-credential' fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head
+  ```
+  Then `git switch --detach FETCH_HEAD` and confirm
+  `git rev-parse HEAD` equals the assigned head SHA (the **Verify PR head
+  SHA** read above) before relying on the checkout. Never retry the SSH
+  fetch unsandboxed; the bypass is forbidden (#936).
+- **Check whether a remote branch exists**:
+  ```sh
+  gh api repos/<owner>/<repo>/branches/<branch>
+  ```
+  A response naming that branch means it exists; an HTTP 404 means it is
+  absent. Any other failure is unverified, not absent.
 
 ## Follow-up issues
 

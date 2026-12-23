@@ -47,6 +47,35 @@ def test_worker_guide_documents_runtime_neutral_etiquette() -> None:
     )
 
 
+def test_worker_and_reviewer_guides_document_the_sandbox_safe_forge_fetch() -> None:
+    """#936: a sandbox that hides SSH keys must not push agents to bypass it."""
+
+    shared = (
+        "Permission denied (publickey)",
+        "dangerouslyDisableSandbox",
+        "allowUnsandboxedCommands=false",
+        "HTTPS",
+        "forge appendix",
+    )
+    assert_fragments(read("guides/worker.md"), shared)
+    assert_fragments(read("guides/reviewer.md"), shared)
+    assert_fragments(
+        read("guides/forge/github.md"),
+        (
+            "git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head",
+            "gh api repos/<owner>/<repo>/branches/<branch>",
+            "404",
+        ),
+    )
+    assert_fragments(
+        read("guides/forge/gitlab.md"),
+        (
+            "projects/<group%2Fproject>/repository/branches/<branch>",
+            "404",
+        ),
+    )
+
+
 def test_codex_hub_waits_start_with_a_yield_above_the_hold() -> None:
     """#558: Codex hands a hub wait back to the model at each short exec yield."""
 

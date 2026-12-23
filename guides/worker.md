@@ -130,6 +130,19 @@ fresh default branch; later tasks of the same run reuse the assigned work
 branch and verify its current head from the forge. Reviewers and the
 orchestrator use `git switch --detach <assigned-sha>`.
 
+A harness sandbox can hide the host's SSH keys, so an SSH forge fetch can
+fail with `Permission denied (publickey)` inside your own worktree. Never
+work around that by running the command unsandboxed (for Claude Code,
+`dangerouslyDisableSandbox`): the launcher's Claude Code profiles set
+`sandbox.allowUnsandboxedCommands=false`, which forbids the bypass — matching
+the ask and post-run profiles, which already set it — rather than offering
+it as a fallback.
+Fetch forge state over HTTPS inside the sandbox instead, using the forge
+appendix's HTTPS fetch and API branch-check commands (on GitHub, the
+`refs/pull/<number>/head` fetch over HTTPS and the `gh api` branch check).
+If no sanctioned in-sandbox route reaches the forge, report `blocked` with
+the failed command instead of bypassing the sandbox.
+
 Create the assigned implementation branch with
 `git switch --no-track -c <branch> origin/<default>` and push with
 `git push origin <branch>` without `-u`. Never change git config, including

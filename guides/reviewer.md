@@ -19,7 +19,21 @@ merge the change request, or rely on the implementer's summary as evidence.
    for this assignment as the worker protocol requires; an
    `unchanged (<sha256>)` reply satisfies that fresh check, and `force=True`
    returns the full guide when the earlier copy is no longer in your context
-   (for example after compaction).
+   (for example after compaction). A sandbox that hides the host's SSH keys
+   makes an SSH fetch fail (`Permission denied (publickey)`); never retry it
+   unsandboxed — the launcher's Claude Code profiles set
+   `sandbox.allowUnsandboxedCommands=false`, forbidding
+   `dangerouslyDisableSandbox` — because the bypass would expose those keys.
+   Use the forge appendix's sanctioned in-sandbox route instead: fetch the
+   change-request head over HTTPS (on GitHub,
+   `git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head`),
+   switch detached to it, and confirm its full SHA equals the assigned
+   `pr_head_sha` before reviewing; check a remote branch with the appendix's
+   API branch check (on GitHub,
+   `gh api repos/<owner>/<repo>/branches/<branch>`, where a 404 confirms
+   absence)
+   rather than with a fetch that needs SSH. If no in-sandbox route reaches
+   the forge, submit `blocked` naming the failed command.
 2. If the forge's current change-request head does not equal the assignment's
    `pr_head_sha`, do not review or approve the stale head. Submit `blocked` with
    both SHAs so Alice can bind a new review task to the newest head.

@@ -69,6 +69,24 @@ both POSIX shells and PowerShell.
   SHA from GitLab before submitting results. That read can lag a push by a few
   seconds, like the GitHub read: if it does not match the SHA you pushed,
   re-read it before reporting.
+- **Fetch a merge-request head inside a sandbox** (reviewer, implementer):
+  a sandbox can hide the host's SSH keys, so fetch the source branch over
+  HTTPS, which needs no SSH key:
+  ```sh
+  git fetch https://<host>/<project>.git <source_branch>
+  ```
+  Then `git switch --detach FETCH_HEAD` and confirm `git rev-parse HEAD`
+  equals the `.sha` from the **Verify MR head SHA** read above before
+  relying on the checkout. Never retry the SSH fetch unsandboxed; the
+  bypass is forbidden (#936).
+- **Check whether a remote branch exists**:
+  ```sh
+  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch>
+  ```
+  A response naming that branch means it exists; a 404 means it is absent.
+  Remember the version caveat above: a 404 may appear in the response body
+  even when `glab api` exits 0, so check the body before treating the read
+  as a success. Any other failure is unverified, not absent.
 
 ## Discussions and reviews
 

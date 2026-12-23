@@ -431,6 +431,7 @@ def test_linux_grants_and_spec_common_directory_clarification() -> None:
         "Claude Code 2.1.337",
         "Codex 0.174.0",
         '"allowedDomains": ["github.com", "api.github.com"]',
+        '"allowUnsandboxedCommands": false',
         '"denyRead": ["<root>/<hub>/token"]',
         '"allowWrite": ["<uv-cache>", "<gh-cache>"]',
         "network_access = true",

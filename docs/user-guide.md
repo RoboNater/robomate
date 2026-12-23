@@ -858,6 +858,7 @@ hub token directory) to the harness settings used for the session:
 {
   "sandbox": {
     "enabled": true,
+    "allowUnsandboxedCommands": false,
     "failIfUnavailable": true,
     "network": {
       "allowedDomains": ["github.com", "api.github.com"]
@@ -869,6 +870,10 @@ hub token directory) to the harness settings used for the session:
   }
 }
 ```
+
+`allowUnsandboxedCommands: false` forbids `dangerouslyDisableSandbox`, so a
+sandboxed agent cannot reach the host's SSH keys by bypassing the sandbox
+(#936); fetch forge state over HTTPS inside the sandbox instead.
 
 No filesystem write grant is needed for a linked worktree: Claude Code makes
 the common directory writable and protects `config` and `hooks/` itself.
