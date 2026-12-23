@@ -4,33 +4,28 @@ from typing import Any
 from pydantic import BaseModel
 
 
-@dataclass
-class AgentCapabilities:
+class AgentCapabilities(BaseModel):
     streaming: bool = False
 
 
-@dataclass
-class AgentSkill:
+class AgentSkill(BaseModel):
     id: str
     name: str
     description: str
-    tags: list[str] = field(default_factory=list)
+    tags: list[str] = []
 
 
-@dataclass
-class HTTPAuthSecurityScheme:
+class HTTPAuthSecurityScheme(BaseModel):
     scheme: str
     bearer_format: str | None = None
     description: str | None = None
 
 
-@dataclass
-class SecurityScheme:
+class SecurityScheme(BaseModel):
     root: Any
 
 
-@dataclass
-class AgentCard:
+class AgentCard(BaseModel):
     name: str
     description: str
     url: str
