@@ -523,6 +523,43 @@ async def test_worker_get_role_guide_telemetry_carries_the_guide_digest(
     assert paged_record.get("page") == 1
 
 
+async def test_worker_get_role_guide_page_render_failure_is_error_telemetry(
+    tmp_path: Path,
+) -> None:
+    """#927 r1-1: an out-of-range page is an observed error, not a success."""
+
+    telemetry_path = tmp_path / "worker.jsonl"
+    settings = WorkerSettings(
+        hub_url="http://hub.example",
+        token="tok",
+        agent_name="bob",
+        telemetry_log=telemetry_path,
+    )
+    client = WorkerHubClient(settings)
+    client._joined = True
+    client.get_role_guide_full = AsyncMock(  # type: ignore[method-assign]
+        return_value=guide_text("# One page\n")
+    )
+    server = create_worker_mcp(client)
+
+    with pytest.raises(ToolError, match="page exceeds guide page count"):
+        await server.call_tool("get_role_guide", {"role": "implementer", "page": 2})
+
+    finishes = [
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("event") == "tool_call"
+        and record.get("tool") == "get_role_guide"
+        and record.get("phase") in {"success", "error"}
+    ]
+    assert len(finishes) == 1
+    error = finishes[0]
+    assert error.get("phase") == "error"
+    assert error.get("role") == "implementer"
+    assert error.get("page") == 2
+    assert error.get("error_type") == "ValueError"
+
+
 @pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
 async def test_worker_get_role_guide_error_telemetry_carries_role(
     app: FastAPI, tmp_path: Path

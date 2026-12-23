@@ -14,7 +14,7 @@ from pydantic import BeforeValidator, Field
 
 from .client import WorkerHubClient
 from .guide_pages import PAGE_MINIMUM_ERROR, guide_page
-from .telemetry import HttpIO, current_http_io
+from .telemetry import GuideText, HttpIO, current_http_io
 
 Timeout = Annotated[float, Field(ge=0, le=1800, allow_inf_nan=False)]
 # Advertise the typed result schemas while forwarding the original fields.
@@ -163,13 +163,15 @@ def create_worker_mcp(
             return await invoke(
                 resolved, "get_role_guide", resolved.get_role_guide(role, force=force), arguments
             )
-        guide = await invoke(
-            resolved,
-            "get_role_guide",
-            resolved.get_role_guide_full(role, force=force, validate=(page == 1)),
-            arguments,
-        )
-        return guide_page(guide, page)
+
+        async def render_page() -> GuideText:
+            # #927 review r1-1: render inside the observed call so a rejected
+            # page is recorded as an error, while a success keeps the full
+            # guide's digest.
+            guide = await resolved.get_role_guide_full(role, force=force, validate=(page == 1))
+            return GuideText(guide_page(guide, page), guide.guide_sha256)
+
+        return await invoke(resolved, "get_role_guide", render_page(), arguments)
 
     @server.tool()
     async def await_assignment(
