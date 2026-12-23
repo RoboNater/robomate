@@ -1,6 +1,6 @@
-"""M6 Step 6a scripted rehearsal: queue, changes-requested, per-run report, retention.
+"""M6 Step 6a/6b scripted rehearsals: queue/report/retention, then restarts.
 
-In-process only (plan Step 6a): the ``hub_store`` fixture's store stands in for
+Step 6a is in-process only: the ``hub_store`` fixture's store stands in for
 Alice and the workers, ``frozen_clock`` drives every hub deadline and timestamp,
 and ``wait_until`` waits for activation conditions. No subprocess hub, no live
 LLMs, no network.
@@ -11,6 +11,13 @@ to as its workflow attribution, at the frozen time the call happens. Worker
 telemetry is written in the bridge ``*-telemetry.jsonl`` shape ``hub-report.py``
 reads, with its ``assigned`` moment matching the ``call_log``
 ``await_assignment`` / ``outcome='assignment'`` row it cross-checks.
+
+Step 6b drives the real HTTP hub in a pytest-owned subprocess (reusing
+``test_resume``'s isolated hub and bridge helpers) across two queued runs: a hub
+kill/restart mid-task in Run 1 and a worker kill/takeover mid-task in Run 2,
+with call accounting on so ``hub-report.py --run-id`` can prove per-run
+isolation and report the restart overhead (extra joins and the guide fetches
+after them) separately for each run.
 """
 
 from __future__ import annotations
@@ -19,9 +26,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import socket
 import sqlite3
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,7 +42,11 @@ from agent_hub.store import ConflictError, HubStore
 from agent_hub_common import WorkflowStatus
 from agent_hub_common.accounting import CallRecord
 from agent_hub_common.discovery import write_hub_json
-from timing import FrozenClock, wait_until
+from delivery_support import HEAD as FORGE_HEAD
+from delivery_support import PR as FORGE_PR
+from test_closeout import call
+from test_resume import GUIDES, alice_bridge, assign, http_hub, receive, worker_bridge
+from timing import LIVENESS_S, FrozenClock, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -624,3 +636,325 @@ async def test_m6_scripted_rehearsal_queue_changes_requested_report_and_retentio
     retained_agents = {agent["name"]: agent for agent in retained["agents"]}
     assert retained_agents["alice"]["bytes"] == agents2["alice"]["bytes"]
     assert retained_agents["bob"]["bytes"] == agents2["bob"]["bytes"]
+
+
+# --- Step 6b: component restarts across queued runs (real HTTP hub) ---
+
+RESTART_STMT1 = "M6 restart rehearsal statement 1: hub restart mid-task"
+RESTART_STMT2 = "M6 restart rehearsal statement 2: worker takeover mid-task"
+IMPLEMENTED = {
+    "outcome": "completed",
+    "summary": "Scripted implementation for the restart rehearsal",
+    "pr_url": FORGE_PR,
+    "head_sha": FORGE_HEAD,
+    "commits": [FORGE_HEAD],
+}
+APPROVED = {
+    "verdict": "approved",
+    "summary": "Scripted approval for the restart rehearsal",
+    "pr_url": FORGE_PR,
+    "reviewed_head_sha": FORGE_HEAD,
+}
+CLOSED_OUT = {"outcome": "completed", "summary": "Scripted close-out", "items": [], "steps": []}
+
+
+def _db_one(path: Path, query: str, params: tuple[Any, ...] = ()) -> Any:
+    with sqlite3.connect(path) as connection:
+        row = connection.execute(query, params).fetchone()
+    return None if row is None else row[0]
+
+
+def _call_rows(path: Path, actor: str, tool: str, outcome: str | None = None) -> int:
+    """Flushed ``call_log`` rows for one actor/tool; a locked read reads as none."""
+
+    where = "actor = ? AND tool = ?"
+    params: tuple[Any, ...] = (actor, tool)
+    if outcome is not None:
+        where += " AND outcome = ?"
+        params += (outcome,)
+    try:
+        return int(_db_one(path, f"SELECT COUNT(*) FROM call_log WHERE {where}", params) or 0)
+    except sqlite3.OperationalError:
+        return 0
+
+
+def _workflow_id_for_run(path: Path, run_id: str) -> str:
+    workflow_id = _db_one(path, "SELECT id FROM workflow WHERE run_id = ?", (run_id,))
+    assert workflow_id is not None
+    return str(workflow_id)
+
+
+def _task_roles(path: Path, workflow_id: str) -> list[str]:
+    with sqlite3.connect(path) as connection:
+        return [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT role FROM task WHERE workflow_id = ? ORDER BY rowid", (workflow_id,)
+            ).fetchall()
+        ]
+
+
+async def _guide(server: Any, role: str) -> None:
+    """Fetch a role guide through the worker MCP tool (a text result, not a dict)."""
+
+    await server.call_tool("get_role_guide", {"role": role})
+
+
+def _run_report(state_dir: Path, run_id: str, telemetry: Path) -> dict[str, Any]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert (
+            REPORT.main(
+                [
+                    "--state-dir",
+                    str(state_dir),
+                    "--run-id",
+                    run_id,
+                    "--format",
+                    "json",
+                    "--telemetry",
+                    str(telemetry),
+                ]
+            )
+            == 0
+        )
+    return json.loads(out.getvalue())
+
+
+@pytest.mark.hub_settings(guides_dir=GUIDES, max_wait_s=LIVENESS_S)
+async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
+    settings: Any, frozen_clock: FrozenClock, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "bob-workspace"
+    workspace.mkdir()
+    async with contextlib.AsyncExitStack() as bridges:
+        listener = bridges.enter_context(socket.socket())
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        url = f"http://127.0.0.1:{port}"
+        settings = replace(settings, public_url=url, port=port, call_accounting=True)
+        old_client, old_bob = await bridges.enter_async_context(
+            worker_bridge("bob", url=url, workspace=workspace)
+        )
+        charlie_client, charlie = await bridges.enter_async_context(
+            worker_bridge("charlie", url=url)
+        )
+        # On a failed assertion, close the listener before bridge teardown so
+        # cleanup detects the stopped hub instead of connecting to its backlog.
+        bridges.callback(listener.close)
+
+        # --- Run 1, first hub life: queue both runs, start bob's task ---
+        async with http_hub(listener, settings, frozen_clock), alice_bridge(url=url) as first:
+            run1 = await call(first, "start_workflow", statement=RESTART_STMT1)
+            assert run1["status"] == "active"
+            queued = await call(first, "start_workflow", statement=RESTART_STMT2)
+            assert queued["status"] == "queued"
+            run1_id, run2_id = str(run1["run_id"]), str(queued["run_id"])
+            wf1 = _workflow_id_for_run(settings.database_path, run1_id)
+            assert _workflow_id_for_run(settings.database_path, run2_id) != wf1
+
+            await call(old_bob, "join", name="bob", role="implementer")
+            old_context = old_client.context_id
+            await call(charlie, "join", name="charlie", role="reviewer")
+            checkin = await receive(first, "agent_checked_in")
+            task1 = await assign(first, "bob", "implementer", checkin)
+            task1_id = str(task1["id"])
+            assert (await call(old_bob, "await_assignment", timeout_s=0))["task_id"] == task1_id
+            await _guide(old_bob, "implementer")
+
+            # Call accounting buffers rows in the hub process and flushes every
+            # few seconds; the kill below would lose unflushed rows, so wait
+            # (a condition, never a duration) until bob's join, guide fetch and
+            # assignment are durable. They are the baseline the post-restart
+            # join is measured against.
+            def pre_restart_rows_flushed() -> bool:
+                path = settings.database_path
+                return (
+                    _call_rows(path, "bob", "join", "ok") >= 1
+                    and _call_rows(path, "bob", "get_role_guide") >= 1
+                    and _call_rows(path, "bob", "await_assignment", "assignment") >= 1
+                )
+
+            await wait_until(pre_restart_rows_flushed, "bob's pre-restart call_log rows flushed")
+            assert _task_roles(settings.database_path, wf1) == ["implementer"]
+
+        # --- The hub is killed and restarted on the same listener/address ---
+        # The outage advances the frozen clock by half the loss grace (inside
+        # the silence threshold), exactly as test_resume's killed-hub test does:
+        # leases are judged on the frozen clock, in both hub lives.
+        frozen_clock.advance(settings.lost_after_s / 2)
+        async with (
+            http_hub(listener, settings, frozen_clock),
+            alice_bridge(url=url, takeover=True) as alice,
+        ):
+            # Session reload: the new orchestrator session sees the same live
+            # run, the same queued successor and exactly the one held task.
+            state = await call(alice, "get_state")
+            assert state["run_id"] == run1_id
+            assert state["workflow"]["status"] == "active"
+            assert [row["run_id"] for row in state["queue"]] == [run2_id]
+            assert [task["id"] for task in state["tasks"]] == [task1_id]
+
+            # Bridge reconnect: bob's pre-kill bridge heartbeats again under
+            # its original context and is redelivered the task it still holds.
+            assert await old_client.heartbeat()
+            assert old_client.context_id == old_context
+            still_held = await call(
+                old_bob, "await_assignment", timeout_s=0, include_instructions=True
+            )
+            assert still_held["task_id"] == task1_id
+            assert await charlie_client.heartbeat()
+
+            # A fresh bob bridge takes over the held task: the join reports it
+            # as reattached, supersedes the old instance, and creates no
+            # second task. The guide fetch lands before the redelivered
+            # assignment, inside the restart-overhead window hub-report counts.
+            async with worker_bridge("bob", url=url, workspace=workspace) as (
+                bob2_client,
+                bob2,
+            ):
+                joined = await call(bob2, "join", name="bob", role="implementer", takeover=True)
+                assert joined["reattached_task"]["task_id"] == task1_id
+                assert Path(joined["workspace_path"]) == workspace.resolve()
+                assert bob2_client.worker_instance_id != old_client.worker_instance_id
+                assert not await old_client.heartbeat()
+                await _guide(bob2, "implementer")
+                held = await call(bob2, "await_assignment", timeout_s=0, include_instructions=True)
+                assert held["task_id"] == task1_id
+                assert _task_roles(settings.database_path, wf1) == ["implementer"]
+
+                await call(bob2, "submit_result", task_id=task1_id, result=IMPLEMENTED)
+                done1 = await receive(alice, "task_completed")
+                review1 = await assign(alice, "charlie", "reviewer", done1, pr_head_sha=FORGE_HEAD)
+                assert (await call(charlie, "await_assignment", timeout_s=0))["task_id"] == review1[
+                    "id"
+                ]
+                await call(charlie, "submit_result", task_id=review1["id"], result=APPROVED)
+                approved1 = await receive(alice, "task_completed", done1["delivery_id"])
+                closeout1 = await assign(alice, "bob", "closeout", approved1)
+                assert (await call(bob2, "await_assignment", timeout_s=0))["task_id"] == closeout1[
+                    "id"
+                ]
+                await call(bob2, "submit_result", task_id=closeout1["id"], result=CLOSED_OUT)
+                closed1 = await receive(alice, "task_completed", approved1["delivery_id"])
+                await call(
+                    alice,
+                    "set_workflow_status",
+                    status="done",
+                    summary="Delivered run 1",
+                    run_id=run1_id,
+                )
+                # Run 1 reaching done activates the queued Run 2.
+                state = await call(alice, "get_state")
+                assert state["run_id"] == run2_id
+                assert state["workflow"]["status"] == "active"
+                assert state["queue"] == []
+            wf2 = _workflow_id_for_run(settings.database_path, run2_id)
+
+            # --- Run 2: kill bob mid-task and re-join him with takeover ---
+            # bob2's bridge has exited (the worker is killed while idle); a
+            # fresh bob joins Run 2, takes the implement task, and is killed
+            # mid-task by exiting his bridge again.
+            async with worker_bridge("bob", url=url, workspace=workspace) as (bob3_client, bob3):
+                joined3 = await call(bob3, "join", name="bob", role="implementer", takeover=True)
+                assert joined3["reattached_task"] is None
+                await _guide(bob3, "implementer")
+                checkin2 = await receive(alice, "agent_checked_in", closed1["delivery_id"])
+                # The guide fetch for the assignment itself must land after
+                # the assignment is delivered, as a real bridge fetches it.
+                task2 = await assign(alice, "bob", "implementer", checkin2)
+                task2_id = str(task2["id"])
+                assert (await call(bob3, "await_assignment", timeout_s=0))["task_id"] == task2_id
+                await _guide(bob3, "implementer")
+                assert _task_roles(settings.database_path, wf2) == ["implementer"]
+            # bob3 is gone mid-task; bob4 reattaches the same task by takeover.
+            async with worker_bridge("bob", url=url, workspace=workspace) as (
+                bob4_client,
+                bob4,
+            ):
+                joined4 = await call(bob4, "join", name="bob", role="implementer", takeover=True)
+                assert joined4["reattached_task"]["task_id"] == task2_id
+                assert Path(joined4["workspace_path"]) == workspace.resolve()
+                assert bob4_client.worker_instance_id != bob3_client.worker_instance_id
+                await _guide(bob4, "implementer")
+                held2 = await call(bob4, "await_assignment", timeout_s=0, include_instructions=True)
+                assert held2["task_id"] == task2_id
+                # Zero duplicate tasks across the worker restart.
+                assert _task_roles(settings.database_path, wf2) == ["implementer"]
+
+                await call(bob4, "submit_result", task_id=task2_id, result=IMPLEMENTED)
+                done2 = await receive(alice, "task_completed", checkin2["delivery_id"])
+                review2 = await assign(alice, "charlie", "reviewer", done2, pr_head_sha=FORGE_HEAD)
+                assert (await call(charlie, "await_assignment", timeout_s=0))["task_id"] == review2[
+                    "id"
+                ]
+                await call(charlie, "submit_result", task_id=review2["id"], result=APPROVED)
+                approved2 = await receive(alice, "task_completed", done2["delivery_id"])
+                closeout2 = await assign(alice, "bob", "closeout", approved2)
+                assert (await call(bob4, "await_assignment", timeout_s=0))["task_id"] == closeout2[
+                    "id"
+                ]
+                await call(bob4, "submit_result", task_id=closeout2["id"], result=CLOSED_OUT)
+                await receive(alice, "task_completed", approved2["delivery_id"])
+                await call(
+                    alice,
+                    "set_workflow_status",
+                    status="done",
+                    summary="Delivered run 2",
+                    run_id=run2_id,
+                )
+            await bridges.aclose()
+
+    # --- Zero duplicate tasks/actions across both restarts ---
+    path = settings.database_path
+    assert _task_roles(path, wf1) == ["implementer", "reviewer", "closeout"]
+    assert _task_roles(path, wf2) == ["implementer", "reviewer", "closeout"]
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM task").fetchone()[0] == 6
+        assert connection.execute("SELECT COUNT(DISTINCT id) FROM task").fetchone()[0] == 6
+        assert (
+            connection.execute("SELECT COUNT(*) FROM task WHERE state = 'completed'").fetchone()[0]
+            == 6
+        )
+        statuses = dict(connection.execute("SELECT run_id, status FROM workflow").fetchall())
+    assert statuses == {run1_id: "done", run2_id: "done"}
+
+    # --- Per-run hub-report: isolation holds and overhead is separate ---
+    telemetry = tmp_path / "workers-telemetry.jsonl"
+    telemetry.write_text("", encoding="utf-8")
+    report1 = _run_report(settings.state_dir, run1_id, telemetry)
+    report2 = _run_report(settings.state_dir, run2_id, telemetry)
+
+    assert report1["workflow"]["run_id"] == run1_id
+    assert report2["workflow"]["run_id"] == run2_id
+    assert report1["workflow"]["status"] == report2["workflow"]["status"] == "done"
+    tasks1 = {task["id"] for task in report1["tasks"]}
+    tasks2 = {task["id"] for task in report2["tasks"]}
+    assert tasks1 == {task1_id, str(review1["id"]), str(closeout1["id"])}
+    assert tasks2 == {task2_id, str(review2["id"]), str(closeout2["id"])}
+    assert tasks1.isdisjoint(tasks2)
+
+    for report in (report1, report2):
+        overhead = report["restart_overhead"]
+        assert overhead["present"] is True
+        # Exactly one extra join per run: the isolation is per run, so Run 2's
+        # overhead does not recount Run 1's hub-restart join (which would make
+        # it two), and charlie never re-joins in either run.
+        assert [actor["actor"] for actor in overhead["actors"]] == ["bob"]
+        [actor] = overhead["actors"]
+        assert actor["extra_joins"] == 1
+        assert actor["guide_calls_after_rejoin"] >= 1
+        assert actor["calls"] == actor["extra_joins"] + actor["guide_calls_after_rejoin"]
+        assert overhead["totals"]["calls"] == actor["calls"]
+        assert overhead["totals"]["bytes"] == actor["bytes"]
+        assert actor["bytes"]["a2a_bytes_in"] > 0
+        assert actor["bytes"]["a2a_bytes_out"] > 0
+        # The overhead is a breakout of bob's own a2a wire bytes, not extra
+        # bytes invented beside them.
+        bob = {agent["name"]: agent for agent in report["agents"]}["bob"]
+        assert bob["bytes"]["a2a"]["sent"] >= actor["bytes"]["a2a_bytes_in"]
+        assert bob["bytes"]["a2a"]["received"] >= actor["bytes"]["a2a_bytes_out"]
+    assert report1["restart_overhead"]["totals"] != report2["restart_overhead"]["totals"] or (
+        report1["totals"]["bytes"] != report2["totals"]["bytes"]
+    )
