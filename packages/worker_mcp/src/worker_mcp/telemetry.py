@@ -7,8 +7,9 @@ leaves the model's context) and the A2A boundary (`http_request_bytes`,
 the hub). Sizes only; no payload text is copied into the log.
 
 A served guide is the exception to "sizes only": its result carries the
-digest of the full text (#814), so a reviewer can tell which guide revision an
-agent acted on without copying the guide into telemetry.
+digest of the full text (#814), and its call records the validated role and
+page (#927), so a reviewer can tell which guide revision and page an agent
+acted on without copying the guide into telemetry.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Mapping
 from contextlib import suppress
 from contextvars import ContextVar
@@ -30,6 +32,8 @@ import httpx
 import pydantic_core
 
 logger = logging.getLogger(__name__)
+
+ROLE_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
 class GuideText(str):
@@ -212,6 +216,7 @@ class TelemetryLog:
         # only part of it.
         if isinstance(result, GuideText):
             common["guide_sha256"] = result.guide_sha256
+        common.update(_guide_call_fields(tool, arguments))
         if error is not None:
             self.emit(
                 "tool_call",
@@ -228,6 +233,23 @@ class TelemetryLog:
             mcp_result_bytes=mcp_result_bytes(result),
             **common,
         )
+
+
+def _guide_call_fields(tool: str, arguments: Mapping[str, Any] | None) -> dict[str, Any]:
+    """#927: the validated guide role and page a bridge requested, when present."""
+
+    if tool != "get_role_guide" or not arguments:
+        return {}
+    fields: dict[str, Any] = {}
+    role = arguments.get("role")
+    if isinstance(role, str):
+        clean_role = role.strip()
+        if ROLE_SLUG_RE.fullmatch(clean_role):
+            fields["role"] = clean_role
+    page = arguments.get("page")
+    if isinstance(page, int) and not isinstance(page, bool):
+        fields["page"] = page
+    return fields
 
 
 def _tool_outcome(result: Any) -> str:
