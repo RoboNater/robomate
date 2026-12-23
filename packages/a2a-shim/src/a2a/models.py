@@ -57,7 +57,7 @@ class JSONRPCError(BaseModel):
             params = obj.get("params", obj) if "params" in obj else obj
             if isinstance(params, dict):
                 return cls(**params)
-        raise TypeError(f"Expected dict, got {type(obj)}")
+        raise ValueError(f"Expected dict, got {type(obj)}")
 
 
 class JSONParseError(JSONRPCError):
@@ -172,7 +172,7 @@ class SendMessageRequest:
                     method=obj.get("method", "message/send"),
                     params=obj.get("params", params),
                 )
-        raise TypeError(f"Expected dict, got {type(obj)}")
+        raise ValueError(f"Expected dict, got {type(obj)}")
 
 
 @dataclass
@@ -193,7 +193,7 @@ class SendStreamingMessageRequest:
                     method=obj.get("method", "message/stream"),
                     params=obj.get("params", params),
                 )
-        raise TypeError(f"Expected dict, got {type(obj)}")
+        raise ValueError(f"Expected dict, got {type(obj)}")
 
 
 @dataclass
@@ -214,7 +214,7 @@ class GetTaskRequest:
                     method=obj.get("method", "tasks/get"),
                     params=obj.get("params", params),
                 )
-        raise TypeError(f"Expected dict, got {type(obj)}")
+        raise ValueError(f"Expected dict, got {type(obj)}")
 
 
 @dataclass
@@ -235,7 +235,7 @@ class CancelTaskRequest:
                     method=obj.get("method", "tasks/cancel"),
                     params=obj.get("params", params),
                 )
-        raise TypeError(f"Expected dict, got {type(obj)}")
+        raise ValueError(f"Expected dict, got {type(obj)}")
 
 
 @dataclass

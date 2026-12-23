@@ -1054,7 +1054,7 @@ class A2AProtocol:
                     "result must specify 'outcome' or 'verdict'; read get_role_guide for your "
                     "assigned role before retrying submit_result"
                 )
-        except ValidationError as exc:
+        except (ValidationError, ValueError) as exc:
             raise ResultValidationError(
                 f"{_first_error(exc)}. Check the result shape in your assigned role guide"
             ) from exc
@@ -1341,7 +1341,7 @@ class A2AProtocol:
 def _validate(model: type[Any], payload: Any) -> Any:
     try:
         return model.model_validate(payload)
-    except ValidationError as exc:
+    except (ValidationError, ValueError) as exc:
         raise ProtocolError(InvalidParamsError(message=_first_error(exc))) from exc
 
 
