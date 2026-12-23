@@ -881,6 +881,13 @@ async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
             bob3_client, bob3 = await bridges.enter_async_context(
                 worker_bridge("bob", url=url, workspace=workspace)
             )
+            # Re-register the listener close above bob3 in the stack: on a
+            # failed assertion bob3's bridge tears down after the hub child
+            # dies, and its detach must meet a closed listener (a refused
+            # connection, bounded retries) rather than the still-open
+            # listener's backlog, whose requests carry no timeout and would
+            # hang the teardown instead of reporting the failure.
+            bridges.callback(listener.close)
             joined3 = await call(bob3, "join", name="bob", role="implementer", takeover=True)
             assert joined3["reattached_task"] is None
             await _guide(bob3, "implementer")
