@@ -1,5 +1,6 @@
 """Unit tests for forge detection (spec §10)."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from agent_hub_common.discovery import (
     extract_origin_host,
     resolve_repository,
 )
+from forge_cli import install_forge_shim
 
 
 @pytest.fixture(autouse=True)
@@ -221,11 +223,14 @@ def test_detect_forge_local_windows_path_never_probes_cli(
 
 
 def test_detect_forge_cli_probe_glab_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
     def fake_which(cmd: str) -> str | None:
         return f"/usr/bin/{cmd}" if cmd == "glab" else None
 
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if "glab" in args and "--hostname=gl.internal.net" in args:
+        calls.append(args)
+        if args[0] == "/usr/bin/glab" and "--hostname=gl.internal.net" in args:
             return subprocess.CompletedProcess(
                 args, 0, stdout="Logged in to gl.internal.net", stderr=""
             )
@@ -236,14 +241,18 @@ def test_detect_forge_cli_probe_glab_success(monkeypatch: pytest.MonkeyPatch) ->
 
     result = detect_forge("git@gl.internal.net:team/repo.git", probe_cli=True)
     assert result == "gitlab"
+    assert calls == [["/usr/bin/glab", "auth", "status", "--hostname=gl.internal.net"]]
 
 
 def test_detect_forge_cli_probe_gh_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
     def fake_which(cmd: str) -> str | None:
         return f"/usr/bin/{cmd}" if cmd == "gh" else None
 
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if "gh" in args and "--hostname=gh.internal.net" in args:
+        calls.append(args)
+        if args[0] == "/usr/bin/gh" and "--hostname=gh.internal.net" in args:
             return subprocess.CompletedProcess(
                 args, 0, stdout="Logged in to gh.internal.net", stderr=""
             )
@@ -254,6 +263,74 @@ def test_detect_forge_cli_probe_gh_success(monkeypatch: pytest.MonkeyPatch) -> N
 
     result = detect_forge("git@gh.internal.net:team/repo.git", probe_cli=True)
     assert result == "github"
+    assert calls == [["/usr/bin/gh", "auth", "status", "--hostname=gh.internal.net"]]
+
+
+def test_detect_forge_cli_probe_skips_missing_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing CLI is not probed and leaves the forge unknown, as before."""
+
+    def fake_run(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run must not run without an executable")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert detect_forge("git@unknown-server.net:team/repo.git", probe_cli=True) == "unknown"
+
+
+SHIM_AUTH_STATUS = """\
+import sys
+from pathlib import Path
+
+words = sys.argv[1:]
+host = next((word.split("=", 1)[1] for word in words if word.startswith("--hostname=")), "")
+if (
+    Path(sys.argv[0]).name.startswith("__PROGRAM___shim")
+    and words[:2] == ["auth", "status"]
+    and host
+):
+    print(f"Logged in to {host}")
+"""
+
+
+@pytest.mark.parametrize(
+    ("program", "origin", "expected", "seen_count"),
+    [
+        ("glab", "git@gl.internal.net:team/repo.git", "gitlab", 1),
+        ("gh", "git@gh.internal.net:team/repo.git", "github", 2),
+    ],
+)
+def test_detect_forge_cli_probe_runs_the_cmd_shim_resolved_on_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    program: str,
+    origin: str,
+    expected: str,
+    seen_count: int,
+) -> None:
+    """#1051: a .cmd shim on PATH answers the auth probe by its resolved path."""
+
+    bin_dir = tmp_path / "bin"
+    shims = {
+        name: install_forge_shim(
+            bin_dir,
+            name,
+            SHIM_AUTH_STATUS.replace("__PROGRAM__", name) if name == program else "pass\n",
+        )
+        for name in ("glab", "gh")
+    }
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert detect_forge(origin, probe_cli=True) == expected
+    assert len(seen) == seen_count
+    assert all(Path(command[0]).resolve().parent == bin_dir.resolve() for command in seen)
+    assert Path(seen[-1][0]).resolve() == shims[program].resolve()
 
 
 def test_resolve_repository_detects_gitlab_forge(tmp_path: Path) -> None:

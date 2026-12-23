@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 from conftest import reserve_port_block
+from forge_cli import RECORD_ARGS, install_forge_shim
 from start_run_diagnostics import failure_details
 from timing import LIVENESS_S, wait_until_sync
 
@@ -1222,16 +1223,72 @@ def test_forge_json_decodes_one_document_or_paginated_pages(
     """#903: `glab api --paginate` prints one array per page, back to back."""
 
     outputs = iter(['{"issue": 1}', '[{"iid": 1}][{"iid": 2}]', ""])
+    seen: list[list[str]] = []
 
     def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
         return subprocess.CompletedProcess(command, 0, next(outputs), "")
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(START.subprocess, "run", fake_run)
 
     assert START.forge_json(["glab", "api", "one"]) == {"issue": 1}
     assert START.forge_json(["glab", "api", "two"]) == [{"iid": 1}, {"iid": 2}]
     with pytest.raises(START.IssueReadError, match="returned no JSON"):
         START.forge_json(["glab", "api", "three"])
+    assert seen[0][0] == "/tools/glab"
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_forge_json_resolves_command_with_shutil_which(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "{}", "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+    assert START.forge_json([program, "api", "user"]) == {}
+    assert seen == [[f"/tools/{program}", "api", "user"]]
+
+
+def test_forge_json_reports_missing_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing executable keeps the old IssueReadError without starting a child."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no forge query should run when shutil.which finds nothing")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(START.subprocess, "run", fail)
+    with pytest.raises(START.IssueReadError, match="could not run gh"):
+        START.forge_json(["gh", "api", "graphql"])
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_forge_json_uses_the_cmd_shim_resolved_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    """#1051: a .cmd shim on PATH is started by its resolved path."""
+
+    bin_dir = tmp_path / "bin"
+    shim = install_forge_shim(bin_dir, program, RECORD_ARGS + "print('{\"ok\": true}')\n")
+    log = tmp_path / "shim.json"
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("FORGE_SHIM_LOG", str(log))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(command: Sequence[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(START.subprocess, "run", spy)
+    assert START.forge_json([program, "api", "user"]) == {"ok": True}
+    assert json.loads(log.read_text(encoding="utf-8")) == ["api", "user"]
+    assert [Path(command[0]).resolve() for command in seen] == [shim.resolve()]
 
 
 def test_a_read_failure_warns_and_continues(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1265,6 +1322,7 @@ def test_a_failed_forge_command_warns_with_its_stderr(
     def failed(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args[0], 1, "", "HTTP 401: Bad credentials")
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(START.subprocess, "run", failed)
 
     START.preflight_issue(issue_values())
@@ -1356,6 +1414,7 @@ def test_the_gitlab_read_decodes_every_paginated_closing_merge_request_page(
         body = closing if "closed_by" in command[2] else issued
         return subprocess.CompletedProcess(command, 0, body, "")
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(START.subprocess, "run", fake_run)
 
     with pytest.raises(ValueError, match="merged change request #45"):

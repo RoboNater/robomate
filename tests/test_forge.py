@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import robomate.cli as cli
+from forge_cli import RECORD_ARGS, install_forge_shim
 from robomate import certify_probe, forge
 
 
@@ -131,18 +135,14 @@ def test_resolve_workspace_output_rejects_token_directories(
 
 
 @pytest.mark.parametrize(
-    ("kind", "host", "argv"),
+    ("kind", "host", "program"),
     [
-        ("github", "github.com", ["gh", "api", "--hostname", "github.com", "user"]),
-        (
-            "gitlab",
-            "gitlab-box.local",
-            ["glab", "api", "--hostname", "gitlab-box.local", "user"],
-        ),
+        ("github", "github.com", "gh"),
+        ("gitlab", "gitlab-box.local", "glab"),
     ],
 )
 def test_check_auth_runs_one_read_only_probe_and_discards_output(
-    kind: str, host: str, argv: list[str], monkeypatch: pytest.MonkeyPatch
+    kind: str, host: str, program: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[tuple[list[str], dict[str, object]]] = []
 
@@ -150,9 +150,10 @@ def test_check_auth_runs_one_read_only_probe_and_discards_output(
         seen.append((command, kwargs))
         return subprocess.CompletedProcess(command, 0)
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert forge.check_auth(kind, host) is True
-    assert seen[0][0] == argv
+    assert seen[0][0] == [f"/tools/{program}", "api", "--hostname", host, "user"]
     kwargs = seen[0][1]
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert kwargs["stdout"] is subprocess.DEVNULL
@@ -174,8 +175,65 @@ def test_check_auth_reports_a_failed_probe(failure: str, monkeypatch: pytest.Mon
             raise subprocess.TimeoutExpired(command, 45.0)
         return subprocess.CompletedProcess(command, 1)
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert forge.check_auth("gitlab", "gitlab-box.local") is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "host"),
+    [("github", "github.com"), ("gitlab", "gitlab-box.local")],
+)
+def test_check_auth_reports_false_when_cli_is_missing(
+    kind: str, host: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing executable keeps the old False result without starting a child."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no probe should run when shutil.which finds nothing")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert forge.check_auth(kind, host) is False
+
+
+@pytest.mark.parametrize(
+    ("kind", "host", "program"),
+    [
+        ("github", "github.com", "gh"),
+        ("gitlab", "gitlab-box.local", "glab"),
+    ],
+)
+def test_check_auth_runs_the_cmd_shim_resolved_on_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    host: str,
+    program: str,
+) -> None:
+    """#1051: a .cmd shim on PATH is started by its resolved path."""
+
+    bin_dir = tmp_path / "bin"
+    shim = install_forge_shim(bin_dir, program, RECORD_ARGS)
+    log = tmp_path / "shim.json"
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("FORGE_SHIM_LOG", str(log))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(command: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert forge.check_auth(kind, host) is True
+    assert json.loads(log.read_text(encoding="utf-8")) == [
+        "api",
+        "--hostname",
+        host,
+        "user",
+    ]
+    assert [Path(command[0]).resolve() for command in seen] == [shim.resolve()]
 
 
 def test_check_auth_rejects_unknown_forge_and_timeout(
@@ -201,6 +259,7 @@ def test_run_auth_check_writes_compact_workspace_json(
         seen.append(argv)
         return subprocess.CompletedProcess(argv, 0)
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(subprocess, "run", fake_run)
     args = argparse.Namespace(
         forge_command="auth-check",
@@ -209,7 +268,7 @@ def test_run_auth_check_writes_compact_workspace_json(
         output="certification-gitlab-auth.json",
     )
     assert forge.run(args) == forge.EXIT_OK
-    assert seen == [["glab", "api", "--hostname", "gitlab-box.local", "user"]]
+    assert seen == [["/tools/glab", "api", "--hostname", "gitlab-box.local", "user"]]
     rendered = '{"forge":"gitlab","host":"gitlab-box.local","ok":true}'
     written = (tmp_path / "certification-gitlab-auth.json").read_text(encoding="utf-8")
     assert written == rendered + "\n"
@@ -220,6 +279,7 @@ def test_run_auth_check_failure_still_writes_the_compact_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(
         subprocess,
         "run",
@@ -285,6 +345,7 @@ def test_forge_subcommands_are_allowlisted() -> None:
 def test_cli_wiring_registers_forge(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(
         subprocess,
         "run",
