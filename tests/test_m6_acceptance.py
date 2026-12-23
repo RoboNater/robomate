@@ -694,6 +694,18 @@ def _task_roles(path: Path, workflow_id: str) -> list[str]:
         ]
 
 
+def _completed_task_ids(path: Path, workflow_id: str) -> list[str]:
+    """Task ids of a run's durable ``task_completed`` events, in emission order."""
+
+    with sqlite3.connect(path) as connection:
+        rows = connection.execute(
+            "SELECT payload_json FROM event"
+            " WHERE kind = 'task_completed' AND workflow_id = ? ORDER BY id",
+            (workflow_id,),
+        ).fetchall()
+    return [str(json.loads(row[0])["task_id"]) for row in rows]
+
+
 async def _guide(server: Any, role: str) -> None:
     """Fetch a role guide through the worker MCP tool (a text result, not a dict)."""
 
@@ -827,18 +839,21 @@ async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
 
                 await call(bob2, "submit_result", task_id=task1_id, result=IMPLEMENTED)
                 done1 = await receive(alice, "task_completed")
+                assert done1["payload"]["task_id"] == task1_id
                 review1 = await assign(alice, "charlie", "reviewer", done1, pr_head_sha=FORGE_HEAD)
                 assert (await call(charlie, "await_assignment", timeout_s=0))["task_id"] == review1[
                     "id"
                 ]
                 await call(charlie, "submit_result", task_id=review1["id"], result=APPROVED)
                 approved1 = await receive(alice, "task_completed", done1["delivery_id"])
+                assert approved1["payload"]["task_id"] == review1["id"]
                 closeout1 = await assign(alice, "bob", "closeout", approved1)
                 assert (await call(bob2, "await_assignment", timeout_s=0))["task_id"] == closeout1[
                     "id"
                 ]
                 await call(bob2, "submit_result", task_id=closeout1["id"], result=CLOSED_OUT)
                 closed1 = await receive(alice, "task_completed", approved1["delivery_id"])
+                assert closed1["payload"]["task_id"] == closeout1["id"]
                 await call(
                     alice,
                     "set_workflow_status",
@@ -854,22 +869,36 @@ async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
             wf2 = _workflow_id_for_run(settings.database_path, run2_id)
 
             # --- Run 2: kill bob mid-task and re-join him with takeover ---
-            # bob2's bridge has exited (the worker is killed while idle); a
-            # fresh bob joins Run 2, takes the implement task, and is killed
-            # mid-task by exiting his bridge again.
-            async with worker_bridge("bob", url=url, workspace=workspace) as (bob3_client, bob3):
-                joined3 = await call(bob3, "join", name="bob", role="implementer", takeover=True)
-                assert joined3["reattached_task"] is None
-                await _guide(bob3, "implementer")
-                checkin2 = await receive(alice, "agent_checked_in", closed1["delivery_id"])
-                # The guide fetch for the assignment itself must land after
-                # the assignment is delivered, as a real bridge fetches it.
-                task2 = await assign(alice, "bob", "implementer", checkin2)
-                task2_id = str(task2["id"])
-                assert (await call(bob3, "await_assignment", timeout_s=0))["task_id"] == task2_id
-                await _guide(bob3, "implementer")
-                assert _task_roles(settings.database_path, wf2) == ["implementer"]
-            # bob3 is gone mid-task; bob4 reattaches the same task by takeover.
+            # bob2's bridge has exited while idle; a fresh bob joins Run 2 and
+            # takes the implement task. The abrupt loss below keeps his bridge
+            # open and never detaches: exiting the bridge would call
+            # WorkerHubClient.close(), whose detach heartbeat vacates the
+            # registered instance before any successor joins, which is a
+            # graceful stop, not a kill. Instead bob3 stays registered and
+            # owning the task (asserted below), and bob4's takeover supersedes
+            # the still-live instance — the in-process form of a killed worker
+            # whose successor resumes in the same workspace, as in test_resume.
+            bob3_client, bob3 = await bridges.enter_async_context(
+                worker_bridge("bob", url=url, workspace=workspace)
+            )
+            joined3 = await call(bob3, "join", name="bob", role="implementer", takeover=True)
+            assert joined3["reattached_task"] is None
+            await _guide(bob3, "implementer")
+            checkin2 = await receive(alice, "agent_checked_in", closed1["delivery_id"])
+            # The guide fetch for the assignment itself must land after
+            # the assignment is delivered, as a real bridge fetches it.
+            task2 = await assign(alice, "bob", "implementer", checkin2)
+            task2_id = str(task2["id"])
+            assert (await call(bob3, "await_assignment", timeout_s=0))["task_id"] == task2_id
+            await _guide(bob3, "implementer")
+            assert _task_roles(settings.database_path, wf2) == ["implementer"]
+            # No detach has been sent: bob3's instance still heartbeats as the
+            # registered owner of the held task just before the takeover.
+            assert await bob3_client.heartbeat()
+            state = await call(alice, "get_state")
+            owners = [a for a in state["agents"] if a["current_task_id"] == task2_id]
+            assert [a["worker_instance_id"] for a in owners] == [bob3_client.worker_instance_id]
+            # bob4 reattaches the same task by takeover, superseding bob3.
             async with worker_bridge("bob", url=url, workspace=workspace) as (
                 bob4_client,
                 bob4,
@@ -878,6 +907,7 @@ async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
                 assert joined4["reattached_task"]["task_id"] == task2_id
                 assert Path(joined4["workspace_path"]) == workspace.resolve()
                 assert bob4_client.worker_instance_id != bob3_client.worker_instance_id
+                assert not await bob3_client.heartbeat()
                 await _guide(bob4, "implementer")
                 held2 = await call(bob4, "await_assignment", timeout_s=0, include_instructions=True)
                 assert held2["task_id"] == task2_id
@@ -886,18 +916,21 @@ async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
 
                 await call(bob4, "submit_result", task_id=task2_id, result=IMPLEMENTED)
                 done2 = await receive(alice, "task_completed", checkin2["delivery_id"])
+                assert done2["payload"]["task_id"] == task2_id
                 review2 = await assign(alice, "charlie", "reviewer", done2, pr_head_sha=FORGE_HEAD)
                 assert (await call(charlie, "await_assignment", timeout_s=0))["task_id"] == review2[
                     "id"
                 ]
                 await call(charlie, "submit_result", task_id=review2["id"], result=APPROVED)
                 approved2 = await receive(alice, "task_completed", done2["delivery_id"])
+                assert approved2["payload"]["task_id"] == review2["id"]
                 closeout2 = await assign(alice, "bob", "closeout", approved2)
                 assert (await call(bob4, "await_assignment", timeout_s=0))["task_id"] == closeout2[
                     "id"
                 ]
                 await call(bob4, "submit_result", task_id=closeout2["id"], result=CLOSED_OUT)
-                await receive(alice, "task_completed", approved2["delivery_id"])
+                closed2 = await receive(alice, "task_completed", approved2["delivery_id"])
+                assert closed2["payload"]["task_id"] == closeout2["id"]
                 await call(
                     alice,
                     "set_workflow_status",
@@ -920,6 +953,20 @@ async def test_m6_scripted_rehearsal_restarts_across_queued_runs(
         )
         statuses = dict(connection.execute("SELECT run_id, status FROM workflow").fetchall())
     assert statuses == {run1_id: "done", run2_id: "done"}
+    # Durable completion multiplicity: exactly one task_completed event per
+    # task, in task order, per run. A second completion event for any result
+    # (the reviewer's duplicate-emission mutation) breaks these lists even
+    # though the task rows above would still count correctly.
+    assert _completed_task_ids(path, wf1) == [
+        task1_id,
+        str(review1["id"]),
+        str(closeout1["id"]),
+    ]
+    assert _completed_task_ids(path, wf2) == [
+        task2_id,
+        str(review2["id"]),
+        str(closeout2["id"]),
+    ]
 
     # --- Per-run hub-report: isolation holds and overhead is separate ---
     telemetry = tmp_path / "workers-telemetry.jsonl"
