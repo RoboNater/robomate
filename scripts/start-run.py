@@ -35,7 +35,12 @@ Headless agent output and interactive launcher diagnostics go to
 ``auto`` for an offline review after shutdown, or ``interactive`` to run that
 review and then open its conversation for a follow-up in the same terminal.
 ``post_run_launcher_wait_s`` (default 120) bounds how long the review waits for
-the team launchers to release their locks; 0 refuses at once.
+the team launchers to release their locks; 0 refuses at once. With
+``auto_start = false`` the command writes editable interactive launch scripts
+under ``<run_dir>/launch/`` and prints one short invocation per agent; post-run
+retry and interactive follow-up scripts use the same directory. On Windows
+``launch_scripts`` chooses ``powershell`` (default, ``.ps1`` plus a ``.cmd``
+wrapper) or ``bash`` (``.sh``); POSIX always writes ``.sh``.
 """
 
 from __future__ import annotations
@@ -114,6 +119,7 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "denise_clean_login": False,
     "denise_no_warning_on_shared_credentials": False,
     "auto_start": True,
+    "launch_scripts": "powershell",
     "allow_unsandboxed": [],
     "pytest_workers": 0,
     "workspace_setup": launcher_defaults.WORKSPACE_SETUP_AUTO,
@@ -144,6 +150,9 @@ SECONDS_KEYS = (
     "post_run_launcher_wait_s",
 )
 PATH_KEYS = ("run_parent_dir", "lane_tmp_root", "work_file", "post_run_prompt_file")
+#: Generated launch-script flavours accepted by ``launch_scripts``.
+LAUNCH_SCRIPT_FLAVOURS = ("powershell", "bash")
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
 #: Legacy top-level policy keys; this reads them into ``[policy]``.
 POLICY_SHORTHANDS = ("stall_after_min", "stall_action_after_min")
 COMMENTS = {
@@ -170,7 +179,10 @@ COMMENTS = {
     "denise_clean_login": "Use a separate per-run login for Claude Code or Codex. "
     "Skip OpenCode 2.x login sharing. AntiGravity uses the OS keyring.",
     "denise_no_warning_on_shared_credentials": "Share OpenCode 2.x login without prompting.",
-    "auto_start": "false prints each agent's interactive start command instead.",
+    "auto_start": "false writes editable interactive launch scripts under <run_dir>/launch/ "
+    "instead of starting the agents.",
+    "launch_scripts": "Windows launch-script flavour: powershell (default; .ps1 with a .cmd "
+    "wrapper) or bash (.sh for MSYS2/Git Bash). POSIX always writes .sh.",
     "allow_unsandboxed": "Linux only: agent names (alice, bob, charlie) allowed to continue if "
     "sandbox preflight fails. Named agents run without proper sandboxing and may not work at all.",
     "pytest_workers": "Workers per pytest -n auto run; 0 uses the CPU count.",
@@ -657,6 +669,8 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
         raise ValueError("choose either issue or work_file")
     if values["forge"] not in ("", "github", "gitlab"):
         raise ValueError("forge must be github, gitlab or empty (detected)")
+    if str(values["launch_scripts"]).strip().lower() not in LAUNCH_SCRIPT_FLAVOURS:
+        raise ValueError("launch_scripts must be powershell or bash")
     if not 0 <= values["hub_port"] <= 65535:
         raise ValueError("hub_port must be 0 (first free) or a TCP port")
     if values["hub_name"]:
@@ -1313,6 +1327,10 @@ class Run:
     def logs_dir(self) -> Path:
         return self.run_dir / "logs"
 
+    @property
+    def launch_dir(self) -> Path:
+        return self.run_dir / "launch"
+
     def log_file(self, name: str) -> IO[str]:
         """Open a log for a child whose launcher appends whole lines under a lock.
 
@@ -1326,6 +1344,249 @@ class Run:
         stream = (self.logs_dir / f"{name}.log").open("a", encoding="utf-8")
         self.logs.append(stream)
         return stream
+
+
+def host_is_windows() -> bool:
+    return os.name == "nt"
+
+
+def powershell_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def bash_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def launch_script_flavour(values: Mapping[str, Any], *, windows: bool | None = None) -> str:
+    """The generated-script flavour: POSIX always bash; Windows reads launch_scripts."""
+
+    if windows is None:
+        windows = host_is_windows()
+    if not windows:
+        return "bash"
+    return str(values.get("launch_scripts") or "powershell").strip().lower()
+
+
+def launch_script_path(run: Run, name: str, *, windows: bool | None = None) -> Path:
+    flavour = launch_script_flavour(run.values, windows=windows)
+    suffix = ".ps1" if flavour == "powershell" else ".sh"
+    return run.launch_dir / f"{name}{suffix}"
+
+
+def launch_script_invocation(run: Run, name: str, *, windows: bool | None = None) -> str:
+    """The short command line start-run prints for a generated script."""
+
+    if windows is None:
+        windows = host_is_windows()
+    flavour = launch_script_flavour(run.values, windows=windows)
+    path = launch_script_path(run, name, windows=windows)
+    if flavour == "powershell":
+        # Run the .cmd wrapper: it bypasses the default Restricted execution
+        # policy for the editable .ps1 and forwards arguments and exit code.
+        return "& " + powershell_quote(str(path.with_suffix(".cmd")))
+    target = path.as_posix() if windows else str(path)
+    return "bash " + bash_quote(target)
+
+
+def _bash_word(word: str, *, windows: bool) -> str:
+    """Give a Windows absolute path the forward-slash form Git Bash accepts."""
+
+    if not windows:
+        return word
+    prefix, sep, value = word.partition("=")
+    if sep and (_DRIVE_PATH.match(value) or value.startswith("\\\\")):
+        return prefix + "=" + value.replace("\\", "/")
+    if _DRIVE_PATH.match(word) or word.startswith("\\\\"):
+        return word.replace("\\", "/")
+    return word
+
+
+def powershell_script(
+    words: Sequence[str],
+    *,
+    cwd: Path,
+    environment: Mapping[str, str],
+    description: str,
+) -> str:
+    """An editable .ps1 command script with start-run's cwd and environment."""
+
+    pwd = environment.get("PWD", str(cwd.resolve()))
+    lines = [
+        f"# Generated by scripts/start-run.py: {description}",
+        "# Edit one entry per line in $command to change an option; extra arguments are appended.",
+        "Set-Location -LiteralPath " + powershell_quote(str(cwd)) + " -ErrorAction Stop",
+        "Remove-Item Env:ROBOMATE_HUB_URL -ErrorAction SilentlyContinue",
+        "foreach ($__robomate_name in @(Get-ChildItem Env: | "
+        "Where-Object { $_.Name -like 'ROBOMATE_TOKEN*' } | "
+        "ForEach-Object { $_.Name })) {",
+        "    Remove-Item -LiteralPath ('Env:' + $__robomate_name) -ErrorAction SilentlyContinue",
+        "}",
+        "Remove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue",
+        "Remove-Item Env:UV_RUN_RECURSION_DEPTH -ErrorAction SilentlyContinue",
+    ]
+    if "PATH" in environment:
+        lines.append("$env:PATH = " + powershell_quote(environment["PATH"]))
+    else:
+        lines.append("Remove-Item Env:PATH -ErrorAction SilentlyContinue")
+    lines.append("$env:PWD = " + powershell_quote(pwd))
+    lines.append("$command = @(")
+    lines.extend("    " + powershell_quote(word) for word in words)
+    lines += [
+        ")",
+        "if ($command.Count -lt 1) { exit 1 }",
+        "$__robomate_exe = $command[0]",
+        "$__robomate_args = @()",
+        "if ($command.Count -gt 1) { $__robomate_args = @($command[1..($command.Count - 1)]) }",
+        "$__robomate_args += $args",
+        "& $__robomate_exe @__robomate_args",
+        "$__robomate_code = $LASTEXITCODE",
+        "if ($null -eq $__robomate_code) { exit 1 }",
+        "exit $__robomate_code",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def bash_script(
+    words: Sequence[str],
+    *,
+    cwd: Path,
+    environment: Mapping[str, str],
+    description: str,
+    windows: bool,
+) -> str:
+    """An editable .sh command script with start-run's cwd and environment."""
+
+    cd_target = cwd.resolve().as_posix() if windows else str(cwd.resolve())
+    pwd = environment.get("PWD", str(cwd.resolve()))
+    lines = [
+        "#!/usr/bin/env bash",
+        f"# Generated by scripts/start-run.py: {description}",
+        "# Edit one entry per line in the command array; extra arguments are appended.",
+        "unset ROBOMATE_HUB_URL",
+        "for __robomate_name in $(compgen -e); do",
+        '    case "$__robomate_name" in',
+        '        ROBOMATE_TOKEN*) unset "$__robomate_name" ;;',
+        "    esac",
+        "done",
+        "unset __robomate_name",
+        "unset VIRTUAL_ENV UV_RUN_RECURSION_DEPTH",
+    ]
+    if "PATH" in environment:
+        lines.append("export PATH=" + bash_quote(environment["PATH"]))
+    else:
+        lines.append("unset PATH")
+    lines.append("cd -- " + bash_quote(cd_target) + " || exit 1")
+    lines.append("export PWD=" + bash_quote(pwd))
+    lines.append("command=(")
+    for word in words:
+        lines.append("    " + bash_quote(_bash_word(word, windows=windows)))
+    lines.append(")")
+    lines.append('exec "${command[@]}" "$@"')
+    return "\n".join(lines) + "\n"
+
+
+def cmd_wrapper_script(ps1_name: str) -> bytes:
+    """The cmd.exe wrapper for one Windows PowerShell script."""
+
+    return (
+        "@echo off\r\n"
+        f'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0{ps1_name}" %*\r\n'
+        "exit /b %ERRORLEVEL%\r\n"
+    ).encode()
+
+
+def _write_generated_script(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        try:
+            existing = path.read_bytes()
+        except OSError:
+            existing = None
+        if existing is not None and existing != content:
+            backup = path.with_name(path.name + ".bak")
+            backup.write_bytes(existing)
+            say(f"kept edited {path.name} as {backup.name}")
+    path.write_bytes(content)
+
+
+def update_launch_readme(
+    run: Run, name: str, filename: str, description: str, *, wrapper: str | None = None
+) -> None:
+    """Keep one line per generated script in launch/README.txt."""
+
+    path = run.launch_dir / "README.txt"
+    line = filename + (f" (or {wrapper})" if wrapper else "") + f" - {description}"
+    lines: list[str] = []
+    if path.exists():
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+    prefix = name + "."
+    updated: list[str] = []
+    replaced = False
+    for existing in lines:
+        first = existing.split(" ", 1)[0]
+        if (
+            first == filename
+            or (wrapper is not None and first == wrapper)
+            or first.startswith(prefix)
+        ):
+            if not replaced:
+                updated.append(line)
+                replaced = True
+        else:
+            updated.append(existing)
+    if not replaced:
+        updated.append(line)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(("\n".join(updated) + "\n").encode("utf-8"))
+
+
+def _record_launch_command(run: Run, filename: str, words: Sequence[str], description: str) -> None:
+    """Append the full generated command to start-run's log for reference."""
+
+    run.logs_dir.mkdir(parents=True, exist_ok=True)
+    if launch_script_flavour(run.values, windows=host_is_windows()) == "powershell":
+        rendered = "& " + " ".join(powershell_quote(str(word)) for word in words)
+    else:
+        rendered = shlex.join([str(word) for word in words])
+    with (run.logs_dir / "start-run.log").open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write(f"{filename}: {rendered}  # {description}\n")
+
+
+def write_launch_script(run: Run, name: str, words: Sequence[str], description: str) -> Path:
+    """Write (or regenerate) one editable launch script and update the README."""
+
+    if not words:
+        raise ValueError("a generated launch script needs a command")
+    windows = host_is_windows()
+    flavour = launch_script_flavour(run.values, windows=windows)
+    environment = operator_environment(run.checkout)
+    if flavour == "powershell":
+        primary = run.launch_dir / f"{name}.ps1"
+        content = powershell_script(
+            words, cwd=run.checkout, environment=environment, description=description
+        ).encode("utf-8-sig")
+        _write_generated_script(primary, content)
+        wrapper = run.launch_dir / f"{name}.cmd"
+        _write_generated_script(wrapper, cmd_wrapper_script(primary.name))
+        update_launch_readme(run, name, primary.name, description, wrapper=wrapper.name)
+        _record_launch_command(run, primary.name, words, description)
+        return primary
+    primary = run.launch_dir / f"{name}.sh"
+    content = bash_script(
+        words,
+        cwd=run.checkout,
+        environment=environment,
+        description=description,
+        windows=windows,
+    ).encode("utf-8")
+    _write_generated_script(primary, content)
+    update_launch_readme(run, name, primary.name, description)
+    _record_launch_command(run, primary.name, words, description)
+    return primary
 
 
 def probe_versions(values: Mapping[str, Any]) -> dict[str, str]:
@@ -1994,10 +2255,9 @@ def review_after_shutdown(run: Run) -> None:
     """Run the offline launcher in the foreground and surface its report and refusal text."""
 
     interactive = run.values["post_run_mode"] == "interactive"
-    if not run.run_id:
-        say("post-run skipped because the submitted run ID is unavailable")
-        return
-    args = ["post-run", "--hub", str(run.checkout), "--run", run.run_id]
+    args = ["post-run", "--hub", str(run.checkout)]
+    if run.run_id:
+        args += ["--run", run.run_id]
     if run.values["post_run_allow_unsandboxed"]:
         args.append("--allow-unsandboxed")
     for option in (
@@ -2016,9 +2276,17 @@ def review_after_shutdown(run: Run) -> None:
     wait_s = float(run.values["post_run_launcher_wait_s"])
     args.append(f"--launcher-wait-s={wait_s!r}")
     script = str(SCRIPTS / "agent-launcher.py")
-    retry = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
+    write_launch_script(
+        run,
+        "post-run",
+        [sys.executable, script, *args],
+        f"retry the post-run review for run {run.run_id or '(unset)'}",
+    )
+    retry = launch_script_invocation(run, "post-run")
     workflow = run.status.get("workflow")
-    if run.followed_restart:
+    if not run.run_id:
+        say("post-run skipped because the submitted run ID is unavailable")
+    elif run.followed_restart:
         say("post-run skipped because the restarted hub is operator-owned. Retry after shutdown.")
     elif run.hub is None:
         say("post-run skipped because this command reused the hub; retry after shutdown")
@@ -2057,7 +2325,7 @@ def review_after_shutdown(run: Run) -> None:
                     follow_up_after_shutdown(run)
                 return
             say(f"post-run exited with {result.returncode}")
-    say("retry post-run with " + command_line(retry))
+    say("retry post-run with " + retry)
 
 
 def follow_up_after_shutdown(run: Run) -> None:
@@ -2065,7 +2333,13 @@ def follow_up_after_shutdown(run: Run) -> None:
 
     args = ["ask", "post-run", "--hub", str(run.checkout), "--run", str(run.run_id)]
     script = str(SCRIPTS / "agent-launcher.py")
-    later = ["uv", "run", "--locked", "--project", str(ROOT), "python", script, *args]
+    write_launch_script(
+        run,
+        "follow-up",
+        [sys.executable, script, *args],
+        f"reopen the post-run review follow-up for run {run.run_id}",
+    )
+    reopen = launch_script_invocation(run, "follow-up")
     say("opening the post-run review follow-up in this terminal; Ctrl-C leaves the report saved")
     try:
         result = subprocess.run(
@@ -2082,7 +2356,7 @@ def follow_up_after_shutdown(run: Run) -> None:
         if result.returncode == 0:
             return
         say(f"follow-up exited with {result.returncode}")
-    say("reopen the follow-up with " + command_line(later))
+    say("reopen the follow-up with " + reopen)
 
 
 def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
@@ -2139,7 +2413,13 @@ def start(values: dict[str, Any], policy: dict[str, Any]) -> int:
         else:
             say("auto_start = false: start each agent in its own terminal with:")
             for agent in AGENTS:
-                print(command_line(launch_words(run, agent, interactive=True)), flush=True)
+                write_launch_script(
+                    run,
+                    agent,
+                    launch_words(run, agent, interactive=True),
+                    f"start {agent} ({AGENTS[agent]}) interactively in {run.checkout}",
+                )
+                print("  " + launch_script_invocation(run, agent), flush=True)
             print_denise_hint(run)
             wait_for_done(run)
             code = 0

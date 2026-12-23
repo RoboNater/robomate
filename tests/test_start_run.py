@@ -944,6 +944,304 @@ def test_a_printed_interactive_command_keeps_workspace_setup_one_word(tmp_path: 
     assert any(word.strip("'\"") == "--workspace-setup=none" for word in line.split())
 
 
+# -- generated launch scripts (#1025) ---------------------------------------------------
+
+
+def launch_run(tmp_path: Path, *, launch_scripts: str = "powershell") -> Any:
+    values, policy = settings(
+        "--run-dir", str(tmp_path / "run"), "--account", "bot", "--issue", "7",
+        "--repository", "unused", "--launch-scripts", launch_scripts,
+    )  # fmt: skip
+    run_dir = Path(values["run_dir"])
+    checkout = run_dir / "checkout"
+    checkout.mkdir(parents=True, exist_ok=True)
+    run = START.Run(values, policy, run_dir, checkout, "checkout")
+    run.run_id = "20261202_12345678"
+    run.versions = {"claude-code": "2.1.999", "codex": "0.999.0"}
+    return run
+
+
+def powershell_array_words(text: str) -> list[str]:
+    body = text.split("$command = @(\n", 1)[1].split("\n)\n", 1)[0]
+    words: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        assert stripped.startswith("'") and stripped.endswith("'"), line
+        words.append(stripped[1:-1].replace("''", "'"))
+    return words
+
+
+def bash_array_words(text: str) -> list[str]:
+    body = text.split("command=(\n", 1)[1].split("\n)\n", 1)[0]
+    words: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parsed = shlex.split(stripped, posix=True)
+        assert len(parsed) == 1, line
+        words.append(parsed[0])
+    return words
+
+
+def write_probe_child(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return write(
+        path,
+        "import json, os, sys\n"
+        "record = {\n"
+        "    'argv': sys.argv[1:],\n"
+        "    'cwd': os.getcwd(),\n"
+        "    'pwd': os.environ.get('PWD'),\n"
+        "    'path': os.environ.get('PATH'),\n"
+        "    'hub': os.environ.get('ROBOMATE_HUB_URL'),\n"
+        "    'tokens': sorted(k for k in os.environ if k.startswith('ROBOMATE_TOKEN')),\n"
+        "    'venv': os.environ.get('VIRTUAL_ENV'),\n"
+        "    'depth': os.environ.get('UV_RUN_RECURSION_DEPTH'),\n"
+        "}\n"
+        "print(json.dumps(record), flush=True)\n",
+    )
+
+
+def run_generated_script(
+    script: Path, extra: Sequence[str], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    if script.suffix == ".ps1":
+        wrapper = script.with_suffix(".cmd")
+        if os.name == "nt":
+            command = subprocess.list2cmdline([str(wrapper), *extra])
+            return subprocess.run(
+                command,
+                shell=True,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=LIVENESS_S,
+                check=False,
+            )
+    return subprocess.run(
+        ["bash", str(script), *extra],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=LIVENESS_S,
+        check=False,
+    )
+
+
+def test_launch_scripts_config_and_flavour_selection(tmp_path: Path) -> None:
+    defaults = tmp_path / "defaults.toml"
+    assert START.main(["--generate-default-config", str(defaults)]) == 0
+    assert 'launch_scripts = "powershell"' in defaults.read_text(encoding="utf-8")
+    assert settings()[0]["launch_scripts"] == "powershell"
+    config = write(tmp_path / "run.toml", 'launch_scripts = "bash"\n')
+    assert settings("--config", str(config))[0]["launch_scripts"] == "bash"
+    assert settings("--launch-scripts", "bash")[0]["launch_scripts"] == "bash"
+    with pytest.raises(ValueError, match="launch_scripts must be powershell or bash"):
+        settings("--launch-scripts", "fish")
+
+    assert (
+        START.launch_script_flavour({"launch_scripts": "powershell"}, windows=True) == "powershell"
+    )
+    assert START.launch_script_flavour({"launch_scripts": "bash"}, windows=True) == "bash"
+    assert START.launch_script_flavour({}, windows=True) == "powershell"
+    # POSIX always writes .sh, whatever the configured Windows flavour.
+    assert START.launch_script_flavour({"launch_scripts": "powershell"}, windows=False) == "bash"
+
+
+def test_generated_bash_script_round_trips_argv_and_handles_windows_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(START, "host_is_windows", lambda: False)
+    run = launch_run(tmp_path, launch_scripts="bash")
+    words = [
+        "C:\\Program Files\\Python\\python.exe",
+        "C:\\work dir\\it's.py",
+        "--model",
+        "a b's value",
+        "--prompt-file=C:\\prompt dir\\p.md",
+        "--plain=a\\b",
+    ]
+    path = START.write_launch_script(run, "alice", words, "start alice (orchestrator)")
+    assert path.name == "alice.sh"
+    content = path.read_text(encoding="utf-8")
+    expected = [
+        "C:\\Program Files\\Python\\python.exe",
+        "C:\\work dir\\it's.py",
+        "--model",
+        "a b's value",
+        "--prompt-file=C:\\prompt dir\\p.md",
+        "--plain=a\\b",
+    ]
+    assert bash_array_words(content) == expected
+    assert content.rstrip().endswith('exec "${command[@]}" "$@"')
+
+    # On Windows the bash flavour uses forward-slash paths Git Bash accepts.
+    monkeypatch.setattr(START, "host_is_windows", lambda: True)
+    run_win = launch_run(tmp_path / "win", launch_scripts="bash")
+    win_path = START.write_launch_script(run_win, "alice", words, "start alice")
+    assert win_path.name == "alice.sh"
+    assert not (run_win.launch_dir / "alice.ps1").exists()
+    win_content = win_path.read_text(encoding="utf-8")
+    assert "'C:/Program Files/Python/python.exe'" in win_content
+    assert "'C:/work dir/it'\\''s.py'" in win_content
+    assert "'--prompt-file=C:/prompt dir/p.md'" in win_content
+    assert "'--plain=a\\b'" in win_content
+    assert START.launch_script_invocation(run_win, "alice") == f"bash '{win_path.as_posix()}'"
+    assert (run_win.launch_dir / "README.txt").read_text(encoding="utf-8") == (
+        "alice.sh - start alice\n"
+    )
+
+
+def test_windows_powershell_script_is_editable_ps1_with_cmd_wrapper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(START, "host_is_windows", lambda: True)
+    run = launch_run(tmp_path, launch_scripts="powershell")
+    words = [
+        "C:\\Program Files\\Python\\python.exe",
+        "C:\\work dir\\it's.py",
+        "--model",
+        "a b's value",
+        "--interactive",
+    ]
+    path = START.write_launch_script(run, "bob", words, "start bob (implementer)")
+    assert path.name == "bob.ps1"
+    text = path.read_text(encoding="utf-8-sig")
+    assert powershell_array_words(text) == words
+    assert "$__robomate_args += $args" in text
+    assert "& $__robomate_exe @__robomate_args" in text
+    assert "exit $__robomate_code" in text
+    wrapper = run.launch_dir / "bob.cmd"
+    assert wrapper.read_bytes() == START.cmd_wrapper_script("bob.ps1")
+    cmd = wrapper.read_text(encoding="ascii")
+    assert cmd.splitlines() == [
+        "@echo off",
+        'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0bob.ps1" %*',
+        "exit /b %ERRORLEVEL%",
+    ]
+    assert START.launch_script_invocation(run, "bob") == f"& '{wrapper}'"
+    assert (run.launch_dir / "README.txt").read_text(encoding="utf-8") == (
+        "bob.ps1 (or bob.cmd) - start bob (implementer)\n"
+    )
+
+
+def test_generated_script_sets_start_run_cwd_environment_and_passes_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = launch_run(tmp_path)
+    child = write_probe_child(tmp_path / "arg dir ' quoted" / "probe child.py")
+    monkeypatch.setenv("ROBOMATE_HUB_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("ROBOMATE_TOKEN_LEAK", "secret-token-value")
+    monkeypatch.setenv("ROBOMATE_TOKEN_FILE", "/secret/token-file")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "fake-venv"))
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+    monkeypatch.setenv("UNRELATED_SECRET", "very-secret-value")
+    expected = START.operator_environment(run.checkout)
+
+    path = START.write_launch_script(
+        run,
+        "probe",
+        [sys.executable, str(child), "arg with spaces", "it's"],
+        "probe cwd and env",
+    )
+    for generated in run.launch_dir.iterdir():
+        data = generated.read_bytes()
+        for secret in (b"secret-token-value", b"/secret/token-file", b"very-secret-value"):
+            assert secret not in data, generated
+    launch_log = (run.logs_dir / "start-run.log").read_text(encoding="utf-8")
+    assert path.name in launch_log and "probe child.py" in launch_log
+    assert "arg with spaces" in launch_log
+    assert "secret-token-value" not in launch_log and "very-secret-value" not in launch_log
+
+    env = dict(os.environ) | {
+        "ROBOMATE_HUB_URL": "http://127.0.0.1:10",
+        "ROBOMATE_TOKEN_OTHER": "leaked-token",
+        "ROBOMATE_TOKEN_LEAK": "leaked-token-2",
+        "VIRTUAL_ENV": "/other-venv",
+        "UV_RUN_RECURSION_DEPTH": "2",
+    }
+    done = run_generated_script(path, ["extra one", "two words"], env)
+    assert done.returncode == 0, done.stderr
+    record = json.loads(done.stdout)
+    assert record["argv"] == ["arg with spaces", "it's", "extra one", "two words"]
+    assert Path(record["cwd"]).resolve() == run.checkout.resolve()
+    assert record["pwd"] == expected["PWD"]
+    assert record["path"] == expected["PATH"]
+    assert record["hub"] is None
+    assert record["tokens"] == []
+    assert record["venv"] is None and record["depth"] is None
+
+    # The generated script returns the command's exit code.
+    failing = START.write_launch_script(
+        run, "exit-code", [sys.executable, "-c", "import sys; sys.exit(7)"], "exit code probe"
+    )
+    result = run_generated_script(failing, [], env)
+    assert result.returncode == 7
+
+
+def test_edited_script_line_takes_effect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = launch_run(tmp_path)
+    child = write_probe_child(tmp_path / "probe.py")
+    path = START.write_launch_script(
+        run,
+        "edited",
+        [
+            sys.executable,
+            str(child),
+            "--keep",
+            "--remove-me",
+            "--replace",
+            "old value",
+        ],
+        "edit test",
+    )
+    encoding = "utf-8-sig" if path.suffix == ".ps1" else "utf-8"
+    text = path.read_text(encoding=encoding)
+    text = text.replace("    '--remove-me'\n", "    # '--remove-me'\n")
+    text = text.replace("    'old value'\n", "    'new value'\n")
+    path.write_bytes(text.encode(encoding))
+    # Keep the platform's default flavour: Windows uses the .cmd wrapper.
+    assert run.launch_dir.joinpath("README.txt").is_file()
+    done = run_generated_script(path, ["--extra"], dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["argv"] == ["--keep", "--replace", "new value", "--extra"]
+
+
+def test_regenerating_an_edited_script_keeps_a_backup_and_updates_readme(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = launch_run(tmp_path)
+    path = START.write_launch_script(run, "alice", ["python", "--one"], "start alice")
+    START.write_launch_script(run, "bob", ["python", "--two"], "start bob")
+    edited = path.read_bytes() + b"# operator edit\n"
+    path.write_bytes(edited)
+    capsys.readouterr()
+
+    START.write_launch_script(run, "alice", ["python", "--one"], "start alice")
+    out = capsys.readouterr().out
+    backup = path.with_name(path.name + ".bak")
+    assert backup.is_file() and backup.read_bytes() == edited
+    assert path.read_bytes() != edited
+    assert f"kept edited {path.name} as {backup.name}" in out
+    readme = (run.launch_dir / "README.txt").read_text(encoding="utf-8").splitlines()
+    assert len(readme) == 2
+    assert any(
+        line.startswith(f"{path.name} ") and line.endswith("- start alice") for line in readme
+    )
+    assert any(line.startswith("bob.") and line.endswith("- start bob") for line in readme)
+
+    # Regenerating unchanged content is silent and leaves the backup alone.
+    first_backup = backup.read_bytes()
+    START.write_launch_script(run, "alice", ["python", "--one"], "start alice")
+    assert backup.read_bytes() == first_backup
+    assert "kept edited" not in capsys.readouterr().out
+
+
 # -- the issue preflight ---------------------------------------------------------------
 
 
@@ -2140,9 +2438,20 @@ def test_without_auto_start_it_prints_the_starts_and_sigterm_stops_its_hub(
             process.wait()
     printed = output.read_text(encoding="utf-8")
     assert code == 130, printed
+    launch_dir = root / "runs" / "scripted" / "launch"
     for agent, role in START.AGENTS.items():
-        line = next(text for text in printed.splitlines() if f"start {agent} --role" in text)
-        assert f"--role {role}" in line and line.endswith("--interactive")
+        script = launch_dir / f"{agent}.sh"
+        assert script.is_file()
+        assert f"bash '{script}'" in printed
+        content = script.read_text(encoding="utf-8")
+        assert f"\n    '{agent}'\n" in content
+        assert f"\n    '--role'\n    '{role}'\n" in content
+        assert content.rstrip().endswith('exec "${command[@]}" "$@"')
+        assert "'--interactive'" in content
+    readme = (launch_dir / "README.txt").read_text(encoding="utf-8")
+    assert len(readme.splitlines()) == 3
+    for agent in START.AGENTS:
+        assert f"{agent}.sh - start {agent} ({START.AGENTS[agent]})" in readme
     assert "hub scripted stopped" in printed
     # Nothing was launched, and the hub this command started is down.
     assert not (root / "harness.jsonl").exists()
@@ -2984,14 +3293,26 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         }
         assert "opening the post-run review follow-up" in out
         assert "Follow-up opened" in out
+        suffix = ".cmd" if os.name == "nt" else ".sh"
+        followup_script = run_dir / "launch" / f"follow-up{suffix}"
+        assert followup_script.is_file()
+        content = followup_script.read_text(encoding="utf-8-sig")
+        assert "'ask'" in content and "'post-run'" in content and f"'{checkout}'" in content
+        assert f"'{run_id}'" in content
     else:
         assert not followup.exists()
     if skip or review_exit:
         assert "retry post-run with " in out
-        assert str(review) in out
-        assert run_id in out
-        assert "--timeout-s=42.5" in out
-        assert "--launcher-wait-s=1.999999" in out
+        suffix = ".cmd" if os.name == "nt" else ".sh"
+        post_script = run_dir / "launch" / f"post-run{suffix}"
+        assert post_script.is_file()
+        assert "retry post-run with " in out and str(post_script) in out
+        content = post_script.read_text(encoding="utf-8-sig")
+        assert "'--timeout-s=42.5'" in content
+        assert "'--launcher-wait-s=1.999999'" in content
+        assert "'--allow-unsandboxed'" in content
+        assert f"'{checkout}'" in content
+        assert run_id in content
     else:
         assert "retry post-run" not in out
 
@@ -3064,7 +3385,13 @@ def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
     out = capsys.readouterr().out
     assert "follow-up interrupted" in out
     assert "reopen the follow-up with " in out
-    assert "ask" in out and "post-run" in out and "--hub" in out and run_id in out
+    suffix = ".cmd" if os.name == "nt" else ".sh"
+    followup_script = run_dir / "launch" / f"follow-up{suffix}"
+    assert followup_script.is_file()
+    assert "reopen the follow-up with " in out and str(followup_script) in out
+    content = followup_script.read_text(encoding="utf-8-sig")
+    assert "'ask'" in content and "'post-run'" in content
+    assert f"'{checkout}'" in content and f"'{run_id}'" in content
 
 
 def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(
