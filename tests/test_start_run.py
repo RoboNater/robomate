@@ -1215,10 +1215,20 @@ def test_generated_script_sets_start_run_cwd_environment_and_passes_arguments(
     assert record["argv"] == ["arg with spaces", "it's", "extra one", "two words"]
     assert Path(record["cwd"]).resolve() == run.checkout.resolve()
     assert record["pwd"] == expected["PWD"]
-    assert normalized_path_entries(record["path"]) == normalized_path_entries(expected["PATH"])
-    assert os.path.normcase(os.path.normpath(str(tool_bin))) in normalized_path_entries(
-        record["path"]
-    )
+    actual_path = normalized_path_entries(record["path"])
+    expected_path = normalized_path_entries(expected["PATH"])
+    if os.name == "nt":
+        assert len(actual_path) == len(expected_path)
+        missing = set(expected_path) - set(actual_path)
+        extra = set(actual_path) - set(expected_path)
+        # MSYS2 canonicalizes Git for Windows' /bin to /usr/bin.
+        assert all(path.endswith(os.path.join("program files", "git", "bin")) for path in missing)
+        assert all(
+            path.endswith(os.path.join("program files", "git", "usr", "bin")) for path in extra
+        )
+    else:
+        assert actual_path == expected_path
+    assert os.path.normcase(os.path.normpath(str(tool_bin))) in actual_path
     assert record["hub"] is None
     assert record["tokens"] == []
     assert record["venv"] is None and record["depth"] is None
