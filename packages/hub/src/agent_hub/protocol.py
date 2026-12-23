@@ -1058,9 +1058,6 @@ class A2AProtocol:
             raise ResultValidationError(
                 f"{_first_error(exc)}. Check the result shape in your assigned role guide"
             ) from exc
-        except ValueError as exc:
-            raise ResultValidationError(str(exc)) from exc
-
         payload_hash = _hash_payload(
             {
                 "intent": "result",
