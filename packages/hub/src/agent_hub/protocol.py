@@ -1346,5 +1346,5 @@ def _first_error(exc: ValidationError | ValueError) -> str:
     if isinstance(exc, ValidationError):
         first = exc.errors(include_input=False, include_context=False)[0]
         location = ".".join(str(part) for part in first["loc"])
-        return f"{location}: {first["msg"]}" if location else first["msg"]
+        return f"{location}: {first['msg']}" if location else first['msg']
     return str(exc)
