@@ -35,7 +35,7 @@ class AgentCard(BaseModel):
     default_output_modes: list[str]
     skills: list[AgentSkill]
     security_schemes: dict[str, SecurityScheme]
-    security: list[list[str]]
+    security: list[dict[str, list[str]]]
 
 
 class JSONRPCError(BaseModel):
