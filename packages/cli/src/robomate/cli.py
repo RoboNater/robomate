@@ -2754,7 +2754,7 @@ def _cost(as_json: bool, run_id: str | None, selector: str | None) -> None:
     cache_read = totals.get("total_cache_read_tokens", 0)
     cache_write = totals.get("total_cache_write_tokens", 0)
 
-    print("== CREDIT ALLOCATION & TOKEN BURN ==================================")
+    print("── CREDIT ALLOCATION & TOKEN BURN ──────────────────────────────────")
     print(f"Run ID:            {run_id or 'latest'}")
     print(f"Total Credits:     {credits_val:.4f}")
     print(f"Input Tokens:      {in_tok:,}")
@@ -2791,7 +2791,7 @@ def _cost(as_json: bool, run_id: str | None, selector: str | None) -> None:
             act = anom.get("actor", "agent")
             msg = anom.get("message", "")
             print(f"  ! [{atype}] ({act}): {msg}")
-    print("====================================================================")
+    print("────────────────────────────────────────────────────────────────────")
 
 
 def _token_switch(target_pool: str | None, as_json: bool) -> None:
@@ -3525,7 +3525,6 @@ def main() -> None:
         help="filter by role",
     )
     leaderboard_cmd.add_argument("--json", action="store_true", help="print as JSON")
-
     args = parser.parse_args()
     try:
         if args.command == "up":
