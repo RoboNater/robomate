@@ -71,8 +71,9 @@ bridge ran from; compare its `revision` with `robomate.revision`, and a
 worker's `bridge_compatibility` warning names a mismatch the hub observed. A
 `get_role_guide` bridge telemetry event carries `role` and, when given, `page`
 (the guide that bridge requested) and `guide_sha256`, the digest of the full
-guide text that bridge received; for a guide-dependent entry, that served text
-is what counts, not a checkout or guides directory read after the run.
+guide text that bridge received. For a guide-dependent entry,
+that served text is what counts, not a checkout or guides directory read after
+the run.
 
 Read the saved closeout reports and give an integrated, high-level summary.
 Describe what the issue asked for, what the PR/MR did, and whether the change
