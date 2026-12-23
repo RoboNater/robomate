@@ -1,0 +1,6522 @@
+{
+ "agents": [
+  {
+   "bytes": {
+    "a2a": {
+     "received": 70475,
+     "sent": 0
+    },
+    "mcp": {
+     "context": 274762,
+     "received": 568766,
+     "repeat": 58857,
+     "sent": 42223
+    }
+   },
+   "calls": {
+    "active": 57,
+    "other": 0,
+    "total": 59,
+    "waiting": 2
+   },
+   "calls_source": "call_log",
+   "checked_in": true,
+   "errors": 2,
+   "first_seen": "2026-12-21T17:18:18.000Z",
+   "harness": "opencode",
+   "heartbeats": 0,
+   "last_seen": "2026-12-23T20:04:00.721Z",
+   "model": "opencode-go/mimo-v2.6-flash",
+   "models": [
+    {
+     "effort": null,
+     "first_seen": null,
+     "harness": "opencode",
+     "model": "opencode-go/mimo-v2.6-flash",
+     "provider": null
+    }
+   ],
+   "name": "alice",
+   "provider": "xiaomi",
+   "released": null,
+   "retries": 0,
+   "stalled": false,
+   "status": "idle",
+   "time_s": {
+    "idle": 0.0,
+    "total": 182742.721,
+    "turn": 182742.57,
+    "waiting": 0.151
+   },
+   "timeouts": 2,
+   "wire_source": "call_log"
+  },
+  {
+   "bytes": {
+    "a2a": {
+     "received": 144670,
+     "sent": 77636
+    },
+    "mcp": {
+     "context": 93257,
+     "received": 93257,
+     "repeat": 0,
+     "sent": 16216
+    }
+   },
+   "calls": {
+    "active": 18,
+    "other": 4,
+    "total": 22,
+    "waiting": 0
+   },
+   "calls_source": "telemetry",
+   "checked_in": true,
+   "errors": 1,
+   "first_seen": "2026-12-21T17:18:19.189Z",
+   "harness": "opencode",
+   "heartbeats": 92,
+   "last_seen": "2026-12-21T18:02:15.326Z",
+   "model": "opencode-go/muse-ember-1.1",
+   "models": [
+    {
+     "effort": "max",
+     "first_seen": null,
+     "harness": "opencode",
+     "model": "opencode-go/muse-ember-1.1",
+     "provider": null
+    }
+   ],
+   "name": "bob",
+   "provider": "unknown",
+   "released": null,
+   "retries": 0,
+   "stalled": false,
+   "status": "released",
+   "time_s": {
+    "idle": 1385.939,
+    "total": 2636.137,
+    "turn": 1250.198,
+    "waiting": 0
+   },
+   "timeouts": 0,
+   "wire_source": "call_log"
+  },
+  {
+   "bytes": {
+    "a2a": {
+     "received": 119777,
+     "sent": 68631
+    },
+    "mcp": {
+     "context": 99293,
+     "received": 99293,
+     "repeat": 0,
+     "sent": 12164
+    }
+   },
+   "calls": {
+    "active": 18,
+    "other": 4,
+    "total": 22,
+    "waiting": 0
+   },
+   "calls_source": "telemetry",
+   "checked_in": true,
+   "errors": 0,
+   "first_seen": "2026-12-21T17:17:59.263Z",
+   "harness": "claude-code",
+   "heartbeats": 92,
+   "last_seen": "2026-12-21T18:00:46.956Z",
+   "model": "claude-opus-5-5",
+   "models": [
+    {
+     "effort": "medium",
+     "first_seen": null,
+     "harness": "claude-code",
+     "model": "claude-opus-5-5",
+     "provider": null
+    }
+   ],
+   "name": "charlie",
+   "provider": "anthropic",
+   "released": null,
+   "retries": 0,
+   "stalled": false,
+   "status": "released",
+   "time_s": {
+    "idle": 1853.77,
+    "total": 2567.693,
+    "turn": 713.923,
+    "waiting": 0
+   },
+   "timeouts": 0,
+   "wire_source": "call_log"
+  }
+ ],
+ "baseline": {
+  "about": "Top-level figures are run 20261221_048eee23, so hub-report.py --compare-baseline reads this file directly. baseline_runs holds all four reports; tool_catalog is dev/measure-tool-catalog.py output.",
+  "tool_catalog_revision": "583ec3b3189559a6efcf56a4f3e120dd6d066337"
+ },
+ "baseline_runs": [
+  {
+   "agents": [
+    {
+     "bytes": {
+      "a2a": {
+       "received": 70475,
+       "sent": 0
+      },
+      "mcp": {
+       "context": 274762,
+       "received": 568766,
+       "repeat": 58857,
+       "sent": 42223
+      }
+     },
+     "calls": {
+      "active": 57,
+      "other": 0,
+      "total": 59,
+      "waiting": 2
+     },
+     "calls_source": "call_log",
+     "checked_in": true,
+     "errors": 2,
+     "first_seen": "2026-12-21T17:18:18.000Z",
+     "harness": "opencode",
+     "heartbeats": 0,
+     "last_seen": "2026-12-23T20:04:00.721Z",
+     "model": "opencode-go/mimo-v2.6-flash",
+     "models": [
+      {
+       "effort": null,
+       "first_seen": null,
+       "harness": "opencode",
+       "model": "opencode-go/mimo-v2.6-flash",
+       "provider": null
+      }
+     ],
+     "name": "alice",
+     "provider": "xiaomi",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "idle",
+     "time_s": {
+      "idle": 0.0,
+      "total": 182742.721,
+      "turn": 182742.57,
+      "waiting": 0.151
+     },
+     "timeouts": 2,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 144670,
+       "sent": 77636
+      },
+      "mcp": {
+       "context": 93257,
+       "received": 93257,
+       "repeat": 0,
+       "sent": 16216
+      }
+     },
+     "calls": {
+      "active": 18,
+      "other": 4,
+      "total": 22,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 1,
+     "first_seen": "2026-12-21T17:18:19.189Z",
+     "harness": "opencode",
+     "heartbeats": 92,
+     "last_seen": "2026-12-21T18:02:15.326Z",
+     "model": "opencode-go/muse-ember-1.1",
+     "models": [
+      {
+       "effort": "max",
+       "first_seen": null,
+       "harness": "opencode",
+       "model": "opencode-go/muse-ember-1.1",
+       "provider": null
+      }
+     ],
+     "name": "bob",
+     "provider": "unknown",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 1385.939,
+      "total": 2636.137,
+      "turn": 1250.198,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 119777,
+       "sent": 68631
+      },
+      "mcp": {
+       "context": 99293,
+       "received": 99293,
+       "repeat": 0,
+       "sent": 12164
+      }
+     },
+     "calls": {
+      "active": 18,
+      "other": 4,
+      "total": 22,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 0,
+     "first_seen": "2026-12-21T17:17:59.263Z",
+     "harness": "claude-code",
+     "heartbeats": 92,
+     "last_seen": "2026-12-21T18:00:46.956Z",
+     "model": "claude-opus-5-5",
+     "models": [
+      {
+       "effort": "medium",
+       "first_seen": null,
+       "harness": "claude-code",
+       "model": "claude-opus-5-5",
+       "provider": null
+      }
+     ],
+     "name": "charlie",
+     "provider": "anthropic",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 1853.77,
+      "total": 2567.693,
+      "turn": 713.923,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    }
+   ],
+   "baseline_source": {
+    "bridge_revisions": {
+     "alice": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
+     "bob": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
+     "charlie": "a920147258d38efd81fd1c0a0bdf62afe8f882bc"
+    },
+    "hub_revision": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
+    "repository": "RoboNater/robomate-harness-utils"
+   },
+   "per_tool": [
+    {
+     "actor": "alice",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 70475,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 70475.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 1395,
+     "bytes_out": 155,
+     "calls": 1,
+     "content_bytes": 22,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 155.0,
+     "repeat_bytes": 0,
+     "tool": "ask_user"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 20172,
+     "bytes_out": 60165,
+     "calls": 9,
+     "content_bytes": 29413,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 6685.0,
+     "repeat_bytes": 3220,
+     "tool": "assign_task"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 636,
+     "bytes_out": 3248,
+     "calls": 2,
+     "content_bytes": 1514,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1624.0,
+     "repeat_bytes": 458,
+     "tool": "check_merge_gate"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 218,
+     "bytes_out": 14447,
+     "calls": 1,
+     "content_bytes": 7503,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 14447.0,
+     "repeat_bytes": 0,
+     "tool": "get_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 848,
+     "bytes_out": 144092,
+     "calls": 4,
+     "content_bytes": 70511,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 36023.0,
+     "repeat_bytes": 109,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 714,
+     "bytes_out": 183106,
+     "calls": 4,
+     "content_bytes": 94823,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 45776.5,
+     "repeat_bytes": 47196,
+     "tool": "get_state"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 290,
+     "bytes_out": 438,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 438.0,
+     "repeat_bytes": 0,
+     "tool": "initialize"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 208,
+     "bytes_out": 24324,
+     "calls": 1,
+     "content_bytes": 12427,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 24324.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 3346,
+     "bytes_out": 411,
+     "calls": 3,
+     "content_bytes": 39,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 137.0,
+     "repeat_bytes": 6,
+     "tool": "log_decision"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 407,
+     "bytes_out": 122,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 122.0,
+     "repeat_bytes": 0,
+     "tool": "other"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 49,
+     "bytes_out": 49,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 49.0,
+     "repeat_bytes": 0,
+     "tool": "prompts/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 878,
+     "bytes_out": 180,
+     "calls": 1,
+     "content_bytes": 35,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 180.0,
+     "repeat_bytes": 0,
+     "tool": "reply"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 222,
+     "bytes_out": 832,
+     "calls": 1,
+     "content_bytes": 383,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 832.0,
+     "repeat_bytes": 0,
+     "tool": "request_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2114,
+     "bytes_out": 446,
+     "calls": 3,
+     "content_bytes": 102,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 148.7,
+     "repeat_bytes": 16,
+     "tool": "set_workflow_status"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 182,
+     "bytes_out": 11366,
+     "calls": 1,
+     "content_bytes": 5623,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 11366.0,
+     "repeat_bytes": 0,
+     "tool": "start_workflow"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 5621,
+     "bytes_out": 422,
+     "calls": 1,
+     "content_bytes": 153,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 422.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 47,
+     "bytes_out": 22510,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 22510.0,
+     "repeat_bytes": 0,
+     "tool": "tools/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 4876,
+     "bytes_out": 102453,
+     "calls": 22,
+     "content_bytes": 52214,
+     "empty_outcome_share": 0.091,
+     "empty_outcomes": 2,
+     "out_per_call": 4657.0,
+     "repeat_bytes": 7852,
+     "tool": "wait_for_event"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1422,
+     "bytes_out": 1017,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1017.0,
+     "repeat_bytes": 0,
+     "tool": "ask_orchestrator"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 3150,
+     "bytes_out": 26035,
+     "calls": 7,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 3719.3,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 50692,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 12673.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1423,
+     "bytes_out": 1205,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1205.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1300,
+     "bytes_out": 636,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 318.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 4090,
+     "bytes_out": 433,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 433.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 17940,
+     "bytes_out": 33978,
+     "calls": 6,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5663.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 1192,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1192.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 964,
+     "bytes_out": 650,
+     "calls": 1,
+     "content_bytes": 650,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 650.0,
+     "repeat_bytes": 0,
+     "tool": "ask_orchestrator"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 282,
+     "bytes_out": 18354,
+     "calls": 6,
+     "content_bytes": 18354,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 3059.0,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 17,
+     "bytes_out": 1299,
+     "calls": 1,
+     "content_bytes": 1299,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1299.0,
+     "repeat_bytes": 0,
+     "tool": "get_operator_answer"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 141,
+     "bytes_out": 20660,
+     "calls": 3,
+     "content_bytes": 20660,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 6886.7,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 77,
+     "bytes_out": 5163,
+     "calls": 1,
+     "content_bytes": 5163,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5163.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 125,
+     "bytes_out": 33220,
+     "calls": 1,
+     "content_bytes": 33220,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33220.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 484,
+     "bytes_out": 432,
+     "calls": 2,
+     "content_bytes": 432,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 216.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 3510,
+     "bytes_out": 151,
+     "calls": 1,
+     "content_bytes": 151,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 151.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 10616,
+     "bytes_out": 13328,
+     "calls": 6,
+     "content_bytes": 13328,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2221.3,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2664,
+     "bytes_out": 13588,
+     "calls": 6,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2264.7,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 51267,
+     "calls": 5,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 10253.4,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1421,
+     "bytes_out": 1202,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1202.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1413,
+     "bytes_out": 636,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 318.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2994,
+     "bytes_out": 437,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 437.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 13507,
+     "bytes_out": 22057,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5514.2,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 1058,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1058.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 235,
+     "bytes_out": 9022,
+     "calls": 5,
+     "content_bytes": 9022,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1804.4,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 17,
+     "bytes_out": 1299,
+     "calls": 1,
+     "content_bytes": 1299,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1299.0,
+     "repeat_bytes": 0,
+     "tool": "get_operator_answer"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 180,
+     "bytes_out": 21662,
+     "calls": 4,
+     "content_bytes": 21662,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5415.5,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 308,
+     "bytes_out": 20652,
+     "calls": 4,
+     "content_bytes": 20652,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5163.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 126,
+     "bytes_out": 33218,
+     "calls": 1,
+     "content_bytes": 33218,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33218.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 597,
+     "bytes_out": 545,
+     "calls": 2,
+     "content_bytes": 545,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 272.5,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 2464,
+     "bytes_out": 155,
+     "calls": 1,
+     "content_bytes": 155,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 155.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 8237,
+     "bytes_out": 12740,
+     "calls": 4,
+     "content_bytes": 12740,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 3185.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    }
+   ],
+   "report": {
+    "generated_at": "2026-12-23T20:04:00.721Z",
+    "in_progress": false,
+    "labels": false,
+    "notes": [
+     "6 unreadable telemetry line(s) skipped"
+    ],
+    "schema_version": 39,
+    "state_dir": "rhu-l2002-wf-update-rnk-new-models",
+    "telemetry": [
+     "alice-bridge.jsonl",
+     "bob-bridge.jsonl",
+     "charlie-bridge.jsonl"
+    ],
+    "units": "Figures are serialized message-body bytes (hub call_log and worker telemetry, #78), not tokens and not billed cost: HTTP headers, TLS/TCP overhead and harness framing are excluded, and the byte-to-token ratio differs per provider."
+   },
+   "restart_overhead": {
+    "actors": [],
+    "present": false,
+    "totals": {
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 0,
+      "mcp_bytes_in": 0,
+      "mcp_bytes_out": 0,
+      "mcp_content_bytes": 0,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 0
+    }
+   },
+   "roles": [
+    {
+     "actor": "alice",
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 70475,
+      "mcp_bytes_in": 42223,
+      "mcp_bytes_out": 568766,
+      "mcp_content_bytes": 274762,
+      "mcp_repeat_bytes": 58857
+     },
+     "calls": 59,
+     "heartbeats": 0,
+     "per_round": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 17618.8,
+      "mcp_bytes_in": 10555.8,
+      "mcp_bytes_out": 142191.5,
+      "mcp_content_bytes": 68690.5,
+      "mcp_repeat_bytes": 14714.2
+     },
+     "per_task": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 7830.6,
+      "mcp_bytes_in": 4691.4,
+      "mcp_bytes_out": 63196.2,
+      "mcp_content_bytes": 30529.1,
+      "mcp_repeat_bytes": 6539.7
+     },
+     "role": "orchestrator",
+     "rounds": 4,
+     "tasks": 9
+    },
+    {
+     "actor": "bob",
+     "bytes": {
+      "a2a_bytes_in": 77636,
+      "a2a_bytes_out": 144670,
+      "mcp_bytes_in": 16216,
+      "mcp_bytes_out": 93257,
+      "mcp_content_bytes": 93257,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 22,
+     "heartbeats": 92,
+     "per_round": {
+      "a2a_bytes_in": 19409.0,
+      "a2a_bytes_out": 36167.5,
+      "mcp_bytes_in": 4054.0,
+      "mcp_bytes_out": 23314.2,
+      "mcp_content_bytes": 23314.2,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 15527.2,
+      "a2a_bytes_out": 28934.0,
+      "mcp_bytes_in": 3243.2,
+      "mcp_bytes_out": 18651.4,
+      "mcp_content_bytes": 18651.4,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "closeout+implementer",
+     "rounds": 4,
+     "tasks": 5
+    },
+    {
+     "actor": "charlie",
+     "bytes": {
+      "a2a_bytes_in": 68631,
+      "a2a_bytes_out": 119777,
+      "mcp_bytes_in": 12164,
+      "mcp_bytes_out": 99293,
+      "mcp_content_bytes": 99293,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 22,
+     "heartbeats": 92,
+     "per_round": {
+      "a2a_bytes_in": 17157.8,
+      "a2a_bytes_out": 29944.2,
+      "mcp_bytes_in": 3041.0,
+      "mcp_bytes_out": 24823.2,
+      "mcp_content_bytes": 24823.2,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 17157.8,
+      "a2a_bytes_out": 29944.2,
+      "mcp_bytes_in": 3041.0,
+      "mcp_bytes_out": 24823.2,
+      "mcp_content_bytes": 24823.2,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "reviewer",
+     "rounds": 4,
+     "tasks": 4
+    }
+   ],
+   "stalls": [],
+   "tasks": [
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:20:45.551Z",
+     "finished": "2026-12-21T17:32:51.794Z",
+     "head_sha": "03391deed75259e4727a369be936316f082158d7",
+     "id": "24db1d1d845547848e7c9361cbecb491",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-21T17:20:45.597Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 2,
+     "questions": 0,
+     "result_bytes": 2053,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 726.243
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 1,
+     "created": "2026-12-21T17:33:35.515Z",
+     "finished": "2026-12-21T17:40:31.218Z",
+     "head_sha": "03391deed75259e4727a369be936316f082158d7",
+     "id": "eff8cb3bbdb1421d8769312176a86351",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 2,
+     "open": false,
+     "outcome": "changes_requested",
+     "picked_up": "2026-12-21T17:33:35.586Z",
+     "pr_head_sha": "03391deed75259e4727a369be936316f082158d7",
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 2,
+     "questions": 0,
+     "result_bytes": 2881,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 415.703
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:41:28.851Z",
+     "finished": "2026-12-21T17:41:57.987Z",
+     "head_sha": "5f75c73baa05cb4a8c7f0d3a75296e9caf66c36f",
+     "id": "6557a3d54ad84ac998256ef01dac66be",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-21T17:41:28.913Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 1624,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 29.136
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:42:32.781Z",
+     "finished": "2026-12-21T17:43:14.681Z",
+     "head_sha": "5f75c73baa05cb4a8c7f0d3a75296e9caf66c36f",
+     "id": "d7e2d936245f41a58b2764dd4e43b288",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "approved",
+     "picked_up": "2026-12-21T17:42:32.818Z",
+     "pr_head_sha": "5f75c73baa05cb4a8c7f0d3a75296e9caf66c36f",
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 1809,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 41.9
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:44:09.305Z",
+     "finished": "2026-12-21T17:50:32.109Z",
+     "head_sha": "84b1c4b6d13183dc03be73da2098fe7ea7119373",
+     "id": "a7930f6c9fd846d5896b509b8553093d",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-21T17:44:09.340Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 0,
+     "questions": 1,
+     "result_bytes": 1450,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 382.804
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:50:59.629Z",
+     "finished": "2026-12-21T17:54:49.627Z",
+     "head_sha": "84b1c4b6d13183dc03be73da2098fe7ea7119373",
+     "id": "fb563bb6607144d1bc801f197e6ad610",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 1,
+     "open": false,
+     "outcome": "approved",
+     "picked_up": "2026-12-21T17:50:59.678Z",
+     "pr_head_sha": "84b1c4b6d13183dc03be73da2098fe7ea7119373",
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 2250,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 229.998
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:55:19.290Z",
+     "finished": "2026-12-21T17:57:00.520Z",
+     "head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+     "id": "7b129f14d214439f87d640cdf55972c0",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-21T17:55:19.334Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 1116,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 101.23
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-21T17:57:22.721Z",
+     "finished": "2026-12-21T17:57:49.238Z",
+     "head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+     "id": "7071173604d1452b9c9da4c5666574d9",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "approved",
+     "picked_up": "2026-12-21T17:57:22.759Z",
+     "pr_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+     "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 1202,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 26.517
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-21T18:02:04.269Z",
+     "finished": "2026-12-21T18:02:15.298Z",
+     "head_sha": null,
+     "id": "720558b48e194819afca559fa0874c05",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-21T18:02:04.326Z",
+     "pr_head_sha": null,
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 2060,
+     "role": "closeout",
+     "state": "completed",
+     "title": null,
+     "wall_s": 11.029
+    }
+   ],
+   "totals": {
+    "bytes": {
+     "a2a": {
+      "received": 334922,
+      "sent": 146267
+     },
+     "a2a_total": 481189,
+     "mcp": {
+      "context": 467312,
+      "received": 761316,
+      "repeat": 58857,
+      "sent": 70603
+     },
+     "mcp_total": 831919
+    },
+    "calls": {
+     "active": 93,
+     "other": 8,
+     "total": 103,
+     "waiting": 2
+    },
+    "errors": 3,
+    "heartbeats": 184,
+    "retries": 0,
+    "time_s": {
+     "idle": 3239.709,
+     "total": 187946.551,
+     "turn": 184706.691,
+     "waiting": 0.151
+    },
+    "timeouts": 2
+   },
+   "workflow": {
+    "created": "2026-12-21T17:18:04.954Z",
+    "decisions": [
+     {
+      "id": 1,
+      "key": null,
+      "rationale_bytes": 469,
+      "summary": null,
+      "ts": "2026-12-21T17:20:00.751Z"
+     },
+     {
+      "id": 2,
+      "key": null,
+      "rationale_bytes": 32,
+      "summary": null,
+      "ts": "2026-12-21T17:45:10.636Z"
+     },
+     {
+      "id": 3,
+      "key": null,
+      "rationale_bytes": 452,
+      "summary": null,
+      "ts": "2026-12-21T17:48:15.840Z"
+     },
+     {
+      "id": 4,
+      "key": null,
+      "rationale_bytes": 60,
+      "summary": null,
+      "ts": "2026-12-21T17:48:27.432Z"
+     },
+     {
+      "id": 5,
+      "key": null,
+      "rationale_bytes": 777,
+      "summary": null,
+      "ts": "2026-12-21T17:58:44.879Z"
+     },
+     {
+      "id": 6,
+      "key": null,
+      "rationale_bytes": 27,
+      "summary": null,
+      "ts": "2026-12-21T18:03:37.091Z"
+     }
+    ],
+    "elapsed_s": 2732.137,
+    "events": {
+     "agent_checked_in": 3,
+     "agent_released": 2,
+     "closeout_report_submitted": 2,
+     "task_completed": 9,
+     "task_progress": 4,
+     "user_answered": 1,
+     "work_submitted": 1,
+     "worker_question": 1
+    },
+    "goal": null,
+    "goal_bytes": 4912,
+    "id": "6af13e8a550e49fbb21f91bc5a68b19e",
+    "max_review_rounds": 3,
+    "max_wall_minutes": 180,
+    "merge_gate_calls": 2,
+    "merge_gate_readings": [
+     {
+      "base_behind_main": false,
+      "base_ref": null,
+      "base_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+      "checks": [],
+      "ci": "no_workflows",
+      "current_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+      "elapsed_s": 15.252,
+      "error_code": null,
+      "expected_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+      "head_matches": true,
+      "id": 1,
+      "main_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+      "merge_state_status": "CLEAN",
+      "mergeable": "clean",
+      "pr_state": "open",
+      "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+      "ts": "2026-12-21T17:58:18.831Z",
+      "workflow_id": "6af13e8a550e49fbb21f91bc5a68b19e"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+      "checks": [],
+      "ci": "no_workflows",
+      "current_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+      "elapsed_s": 2.808,
+      "error_code": null,
+      "expected_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+      "head_matches": true,
+      "id": 2,
+      "main_sha": "36fd553990aacc516d8a971ba60ac92d950067ca",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+      "ts": "2026-12-21T17:59:04.666Z",
+      "workflow_id": "6af13e8a550e49fbb21f91bc5a68b19e"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+      "checks": [],
+      "ci": "no_workflows",
+      "current_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+      "elapsed_s": 2.368,
+      "error_code": null,
+      "expected_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+      "head_matches": true,
+      "id": 3,
+      "main_sha": "36fd553990aacc516d8a971ba60ac92d950067ca",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+      "ts": "2026-12-21T18:03:37.090Z",
+      "workflow_id": "6af13e8a550e49fbb21f91bc5a68b19e"
+     }
+    ],
+    "merged": {
+     "decision_id": 6,
+     "sha": "36fd553990aacc516d8a971ba60ac92d950067ca",
+     "ts": "2026-12-21T18:03:37.091Z"
+    },
+    "messages": 24,
+    "policy": {
+     "allow_no_ci": false,
+     "closeout": true,
+     "closeout_wait_s": 300,
+     "deliver": "merge",
+     "max_review_rounds": 3,
+     "max_task_lease_min": 120,
+     "max_wall_minutes": 180,
+     "merge_method": "squash",
+     "on_done": "release",
+     "pairing_wait_s": 120,
+     "role_policy": {
+      "implementer_capabilities": [],
+      "reviewer_capabilities": [],
+      "reviewer_harness_differs": true,
+      "reviewer_provider_differs": false
+     },
+     "stall_action_after_min": 0,
+     "stall_after_min": 20
+    },
+    "policy_defaults": [],
+    "review_rounds_used": 1,
+    "review_tasks": 4,
+    "run_id": "20261221_048eee23",
+    "statement_sha256": "d5a453fb8895a37c758c800d42c7faffaa960d0f62e5561c213f9d80c5e4bebb",
+    "status": "done",
+    "wall_used_fraction": 0.253
+   }
+  },
+  {
+   "agents": [
+    {
+     "bytes": {
+      "a2a": {
+       "received": 70475,
+       "sent": 0
+      },
+      "mcp": {
+       "context": 227337,
+       "received": 472878,
+       "repeat": 87975,
+       "sent": 30317
+      }
+     },
+     "calls": {
+      "active": 51,
+      "other": 0,
+      "total": 52,
+      "waiting": 1
+     },
+     "calls_source": "call_log",
+     "checked_in": true,
+     "errors": 1,
+     "first_seen": "2026-12-23T03:16:46.636Z",
+     "harness": "opencode",
+     "heartbeats": 0,
+     "last_seen": "2026-12-23T20:04:00.264Z",
+     "model": "opencode-go/deepseek-v4.1-flash",
+     "models": [
+      {
+       "effort": "max",
+       "first_seen": null,
+       "harness": "opencode",
+       "model": "opencode-go/deepseek-v4.1-flash",
+       "provider": null
+      }
+     ],
+     "name": "alice",
+     "provider": "deepseek",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "idle",
+     "time_s": {
+      "idle": 0.0,
+      "total": 60433.628,
+      "turn": 60433.552,
+      "waiting": 0.076
+     },
+     "timeouts": 1,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 94416,
+       "sent": 16774
+      },
+      "mcp": {
+       "context": 77204,
+       "received": 77204,
+       "repeat": 0,
+       "sent": 3570
+      }
+     },
+     "calls": {
+      "active": 10,
+      "other": 6,
+      "total": 16,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 1,
+     "first_seen": "2026-12-23T03:16:44.993Z",
+     "harness": "codex",
+     "heartbeats": 13,
+     "last_seen": "2026-12-23T03:23:25.222Z",
+     "model": "gpt-6-luna",
+     "models": [
+      {
+       "effort": "low",
+       "first_seen": null,
+       "harness": "codex",
+       "model": "gpt-6-luna",
+       "provider": null
+      }
+     ],
+     "name": "bob",
+     "provider": "openai",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 279.586,
+      "total": 400.229,
+      "turn": 120.643,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 66642,
+       "sent": 14279
+      },
+      "mcp": {
+       "context": 60968,
+       "received": 60968,
+       "repeat": 0,
+       "sent": 3845
+      }
+     },
+     "calls": {
+      "active": 3,
+      "other": 5,
+      "total": 8,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 0,
+     "first_seen": "2026-12-23T03:16:34.022Z",
+     "harness": "claude-code",
+     "heartbeats": 13,
+     "last_seen": "2026-12-23T03:22:41.839Z",
+     "model": "claude-haiku-5-5",
+     "models": [
+      {
+       "effort": "low",
+       "first_seen": null,
+       "harness": "claude-code",
+       "model": "claude-haiku-5-5",
+       "provider": null
+      }
+     ],
+     "name": "charlie",
+     "provider": "anthropic",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 319.438,
+      "total": 367.817,
+      "turn": 48.379,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    }
+   ],
+   "baseline_source": {
+    "bridge_revisions": {
+     "alice": "f567972a9e838304452962b6e223cecbf443b643",
+     "bob": "f567972a9e838304452962b6e223cecbf443b643",
+     "charlie": "f567972a9e838304452962b6e223cecbf443b643"
+    },
+    "hub_revision": "f567972a9e838304452962b6e223cecbf443b643",
+    "repository": "RoboNater/robo-agents-sandbox"
+   },
+   "per_tool": [
+    {
+     "actor": "alice",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 70475,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 70475.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 6603,
+     "bytes_out": 24184,
+     "calls": 4,
+     "content_bytes": 11774,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 6046.0,
+     "repeat_bytes": 1206,
+     "tool": "assign_task"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 948,
+     "bytes_out": 5455,
+     "calls": 3,
+     "content_bytes": 2588,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1818.3,
+     "repeat_bytes": 828,
+     "tool": "check_merge_gate"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 436,
+     "bytes_out": 11513,
+     "calls": 2,
+     "content_bytes": 5999,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5756.5,
+     "repeat_bytes": 1501,
+     "tool": "get_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 848,
+     "bytes_out": 144092,
+     "calls": 4,
+     "content_bytes": 70511,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 36023.0,
+     "repeat_bytes": 109,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 1609,
+     "bytes_out": 210595,
+     "calls": 9,
+     "content_bytes": 109822,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 23399.4,
+     "repeat_bytes": 80878,
+     "tool": "get_state"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 290,
+     "bytes_out": 438,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 438.0,
+     "repeat_bytes": 0,
+     "tool": "initialize"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 208,
+     "bytes_out": 17368,
+     "calls": 1,
+     "content_bytes": 8971,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 17368.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 10255,
+     "bytes_out": 1096,
+     "calls": 8,
+     "content_bytes": 104,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 137.0,
+     "repeat_bytes": 21,
+     "tool": "log_decision"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 407,
+     "bytes_out": 122,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 122.0,
+     "repeat_bytes": 0,
+     "tool": "other"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 49,
+     "bytes_out": 49,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 49.0,
+     "repeat_bytes": 0,
+     "tool": "prompts/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 222,
+     "bytes_out": 832,
+     "calls": 1,
+     "content_bytes": 383,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 832.0,
+     "repeat_bytes": 0,
+     "tool": "request_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 1154,
+     "bytes_out": 143,
+     "calls": 1,
+     "content_bytes": 16,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 143.0,
+     "repeat_bytes": 0,
+     "tool": "set_workflow_status"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 182,
+     "bytes_out": 4798,
+     "calls": 1,
+     "content_bytes": 2361,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4798.0,
+     "repeat_bytes": 0,
+     "tool": "start_workflow"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 4356,
+     "bytes_out": 422,
+     "calls": 1,
+     "content_bytes": 153,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 422.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 47,
+     "bytes_out": 22510,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 22510.0,
+     "repeat_bytes": 0,
+     "tool": "tools/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2703,
+     "bytes_out": 29261,
+     "calls": 12,
+     "content_bytes": 14655,
+     "empty_outcome_share": 0.083,
+     "empty_outcomes": 1,
+     "out_per_call": 2438.4,
+     "repeat_bytes": 3432,
+     "tool": "wait_for_event"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 2250,
+     "bytes_out": 13928,
+     "calls": 5,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2785.6,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 58663,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 14665.8,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1375,
+     "bytes_out": 1156,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1156.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 626,
+     "bytes_out": 318,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 318.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1258,
+     "bytes_out": 433,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 433.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 4615,
+     "bytes_out": 14700,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 3675.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 1097,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1097.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 188,
+     "bytes_out": 8969,
+     "calls": 4,
+     "content_bytes": 8969,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2242.2,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 136,
+     "bytes_out": 28413,
+     "calls": 3,
+     "content_bytes": 28413,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 9471.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 154,
+     "bytes_out": 3802,
+     "calls": 2,
+     "content_bytes": 3802,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1901.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 125,
+     "bytes_out": 33150,
+     "calls": 1,
+     "content_bytes": 33150,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33150.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 218,
+     "bytes_out": 192,
+     "calls": 1,
+     "content_bytes": 192,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 192.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 822,
+     "bytes_out": 151,
+     "calls": 1,
+     "content_bytes": 151,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 151.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 1927,
+     "bytes_out": 2527,
+     "calls": 4,
+     "content_bytes": 2527,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 631.8,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1332,
+     "bytes_out": 4160,
+     "calls": 3,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1386.7,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 51267,
+     "calls": 3,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 17089.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1389,
+     "bytes_out": 1170,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1170.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2837,
+     "bytes_out": 437,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 437.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2211,
+     "bytes_out": 4453,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4453.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 982,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 982.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 94,
+     "bytes_out": 2591,
+     "calls": 2,
+     "content_bytes": 2591,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1295.5,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 90,
+     "bytes_out": 21232,
+     "calls": 2,
+     "content_bytes": 21232,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 10616.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 77,
+     "bytes_out": 1901,
+     "calls": 1,
+     "content_bytes": 1901,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1901.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 126,
+     "bytes_out": 33167,
+     "calls": 1,
+     "content_bytes": 33167,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33167.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 2310,
+     "bytes_out": 155,
+     "calls": 1,
+     "content_bytes": 155,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 155.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 1148,
+     "bytes_out": 1922,
+     "calls": 1,
+     "content_bytes": 1922,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1922.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    }
+   ],
+   "report": {
+    "generated_at": "2026-12-23T20:04:00.264Z",
+    "in_progress": false,
+    "labels": false,
+    "notes": [
+     "6 unreadable telemetry line(s) skipped"
+    ],
+    "schema_version": 39,
+    "state_dir": "r1-oc-alice",
+    "telemetry": [
+     "alice-bridge.jsonl",
+     "bob-bridge.jsonl",
+     "charlie-bridge.jsonl"
+    ],
+    "units": "Figures are serialized message-body bytes (hub call_log and worker telemetry, #78), not tokens and not billed cost: HTTP headers, TLS/TCP overhead and harness framing are excluded, and the byte-to-token ratio differs per provider."
+   },
+   "restart_overhead": {
+    "actors": [],
+    "present": false,
+    "totals": {
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 0,
+      "mcp_bytes_in": 0,
+      "mcp_bytes_out": 0,
+      "mcp_content_bytes": 0,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 0
+    }
+   },
+   "roles": [
+    {
+     "actor": "alice",
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 70475,
+      "mcp_bytes_in": 30317,
+      "mcp_bytes_out": 472878,
+      "mcp_content_bytes": 227337,
+      "mcp_repeat_bytes": 87975
+     },
+     "calls": 52,
+     "heartbeats": 0,
+     "per_round": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 70475.0,
+      "mcp_bytes_in": 30317.0,
+      "mcp_bytes_out": 472878.0,
+      "mcp_content_bytes": 227337.0,
+      "mcp_repeat_bytes": 87975.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 17618.8,
+      "mcp_bytes_in": 7579.2,
+      "mcp_bytes_out": 118219.5,
+      "mcp_content_bytes": 56834.2,
+      "mcp_repeat_bytes": 21993.8
+     },
+     "role": "orchestrator",
+     "rounds": 1,
+     "tasks": 4
+    },
+    {
+     "actor": "bob",
+     "bytes": {
+      "a2a_bytes_in": 16774,
+      "a2a_bytes_out": 94416,
+      "mcp_bytes_in": 3570,
+      "mcp_bytes_out": 77204,
+      "mcp_content_bytes": 77204,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 16,
+     "heartbeats": 13,
+     "per_round": {
+      "a2a_bytes_in": 16774.0,
+      "a2a_bytes_out": 94416.0,
+      "mcp_bytes_in": 3570.0,
+      "mcp_bytes_out": 77204.0,
+      "mcp_content_bytes": 77204.0,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 5591.3,
+      "a2a_bytes_out": 31472.0,
+      "mcp_bytes_in": 1190.0,
+      "mcp_bytes_out": 25734.7,
+      "mcp_content_bytes": 25734.7,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "closeout+implementer+rebase",
+     "rounds": 1,
+     "tasks": 3
+    },
+    {
+     "actor": "charlie",
+     "bytes": {
+      "a2a_bytes_in": 14279,
+      "a2a_bytes_out": 66642,
+      "mcp_bytes_in": 3845,
+      "mcp_bytes_out": 60968,
+      "mcp_content_bytes": 60968,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 8,
+     "heartbeats": 13,
+     "per_round": {
+      "a2a_bytes_in": 14279.0,
+      "a2a_bytes_out": 66642.0,
+      "mcp_bytes_in": 3845.0,
+      "mcp_bytes_out": 60968.0,
+      "mcp_content_bytes": 60968.0,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 14279.0,
+      "a2a_bytes_out": 66642.0,
+      "mcp_bytes_in": 3845.0,
+      "mcp_bytes_out": 60968.0,
+      "mcp_content_bytes": 60968.0,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "reviewer",
+     "rounds": 1,
+     "tasks": 1
+    }
+   ],
+   "stalls": [],
+   "tasks": [
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:17:37.950Z",
+     "finished": "2026-12-23T03:18:50.254Z",
+     "head_sha": "24a630ae6cba44f7d71ced9245807074741ab034",
+     "id": "13e4c3349e0a402590a7ed36ff63b952",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:17:37.986Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+     "progress_notes": 1,
+     "questions": 0,
+     "result_bytes": 733,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 72.304
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:19:12.029Z",
+     "finished": "2026-12-23T03:20:00.450Z",
+     "head_sha": "24a630ae6cba44f7d71ced9245807074741ab034",
+     "id": "b3555750499940119c7a34206ffac0ab",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "approved",
+     "picked_up": "2026-12-23T03:19:12.071Z",
+     "pr_head_sha": "24a630ae6cba44f7d71ced9245807074741ab034",
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 1114,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 48.421
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:20:32.281Z",
+     "finished": "2026-12-23T03:21:05.749Z",
+     "head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+     "id": "0cec04fb096b47c682425480d006b644",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:20:32.377Z",
+     "pr_head_sha": "24a630ae6cba44f7d71ced9245807074741ab034",
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 508,
+     "role": "rebase",
+     "state": "completed",
+     "title": null,
+     "wall_s": 33.468
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:23:10.120Z",
+     "finished": "2026-12-23T03:23:25.198Z",
+     "head_sha": null,
+     "id": "9cfedfc06fa64aea93ee6b23b8da45b8",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:23:10.195Z",
+     "pr_head_sha": null,
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 288,
+     "role": "closeout",
+     "state": "completed",
+     "title": null,
+     "wall_s": 15.078
+    }
+   ],
+   "totals": {
+    "bytes": {
+     "a2a": {
+      "received": 231533,
+      "sent": 31053
+     },
+     "a2a_total": 262586,
+     "mcp": {
+      "context": 365509,
+      "received": 611050,
+      "repeat": 87975,
+      "sent": 37732
+     },
+     "mcp_total": 648782
+    },
+    "calls": {
+     "active": 64,
+     "other": 11,
+     "total": 76,
+     "waiting": 1
+    },
+    "errors": 2,
+    "heartbeats": 26,
+    "retries": 0,
+    "time_s": {
+     "idle": 599.024,
+     "total": 61201.674,
+     "turn": 60602.574,
+     "waiting": 0.076
+    },
+    "timeouts": 1
+   },
+   "workflow": {
+    "created": "2026-12-23T03:16:22.889Z",
+    "decisions": [
+     {
+      "id": 1,
+      "key": null,
+      "rationale_bytes": 1302,
+      "summary": null,
+      "ts": "2026-12-23T03:17:24.907Z"
+     },
+     {
+      "id": 2,
+      "key": null,
+      "rationale_bytes": 792,
+      "summary": null,
+      "ts": "2026-12-23T03:19:04.956Z"
+     },
+     {
+      "id": 3,
+      "key": null,
+      "rationale_bytes": 1187,
+      "summary": null,
+      "ts": "2026-12-23T03:20:24.015Z"
+     },
+     {
+      "id": 4,
+      "key": null,
+      "rationale_bytes": 445,
+      "summary": null,
+      "ts": "2026-12-23T03:20:43.317Z"
+     },
+     {
+      "id": 5,
+      "key": null,
+      "rationale_bytes": 569,
+      "summary": null,
+      "ts": "2026-12-23T03:21:13.732Z"
+     },
+     {
+      "id": 6,
+      "key": null,
+      "rationale_bytes": 990,
+      "summary": null,
+      "ts": "2026-12-23T03:21:26.862Z"
+     },
+     {
+      "id": 7,
+      "key": null,
+      "rationale_bytes": 1063,
+      "summary": null,
+      "ts": "2026-12-23T03:22:09.206Z"
+     },
+     {
+      "id": 8,
+      "key": null,
+      "rationale_bytes": 796,
+      "summary": null,
+      "ts": "2026-12-23T03:23:00.223Z"
+     },
+     {
+      "id": 9,
+      "key": null,
+      "rationale_bytes": 27,
+      "summary": null,
+      "ts": "2026-12-23T03:24:03.605Z"
+     }
+    ],
+    "elapsed_s": 460.716,
+    "events": {
+     "agent_checked_in": 3,
+     "agent_released": 2,
+     "ci_settled": 1,
+     "closeout_report_submitted": 2,
+     "task_completed": 4,
+     "task_progress": 1,
+     "work_submitted": 1
+    },
+    "goal": null,
+    "goal_bytes": 1696,
+    "id": "7f8589579803488b960acb74e9366708",
+    "max_review_rounds": 3,
+    "max_wall_minutes": 120,
+    "merge_gate_calls": 3,
+    "merge_gate_readings": [
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "0e6dcc60859246200ef36b5b4234305ea27bb9b0",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "24a630ae6cba44f7d71ced9245807074741ab034",
+      "elapsed_s": 1.88,
+      "error_code": null,
+      "expected_head_sha": "24a630ae6cba44f7d71ced9245807074741ab034",
+      "head_matches": true,
+      "id": 1,
+      "main_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "open",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+      "ts": "2026-12-23T03:20:12.529Z",
+      "workflow_id": "7f8589579803488b960acb74e9366708"
+     },
+     {
+      "base_behind_main": false,
+      "base_ref": null,
+      "base_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+      "elapsed_s": 1.799,
+      "error_code": null,
+      "expected_head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+      "head_matches": true,
+      "id": 2,
+      "main_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "merge_state_status": "CLEAN",
+      "mergeable": "clean",
+      "pr_state": "open",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+      "ts": "2026-12-23T03:21:17.526Z",
+      "workflow_id": "7f8589579803488b960acb74e9366708"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+      "elapsed_s": 1.787,
+      "error_code": null,
+      "expected_head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+      "head_matches": true,
+      "id": 3,
+      "main_sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+      "ts": "2026-12-23T03:21:36.412Z",
+      "workflow_id": "7f8589579803488b960acb74e9366708"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+      "elapsed_s": 1.993,
+      "error_code": null,
+      "expected_head_sha": "78431610a824cb160883de3d75f3019a1231d4c8",
+      "head_matches": true,
+      "id": 4,
+      "main_sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/55",
+      "ts": "2026-12-23T03:24:03.604Z",
+      "workflow_id": "7f8589579803488b960acb74e9366708"
+     }
+    ],
+    "merged": {
+     "decision_id": 9,
+     "sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+     "ts": "2026-12-23T03:24:03.605Z"
+    },
+    "messages": 9,
+    "policy": {
+     "allow_no_ci": false,
+     "closeout": true,
+     "closeout_wait_s": 300,
+     "deliver": "merge",
+     "max_review_rounds": 3,
+     "max_task_lease_min": 120,
+     "max_wall_minutes": 120,
+     "merge_method": "squash",
+     "on_done": "release",
+     "pairing_wait_s": 120,
+     "role_policy": {
+      "implementer_capabilities": [],
+      "reviewer_capabilities": [],
+      "reviewer_harness_differs": true,
+      "reviewer_provider_differs": false
+     },
+     "stall_action_after_min": 0,
+     "stall_after_min": 20
+    },
+    "policy_defaults": [],
+    "review_rounds_used": 0,
+    "review_tasks": 1,
+    "run_id": "20261223_ab5c6fd0",
+    "statement_sha256": "add1de6e5216068bf31059a8231b275985226d121baae8e70eb5d3fed914b751",
+    "status": "done",
+    "wall_used_fraction": 0.064
+   }
+  },
+  {
+   "agents": [
+    {
+     "bytes": {
+      "a2a": {
+       "received": 70475,
+       "sent": 0
+      },
+      "mcp": {
+       "context": 136377,
+       "received": 297898,
+       "repeat": 13436,
+       "sent": 16105
+      }
+     },
+     "calls": {
+      "active": 38,
+      "other": 0,
+      "total": 38,
+      "waiting": 0
+     },
+     "calls_source": "call_log",
+     "checked_in": true,
+     "errors": 1,
+     "first_seen": "2026-12-23T03:16:31.705Z",
+     "harness": "claude-code",
+     "heartbeats": 0,
+     "last_seen": "2026-12-23T20:04:00.647Z",
+     "model": "claude-haiku-5-5",
+     "models": [
+      {
+       "effort": "medium",
+       "first_seen": null,
+       "harness": "claude-code",
+       "model": "claude-haiku-5-5",
+       "provider": null
+      }
+     ],
+     "name": "alice",
+     "provider": "anthropic",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "idle",
+     "time_s": {
+      "idle": 0.0,
+      "total": 60448.942,
+      "turn": 60448.942,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 74626,
+       "sent": 10957
+      },
+      "mcp": {
+       "context": 64421,
+       "received": 64421,
+       "repeat": 0,
+       "sent": 3525
+      }
+     },
+     "calls": {
+      "active": 5,
+      "other": 5,
+      "total": 10,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 0,
+     "first_seen": "2026-12-23T03:16:28.844Z",
+     "harness": "devin",
+     "heartbeats": 5,
+     "last_seen": "2026-12-23T03:19:36.430Z",
+     "model": "swe-2-flash-medium",
+     "models": [
+      {
+       "effort": null,
+       "first_seen": null,
+       "harness": "devin",
+       "model": "swe-2-flash-medium",
+       "provider": null
+      }
+     ],
+     "name": "bob",
+     "provider": "unknown",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 118.417,
+      "total": 187.586,
+      "turn": 69.169,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 65070,
+       "sent": 12039
+      },
+      "mcp": {
+       "context": 61074,
+       "received": 61074,
+       "repeat": 0,
+       "sent": 4227
+      }
+     },
+     "calls": {
+      "active": 5,
+      "other": 4,
+      "total": 9,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 0,
+     "first_seen": "2026-12-23T03:16:46.702Z",
+     "harness": "opencode",
+     "heartbeats": 5,
+     "last_seen": "2026-12-23T03:19:16.112Z",
+     "model": "opencode-go/muse-ember-1.1",
+     "models": [
+      {
+       "effort": "high",
+       "first_seen": null,
+       "harness": "opencode",
+       "model": "opencode-go/muse-ember-1.1",
+       "provider": null
+      }
+     ],
+     "name": "charlie",
+     "provider": "unknown",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 119.59,
+      "total": 149.41,
+      "turn": 29.82,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    }
+   ],
+   "baseline_source": {
+    "bridge_revisions": {
+     "alice": "f567972a9e838304452962b6e223cecbf443b643",
+     "bob": "f567972a9e838304452962b6e223cecbf443b643",
+     "charlie": "f567972a9e838304452962b6e223cecbf443b643"
+    },
+    "hub_revision": "f567972a9e838304452962b6e223cecbf443b643",
+    "repository": "RoboNater/robo-agents-sandbox"
+   },
+   "per_tool": [
+    {
+     "actor": "alice",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 70475,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 70475.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 4418,
+     "bytes_out": 16531,
+     "calls": 3,
+     "content_bytes": 8064,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5510.3,
+     "repeat_bytes": 742,
+     "tool": "assign_task"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 630,
+     "bytes_out": 3563,
+     "calls": 2,
+     "content_bytes": 1687,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1781.5,
+     "repeat_bytes": 512,
+     "tool": "check_merge_gate"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 217,
+     "bytes_out": 8773,
+     "calls": 1,
+     "content_bytes": 4556,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 8773.0,
+     "repeat_bytes": 0,
+     "tool": "get_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 844,
+     "bytes_out": 144092,
+     "calls": 4,
+     "content_bytes": 70511,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 36023.0,
+     "repeat_bytes": 109,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 532,
+     "bytes_out": 47863,
+     "calls": 3,
+     "content_bytes": 24797,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 15954.3,
+     "repeat_bytes": 9505,
+     "tool": "get_state"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 257,
+     "bytes_out": 3592,
+     "calls": 1,
+     "content_bytes": 1731,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 3592.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 342,
+     "bytes_out": 438,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 438.0,
+     "repeat_bytes": 0,
+     "tool": "initialize"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 207,
+     "bytes_out": 14110,
+     "calls": 1,
+     "content_bytes": 7236,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 14110.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2449,
+     "bytes_out": 411,
+     "calls": 3,
+     "content_bytes": 39,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 137.0,
+     "repeat_bytes": 6,
+     "tool": "log_decision"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 509,
+     "bytes_out": 122,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 122.0,
+     "repeat_bytes": 0,
+     "tool": "other"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 49,
+     "bytes_out": 49,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 49.0,
+     "repeat_bytes": 0,
+     "tool": "prompts/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 237,
+     "bytes_out": 832,
+     "calls": 1,
+     "content_bytes": 383,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 832.0,
+     "repeat_bytes": 0,
+     "tool": "request_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 51,
+     "bytes_out": 51,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 51.0,
+     "repeat_bytes": 0,
+     "tool": "resources/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 755,
+     "bytes_out": 143,
+     "calls": 1,
+     "content_bytes": 16,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 143.0,
+     "repeat_bytes": 0,
+     "tool": "set_workflow_status"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 183,
+     "bytes_out": 4453,
+     "calls": 1,
+     "content_bytes": 2191,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4453.0,
+     "repeat_bytes": 0,
+     "tool": "start_workflow"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2011,
+     "bytes_out": 422,
+     "calls": 1,
+     "content_bytes": 153,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 422.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 99,
+     "bytes_out": 22510,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 22510.0,
+     "repeat_bytes": 0,
+     "tool": "tools/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2315,
+     "bytes_out": 29943,
+     "calls": 10,
+     "content_bytes": 15013,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2994.3,
+     "repeat_bytes": 2562,
+     "tool": "wait_for_event"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1516,
+     "bytes_out": 9429,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2357.2,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 50692,
+     "calls": 3,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 16897.3,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1327,
+     "bytes_out": 1172,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1172.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1822,
+     "bytes_out": 433,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 433.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 3646,
+     "bytes_out": 10008,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 5004.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 989,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 989.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 141,
+     "bytes_out": 5953,
+     "calls": 3,
+     "content_bytes": 5953,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1984.3,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 93,
+     "bytes_out": 20442,
+     "calls": 2,
+     "content_bytes": 20442,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 10221.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 77,
+     "bytes_out": 1731,
+     "calls": 1,
+     "content_bytes": 1731,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1731.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 125,
+     "bytes_out": 33173,
+     "calls": 1,
+     "content_bytes": 33173,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33173.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 1375,
+     "bytes_out": 151,
+     "calls": 1,
+     "content_bytes": 151,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 151.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 1714,
+     "bytes_out": 2971,
+     "calls": 2,
+     "content_bytes": 2971,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1485.5,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1350,
+     "bytes_out": 3814,
+     "calls": 3,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1271.3,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 51267,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 25633.5,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1402,
+     "bytes_out": 1184,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1184.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1151,
+     "bytes_out": 636,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 318.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2453,
+     "bytes_out": 437,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 437.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2720,
+     "bytes_out": 4557,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4557.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 1248,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1248.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 94,
+     "bytes_out": 2244,
+     "calls": 2,
+     "content_bytes": 2244,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1122.0,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 45,
+     "bytes_out": 21017,
+     "calls": 1,
+     "content_bytes": 21017,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 21017.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 77,
+     "bytes_out": 1731,
+     "calls": 1,
+     "content_bytes": 1731,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1731.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 126,
+     "bytes_out": 33179,
+     "calls": 1,
+     "content_bytes": 33179,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33179.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 335,
+     "bytes_out": 283,
+     "calls": 2,
+     "content_bytes": 283,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 141.5,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 1952,
+     "bytes_out": 155,
+     "calls": 1,
+     "content_bytes": 155,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 155.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 1598,
+     "bytes_out": 2465,
+     "calls": 1,
+     "content_bytes": 2465,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2465.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    }
+   ],
+   "report": {
+    "generated_at": "2026-12-23T20:04:00.647Z",
+    "in_progress": false,
+    "labels": false,
+    "notes": [
+     "6 unreadable telemetry line(s) skipped"
+    ],
+    "schema_version": 39,
+    "state_dir": "r2-devin-bob",
+    "telemetry": [
+     "alice-bridge.jsonl",
+     "bob-bridge.jsonl",
+     "charlie-bridge.jsonl"
+    ],
+    "units": "Figures are serialized message-body bytes (hub call_log and worker telemetry, #78), not tokens and not billed cost: HTTP headers, TLS/TCP overhead and harness framing are excluded, and the byte-to-token ratio differs per provider."
+   },
+   "restart_overhead": {
+    "actors": [],
+    "present": false,
+    "totals": {
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 0,
+      "mcp_bytes_in": 0,
+      "mcp_bytes_out": 0,
+      "mcp_content_bytes": 0,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 0
+    }
+   },
+   "roles": [
+    {
+     "actor": "alice",
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 70475,
+      "mcp_bytes_in": 16105,
+      "mcp_bytes_out": 297898,
+      "mcp_content_bytes": 136377,
+      "mcp_repeat_bytes": 13436
+     },
+     "calls": 38,
+     "heartbeats": 0,
+     "per_round": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 70475.0,
+      "mcp_bytes_in": 16105.0,
+      "mcp_bytes_out": 297898.0,
+      "mcp_content_bytes": 136377.0,
+      "mcp_repeat_bytes": 13436.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 23491.7,
+      "mcp_bytes_in": 5368.3,
+      "mcp_bytes_out": 99299.3,
+      "mcp_content_bytes": 45459.0,
+      "mcp_repeat_bytes": 4478.7
+     },
+     "role": "orchestrator",
+     "rounds": 1,
+     "tasks": 3
+    },
+    {
+     "actor": "bob",
+     "bytes": {
+      "a2a_bytes_in": 10957,
+      "a2a_bytes_out": 74626,
+      "mcp_bytes_in": 3525,
+      "mcp_bytes_out": 64421,
+      "mcp_content_bytes": 64421,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 10,
+     "heartbeats": 5,
+     "per_round": {
+      "a2a_bytes_in": 10957.0,
+      "a2a_bytes_out": 74626.0,
+      "mcp_bytes_in": 3525.0,
+      "mcp_bytes_out": 64421.0,
+      "mcp_content_bytes": 64421.0,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 5478.5,
+      "a2a_bytes_out": 37313.0,
+      "mcp_bytes_in": 1762.5,
+      "mcp_bytes_out": 32210.5,
+      "mcp_content_bytes": 32210.5,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "closeout+implementer",
+     "rounds": 1,
+     "tasks": 2
+    },
+    {
+     "actor": "charlie",
+     "bytes": {
+      "a2a_bytes_in": 12039,
+      "a2a_bytes_out": 65070,
+      "mcp_bytes_in": 4227,
+      "mcp_bytes_out": 61074,
+      "mcp_content_bytes": 61074,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 9,
+     "heartbeats": 5,
+     "per_round": {
+      "a2a_bytes_in": 12039.0,
+      "a2a_bytes_out": 65070.0,
+      "mcp_bytes_in": 4227.0,
+      "mcp_bytes_out": 61074.0,
+      "mcp_content_bytes": 61074.0,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 12039.0,
+      "a2a_bytes_out": 65070.0,
+      "mcp_bytes_in": 4227.0,
+      "mcp_bytes_out": 61074.0,
+      "mcp_content_bytes": 61074.0,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "reviewer",
+     "rounds": 1,
+     "tasks": 1
+    }
+   ],
+   "stalls": [],
+   "tasks": [
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:16:58.774Z",
+     "finished": "2026-12-23T03:17:56.399Z",
+     "head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+     "id": "56c9e525b25d4e3295310838954313ce",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:16:58.811Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/54",
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 1109,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 57.625
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:18:05.436Z",
+     "finished": "2026-12-23T03:18:35.289Z",
+     "head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+     "id": "f320fb83d14e4c37a50c31233c04b428",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "approved",
+     "picked_up": "2026-12-23T03:18:05.469Z",
+     "pr_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/54",
+     "progress_notes": 2,
+     "questions": 0,
+     "result_bytes": 1568,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 29.853
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:19:24.759Z",
+     "finished": "2026-12-23T03:19:36.373Z",
+     "head_sha": null,
+     "id": "42dadb410d1547dbae85959b04ac8c1b",
+     "lease_duration_s": 1800.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:19:24.792Z",
+     "pr_head_sha": null,
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 612,
+     "role": "closeout",
+     "state": "completed",
+     "title": null,
+     "wall_s": 11.614
+    }
+   ],
+   "totals": {
+    "bytes": {
+     "a2a": {
+      "received": 210171,
+      "sent": 22996
+     },
+     "a2a_total": 233167,
+     "mcp": {
+      "context": 261872,
+      "received": 423393,
+      "repeat": 13436,
+      "sent": 23857
+     },
+     "mcp_total": 447250
+    },
+    "calls": {
+     "active": 48,
+     "other": 9,
+     "total": 57,
+     "waiting": 0
+    },
+    "errors": 1,
+    "heartbeats": 10,
+    "retries": 0,
+    "time_s": {
+     "idle": 238.007,
+     "total": 60785.938,
+     "turn": 60547.931,
+     "waiting": 0
+    },
+    "timeouts": 0
+   },
+   "workflow": {
+    "created": "2026-12-23T03:16:22.320Z",
+    "decisions": [
+     {
+      "id": 1,
+      "key": null,
+      "rationale_bytes": 660,
+      "summary": null,
+      "ts": "2026-12-23T03:16:51.199Z"
+     },
+     {
+      "id": 2,
+      "key": null,
+      "rationale_bytes": 387,
+      "summary": null,
+      "ts": "2026-12-23T03:16:55.906Z"
+     },
+     {
+      "id": 3,
+      "key": null,
+      "rationale_bytes": 451,
+      "summary": null,
+      "ts": "2026-12-23T03:18:38.817Z"
+     },
+     {
+      "id": 4,
+      "key": null,
+      "rationale_bytes": 27,
+      "summary": null,
+      "ts": "2026-12-23T03:19:46.019Z"
+     }
+    ],
+    "elapsed_s": 203.699,
+    "events": {
+     "agent_checked_in": 3,
+     "agent_released": 2,
+     "closeout_report_submitted": 2,
+     "task_completed": 3,
+     "task_progress": 2,
+     "work_submitted": 1
+    },
+    "goal": null,
+    "goal_bytes": 1530,
+    "id": "49e81bb98eff412790d7a169d9683808",
+    "max_review_rounds": 3,
+    "max_wall_minutes": 120,
+    "merge_gate_calls": 2,
+    "merge_gate_readings": [
+     {
+      "base_behind_main": false,
+      "base_ref": null,
+      "base_sha": "0e6dcc60859246200ef36b5b4234305ea27bb9b0",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+      "elapsed_s": 1.745,
+      "error_code": null,
+      "expected_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+      "head_matches": true,
+      "id": 1,
+      "main_sha": "0e6dcc60859246200ef36b5b4234305ea27bb9b0",
+      "merge_state_status": "CLEAN",
+      "mergeable": "clean",
+      "pr_state": "open",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/54",
+      "ts": "2026-12-23T03:18:40.642Z",
+      "workflow_id": "49e81bb98eff412790d7a169d9683808"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "0e6dcc60859246200ef36b5b4234305ea27bb9b0",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+      "elapsed_s": 1.659,
+      "error_code": null,
+      "expected_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+      "head_matches": true,
+      "id": 2,
+      "main_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/54",
+      "ts": "2026-12-23T03:18:54.353Z",
+      "workflow_id": "49e81bb98eff412790d7a169d9683808"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "0e6dcc60859246200ef36b5b4234305ea27bb9b0",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+      "elapsed_s": 1.838,
+      "error_code": null,
+      "expected_head_sha": "a88baa85f6d5ccefc3664e04e0e37628205f4e05",
+      "head_matches": true,
+      "id": 3,
+      "main_sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/54",
+      "ts": "2026-12-23T03:19:46.018Z",
+      "workflow_id": "49e81bb98eff412790d7a169d9683808"
+     }
+    ],
+    "merged": {
+     "decision_id": 4,
+     "sha": "e9ccabc33f4abb7cf14d89e012ac3a2aeb569759",
+     "ts": "2026-12-23T03:19:46.019Z"
+    },
+    "messages": 8,
+    "policy": {
+     "allow_no_ci": false,
+     "closeout": true,
+     "closeout_wait_s": 300,
+     "deliver": "merge",
+     "max_review_rounds": 3,
+     "max_task_lease_min": 120,
+     "max_wall_minutes": 120,
+     "merge_method": "squash",
+     "on_done": "release",
+     "pairing_wait_s": 120,
+     "role_policy": {
+      "implementer_capabilities": [],
+      "reviewer_capabilities": [],
+      "reviewer_harness_differs": true,
+      "reviewer_provider_differs": false
+     },
+     "stall_action_after_min": 0,
+     "stall_after_min": 20
+    },
+    "policy_defaults": [],
+    "review_rounds_used": 0,
+    "review_tasks": 1,
+    "run_id": "20261223_a5e5e5c8",
+    "statement_sha256": "8f9feb1a62e3725e96e094c0ba1a71a084f786a0e39a106c348c76247c7ee87b",
+    "status": "done",
+    "wall_used_fraction": 0.028
+   }
+  },
+  {
+   "agents": [
+    {
+     "bytes": {
+      "a2a": {
+       "received": 70475,
+       "sent": 0
+      },
+      "mcp": {
+       "context": 130621,
+       "received": 288503,
+       "repeat": 8905,
+       "sent": 20065
+      }
+     },
+     "calls": {
+      "active": 44,
+      "other": 0,
+      "total": 46,
+      "waiting": 2
+     },
+     "calls_source": "call_log",
+     "checked_in": true,
+     "errors": 1,
+     "first_seen": "2026-12-23T03:20:34.740Z",
+     "harness": "devin",
+     "heartbeats": 0,
+     "last_seen": "2026-12-23T20:04:00.391Z",
+     "model": "swe-2-flash-medium",
+     "models": [
+      {
+       "effort": null,
+       "first_seen": null,
+       "harness": "devin",
+       "model": "swe-2-flash-medium",
+       "provider": null
+      }
+     ],
+     "name": "alice",
+     "provider": "unknown",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "idle",
+     "time_s": {
+      "idle": 0.0,
+      "total": 60205.651,
+      "turn": 60098.587,
+      "waiting": 107.064
+     },
+     "timeouts": 2,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 82557,
+       "sent": 19701
+      },
+      "mcp": {
+       "context": 68423,
+       "received": 68423,
+       "repeat": 0,
+       "sent": 5878
+      }
+     },
+     "calls": {
+      "active": 11,
+      "other": 6,
+      "total": 17,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 0,
+     "first_seen": "2026-12-23T03:20:53.053Z",
+     "harness": "opencode",
+     "heartbeats": 10,
+     "last_seen": "2026-12-23T03:26:26.848Z",
+     "model": "opencode-go/muse-ember-1.1",
+     "models": [
+      {
+       "effort": "high",
+       "first_seen": null,
+       "harness": "opencode",
+       "model": "opencode-go/muse-ember-1.1",
+       "provider": null
+      }
+     ],
+     "name": "bob",
+     "provider": "unknown",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 247.099,
+      "total": 333.795,
+      "turn": 86.696,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    },
+    {
+     "bytes": {
+      "a2a": {
+       "received": 71237,
+       "sent": 16880
+      },
+      "mcp": {
+       "context": 60157,
+       "received": 60157,
+       "repeat": 0,
+       "sent": 4203
+      }
+     },
+     "calls": {
+      "active": 5,
+      "other": 7,
+      "total": 12,
+      "waiting": 0
+     },
+     "calls_source": "telemetry",
+     "checked_in": true,
+     "errors": 4,
+     "first_seen": "2026-12-23T03:20:38.445Z",
+     "harness": "antigravity",
+     "heartbeats": 11,
+     "last_seen": "2026-12-23T03:26:22.374Z",
+     "model": null,
+     "models": [
+      {
+       "effort": null,
+       "first_seen": null,
+       "harness": "antigravity",
+       "model": null,
+       "provider": null
+      }
+     ],
+     "name": "charlie",
+     "provider": "google",
+     "released": null,
+     "retries": 0,
+     "stalled": false,
+     "status": "released",
+     "time_s": {
+      "idle": 311.014,
+      "total": 343.929,
+      "turn": 32.915,
+      "waiting": 0
+     },
+     "timeouts": 0,
+     "wire_source": "call_log"
+    }
+   ],
+   "baseline_source": {
+    "bridge_revisions": {
+     "alice": "f567972a9e838304452962b6e223cecbf443b643",
+     "bob": "f567972a9e838304452962b6e223cecbf443b643",
+     "charlie": "f567972a9e838304452962b6e223cecbf443b643"
+    },
+    "hub_revision": "f567972a9e838304452962b6e223cecbf443b643",
+    "repository": "RoboNater/robo-agents-sandbox"
+   },
+   "per_tool": [
+    {
+     "actor": "alice",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 70475,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 70475.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 8473,
+     "bytes_out": 27296,
+     "calls": 6,
+     "content_bytes": 13229,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4549.3,
+     "repeat_bytes": 2125,
+     "tool": "assign_task"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 518,
+     "bytes_out": 3563,
+     "calls": 2,
+     "content_bytes": 1687,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1781.5,
+     "repeat_bytes": 512,
+     "tool": "check_merge_gate"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 161,
+     "bytes_out": 6910,
+     "calls": 1,
+     "content_bytes": 3597,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 6910.0,
+     "repeat_bytes": 0,
+     "tool": "get_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 621,
+     "bytes_out": 144093,
+     "calls": 4,
+     "content_bytes": 70511,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 36023.2,
+     "repeat_bytes": 109,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 242,
+     "bytes_out": 23046,
+     "calls": 2,
+     "content_bytes": 11809,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 11523.0,
+     "repeat_bytes": 2679,
+     "tool": "get_state"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 180,
+     "bytes_out": 438,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 438.0,
+     "repeat_bytes": 0,
+     "tool": "initialize"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 151,
+     "bytes_out": 11334,
+     "calls": 1,
+     "content_bytes": 5739,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 11334.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2868,
+     "bytes_out": 411,
+     "calls": 3,
+     "content_bytes": 39,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 137.0,
+     "repeat_bytes": 6,
+     "tool": "log_decision"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 273,
+     "bytes_out": 98,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 98.0,
+     "repeat_bytes": 0,
+     "tool": "other"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 88,
+     "bytes_out": 49,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 49.0,
+     "repeat_bytes": 0,
+     "tool": "prompts/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 165,
+     "bytes_out": 832,
+     "calls": 1,
+     "content_bytes": 383,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 832.0,
+     "repeat_bytes": 0,
+     "tool": "request_closeout_reports"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 90,
+     "bytes_out": 51,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 51.0,
+     "repeat_bytes": 0,
+     "tool": "resources/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 380,
+     "bytes_out": 4273,
+     "calls": 1,
+     "content_bytes": 2072,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4273.0,
+     "repeat_bytes": 0,
+     "tool": "set_task_state"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 1279,
+     "bytes_out": 143,
+     "calls": 1,
+     "content_bytes": 16,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 143.0,
+     "repeat_bytes": 0,
+     "tool": "set_workflow_status"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 126,
+     "bytes_out": 4535,
+     "calls": 1,
+     "content_bytes": 2232,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4535.0,
+     "repeat_bytes": 0,
+     "tool": "start_workflow"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 1758,
+     "bytes_out": 422,
+     "calls": 1,
+     "content_bytes": 153,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 422.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 86,
+     "bytes_out": 22510,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 22510.0,
+     "repeat_bytes": 0,
+     "tool": "tools/list"
+    },
+    {
+     "actor": "alice",
+     "boundary": "mcp",
+     "bytes_in": 2606,
+     "bytes_out": 38499,
+     "calls": 16,
+     "content_bytes": 19154,
+     "empty_outcome_share": 0.125,
+     "empty_outcomes": 2,
+     "out_per_call": 2406.2,
+     "repeat_bytes": 3474,
+     "tool": "wait_for_event"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 2250,
+     "bytes_out": 11081,
+     "calls": 5,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 2216.2,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 50692,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 12673.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 1406,
+     "bytes_out": 1188,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1188.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 2324,
+     "bytes_out": 1272,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 318.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 2170,
+     "bytes_out": 433,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 433.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 6028,
+     "bytes_out": 13118,
+     "calls": 3,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 4372.7,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "bob",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 1285,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1285.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 188,
+     "bytes_out": 6932,
+     "calls": 4,
+     "content_bytes": 6932,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1733.0,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 141,
+     "bytes_out": 20660,
+     "calls": 3,
+     "content_bytes": 20660,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 6886.7,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 77,
+     "bytes_out": 1772,
+     "calls": 1,
+     "content_bytes": 1772,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1772.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 125,
+     "bytes_out": 33204,
+     "calls": 1,
+     "content_bytes": 33204,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33204.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 692,
+     "bytes_out": 588,
+     "calls": 4,
+     "content_bytes": 588,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 147.0,
+     "repeat_bytes": 0,
+     "tool": "report_progress"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 1687,
+     "bytes_out": 151,
+     "calls": 1,
+     "content_bytes": 151,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 151.0,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "bob",
+     "boundary": "mcp",
+     "bytes_in": 2968,
+     "bytes_out": 5116,
+     "calls": 3,
+     "content_bytes": 5116,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1705.3,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1800,
+     "bytes_out": 6321,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1580.2,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 51267,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 25633.5,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 1415,
+     "bytes_out": 1198,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1198.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 2337,
+     "bytes_out": 787,
+     "calls": 2,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 393.5,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 5377,
+     "bytes_out": 6660,
+     "calls": 4,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1665.0,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "a2a",
+     "bytes_in": 0,
+     "bytes_out": 1151,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1151.0,
+     "repeat_bytes": 0,
+     "tool": "whoami"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 141,
+     "bytes_out": 3772,
+     "calls": 3,
+     "content_bytes": 3772,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 1257.3,
+     "repeat_bytes": 0,
+     "tool": "await_assignment"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 45,
+     "bytes_out": 21017,
+     "calls": 1,
+     "content_bytes": 21017,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 21017.0,
+     "repeat_bytes": 0,
+     "tool": "get_role_guide"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 77,
+     "bytes_out": 0,
+     "calls": 1,
+     "content_bytes": 0,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 0.0,
+     "repeat_bytes": 0,
+     "tool": "get_statement"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 126,
+     "bytes_out": 33210,
+     "calls": 1,
+     "content_bytes": 33210,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 33210.0,
+     "repeat_bytes": 0,
+     "tool": "join"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 1503,
+     "bytes_out": 155,
+     "calls": 2,
+     "content_bytes": 155,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 77.5,
+     "repeat_bytes": 0,
+     "tool": "submit_closeout_report"
+    },
+    {
+     "actor": "charlie",
+     "boundary": "mcp",
+     "bytes_in": 2311,
+     "bytes_out": 2003,
+     "calls": 4,
+     "content_bytes": 2003,
+     "empty_outcome_share": 0.0,
+     "empty_outcomes": 0,
+     "out_per_call": 500.8,
+     "repeat_bytes": 0,
+     "tool": "submit_result"
+    }
+   ],
+   "report": {
+    "generated_at": "2026-12-23T20:04:00.391Z",
+    "in_progress": false,
+    "labels": false,
+    "notes": [
+     "6 unreadable telemetry line(s) skipped"
+    ],
+    "schema_version": 39,
+    "state_dir": "r3b-devin-alice",
+    "telemetry": [
+     "alice-bridge.jsonl",
+     "bob-bridge.jsonl",
+     "charlie-bridge.jsonl"
+    ],
+    "units": "Figures are serialized message-body bytes (hub call_log and worker telemetry, #78), not tokens and not billed cost: HTTP headers, TLS/TCP overhead and harness framing are excluded, and the byte-to-token ratio differs per provider."
+   },
+   "restart_overhead": {
+    "actors": [],
+    "present": false,
+    "totals": {
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 0,
+      "mcp_bytes_in": 0,
+      "mcp_bytes_out": 0,
+      "mcp_content_bytes": 0,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 0
+    }
+   },
+   "roles": [
+    {
+     "actor": "alice",
+     "bytes": {
+      "a2a_bytes_in": 0,
+      "a2a_bytes_out": 70475,
+      "mcp_bytes_in": 20065,
+      "mcp_bytes_out": 288503,
+      "mcp_content_bytes": 130621,
+      "mcp_repeat_bytes": 8905
+     },
+     "calls": 46,
+     "heartbeats": 0,
+     "per_round": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 23491.7,
+      "mcp_bytes_in": 6688.3,
+      "mcp_bytes_out": 96167.7,
+      "mcp_content_bytes": 43540.3,
+      "mcp_repeat_bytes": 2968.3
+     },
+     "per_task": {
+      "a2a_bytes_in": 0.0,
+      "a2a_bytes_out": 11745.8,
+      "mcp_bytes_in": 3344.2,
+      "mcp_bytes_out": 48083.8,
+      "mcp_content_bytes": 21770.2,
+      "mcp_repeat_bytes": 1484.2
+     },
+     "role": "orchestrator",
+     "rounds": 3,
+     "tasks": 6
+    },
+    {
+     "actor": "bob",
+     "bytes": {
+      "a2a_bytes_in": 19701,
+      "a2a_bytes_out": 82557,
+      "mcp_bytes_in": 5878,
+      "mcp_bytes_out": 68423,
+      "mcp_content_bytes": 68423,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 17,
+     "heartbeats": 10,
+     "per_round": {
+      "a2a_bytes_in": 6567.0,
+      "a2a_bytes_out": 27519.0,
+      "mcp_bytes_in": 1959.3,
+      "mcp_bytes_out": 22807.7,
+      "mcp_content_bytes": 22807.7,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 6567.0,
+      "a2a_bytes_out": 27519.0,
+      "mcp_bytes_in": 1959.3,
+      "mcp_bytes_out": 22807.7,
+      "mcp_content_bytes": 22807.7,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "closeout+implementer",
+     "rounds": 3,
+     "tasks": 3
+    },
+    {
+     "actor": "charlie",
+     "bytes": {
+      "a2a_bytes_in": 16880,
+      "a2a_bytes_out": 71237,
+      "mcp_bytes_in": 4203,
+      "mcp_bytes_out": 60157,
+      "mcp_content_bytes": 60157,
+      "mcp_repeat_bytes": 0
+     },
+     "calls": 12,
+     "heartbeats": 11,
+     "per_round": {
+      "a2a_bytes_in": 5626.7,
+      "a2a_bytes_out": 23745.7,
+      "mcp_bytes_in": 1401.0,
+      "mcp_bytes_out": 20052.3,
+      "mcp_content_bytes": 20052.3,
+      "mcp_repeat_bytes": 0.0
+     },
+     "per_task": {
+      "a2a_bytes_in": 5626.7,
+      "a2a_bytes_out": 23745.7,
+      "mcp_bytes_in": 1401.0,
+      "mcp_bytes_out": 20052.3,
+      "mcp_content_bytes": 20052.3,
+      "mcp_repeat_bytes": 0.0
+     },
+     "role": "reviewer",
+     "rounds": 3,
+     "tasks": 3
+    }
+   ],
+   "stalls": [],
+   "tasks": [
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:21:16.258Z",
+     "finished": "2026-12-23T03:22:03.650Z",
+     "head_sha": "c57557da86d0f7a1c02fb0db048caf4b87549d04",
+     "id": "37e8002ee14a4b89ab2fdf7c5f4c78a8",
+     "lease_duration_s": 7200.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:21:16.298Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/56",
+     "progress_notes": 3,
+     "questions": 0,
+     "result_bytes": 1348,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 47.392
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:22:10.097Z",
+     "finished": "2026-12-23T03:22:15.418Z",
+     "head_sha": null,
+     "id": "6bbfc710147049e3847986d4ad6b02e6",
+     "lease_duration_s": 7200.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "canceled",
+     "picked_up": "2026-12-23T03:22:10.152Z",
+     "pr_head_sha": "c57557da86d0f7a1c02fb0db048caf4b87549d04",
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 217,
+     "role": "reviewer",
+     "state": "canceled",
+     "title": null,
+     "wall_s": 5.321
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:22:22.905Z",
+     "finished": "2026-12-23T03:22:34.271Z",
+     "head_sha": null,
+     "id": "19486c0e660a4add93499bfc1ad8e10d",
+     "lease_duration_s": 7200.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "changes_requested",
+     "picked_up": null,
+     "pr_head_sha": "c57557da86d0f7a1c02fb0db048caf4b87549d04",
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 496,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 11.366
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:22:52.509Z",
+     "finished": "2026-12-23T03:23:26.222Z",
+     "head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+     "id": "2d1fdb4907ac43dd80a174bf0e5da92a",
+     "lease_duration_s": 7200.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:22:52.549Z",
+     "pr_head_sha": null,
+     "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/56",
+     "progress_notes": 1,
+     "questions": 0,
+     "result_bytes": 1033,
+     "role": "implementer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 33.713
+    },
+    {
+     "assignee": "charlie",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:23:33.434Z",
+     "finished": "2026-12-23T03:23:49.754Z",
+     "head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+     "id": "c6e305e4ecce4571b89bab374ad2a505",
+     "lease_duration_s": 7200.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "approved",
+     "picked_up": "2026-12-23T03:23:33.471Z",
+     "pr_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 494,
+     "role": "reviewer",
+     "state": "completed",
+     "title": null,
+     "wall_s": 16.32
+    },
+    {
+     "assignee": "bob",
+     "blocking_findings": 0,
+     "created": "2026-12-23T03:26:17.346Z",
+     "finished": "2026-12-23T03:26:26.817Z",
+     "head_sha": null,
+     "id": "5cb14bdaf99b444b93cbdd5a65156b56",
+     "lease_duration_s": 7200.0,
+     "nonblocking_findings": 0,
+     "open": false,
+     "outcome": "completed",
+     "picked_up": "2026-12-23T03:26:21.146Z",
+     "pr_head_sha": null,
+     "pr_url": null,
+     "progress_notes": 0,
+     "questions": 0,
+     "result_bytes": 609,
+     "role": "closeout",
+     "state": "completed",
+     "title": null,
+     "wall_s": 9.471
+    }
+   ],
+   "totals": {
+    "bytes": {
+     "a2a": {
+      "received": 224269,
+      "sent": 36581
+     },
+     "a2a_total": 260850,
+     "mcp": {
+      "context": 259201,
+      "received": 417083,
+      "repeat": 8905,
+      "sent": 30146
+     },
+     "mcp_total": 447229
+    },
+    "calls": {
+     "active": 60,
+     "other": 13,
+     "total": 75,
+     "waiting": 2
+    },
+    "errors": 5,
+    "heartbeats": 21,
+    "retries": 0,
+    "time_s": {
+     "idle": 558.113,
+     "total": 60883.375,
+     "turn": 60218.198,
+     "waiting": 107.064
+    },
+    "timeouts": 2
+   },
+   "workflow": {
+    "created": "2026-12-23T03:20:28.625Z",
+    "decisions": [
+     {
+      "id": 1,
+      "key": null,
+      "rationale_bytes": 779,
+      "summary": null,
+      "ts": "2026-12-23T03:21:14.468Z"
+     },
+     {
+      "id": 2,
+      "key": null,
+      "rationale_bytes": 110,
+      "summary": null,
+      "ts": "2026-12-23T03:22:22.905Z"
+     },
+     {
+      "id": 3,
+      "key": null,
+      "rationale_bytes": 561,
+      "summary": null,
+      "ts": "2026-12-23T03:22:49.889Z"
+     },
+     {
+      "id": 4,
+      "key": null,
+      "rationale_bytes": 442,
+      "summary": null,
+      "ts": "2026-12-23T03:24:02.549Z"
+     },
+     {
+      "id": 5,
+      "key": null,
+      "rationale_bytes": 27,
+      "summary": null,
+      "ts": "2026-12-23T03:26:44.265Z"
+     }
+    ],
+    "elapsed_s": 375.64,
+    "events": {
+     "agent_checked_in": 3,
+     "agent_released": 2,
+     "closeout_report_submitted": 2,
+     "task_completed": 5,
+     "task_progress": 4,
+     "work_submitted": 1
+    },
+    "goal": null,
+    "goal_bytes": 1571,
+    "id": "54c715864cc64e2c999c092e3f99d9b8",
+    "max_review_rounds": 3,
+    "max_wall_minutes": 120,
+    "merge_gate_calls": 2,
+    "merge_gate_readings": [
+     {
+      "base_behind_main": false,
+      "base_ref": null,
+      "base_sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+      "elapsed_s": 2.265,
+      "error_code": null,
+      "expected_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+      "head_matches": true,
+      "id": 1,
+      "main_sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+      "merge_state_status": "CLEAN",
+      "mergeable": "clean",
+      "pr_state": "open",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/56",
+      "ts": "2026-12-23T03:23:57.035Z",
+      "workflow_id": "54c715864cc64e2c999c092e3f99d9b8"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+      "elapsed_s": 1.921,
+      "error_code": null,
+      "expected_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+      "head_matches": true,
+      "id": 2,
+      "main_sha": "d66e1b37d2c09763685d86115645aaa7b44689b5",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/56",
+      "ts": "2026-12-23T03:24:09.553Z",
+      "workflow_id": "54c715864cc64e2c999c092e3f99d9b8"
+     },
+     {
+      "base_behind_main": true,
+      "base_ref": null,
+      "base_sha": "7453b2aeff6f3e5cbe2104cb063ed56bc3226eaf",
+      "checks": [
+       {
+        "bucket": "pass",
+        "name": null
+       }
+      ],
+      "ci": "pass",
+      "current_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+      "elapsed_s": 1.906,
+      "error_code": null,
+      "expected_head_sha": "68d7b5a488a842284887692c4ade23b64e765a89",
+      "head_matches": true,
+      "id": 3,
+      "main_sha": "d66e1b37d2c09763685d86115645aaa7b44689b5",
+      "merge_state_status": "UNKNOWN",
+      "mergeable": "unknown",
+      "pr_state": "merged",
+      "pr_url": "https://github.com/RoboNater/robo-agents-sandbox/pull/56",
+      "ts": "2026-12-23T03:26:44.265Z",
+      "workflow_id": "54c715864cc64e2c999c092e3f99d9b8"
+     }
+    ],
+    "merged": {
+     "decision_id": 5,
+     "sha": "d66e1b37d2c09763685d86115645aaa7b44689b5",
+     "ts": "2026-12-23T03:26:44.265Z"
+    },
+    "messages": 16,
+    "policy": {
+     "allow_no_ci": false,
+     "closeout": true,
+     "closeout_wait_s": 300,
+     "deliver": "merge",
+     "max_review_rounds": 3,
+     "max_task_lease_min": 120,
+     "max_wall_minutes": 120,
+     "merge_method": "squash",
+     "on_done": "release",
+     "pairing_wait_s": 120,
+     "role_policy": {
+      "implementer_capabilities": [],
+      "reviewer_capabilities": [],
+      "reviewer_harness_differs": true,
+      "reviewer_provider_differs": false
+     },
+     "stall_action_after_min": 0,
+     "stall_after_min": 20
+    },
+    "policy_defaults": [],
+    "review_rounds_used": 0,
+    "review_tasks": 3,
+    "run_id": "20261223_129867f7",
+    "statement_sha256": "dc91b1342b375943ed5b9c734e0cee88b6ece24f58157cab1ae8dfb68be6c344",
+    "status": "done",
+    "wall_used_fraction": 0.052
+   }
+  }
+ ],
+ "baseline_source": {
+  "bridge_revisions": {
+   "alice": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
+   "bob": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
+   "charlie": "a920147258d38efd81fd1c0a0bdf62afe8f882bc"
+  },
+  "hub_revision": "a920147258d38efd81fd1c0a0bdf62afe8f882bc",
+  "repository": "RoboNater/robomate-harness-utils"
+ },
+ "context_usage": {
+  "agents": [
+   {
+    "agent": "alice",
+    "calls": 68,
+    "first": 15634,
+    "harness": "opencode",
+    "max": 137711,
+    "mean": 75846,
+    "run": "048eee23"
+   },
+   {
+    "agent": "bob",
+    "calls": 135,
+    "first": 16415,
+    "harness": "opencode",
+    "max": 245092,
+    "mean": 163831,
+    "run": "048eee23"
+   },
+   {
+    "agent": "charlie",
+    "calls": 57,
+    "first": 29197,
+    "harness": "claude-code",
+    "max": 188924,
+    "mean": 122116,
+    "run": "048eee23"
+   },
+   {
+    "agent": "alice",
+    "calls": 55,
+    "first": 15839,
+    "harness": "opencode",
+    "max": 120480,
+    "mean": 75836,
+    "run": "ab5c6fd0"
+   },
+   {
+    "agent": "bob",
+    "calls": 32,
+    "first": 20549,
+    "harness": "codex",
+    "max": 65826,
+    "mean": 51726,
+    "run": "ab5c6fd0"
+   },
+   {
+    "agent": "charlie",
+    "calls": 19,
+    "first": 30147,
+    "harness": "claude-code",
+    "max": 73698,
+    "mean": 61813,
+    "run": "ab5c6fd0"
+   },
+   {
+    "agent": "alice",
+    "calls": 34,
+    "first": 29970,
+    "harness": "claude-code",
+    "max": 102617,
+    "mean": 79586,
+    "run": "a5e5e5c8"
+   },
+   {
+    "agent": "bob",
+    "calls": 0,
+    "harness": "devin",
+    "run": "a5e5e5c8"
+   },
+   {
+    "agent": "charlie",
+    "calls": 20,
+    "first": 16638,
+    "harness": "opencode",
+    "max": 41224,
+    "mean": 34702,
+    "run": "a5e5e5c8"
+   },
+   {
+    "agent": "alice",
+    "calls": 0,
+    "harness": "devin",
+    "run": "129867f7"
+   },
+   {
+    "agent": "bob",
+    "calls": 47,
+    "first": 16640,
+    "harness": "opencode",
+    "max": 49455,
+    "mean": 38300,
+    "run": "129867f7"
+   },
+   {
+    "agent": "charlie",
+    "calls": 17,
+    "first": 13414,
+    "harness": "antigravity",
+    "max": 29657,
+    "mean": 22959,
+    "run": "129867f7"
+   }
+  ],
+  "rule": "Input tokens per model call = uncached input + cache read + cache write, from each harness's own log. No log text is included. calls 0 means the harness logs no per-call usage."
+ },
+ "per_tool": [
+  {
+   "actor": "alice",
+   "boundary": "a2a",
+   "bytes_in": 0,
+   "bytes_out": 70475,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 70475.0,
+   "repeat_bytes": 0,
+   "tool": "get_role_guide"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 1395,
+   "bytes_out": 155,
+   "calls": 1,
+   "content_bytes": 22,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 155.0,
+   "repeat_bytes": 0,
+   "tool": "ask_user"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 20172,
+   "bytes_out": 60165,
+   "calls": 9,
+   "content_bytes": 29413,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 6685.0,
+   "repeat_bytes": 3220,
+   "tool": "assign_task"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 636,
+   "bytes_out": 3248,
+   "calls": 2,
+   "content_bytes": 1514,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1624.0,
+   "repeat_bytes": 458,
+   "tool": "check_merge_gate"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 218,
+   "bytes_out": 14447,
+   "calls": 1,
+   "content_bytes": 7503,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 14447.0,
+   "repeat_bytes": 0,
+   "tool": "get_closeout_reports"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 848,
+   "bytes_out": 144092,
+   "calls": 4,
+   "content_bytes": 70511,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 36023.0,
+   "repeat_bytes": 109,
+   "tool": "get_role_guide"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 714,
+   "bytes_out": 183106,
+   "calls": 4,
+   "content_bytes": 94823,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 45776.5,
+   "repeat_bytes": 47196,
+   "tool": "get_state"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 290,
+   "bytes_out": 438,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 438.0,
+   "repeat_bytes": 0,
+   "tool": "initialize"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 208,
+   "bytes_out": 24324,
+   "calls": 1,
+   "content_bytes": 12427,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 24324.0,
+   "repeat_bytes": 0,
+   "tool": "join"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 3346,
+   "bytes_out": 411,
+   "calls": 3,
+   "content_bytes": 39,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 137.0,
+   "repeat_bytes": 6,
+   "tool": "log_decision"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 407,
+   "bytes_out": 122,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 122.0,
+   "repeat_bytes": 0,
+   "tool": "other"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 49,
+   "bytes_out": 49,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 49.0,
+   "repeat_bytes": 0,
+   "tool": "prompts/list"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 878,
+   "bytes_out": 180,
+   "calls": 1,
+   "content_bytes": 35,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 180.0,
+   "repeat_bytes": 0,
+   "tool": "reply"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 222,
+   "bytes_out": 832,
+   "calls": 1,
+   "content_bytes": 383,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 832.0,
+   "repeat_bytes": 0,
+   "tool": "request_closeout_reports"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 2114,
+   "bytes_out": 446,
+   "calls": 3,
+   "content_bytes": 102,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 148.7,
+   "repeat_bytes": 16,
+   "tool": "set_workflow_status"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 182,
+   "bytes_out": 11366,
+   "calls": 1,
+   "content_bytes": 5623,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 11366.0,
+   "repeat_bytes": 0,
+   "tool": "start_workflow"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 5621,
+   "bytes_out": 422,
+   "calls": 1,
+   "content_bytes": 153,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 422.0,
+   "repeat_bytes": 0,
+   "tool": "submit_closeout_report"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 47,
+   "bytes_out": 22510,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 22510.0,
+   "repeat_bytes": 0,
+   "tool": "tools/list"
+  },
+  {
+   "actor": "alice",
+   "boundary": "mcp",
+   "bytes_in": 4876,
+   "bytes_out": 102453,
+   "calls": 22,
+   "content_bytes": 52214,
+   "empty_outcome_share": 0.091,
+   "empty_outcomes": 2,
+   "out_per_call": 4657.0,
+   "repeat_bytes": 7852,
+   "tool": "wait_for_event"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 1422,
+   "bytes_out": 1017,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1017.0,
+   "repeat_bytes": 0,
+   "tool": "ask_orchestrator"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 3150,
+   "bytes_out": 26035,
+   "calls": 7,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 3719.3,
+   "repeat_bytes": 0,
+   "tool": "await_assignment"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 0,
+   "bytes_out": 50692,
+   "calls": 4,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 12673.0,
+   "repeat_bytes": 0,
+   "tool": "get_role_guide"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 1423,
+   "bytes_out": 1205,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1205.0,
+   "repeat_bytes": 0,
+   "tool": "join"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 1300,
+   "bytes_out": 636,
+   "calls": 2,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 318.0,
+   "repeat_bytes": 0,
+   "tool": "report_progress"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 4090,
+   "bytes_out": 433,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 433.0,
+   "repeat_bytes": 0,
+   "tool": "submit_closeout_report"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 17940,
+   "bytes_out": 33978,
+   "calls": 6,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 5663.0,
+   "repeat_bytes": 0,
+   "tool": "submit_result"
+  },
+  {
+   "actor": "bob",
+   "boundary": "a2a",
+   "bytes_in": 0,
+   "bytes_out": 1192,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1192.0,
+   "repeat_bytes": 0,
+   "tool": "whoami"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 964,
+   "bytes_out": 650,
+   "calls": 1,
+   "content_bytes": 650,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 650.0,
+   "repeat_bytes": 0,
+   "tool": "ask_orchestrator"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 282,
+   "bytes_out": 18354,
+   "calls": 6,
+   "content_bytes": 18354,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 3059.0,
+   "repeat_bytes": 0,
+   "tool": "await_assignment"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 17,
+   "bytes_out": 1299,
+   "calls": 1,
+   "content_bytes": 1299,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1299.0,
+   "repeat_bytes": 0,
+   "tool": "get_operator_answer"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 141,
+   "bytes_out": 20660,
+   "calls": 3,
+   "content_bytes": 20660,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 6886.7,
+   "repeat_bytes": 0,
+   "tool": "get_role_guide"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 77,
+   "bytes_out": 5163,
+   "calls": 1,
+   "content_bytes": 5163,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 5163.0,
+   "repeat_bytes": 0,
+   "tool": "get_statement"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 125,
+   "bytes_out": 33220,
+   "calls": 1,
+   "content_bytes": 33220,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 33220.0,
+   "repeat_bytes": 0,
+   "tool": "join"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 484,
+   "bytes_out": 432,
+   "calls": 2,
+   "content_bytes": 432,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 216.0,
+   "repeat_bytes": 0,
+   "tool": "report_progress"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 3510,
+   "bytes_out": 151,
+   "calls": 1,
+   "content_bytes": 151,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 151.0,
+   "repeat_bytes": 0,
+   "tool": "submit_closeout_report"
+  },
+  {
+   "actor": "bob",
+   "boundary": "mcp",
+   "bytes_in": 10616,
+   "bytes_out": 13328,
+   "calls": 6,
+   "content_bytes": 13328,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 2221.3,
+   "repeat_bytes": 0,
+   "tool": "submit_result"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 2664,
+   "bytes_out": 13588,
+   "calls": 6,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 2264.7,
+   "repeat_bytes": 0,
+   "tool": "await_assignment"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 0,
+   "bytes_out": 51267,
+   "calls": 5,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 10253.4,
+   "repeat_bytes": 0,
+   "tool": "get_role_guide"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 1421,
+   "bytes_out": 1202,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1202.0,
+   "repeat_bytes": 0,
+   "tool": "join"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 1413,
+   "bytes_out": 636,
+   "calls": 2,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 318.0,
+   "repeat_bytes": 0,
+   "tool": "report_progress"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 2994,
+   "bytes_out": 437,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 437.0,
+   "repeat_bytes": 0,
+   "tool": "submit_closeout_report"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 13507,
+   "bytes_out": 22057,
+   "calls": 4,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 5514.2,
+   "repeat_bytes": 0,
+   "tool": "submit_result"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "a2a",
+   "bytes_in": 0,
+   "bytes_out": 1058,
+   "calls": 1,
+   "content_bytes": 0,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1058.0,
+   "repeat_bytes": 0,
+   "tool": "whoami"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 235,
+   "bytes_out": 9022,
+   "calls": 5,
+   "content_bytes": 9022,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1804.4,
+   "repeat_bytes": 0,
+   "tool": "await_assignment"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 17,
+   "bytes_out": 1299,
+   "calls": 1,
+   "content_bytes": 1299,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 1299.0,
+   "repeat_bytes": 0,
+   "tool": "get_operator_answer"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 180,
+   "bytes_out": 21662,
+   "calls": 4,
+   "content_bytes": 21662,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 5415.5,
+   "repeat_bytes": 0,
+   "tool": "get_role_guide"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 308,
+   "bytes_out": 20652,
+   "calls": 4,
+   "content_bytes": 20652,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 5163.0,
+   "repeat_bytes": 0,
+   "tool": "get_statement"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 126,
+   "bytes_out": 33218,
+   "calls": 1,
+   "content_bytes": 33218,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 33218.0,
+   "repeat_bytes": 0,
+   "tool": "join"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 597,
+   "bytes_out": 545,
+   "calls": 2,
+   "content_bytes": 545,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 272.5,
+   "repeat_bytes": 0,
+   "tool": "report_progress"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 2464,
+   "bytes_out": 155,
+   "calls": 1,
+   "content_bytes": 155,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 155.0,
+   "repeat_bytes": 0,
+   "tool": "submit_closeout_report"
+  },
+  {
+   "actor": "charlie",
+   "boundary": "mcp",
+   "bytes_in": 8237,
+   "bytes_out": 12740,
+   "calls": 4,
+   "content_bytes": 12740,
+   "empty_outcome_share": 0.0,
+   "empty_outcomes": 0,
+   "out_per_call": 3185.0,
+   "repeat_bytes": 0,
+   "tool": "submit_result"
+  }
+ ],
+ "report": {
+  "generated_at": "2026-12-23T20:04:00.721Z",
+  "in_progress": false,
+  "labels": false,
+  "notes": [
+   "6 unreadable telemetry line(s) skipped"
+  ],
+  "schema_version": 39,
+  "state_dir": "rhu-l2002-wf-update-rnk-new-models",
+  "telemetry": [
+   "alice-bridge.jsonl",
+   "bob-bridge.jsonl",
+   "charlie-bridge.jsonl"
+  ],
+  "units": "Figures are serialized message-body bytes (hub call_log and worker telemetry, #78), not tokens and not billed cost: HTTP headers, TLS/TCP overhead and harness framing are excluded, and the byte-to-token ratio differs per provider."
+ },
+ "restart_overhead": {
+  "actors": [],
+  "present": false,
+  "totals": {
+   "bytes": {
+    "a2a_bytes_in": 0,
+    "a2a_bytes_out": 0,
+    "mcp_bytes_in": 0,
+    "mcp_bytes_out": 0,
+    "mcp_content_bytes": 0,
+    "mcp_repeat_bytes": 0
+   },
+   "calls": 0
+  }
+ },
+ "roles": [
+  {
+   "actor": "alice",
+   "bytes": {
+    "a2a_bytes_in": 0,
+    "a2a_bytes_out": 70475,
+    "mcp_bytes_in": 42223,
+    "mcp_bytes_out": 568766,
+    "mcp_content_bytes": 274762,
+    "mcp_repeat_bytes": 58857
+   },
+   "calls": 59,
+   "heartbeats": 0,
+   "per_round": {
+    "a2a_bytes_in": 0.0,
+    "a2a_bytes_out": 17618.8,
+    "mcp_bytes_in": 10555.8,
+    "mcp_bytes_out": 142191.5,
+    "mcp_content_bytes": 68690.5,
+    "mcp_repeat_bytes": 14714.2
+   },
+   "per_task": {
+    "a2a_bytes_in": 0.0,
+    "a2a_bytes_out": 7830.6,
+    "mcp_bytes_in": 4691.4,
+    "mcp_bytes_out": 63196.2,
+    "mcp_content_bytes": 30529.1,
+    "mcp_repeat_bytes": 6539.7
+   },
+   "role": "orchestrator",
+   "rounds": 4,
+   "tasks": 9
+  },
+  {
+   "actor": "bob",
+   "bytes": {
+    "a2a_bytes_in": 77636,
+    "a2a_bytes_out": 144670,
+    "mcp_bytes_in": 16216,
+    "mcp_bytes_out": 93257,
+    "mcp_content_bytes": 93257,
+    "mcp_repeat_bytes": 0
+   },
+   "calls": 22,
+   "heartbeats": 92,
+   "per_round": {
+    "a2a_bytes_in": 19409.0,
+    "a2a_bytes_out": 36167.5,
+    "mcp_bytes_in": 4054.0,
+    "mcp_bytes_out": 23314.2,
+    "mcp_content_bytes": 23314.2,
+    "mcp_repeat_bytes": 0.0
+   },
+   "per_task": {
+    "a2a_bytes_in": 15527.2,
+    "a2a_bytes_out": 28934.0,
+    "mcp_bytes_in": 3243.2,
+    "mcp_bytes_out": 18651.4,
+    "mcp_content_bytes": 18651.4,
+    "mcp_repeat_bytes": 0.0
+   },
+   "role": "closeout+implementer",
+   "rounds": 4,
+   "tasks": 5
+  },
+  {
+   "actor": "charlie",
+   "bytes": {
+    "a2a_bytes_in": 68631,
+    "a2a_bytes_out": 119777,
+    "mcp_bytes_in": 12164,
+    "mcp_bytes_out": 99293,
+    "mcp_content_bytes": 99293,
+    "mcp_repeat_bytes": 0
+   },
+   "calls": 22,
+   "heartbeats": 92,
+   "per_round": {
+    "a2a_bytes_in": 17157.8,
+    "a2a_bytes_out": 29944.2,
+    "mcp_bytes_in": 3041.0,
+    "mcp_bytes_out": 24823.2,
+    "mcp_content_bytes": 24823.2,
+    "mcp_repeat_bytes": 0.0
+   },
+   "per_task": {
+    "a2a_bytes_in": 17157.8,
+    "a2a_bytes_out": 29944.2,
+    "mcp_bytes_in": 3041.0,
+    "mcp_bytes_out": 24823.2,
+    "mcp_content_bytes": 24823.2,
+    "mcp_repeat_bytes": 0.0
+   },
+   "role": "reviewer",
+   "rounds": 4,
+   "tasks": 4
+  }
+ ],
+ "stalls": [],
+ "tasks": [
+  {
+   "assignee": "bob",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:20:45.551Z",
+   "finished": "2026-12-21T17:32:51.794Z",
+   "head_sha": "03391deed75259e4727a369be936316f082158d7",
+   "id": "24db1d1d845547848e7c9361cbecb491",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "completed",
+   "picked_up": "2026-12-21T17:20:45.597Z",
+   "pr_head_sha": null,
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 2,
+   "questions": 0,
+   "result_bytes": 2053,
+   "role": "implementer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 726.243
+  },
+  {
+   "assignee": "charlie",
+   "blocking_findings": 1,
+   "created": "2026-12-21T17:33:35.515Z",
+   "finished": "2026-12-21T17:40:31.218Z",
+   "head_sha": "03391deed75259e4727a369be936316f082158d7",
+   "id": "eff8cb3bbdb1421d8769312176a86351",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 2,
+   "open": false,
+   "outcome": "changes_requested",
+   "picked_up": "2026-12-21T17:33:35.586Z",
+   "pr_head_sha": "03391deed75259e4727a369be936316f082158d7",
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 2,
+   "questions": 0,
+   "result_bytes": 2881,
+   "role": "reviewer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 415.703
+  },
+  {
+   "assignee": "bob",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:41:28.851Z",
+   "finished": "2026-12-21T17:41:57.987Z",
+   "head_sha": "5f75c73baa05cb4a8c7f0d3a75296e9caf66c36f",
+   "id": "6557a3d54ad84ac998256ef01dac66be",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "completed",
+   "picked_up": "2026-12-21T17:41:28.913Z",
+   "pr_head_sha": null,
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 0,
+   "questions": 0,
+   "result_bytes": 1624,
+   "role": "implementer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 29.136
+  },
+  {
+   "assignee": "charlie",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:42:32.781Z",
+   "finished": "2026-12-21T17:43:14.681Z",
+   "head_sha": "5f75c73baa05cb4a8c7f0d3a75296e9caf66c36f",
+   "id": "d7e2d936245f41a58b2764dd4e43b288",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "approved",
+   "picked_up": "2026-12-21T17:42:32.818Z",
+   "pr_head_sha": "5f75c73baa05cb4a8c7f0d3a75296e9caf66c36f",
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 0,
+   "questions": 0,
+   "result_bytes": 1809,
+   "role": "reviewer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 41.9
+  },
+  {
+   "assignee": "bob",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:44:09.305Z",
+   "finished": "2026-12-21T17:50:32.109Z",
+   "head_sha": "84b1c4b6d13183dc03be73da2098fe7ea7119373",
+   "id": "a7930f6c9fd846d5896b509b8553093d",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "completed",
+   "picked_up": "2026-12-21T17:44:09.340Z",
+   "pr_head_sha": null,
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 0,
+   "questions": 1,
+   "result_bytes": 1450,
+   "role": "implementer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 382.804
+  },
+  {
+   "assignee": "charlie",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:50:59.629Z",
+   "finished": "2026-12-21T17:54:49.627Z",
+   "head_sha": "84b1c4b6d13183dc03be73da2098fe7ea7119373",
+   "id": "fb563bb6607144d1bc801f197e6ad610",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 1,
+   "open": false,
+   "outcome": "approved",
+   "picked_up": "2026-12-21T17:50:59.678Z",
+   "pr_head_sha": "84b1c4b6d13183dc03be73da2098fe7ea7119373",
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 0,
+   "questions": 0,
+   "result_bytes": 2250,
+   "role": "reviewer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 229.998
+  },
+  {
+   "assignee": "bob",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:55:19.290Z",
+   "finished": "2026-12-21T17:57:00.520Z",
+   "head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+   "id": "7b129f14d214439f87d640cdf55972c0",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "completed",
+   "picked_up": "2026-12-21T17:55:19.334Z",
+   "pr_head_sha": null,
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 0,
+   "questions": 0,
+   "result_bytes": 1116,
+   "role": "implementer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 101.23
+  },
+  {
+   "assignee": "charlie",
+   "blocking_findings": 0,
+   "created": "2026-12-21T17:57:22.721Z",
+   "finished": "2026-12-21T17:57:49.238Z",
+   "head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+   "id": "7071173604d1452b9c9da4c5666574d9",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "approved",
+   "picked_up": "2026-12-21T17:57:22.759Z",
+   "pr_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+   "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+   "progress_notes": 0,
+   "questions": 0,
+   "result_bytes": 1202,
+   "role": "reviewer",
+   "state": "completed",
+   "title": null,
+   "wall_s": 26.517
+  },
+  {
+   "assignee": "bob",
+   "blocking_findings": 0,
+   "created": "2026-12-21T18:02:04.269Z",
+   "finished": "2026-12-21T18:02:15.298Z",
+   "head_sha": null,
+   "id": "720558b48e194819afca559fa0874c05",
+   "lease_duration_s": 1800.0,
+   "nonblocking_findings": 0,
+   "open": false,
+   "outcome": "completed",
+   "picked_up": "2026-12-21T18:02:04.326Z",
+   "pr_head_sha": null,
+   "pr_url": null,
+   "progress_notes": 0,
+   "questions": 0,
+   "result_bytes": 2060,
+   "role": "closeout",
+   "state": "completed",
+   "title": null,
+   "wall_s": 11.029
+  }
+ ],
+ "tool_catalog": {
+  "array_bytes": 23268,
+  "description_bytes": 7719,
+  "input_schema_bytes": 11618,
+  "per_tool": [
+   {
+    "compact_bytes": 707,
+    "description_bytes": 230,
+    "input_schema_bytes": 316,
+    "name": "ask_orchestrator"
+   },
+   {
+    "compact_bytes": 1113,
+    "description_bytes": 486,
+    "input_schema_bytes": 464,
+    "name": "ask_user"
+   },
+   {
+    "compact_bytes": 1169,
+    "description_bytes": 425,
+    "input_schema_bytes": 582,
+    "name": "assign_task"
+   },
+   {
+    "compact_bytes": 1784,
+    "description_bytes": 1332,
+    "input_schema_bytes": 277,
+    "name": "await_assignment"
+   },
+   {
+    "compact_bytes": 842,
+    "description_bytes": 425,
+    "input_schema_bytes": 250,
+    "name": "check_merge_gate"
+   },
+   {
+    "compact_bytes": 366,
+    "description_bytes": 63,
+    "input_schema_bytes": 138,
+    "name": "get_closeout_reports"
+   },
+   {
+    "compact_bytes": 598,
+    "description_bytes": 277,
+    "input_schema_bytes": 153,
+    "name": "get_operator_answer"
+   },
+   {
+    "compact_bytes": 1177,
+    "description_bytes": 696,
+    "input_schema_bytes": 269,
+    "name": "get_role_guide"
+   },
+   {
+    "compact_bytes": 258,
+    "description_bytes": 53,
+    "input_schema_bytes": 62,
+    "name": "get_state"
+   },
+   {
+    "compact_bytes": 590,
+    "description_bytes": 303,
+    "input_schema_bytes": 131,
+    "name": "get_statement"
+   },
+   {
+    "compact_bytes": 910,
+    "description_bytes": 83,
+    "input_schema_bytes": 694,
+    "name": "join"
+   },
+   {
+    "compact_bytes": 834,
+    "description_bytes": 386,
+    "input_schema_bytes": 276,
+    "name": "log_decision"
+   },
+   {
+    "compact_bytes": 363,
+    "description_bytes": 84,
+    "input_schema_bytes": 128,
+    "name": "release_agent"
+   },
+   {
+    "compact_bytes": 452,
+    "description_bytes": 64,
+    "input_schema_bytes": 239,
+    "name": "reply"
+   },
+   {
+    "compact_bytes": 388,
+    "description_bytes": 50,
+    "input_schema_bytes": 183,
+    "name": "report_progress"
+   },
+   {
+    "compact_bytes": 810,
+    "description_bytes": 360,
+    "input_schema_bytes": 271,
+    "name": "request_closeout_reports"
+   },
+   {
+    "compact_bytes": 485,
+    "description_bytes": 71,
+    "input_schema_bytes": 261,
+    "name": "set_task_state"
+   },
+   {
+    "compact_bytes": 994,
+    "description_bytes": 473,
+    "input_schema_bytes": 335,
+    "name": "set_workflow_status"
+   },
+   {
+    "compact_bytes": 762,
+    "description_bytes": 329,
+    "input_schema_bytes": 274,
+    "name": "start_workflow"
+   },
+   {
+    "compact_bytes": 1063,
+    "description_bytes": 663,
+    "input_schema_bytes": 221,
+    "name": "submit_closeout_report"
+   },
+   {
+    "compact_bytes": 5683,
+    "description_bytes": 72,
+    "input_schema_bytes": 5460,
+    "name": "submit_result"
+   },
+   {
+    "compact_bytes": 792,
+    "description_bytes": 358,
+    "input_schema_bytes": 269,
+    "name": "wait_for_event"
+   },
+   {
+    "compact_bytes": 261,
+    "description_bytes": 65,
+    "input_schema_bytes": 59,
+    "name": "whoami"
+   },
+   {
+    "compact_bytes": 842,
+    "description_bytes": 371,
+    "input_schema_bytes": 306,
+    "name": "withdraw_question"
+   }
+  ],
+  "tool_count": 24
+ },
+ "totals": {
+  "bytes": {
+   "a2a": {
+    "received": 334922,
+    "sent": 146267
+   },
+   "a2a_total": 481189,
+   "mcp": {
+    "context": 467312,
+    "received": 761316,
+    "repeat": 58857,
+    "sent": 70603
+   },
+   "mcp_total": 831919
+  },
+  "calls": {
+   "active": 93,
+   "other": 8,
+   "total": 103,
+   "waiting": 2
+  },
+  "errors": 3,
+  "heartbeats": 184,
+  "retries": 0,
+  "time_s": {
+   "idle": 3239.709,
+   "total": 187946.551,
+   "turn": 184706.691,
+   "waiting": 0.151
+  },
+  "timeouts": 2
+ },
+ "workflow": {
+  "created": "2026-12-21T17:18:04.954Z",
+  "decisions": [
+   {
+    "id": 1,
+    "key": null,
+    "rationale_bytes": 469,
+    "summary": null,
+    "ts": "2026-12-21T17:20:00.751Z"
+   },
+   {
+    "id": 2,
+    "key": null,
+    "rationale_bytes": 32,
+    "summary": null,
+    "ts": "2026-12-21T17:45:10.636Z"
+   },
+   {
+    "id": 3,
+    "key": null,
+    "rationale_bytes": 452,
+    "summary": null,
+    "ts": "2026-12-21T17:48:15.840Z"
+   },
+   {
+    "id": 4,
+    "key": null,
+    "rationale_bytes": 60,
+    "summary": null,
+    "ts": "2026-12-21T17:48:27.432Z"
+   },
+   {
+    "id": 5,
+    "key": null,
+    "rationale_bytes": 777,
+    "summary": null,
+    "ts": "2026-12-21T17:58:44.879Z"
+   },
+   {
+    "id": 6,
+    "key": null,
+    "rationale_bytes": 27,
+    "summary": null,
+    "ts": "2026-12-21T18:03:37.091Z"
+   }
+  ],
+  "elapsed_s": 2732.137,
+  "events": {
+   "agent_checked_in": 3,
+   "agent_released": 2,
+   "closeout_report_submitted": 2,
+   "task_completed": 9,
+   "task_progress": 4,
+   "user_answered": 1,
+   "work_submitted": 1,
+   "worker_question": 1
+  },
+  "goal": null,
+  "goal_bytes": 4912,
+  "id": "6af13e8a550e49fbb21f91bc5a68b19e",
+  "max_review_rounds": 3,
+  "max_wall_minutes": 180,
+  "merge_gate_calls": 2,
+  "merge_gate_readings": [
+   {
+    "base_behind_main": false,
+    "base_ref": null,
+    "base_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+    "checks": [],
+    "ci": "no_workflows",
+    "current_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+    "elapsed_s": 15.252,
+    "error_code": null,
+    "expected_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+    "head_matches": true,
+    "id": 1,
+    "main_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+    "merge_state_status": "CLEAN",
+    "mergeable": "clean",
+    "pr_state": "open",
+    "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+    "ts": "2026-12-21T17:58:18.831Z",
+    "workflow_id": "6af13e8a550e49fbb21f91bc5a68b19e"
+   },
+   {
+    "base_behind_main": true,
+    "base_ref": null,
+    "base_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+    "checks": [],
+    "ci": "no_workflows",
+    "current_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+    "elapsed_s": 2.808,
+    "error_code": null,
+    "expected_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+    "head_matches": true,
+    "id": 2,
+    "main_sha": "36fd553990aacc516d8a971ba60ac92d950067ca",
+    "merge_state_status": "UNKNOWN",
+    "mergeable": "unknown",
+    "pr_state": "merged",
+    "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+    "ts": "2026-12-21T17:59:04.666Z",
+    "workflow_id": "6af13e8a550e49fbb21f91bc5a68b19e"
+   },
+   {
+    "base_behind_main": true,
+    "base_ref": null,
+    "base_sha": "f82774fac00ee9cff17698bc2d47223d33e3cc35",
+    "checks": [],
+    "ci": "no_workflows",
+    "current_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+    "elapsed_s": 2.368,
+    "error_code": null,
+    "expected_head_sha": "3532549102a24c10e02275775bdf48c3db52db25",
+    "head_matches": true,
+    "id": 3,
+    "main_sha": "36fd553990aacc516d8a971ba60ac92d950067ca",
+    "merge_state_status": "UNKNOWN",
+    "mergeable": "unknown",
+    "pr_state": "merged",
+    "pr_url": "https://github.com/RoboNater/robomate-harness-utils/pull/3",
+    "ts": "2026-12-21T18:03:37.090Z",
+    "workflow_id": "6af13e8a550e49fbb21f91bc5a68b19e"
+   }
+  ],
+  "merged": {
+   "decision_id": 6,
+   "sha": "36fd553990aacc516d8a971ba60ac92d950067ca",
+   "ts": "2026-12-21T18:03:37.091Z"
+  },
+  "messages": 24,
+  "policy": {
+   "allow_no_ci": false,
+   "closeout": true,
+   "closeout_wait_s": 300,
+   "deliver": "merge",
+   "max_review_rounds": 3,
+   "max_task_lease_min": 120,
+   "max_wall_minutes": 180,
+   "merge_method": "squash",
+   "on_done": "release",
+   "pairing_wait_s": 120,
+   "role_policy": {
+    "implementer_capabilities": [],
+    "reviewer_capabilities": [],
+    "reviewer_harness_differs": true,
+    "reviewer_provider_differs": false
+   },
+   "stall_action_after_min": 0,
+   "stall_after_min": 20
+  },
+  "policy_defaults": [],
+  "review_rounds_used": 1,
+  "review_tasks": 4,
+  "run_id": "20261221_048eee23",
+  "statement_sha256": "d5a453fb8895a37c758c800d42c7faffaa960d0f62e5561c213f9d80c5e4bebb",
+  "status": "done",
+  "wall_used_fraction": 0.253
+ }
+}
