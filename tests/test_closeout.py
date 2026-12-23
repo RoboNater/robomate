@@ -131,6 +131,17 @@ async def test_isolated_collection_scenario(
             delivery = await pending
             assert delivery["closeout_requested"] is True and delivery["run_id"] == run_id
             assert "submit_closeout_report" in delivery["instructions"]
+            assert "re-read its current state from the forge" in delivery["instructions"]
+            assert "with the time of the read" in delivery["instructions"]
+            assert (
+                "each item needs summary, optional finding_id, and a url or a reason"
+                in delivery["instructions"]
+            )
+            assert (
+                "a url must be an absolute HTTPS issue or comment reference"
+                in delivery["instructions"]
+            )
+            assert "lessons (a list of strings)" in delivery["instructions"]
             assert "CloseoutResult" in delivery["instructions"]
             assert requested["deadline"] == delivery["deadline"]
             # Open work wins even while a report request is outstanding.
