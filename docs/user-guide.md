@@ -530,6 +530,21 @@ open the follow-up. The full command stays in the script and in
 `logs/start-run.log` for reference; `launch/README.txt` lists one line per
 script.
 
+`start-run.py` also skips the automatic review — in both `auto` and
+`interactive` mode — when it reused a hub it did not start, because it does
+not stop hubs it did not start and a review needs a terminal workflow whose
+team launchers have exited. The same skip (with its own message) applies to a
+restarted operator-owned hub, an escalated workflow, and another workflow
+pending at shutdown. To retry by hand after a reused hub: wait until that hub
+has shut down (`robomate down` in its owning checkout, or it stops itself)
+and the selected workflow is `done` or `abandoned` with the team launchers
+exited, then run the retry command `start-run.py` printed — it carries the
+same `post_run_*` settings and `--launcher-wait-s` — or the canonical manual
+command given in [the review's own section](development/agent-recovery.md#post-run-review).
+The hub may be stopped for this; a manual run refuses at once while a team
+launcher still holds its lock unless you pass `--launcher-wait-s SECONDS`
+(#1024).
+
 ### Asking an agent after the run
 
 The final report prints an `agent-launcher.py ask` command for each agent. It opens that
@@ -557,6 +572,45 @@ so you can ask it to file the issues it proposed. If the record is missing or
 has no conversation ID, the command refuses and names the next step (rerun
 `post-run`, or `ask <agent> <ID>`); see
 [Following up with a review](development/agent-recovery.md#following-up-with-a-review).
+
+#### Post-run review sessions: where they live and cleaning up
+
+Since PR #930 (#913), a post-run review's harness session is persisted on disk —
+a fresh Claude Code review takes the launcher's exact session ID without
+`--no-session-persistence`, a saved Claude Code review resumes with
+`--fork-session`, Codex `exec` runs without `--ephemeral`, and an OpenCode
+review is a normal persisted session — which is what lets `ask post-run`
+reopen it. `post-run/record.json` records the conversation ID and its
+`conversation_source` (`saved`, `launcher` or `harness`; `null` with a
+`conversation_note` when the harness printed no ID, so there is nothing to
+reopen until a rerun records one).
+
+The session lives in the harness's own store, **not** with the review's
+report: `<state>/runs/<run_id>/post-run/` holds only `report.md`, `prompt.md`
+and `record.json` (each rerun in a `rerun-*` subdirectory), and
+`<state>/sessions/<agent>.jsonl` is robomate's launcher evidence for the team
+agents, not the reviewer's transcript. By harness:
+
+| Harness | Where the persisted session lives |
+| --- | --- |
+| Claude Code | `$CLAUDE_CONFIG_DIR/projects/*/<conversation_id>.jsonl` (default `~/.claude/projects/...`) |
+| Codex | a rollout under `$CODEX_HOME/sessions` (default `~/.codex/sessions`); find the thread with `codex resume` in the workdir |
+| OpenCode | the store `opencode session list` reads in the workdir (by default under `$XDG_DATA_HOME/opencode`, default `~/.local/share/opencode`) |
+
+No robomate command deletes these sessions: `robomate clean` (see
+[Clean up](#clean-up)) removes the hub's agent worktrees, local agent branches
+and recorded temp areas and keeps durable hub state and run reports, and it
+does not reach a harness profile. To clean up after a review: finish any
+follow-up first, then delete that one conversation from the harness's own
+store — the transcript or rollout for the ID in `record.json`, identified
+through the harness's session list, never a whole profile — and, when the
+report itself is no longer wanted, the run's `post-run/` directory (deleting
+`record.json` makes `ask post-run` refuse with its no-record next step). Check
+`conversation_source` before deleting: a `saved` review resumed a team agent's
+own conversation (Claude Code forks it), so that transcript may still be the
+one `ask <agent>` or resume needs. Until cleaned up, these transcripts
+persist in your user profile and grow with each review; there is no automatic
+purge.
 
 Hub tools are switched off for the conversation, so ask Bob to read the
 closeout reports from `<state>/runs/<run_id>/closeout/` (the report prints the
@@ -1398,4 +1452,7 @@ prints every path it removes.
 Clean never removes the current directory, a worktree holding hub state or
 credentials, another hub's worktree, a worktree locked for another reason, or a
 remote branch. It keeps durable hub state and run reports.
-Workspaces, cleanup and hub lifecycle commands are operator actions.
+Workspaces, cleanup and hub lifecycle commands are operator actions. Clean
+also does not remove a post-run review's persisted harness session, which
+lives in that harness's own store rather than in hub state; see
+[Post-run review sessions: where they live and cleaning up](#post-run-review-sessions-where-they-live-and-cleaning-up).

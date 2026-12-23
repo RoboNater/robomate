@@ -224,6 +224,7 @@ identity key and never changes.
 | `config.toml` | optional hub settings, the first configuration layer (below) |
 | `runs/<run-id>/` | run manifest and exported evidence (§11) |
 | `runs/<run-id>/closeout/` | private per-author Markdown retrospectives (`report-0001.md`, etc.) and `index.json` at done or abandonment when collection was requested (§7.3) |
+| `runs/<run-id>/post-run/` | the post-run review's `report.md`, `prompt.md` and `record.json` (each rerun in a `rerun-*` subdirectory); the reviewer's harness session itself lives in that harness's own store, not here (§7.6) |
 
 **State location.** Durable hub state lives **beside the hub's agent worktrees**, in
 `<worktree_root>/<hub>/state/`, not in the checkout. `worktree_root` defaults to
@@ -1199,6 +1200,112 @@ Legacy questions and another session's questions still require an operator answe
   closeout scenarios in `tests/test_resume.py`, including a pytest-owned HTTP hub
   kill/restart. The MVP acceptance runs supply live harness kill/restart evidence.
 
+### 7.6 Post-run review (#803, #807, #808, #913, #926; promoted by #802 Step 4 / #1065)
+
+**Purpose and boundary.** A post-run review is an offline, report-only review of one
+terminal (`done` or `abandoned`) run: what the issue asked, what the change request did,
+whether it meets the letter and intent, and what should become an issue, a lesson, a nit
+or a live-validation entry. It is an **operator script, not a hub workflow**: no join, no
+assignment, no hub state change, and it runs hub-free (the hub may be stopped). It is
+separate from close-out (§7.3, the team's own typed dispositions) and from Denise (§5.1,
+interactive diagnosis and repair); it shares settings code with Denise but neither role
+substitutes for the other. The review itself files nothing — propose-only forge use is a
+prompt instruction, and forge credential scopes remain in effect — so filing happens only
+when the operator asks in the follow-up (§7.6 below). MCP is disabled for the review and
+the launch strips hub and agent environment variables.
+
+**Entry points.** Three shipped surfaces, all in the optional operator launcher tooling:
+
+1. `agent-launcher.py post-run --hub <checkout> --run <run-id>` writes the headless
+   review for a finished run (#803). Its default reviewer resumes Charlie's recorded
+   conversation for the run; `--agent alice|bob` chooses another saved conversation and
+   `--agent fresh` (with `--harness`, `--model`, `--effort` overrides) starts a new one,
+   defaulting to Charlie's harness when it is Claude Code or Codex. The prompt is the
+   versioned template (`guides/post-run-prompt.md`) unless `--prompt-file` overrides it;
+   the lessons, nits and live-validation issues it checks come from settings, because
+   another repository will not have them.
+2. `start-run.py` triggers it automatically with `post_run_mode = "off"` (default),
+   `"auto"` or `"interactive"` and the `post_run_*` settings (#807). `auto` runs the
+   review in the foreground after the team launchers exit and the hub `start-run.py`
+   started stops; `interactive` then opens `ask post-run` in the same terminal. A
+   failed, refused or timed-out review never changes `start-run.py`'s exit code and
+   prints a manual retry command carrying the same settings. Ctrl-C during the run
+   skips the review.
+3. `agent-launcher.py ask post-run --hub <checkout> --run <run-id>` reopens the
+   conversation the review ran in, with its hub tools off (#913). It reads the first
+   review's `record.json` (a `rerun-*` record is not read), keeps the review's sandbox
+   and token-directory deny, carries an `unsandboxed` opt-in from the record without
+   passing the flag again, and refuses with a next step when there is no record or no
+   conversation ID. `--fork` keeps the original transcript.
+
+Isolation follows #808 and #926: Claude Code runs in its restricted shell sandbox with
+the exported evidence directories added as working directories (`--add-dir`, never the
+token directory or an ancestor of it); Codex runs by default in a read-only shell
+sandbox with forge networking, with a warning that it has no per-path `denyRead` for
+the token directory or `hub.db`; OpenCode and native-Windows Claude Code require the
+explicit `--allow-unsandboxed` opt-in. AntiGravity and Devin have no post-run adapter:
+use a fresh review on a supported harness.
+
+**Output.** The first review saves `report.md`, `prompt.md` and `record.json` under
+`<state>/runs/<run_id>/post-run/`; each rerun saves its own files in a `rerun-*`
+subdirectory (§4). `record.json` records the harness, model, effort, workdir, outcome,
+denials, isolation mode, and the review's conversation ID with its `conversation_source`
+(`saved`, `launcher` or `harness`; `null` with a `conversation_note` when the harness
+printed no ID). Exit 0 is a complete report, 1 a harness failure with no final report,
+2 a launcher refusal, 124 the one-hour (configurable) local limit, and 130 an
+interrupt; an incomplete report is still saved and marked.
+
+**Persisted sessions and cleanup (#913, PR #930).** Since PR #930 a post-run review no
+longer runs in an ephemeral session: a fresh Claude Code review takes the launcher's
+exact `--session-id` without `--no-session-persistence`, a saved Claude Code review
+resumes with `--fork-session`, Codex `exec` runs without `--ephemeral`, and OpenCode is
+launched as a normal persisted session. That persistence is what lets `ask post-run`
+reopen the review. The session lives in the **harness's own store, not in hub state**:
+the hub's `post-run/` directory above holds only the report, prompt and record, and
+`<state>/sessions/<agent>.jsonl` is robomate's launcher evidence for the team agents,
+not the reviewer's transcript. Concretely, by harness: Claude Code transcripts are
+`<CLAUDE_CONFIG_DIR|~/.claude>/projects/*/<conversation_id>.jsonl`; Codex rollouts are
+under `$CODEX_HOME/sessions` (default `~/.codex/sessions`); OpenCode sessions are in
+the store `opencode session list` reads (by default under `$XDG_DATA_HOME/opencode`,
+default `~/.local/share/opencode`). No robomate command deletes these sessions:
+`robomate clean` removes agent worktrees, local agent branches and recorded temp areas
+and keeps durable hub state and run reports (§6), and it does not reach a harness
+profile. To clean up, the operator finishes any follow-up, then deletes that one
+conversation from the harness's own store (the transcript or rollout for the recorded
+ID, identified through the harness's session list — never a whole profile) and, when
+the report itself is no longer wanted, the run's `post-run/` directory; deleting the
+record makes `ask post-run` refuse with its no-record next step. A saved review may
+resume a team agent's own conversation (Claude Code forks it), so check
+`conversation_source` in `record.json` before deleting anything still needed for
+`ask <agent>` or resume. Until the operator does this, transcripts persist in the user
+profile and grow with each review; the MVP has no automatic purge.
+
+**Reused hubs.** `start-run.py` skips the automatic review — in both `auto` and
+`interactive` mode, so no follow-up is opened either — when it **reused a hub it did not
+start** (`post-run skipped because this command reused the hub; retry after shutdown`),
+and likewise for a restarted operator-owned hub, an escalated workflow, or another
+workflow pending at shutdown. The reason is ownership: `start-run.py` does not stop
+hubs it did not start, and a review needs a terminal workflow whose team launchers have
+exited, which a still-running reused hub cannot promise. The manual retry procedure is:
+wait until the reused hub has shut down (`robomate down` in its owning checkout, or it
+stops itself) and the selected workflow is `done` or `abandoned` with the team
+launchers exited, then run the retry command `start-run.py` printed (the canonical
+`agent-launcher.py post-run --hub <checkout> --run <run-id>` form, with the same
+`post_run_*` settings and `--launcher-wait-s`), in any terminal; the hub being stopped
+is fine. Before reviewing, post-run waits for the team launchers' locks to clear —
+bounded by `post_run_launcher_wait_s` (default 120 s) when `start-run.py` requests it,
+and at once-refusal for a manual run unless `--launcher-wait-s` is passed (#1024).
+
+**Cross-references.** This section states the promoted behaviour only; these shipped
+fixes keep their own scope and are not re-specified here: #945 (the remote-branch check
+uses the forge API through the operator's CLI login instead of a bare
+`git ls-remote --heads origin`, which a sandbox's hidden SSH keys would fail), #1024
+(the bounded, configurable launcher-lock wait above), #1042 (missing native-Windows
+launcher logs and session telemetry are an evidence-availability defect owned there; a
+review treats listed-but-absent evidence as missing, never as empty), and #1064
+(native-Windows Codex evidence reads depend on the ACL inheritance fixed there, with
+`token/` keeping its protected boundary).
+
 ---
 
 ## 8. Tool surface (served by `robomate mcp`)
@@ -1902,6 +2009,7 @@ remains available while the selected hub is stopped (§5.1).
 | Forges | GitHub and GitLab (incl. self-hosted) |
 | Instruction delivery | Tool descriptions, join response, served guides for the joined team; local guide and generated context for Denise (§5.1); no harness-specific skill required |
 | Close-out | Hub-built `closeout` task with a validated typed result; `done` requires merge state per `deliver` and a completed close-out; run report replaces reading agent chat; `robomate abandon` is the operator's no-delivery exit. No general obligation ledger in the MVP |
+| Post-run review | Operator launcher scripts, not a hub workflow (§7.6): `agent-launcher.py post-run` / `ask post-run` and `start-run.py` `post_run_mode` (default `off`); report-only and hub-free, with the reviewer's harness session persisted in that harness's own store since #913/PR #930 so `ask post-run` can reopen it |
 | Default `reviewer_harness_differs` | Keep `true`: an independent harness is the useful default for single-operator dogfooding. Set `role_policy.reviewer_harness_differs = false` in configuration or per run when both roles need the same harness (M2 Step 2, #239) |
 | Orchestrator mode | Interactive or headless; both supported via the inbox |
 | Users | Single operator; per-hub shared token plus the operator credential; loopback default |

@@ -1667,3 +1667,64 @@ def test_role_principle_and_decision_ownership_across_docs_and_guides() -> None:
         encoding="utf-8",
     )
     assert orchestrator_decides.returncode == 1, orchestrator_decides.stdout
+
+
+def test_post_run_review_is_in_the_mvp_spec_and_user_guide() -> None:
+    """#1065 (#802 Step 4): promoted to the MVP spec, with sessions and reused hubs."""
+    full_spec = read("docs/mvp-spec.md")
+    assert_fragments(full_spec, ("### 7.6 Post-run review",))
+    spec = section(full_spec, "### 7.6 Post-run review", "## 8. Tool surface")
+    assert_fragments(
+        spec,
+        (
+            (
+                "A post-run review is an offline, report-only review of one terminal "
+                "(`done` or `abandoned`) run"
+            ),
+            "It is an **operator script, not a hub workflow**",
+            "Since PR #930 a post-run review no longer runs in an ephemeral session",
+            "The session lives in the **harness's own store, not in hub state**",
+            "`<CLAUDE_CONFIG_DIR|~/.claude>/projects/*/<conversation_id>.jsonl`",
+            "under `$CODEX_HOME/sessions` (default `~/.codex/sessions`)",
+            ("the store `opencode session list` reads (by default under `$XDG_DATA_HOME/opencode`"),
+            "No robomate command deletes these sessions",
+            (
+                "`start-run.py` skips the automatic review — in both `auto` and "
+                "`interactive` mode, so no follow-up is opened either — when it "
+                "**reused a hub it did not start**"
+            ),
+            (
+                "wait until the reused hub has shut down (`robomate down` in its "
+                "owning checkout, or it stops itself)"
+            ),
+            "#945 (the remote-branch check uses the forge API",
+            "#1024 (the bounded, configurable launcher-lock wait above)",
+            "#1042 (missing native-Windows",
+            "#1064 (native-Windows Codex evidence reads depend on the ACL inheritance",
+        ),
+    )
+
+    guide = read("docs/user-guide.md")
+    assert_fragments(
+        guide,
+        (
+            "#### Post-run review sessions: where they live and cleaning up",
+            "it does not stop hubs it did not start and a review needs a terminal workflow",
+            ("Since PR #930 (#913), a post-run review's harness session is persisted on disk"),
+        ),
+    )
+    sessions = section(
+        guide,
+        "#### Post-run review sessions: where they live and cleaning up",
+        "### Consulting Denise",
+    )
+    assert_fragments(
+        sessions,
+        (
+            "`$CLAUDE_CONFIG_DIR/projects/*/<conversation_id>.jsonl`",
+            "a rollout under `$CODEX_HOME/sessions` (default `~/.codex/sessions`)",
+            "the store `opencode session list` reads in the workdir",
+            "No robomate command deletes these sessions",
+            "there is no automatic purge",
+        ),
+    )
