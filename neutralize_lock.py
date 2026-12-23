@@ -5,7 +5,10 @@ with open(file_path, encoding="utf-8") as f:
     content = f.read()
 
 # Replace the simple registry URL
-content = content.replace("https://nexus.global.lmco.com/repository/pypi-proxy/simple/", "https://pypi.org/simple/")
+content = content.replace(
+    "https://nexus.global.lmco.com/repository/pypi-proxy/simple/",
+    "https://pypi.org/simple/",
+)
 
 # Replace the package download URLs
 # From: https://nexus.global.lmco.com/repository/pypi-proxy/packages/PACKAGE/VERSION/FILE
@@ -13,7 +16,7 @@ content = content.replace("https://nexus.global.lmco.com/repository/pypi-proxy/s
 content = re.sub(
     r"https://nexus\.global\.lmco\.com/repository/pypi-proxy/packages/([^/]+/[^/]+/[^/]+)",
     r"https://files.pythonhosted.org/packages/\1",
-    content
+    content,
 )
 
 with open(file_path, "w", encoding="utf-8") as f:
