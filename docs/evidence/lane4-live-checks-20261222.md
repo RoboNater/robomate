@@ -4,7 +4,7 @@ Operator-authorized, assistant-run session under WSL2 (Ubuntu 24.04.2 LTS, kerne
 
 | Issue | Outcome |
 |---|---|
-| #664 Work left running after a tree kill | The shipped stop passes for Devin on Linux and native Windows. **Still open:** which Windows process runs Devin's model loop |
+| #664 Work left running after a tree kill | Devin passes on Linux and native Windows. All five harnesses are now measured on both hosts |
 | #946 Bridge revision mismatch warning | All three items pass |
 | #1032 Claude Code post-run review reads run evidence | The strict Linux `jq` check passes |
 
@@ -17,20 +17,21 @@ Devin ran a heartbeat command in the foreground of a disposable worktree. It was
 | Linux, 3000.18.2 | Process-group kill alone, for comparison | 5 / 15 / 35 | 1 / 1 |
 | Linux, 3000.18.2 | Shipped stop, which also ends collected descendants | 5 / 5 / 5 | 0 / 0 |
 | Native Windows, 3000.11.3 | Shipped stop: `start_in_job`, then `stop_named_job` | 7 / 7 / 7 | 0 / 0 of 9 |
+| Native Windows, 3000.11.3, second recording (2026-12-23) | Same shipped stop | 12 / 12 / 12 | 0 / 0 of 9 |
 
 - **Linux executable:** the runs started the pinned binary `~/.local/share/devin/cli/_versions/3000.18.2/bin/devin` through a symlink in a test folder. A default install resolves to `~/.local/bin/devin`, a symlink to `_versions/current/bin/devin`.
 - **Windows executable:** `%LOCALAPPDATA%\devin\cli\bin\devin.exe`, launched by that path.
 - **Linux tree:** `devin` starts `devin acp --process-model=in-process`, which runs the agent and starts `robomate mcp` and the tool shell. The shell has its own session, so a process-group kill alone misses it.
-- **Windows tree:** the probe followed parent process IDs from the launched `devin.exe` and found nine processes: that one, a second `devin.exe` it started, `robomate.exe` (the bridge), `pwsh.exe`, `conhost.exe` and four `python.exe`. The bridge and the PowerShell tool command therefore ran inside the launched tree. The heartbeat was a Python script, and it stopped with the tree.
-- **Windows limit:** the probe saved process names but not arguments or individual parent links. It doesn't show which `devin.exe` ran the model loop, or that Devin used its in-process mode there. #664 asks for this, so it stays open for one more recording.
-- **Host daemon:** none took part on Linux. On Windows the bridge and tool command didn't run in one; the model loop is covered by the limit above. Devin's daemon mode (`--process-model=daemon`) wasn't tested.
+- **Windows tree:** the second recording saved arguments and parent process IDs. The launched `devin.exe -p` started `devin.exe acp`. That process started `robomate.exe mcp` (the bridge) and the `pwsh.exe` tool shell, which ran the heartbeat script. The other processes were `conhost.exe` and the `python.exe` processes under the bridge and the tool shell.
+- **Model loop on Windows:** it ran inside the launched tree. No Devin process existed before the launch, outside the tree during it, or after the stop. `devin.exe acp` is the likely process, because it started the bridge and the tool shell. Both `devin.exe` processes held outbound HTTPS connections, so the connections don't settle which one called the model.
+- **Host daemon:** none took part on either host. Devin's daemon mode (`--process-model=daemon`) wasn't tested.
 
 The other four harnesses were measured earlier:
 
 - **Linux:** Claude Code, Codex and OpenCode passed in [session 1](lane4-session1-gitlab-box-20261207.md#664-linux-process-trees-after-the-tree-kill). AntiGravity's tool shell survived the kill there. It passed in [session 1b](lane4-session1b-gitlab-box-20261212.md) after #879 added the descendant stop.
 - **Native Windows:** all four passed in [session 2](lane4-session2-windows-20261215.md).
 
-No tool command in any measured launch ran in a host-wide daemon, and nothing kept acting after the shipped stop. No case so far needs a conversation cancelled through a daemon.
+No measured launch put its work in a host-wide daemon, and nothing kept acting after the shipped stop. There is no conversation to cancel through a daemon and no known limit to document for these launch modes.
 
 ## #946: Bridge revision mismatch
 
