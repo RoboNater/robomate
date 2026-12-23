@@ -718,7 +718,8 @@ def _run_report(state_dir: Path, run_id: str, telemetry: Path) -> dict[str, Any]
             )
             == 0
         )
-    return json.loads(out.getvalue())
+    parsed: dict[str, Any] = json.loads(out.getvalue())
+    return parsed
 
 
 @pytest.mark.hub_settings(guides_dir=GUIDES, max_wait_s=LIVENESS_S)
