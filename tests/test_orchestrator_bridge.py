@@ -369,7 +369,7 @@ async def test_idle_connections_expire_before_hub_timeout(monkeypatch: pytest.Mo
     bridge = OrchestratorBridge()
     try:
         client = bridge._http()
-        pool = client._transport._pool
+        pool = client._transport._pool  # type: ignore[attr-defined]
         assert pool._keepalive_expiry < 5.0
         await client.get("/")
         assert connections == 1

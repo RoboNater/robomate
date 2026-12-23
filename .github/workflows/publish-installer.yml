@@ -4,16 +4,85 @@ on:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-installer-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  build:
     runs-on: windows-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      # The release event SHA is the commit of the tagged release.
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Resolve release commit and version
+        id: release
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::Expected a release tag in vX.Y.Z or vX.Y.Z-rc.N format"
+            exit 1
+          fi
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$sha:scripts/install-tool.py"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Building installer $TAG for robomate commit $sha"
+
+      - name: Build installer
+        working-directory: installer
+        shell: pwsh
+        env:
+          ROBOMATE_SHA: ${{ steps.release.outputs.sha }}
+          ROBOMATE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.12.0 -y --no-progress
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          & $makensis /WX "/DROBOMATE_REF=$env:ROBOMATE_SHA" "/DROBOMATE_VERSION=$env:ROBOMATE_VERSION" robomate-setup.nsi
+          Get-FileHash -Algorithm SHA256 "robomate-setup-$env:ROBOMATE_VERSION.exe" | Format-List
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: robomate-setup-${{ steps.release.outputs.version }}
+          path: installer/robomate-setup-${{ steps.release.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-      - name: Attach installer to release
+      - name: Download installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: robomate-setup-${{ needs.build.outputs.version }}
+
+      - name: Attach to release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          EXE: robomate-setup-${{ needs.build.outputs.version }}.exe
         run: |
-          echo "Placeholder publish step – actual implementation not required for tests"
+          gh release upload "$TAG" "$EXE"

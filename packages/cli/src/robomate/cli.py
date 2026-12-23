@@ -3543,6 +3543,26 @@ def main() -> None:
                 scope=args.scope,
                 dry_run=args.dry_run,
             )
+            if exit_code:
+                raise SystemExit(exit_code)
+        elif args.command == "certify":
+            escape_unencodable_output()
+            from .certify import run
+
+            exit_code = run(args)
+            if exit_code:
+                raise SystemExit(exit_code)
+        elif args.command == "forge":
+            escape_unencodable_output()
+            from .forge import run as run_forge
+
+            exit_code = run_forge(args)
+            if exit_code:
+                raise SystemExit(exit_code)
+        elif args.command == "cost":
+            _cost(as_json=args.json, run_id=args.run_id, selector=args.hub)
+        elif args.command == "export-metrics":
+            _export_metrics(out_file=args.out, selector=args.hub)
         else:
             import anyio
 

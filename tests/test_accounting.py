@@ -11,6 +11,7 @@ from agent_hub import create_app
 from agent_hub.accounting import (
     CALL_LOG_BATCH_SIZE,
     CallAccounting,
+    TokenRecord,
     a2a_tool,
     prune_call_log,
 )
@@ -757,3 +758,41 @@ def test_prune_call_log_preserves_group_by_actor_tally_over_retained_window(
         ]
     assert after == before
     assert overall == before
+
+
+def test_record_tokens_and_get_token_summary(tmp_path: Path) -> None:
+    path = tmp_path / "hub.db"
+    initialize_database(path)
+    accounting = CallAccounting(path, enabled=True)
+    rec1 = TokenRecord(
+        actor="bob",
+        run_id="run-1",
+        workflow_id="wf-1",
+        task_id="task-1",
+        model="claude-3-7-sonnet",
+        input_tokens=1000,
+        output_tokens=500,
+        cache_read_tokens=200,
+    )
+    rec2 = TokenRecord(
+        actor="charlie",
+        run_id="run-1",
+        workflow_id="wf-1",
+        task_id="task-2",
+        model="gpt-5",
+        input_tokens=2000,
+        output_tokens=1000,
+    )
+    assert accounting.record_tokens(rec1) is True
+    assert accounting.record_tokens(rec2) is True
+
+    summary = accounting.get_token_summary(run_id="run-1")
+    totals = summary["totals"]
+    assert totals["call_count"] == 2
+    assert totals["total_input_tokens"] == 3000
+    assert totals["total_output_tokens"] == 1500
+    assert totals["total_cache_read_tokens"] == 200
+    assert "bob" in summary["by_actor"]
+    assert "charlie" in summary["by_actor"]
+    assert "task-1" in summary["by_task"]
+    assert "task-2" in summary["by_task"]

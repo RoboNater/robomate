@@ -20,7 +20,7 @@ from dataclasses import field as dataclass_field
 from typing import Any
 from uuid import uuid4
 
-from a2a.models import (
+from a2a.types import (
     Artifact,
     CancelTaskRequest,
     GetTaskRequest,
@@ -46,8 +46,8 @@ from a2a.models import (
     TextPart,
     UnsupportedOperationError,
 )
-from a2a.models import Message as A2AMessage
-from a2a.models import TaskState as A2ATaskState
+from a2a.types import Message as A2AMessage
+from a2a.types import TaskState as A2ATaskState
 from agent_hub_common import (
     MAX_MESSAGE_PART_BYTES,
     MAX_TYPED_RESULT_BYTES,
@@ -1054,10 +1054,13 @@ class A2AProtocol:
                     "result must specify 'outcome' or 'verdict'; read get_role_guide for your "
                     "assigned role before retrying submit_result"
                 )
-        except (ValidationError, ValueError) as exc:
+        except ValidationError as exc:
             raise ResultValidationError(
                 f"{_first_error(exc)}. Check the result shape in your assigned role guide"
             ) from exc
+        except ValueError as exc:
+            raise ResultValidationError(str(exc)) from exc
+
         payload_hash = _hash_payload(
             {
                 "intent": "result",
@@ -1338,13 +1341,11 @@ class A2AProtocol:
 def _validate(model: type[Any], payload: Any) -> Any:
     try:
         return model.model_validate(payload)
-    except (ValidationError, ValueError) as exc:
+    except ValidationError as exc:
         raise ProtocolError(InvalidParamsError(message=_first_error(exc))) from exc
 
 
-def _first_error(exc: ValidationError | ValueError) -> str:
-    if isinstance(exc, ValidationError):
-        first = exc.errors(include_input=False, include_context=False)[0]
-        location = ".".join(str(part) for part in first["loc"])
-        return f"{location}: {first['msg']}" if location else first["msg"]
-    return str(exc)
+def _first_error(exc: ValidationError) -> str:
+    first = exc.errors(include_input=False, include_context=False)[0]
+    location = ".".join(str(part) for part in first["loc"])
+    return f"{location}: {first['msg']}" if location else first["msg"]

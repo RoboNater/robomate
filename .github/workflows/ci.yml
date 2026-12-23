@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -27,7 +28,7 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy
-      #643: log the PowerShell build once per Linux test job for crash reports.
+      # #643: log the PowerShell build once per Linux test job for crash reports.
       - name: Log pwsh version
         run: |
           if command -v pwsh >/dev/null 2>&1; then
@@ -60,7 +61,7 @@ jobs:
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $scratch = New-Item -ItemType Directory (Join-Path $env.RUNNER_TEMP ([guid]::NewGuid()))
+          $scratch = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))
           $head = $env:PR_HEAD_SHA
           $base = $env:PR_BASE_SHA
           $headRepo = $env:PR_HEAD_REPO
@@ -238,6 +239,29 @@ jobs:
           git worktree remove --force $headTree
       - run: uv run --locked pytest -n auto
       # Each host verifies the whole matrix and that regeneration causes no drift.
+      - run: uv run --locked python dev/dependency-licenses.py --check
+      - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
+
+  # The same steps on native Windows. It also holds the stdio regression for
+  # #65, which cannot fail on Linux.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          # The minimum in pyproject.toml's required-version (#181).
+          version: "0.12.18"
+          enable-cache: true
+      - run: uv sync --locked --all-packages --dev --compile-bytecode
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked mypy
+      - *changed-tests
+      - *tool-install
+      - run: uv run --locked pytest -n auto
       - run: uv run --locked python dev/dependency-licenses.py --check
       - run: uv run --locked python dev/dependency-licenses.py --update && git diff --exit-code docs/
 

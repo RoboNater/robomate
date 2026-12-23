@@ -1,6 +1,6 @@
 """A2A discovery metadata for the hub."""
 
-from a2a.models import (
+from a2a.types import (
     AgentCapabilities,
     AgentCard,
     AgentSkill,

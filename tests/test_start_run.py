@@ -3175,7 +3175,7 @@ def test_supervise_does_not_count_orchestrator_from_previous_run(
 def test_opencode_v2_mcp_preflight_and_version_parsing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import run_common
+    import run_common  # type: ignore[import-not-found]
 
     assert run_common.parse_harness_version("opencode", "opencode v2.4.1") == "2.4.1"
     assert run_common.parse_harness_version("opencode", "1.19.5") == "1.19.5"

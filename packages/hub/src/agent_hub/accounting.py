@@ -71,6 +71,7 @@ class TokenRecord:
     estimated_credits: float = 0.0
     consecutive_failures: int = 0
     duration_ms: int = 0
+    ts: str | None = None
 
 
 @dataclass(slots=True)
@@ -126,6 +127,7 @@ class CallAccounting:
             self._wakeup.clear()
             if self._stop.is_set():
                 break
+            self.flush()
 
     def _write_batch(self, batch: list[dict[str, Any]]) -> bool:
         """Write a batch of call records to the database and optional JSONL.
@@ -243,6 +245,9 @@ class CallAccounting:
                         cache_write_tokens=fields["cache_write_tokens"],
                         model_name=fields.get("model"),
                     )
+
+                if not fields.get("ts"):
+                    fields["ts"] = utcnow_iso()
 
                 columns = ", ".join(fields)
                 placeholders = ", ".join(f":{name}" for name in fields)
