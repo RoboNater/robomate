@@ -2326,6 +2326,41 @@ async def test_submit_result_refuses_dirty_tracked_tree_and_ignores_untracked(
     assert res["status"] == "completed"
 
 
+async def test_submit_result_skips_workspace_checks_without_shas_or_completion(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, workspace, _head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    with pytest.raises(WorkerProtocolError) as exc_info:
+        await worker.submit_result(
+            task.id,
+            {
+                "outcome": "completed",
+                "summary": "Done",
+                "pr_url": "https://github.com/RoboNater/robomate/pull/949",
+            },
+        )
+    assert "head_sha" in exc_info.value.message
+    assert "not a commit" not in exc_info.value.message
+
+    (workspace / "work.txt").write_text("dirty\n", encoding="utf-8")
+    res = await worker.submit_result(
+        task.id,
+        ImplementerResult(
+            outcome=ImplementerOutcome.BLOCKED,
+            summary="Blocked",
+            blocker="waiting",
+            head_sha="f" * 40,
+            commits=["e" * 40],
+        ),
+    )
+    assert res["status"] == "failed"
+
+
 async def test_submit_result_accepts_pushed_head_and_commit_history(
     client: httpx.AsyncClient,
     worker_settings: WorkerSettings,
