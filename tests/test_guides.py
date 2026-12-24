@@ -1387,24 +1387,24 @@ def test_served_orchestrator_guide_forbids_asking_the_implementer_to_confirm_ci(
         "After a completed address task",
     )
     for fragment in (
-        "An ADDRESS assignment — and any other implementer assignment",
+        "An ADDRESS or other fix assignment never asks the implementer",
         "never asks the implementer to confirm CI results or to wait for CI",
-        "including asking it to verify a step or job for a platform only CI can run "
-        "at the next head",
+        "including verifying a step for a platform only CI can run "
+        "at the next head or returning its evidence from CI",
         "It says to submit with CI pending",
         "saying in the result whether CI was pending, passed, or had already failed at submission",
         "the reviewer confirms any CI evidence at the reviewed head",
         "The hub warns when an implementer assignment's instructions steer toward "
         "waiting for or confirming CI",
-        "that warning means drop the steering from later assignments, not repeat it",
+        "drop the steering from later assignments, not repeat it",
         'The neutral wording "Submit with CI pending; the reviewer confirms CI '
         'evidence." does not warn',
     ):
         assert fragment in address, f"ADDRESS paragraph missing {fragment!r}"
 
     for fragment in (
-        "an unfiltered run over the changed files, that unfiltered run listed "
-        "separately and without the filter",
+        "any unfiltered run over the changed files listed separately from filtered "
+        "acceptance commands, without the filter",
         "so the filter does not narrow it",
     ):
         assert fragment in text, f"orchestrator guide missing {fragment!r}"

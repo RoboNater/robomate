@@ -1437,8 +1437,8 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         address,
         (
             "never asks the implementer to confirm CI results or to wait for CI",
-            "including asking it to verify a step or job for a platform only CI can run "
-            "at the next head",
+            "including verifying a step for a platform only CI can run "
+            "at the next head or returning its evidence from CI",
             "It says to submit with CI pending",
             "the reviewer confirms any CI evidence at the reviewed head",
             "The hub warns when an implementer assignment's instructions steer toward "
@@ -1450,8 +1450,8 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
     assert_fragments(
         orchestrator,
         (
-            "an unfiltered run over the changed files, that unfiltered run listed "
-            "separately and without the filter, so the filter does not narrow it",
+            "any unfiltered run over the changed files listed separately from filtered "
+            "acceptance commands, without the filter, so the filter does not narrow it",
         ),
     )
     assert_fragments(
