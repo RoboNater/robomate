@@ -9,6 +9,12 @@ owns orchestration; you own only the task currently assigned to you.
 
 1. Call `join(name, role, ...)` once when the runtime starts, using the name and
    standing role (`implementer`, `reviewer`, or `worker`) the operator gave you.
+   When the operator gives you an operator-issued join grant (a short code or
+   `rbm-join:<hub_id>:<token>`, for example `join robomate with grant ABC123 as
+   bob, implementer`), pass it as `join_grant=...` and omit `hub=`. The bridge
+   redeems the single-use grant directly with the hub for an in-memory session
+   credential and binds only to that hub without reading the hub's bearer token
+   file.
    Report only capabilities, a model identifier, and an effort
    level you actually know; configured launcher values take precedence, and
    unknown identity fields must never be guessed. The `join` response includes
@@ -130,10 +136,27 @@ Use only the configured robomate MCP tools to reach the hub. Never import
 robomate packages, call the hub's HTTP or RPC routes, or run `robomate` CLI
 commands that require the hub token as a substitute.
 
-Start every task from fresh `origin/<default>` or the assigned SHA. Check
+Start every task from fresh `origin/<default>` or the assigned SHA, except when
+continuing existing work via workspace adoption or `start_from` below. Check
 `git status --porcelain --untracked-files=no` before changing anything; on
-uncommitted changes to tracked files, report `blocked`, never discard them.
-Untracked harness files are not uncommitted work. Fetch with `git fetch origin` before
+uncommitted changes to tracked files in a normal generated worktree or clone,
+report `blocked`, never discard them. Untracked harness files are not
+uncommitted work.
+- **Adopted live-session workspace (`workspace_kind: "adopted"`):** when `join`
+  returned `workspace_kind: "adopted"`, the operator authorized adopting this
+  live session's current checkout in place so existing prototype work can enter
+  the run's change request without restarting the harness. Do not report
+  `blocked` for the live session's own uncommitted tracked changes; create the
+  assigned run branch from the current HEAD (`git switch --no-track -c <branch>`)
+  to preserve existing commits and working-tree edits, commit the work on that
+  branch, and rebase/update against fresh `origin/<default>` as needed before
+  pushing.
+- **Explicit starting ref (`start_from`):** when an implementer assignment
+  carries `start_from` (a branch or commit SHA), branch from `start_from`
+  (`git switch --no-track -c <branch> <start_from>`) instead of
+  `origin/<default>`, after fetching `origin` if `start_from` is a remote ref.
+
+Fetch with `git fetch origin` before
 selecting the task's starting point; that refreshes `origin/<default>`. When
 the sandbox hides SSH keys (next paragraph), fetch the default branch over
 HTTPS instead (forge appendix) and treat the fetched `FETCH_HEAD` as the

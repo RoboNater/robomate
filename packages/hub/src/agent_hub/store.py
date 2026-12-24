@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 from collections import deque
@@ -61,6 +62,18 @@ from agent_hub_common import (
 )
 from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.compatibility import source_revision
+from agent_hub_common.grants import (
+    DEFAULT_GRANT_TTL_S,
+    MAX_GRANT_TTL_S,
+    MIN_GRANT_TTL_S,
+    generate_secure_secret,
+    generate_session_token,
+    generate_short_code,
+    hash_grant_secret,
+    hash_session_token,
+    parse_grant_token,
+    validate_start_from,
+)
 from pydantic import ValidationError
 
 from .activity import (
@@ -336,6 +349,28 @@ class InvalidPolicyError(StoreError):
     """Raised before an invalid create-once workflow policy is persisted."""
 
 
+class JoinGrantError(StoreError):
+    """Raised when redeeming a join grant fails with an actionable refusal (#809)."""
+
+    def __init__(self, code: str, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+        self.message = message
+
+
+@dataclass(frozen=True, slots=True)
+class GrantSessionRecord:
+    """In-memory session credential minted when an operator join grant is redeemed (#809)."""
+
+    grant_id: str
+    agent_name: str
+    standing_role: StandingRole
+    adopt_workspace: bool = False
+    start_from: str | None = None
+    allow_takeover: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class AgentRecord:
     name: str
@@ -355,10 +390,15 @@ class AgentRecord:
     model_source: ModelSource = ModelSource.UNKNOWN
     workspace_id: str | None = None
     # Where the agent works (M2 Step 7a, #244): the worktree path with kind
-    # `worktree`, or an explicit `HUB_WORKSPACE` clone path with kind `clone`.
+    # `worktree`, an explicit `HUB_WORKSPACE` clone path with kind `clone`, or
+    # an operator-authorized adopted checkout with kind `adopted` (#809).
     # NULL for rows written before v25.
     workspace_path: str | None = None
     workspace_kind: str | None = None
+    # How the agent joined (`bearer` or `grant`) and any starting ref carried
+    # from a join grant (#809). NULL for rows written before v40.
+    join_route: str | None = None
+    start_from: str | None = None
     # What the runtime reported, kept even when a configured `model` won (#77).
     declared_model: str = UNKNOWN
     # The peer address the hub saw at check-in and most recently (#126). An
@@ -401,6 +441,8 @@ class TaskRecord:
     # The run's branch `robomate/<hub>/<agent>/<label>` (M2 Step 7c, #315);
     # None until the first implementer assignment names it.
     branch: str | None = None
+    # Optional branch or SHA to branch from instead of origin/<default> (#809).
+    start_from: str | None = None
     # Transient redelivery marker (#326): True only when `await_assignment`
     # returns a task the caller already holds. Never persisted; `_task()`
     # always reads False and `get_state()` omits it. Additive metadata, so
@@ -497,6 +539,12 @@ def _agent(row: Row) -> AgentRecord:
         workspace_kind=str(row["workspace_kind"])
         if "workspace_kind" in keys and row["workspace_kind"] is not None
         else None,
+        join_route=str(row["join_route"])
+        if "join_route" in keys and row["join_route"] is not None
+        else None,
+        start_from=str(row["start_from"])
+        if "start_from" in keys and row["start_from"] is not None
+        else None,
         declared_model=row["declared_model"] or UNKNOWN,
         checkin_remote_addr=row["checkin_remote_addr"],
         last_remote_addr=row["last_remote_addr"],
@@ -568,6 +616,9 @@ def _task(row: Row) -> TaskRecord:
         if "statement_sha256" in keys and row["statement_sha256"] is not None
         else None,
         branch=str(row["branch"]) if "branch" in keys and row["branch"] is not None else None,
+        start_from=str(row["start_from"])
+        if "start_from" in keys and row["start_from"] is not None
+        else None,
         closeout_context=_json_object(row["closeout_context_json"])
         if "closeout_context_json" in keys
         else None,
@@ -1542,11 +1593,34 @@ class HubStore:
                         "workspace_id": agent.workspace_id,
                         "workspace_kind": agent.workspace_kind,
                         "workspace_path": agent.workspace_path,
+                        "join_route": agent.join_route,
+                        "start_from": agent.start_from,
                         "bridge": agent.bridge_source,
                     }
                 )
                 if agent.bridge_source is not None:
                     bridges[agent.name] = agent.bridge_source
+            join_grants = [
+                {
+                    "id": str(grow["id"]),
+                    "token_kind": str(grow["token_kind"]),
+                    "agent_name": str(grow["agent_name"]),
+                    "standing_role": str(grow["standing_role"]),
+                    "adopt_workspace": bool(grow["adopt_workspace"]),
+                    "start_from": grow["start_from"],
+                    "allow_takeover": bool(grow["allow_takeover"]),
+                    "created_at": str(grow["created_at"]),
+                    "expires_at": str(grow["expires_at"]),
+                    "redeemed_at": grow["redeemed_at"],
+                    "revoked_at": grow["revoked_at"],
+                }
+                for grow in connection.execute(
+                    "SELECT id, token_kind, agent_name, standing_role, adopt_workspace,"
+                    " start_from, allow_takeover, created_at, expires_at, redeemed_at,"
+                    " revoked_at FROM join_grant WHERE workflow_id = ? ORDER BY created_at, id",
+                    (workflow_id,),
+                ).fetchall()
+            ]
         # The orchestrator holds no task, so `agents` omits her; at the end of
         # the run her bridge is the one that fetched the guide text she acted
         # on (#814). Do not attribute a queued run's manifest to the previous
@@ -1614,6 +1688,7 @@ class HubStore:
             "robomate": robomate_manifest,
             "agents": agents,
             "bridges": bridges,
+            "join_grants": join_grants,
             "pr_url": pr_summary["pr_url"],
             "approved_sha": pr_summary["approved_sha"],
             "merged_sha": pr_summary["merged_sha"],
@@ -1876,7 +1951,8 @@ class HubStore:
             for row in connection.execute(
                 "SELECT name, standing_role, harness, harness_source, model, effort,"
                 " effort_source, status, current_task_id, last_heartbeat,"
-                " worker_instance_id FROM agent ORDER BY name"
+                " worker_instance_id, join_route, workspace_kind, start_from"
+                " FROM agent ORDER BY name"
             ):
                 assessed = assessment["agents"].get(row["name"], assessment["orchestrator"]) or {}
                 task_row = (
@@ -1918,8 +1994,31 @@ class HubStore:
                         "latest_note": note,
                         "latest_note_escaped": None if note is None else single_line(note),
                         "session_log": self._session_log_path(row["name"]),
+                        "join_route": row["join_route"],
+                        "workspace_kind": row["workspace_kind"],
+                        "start_from": row["start_from"],
                     }
                 )
+            active_join_grants = [
+                {
+                    "id": str(grow["id"]),
+                    "token_kind": str(grow["token_kind"]),
+                    "agent_name": str(grow["agent_name"]),
+                    "standing_role": str(grow["standing_role"]),
+                    "adopt_workspace": bool(grow["adopt_workspace"]),
+                    "start_from": grow["start_from"],
+                    "allow_takeover": bool(grow["allow_takeover"]),
+                    "created_at": str(grow["created_at"]),
+                    "expires_at": str(grow["expires_at"]),
+                }
+                for grow in connection.execute(
+                    "SELECT id, token_kind, agent_name, standing_role, adopt_workspace,"
+                    " start_from, allow_takeover, created_at, expires_at FROM join_grant"
+                    " WHERE redeemed_at IS NULL AND revoked_at IS NULL"
+                    " ORDER BY created_at, id"
+                ).fetchall()
+                if _parse_timestamp(str(grow["expires_at"])) > now
+            ]
             tasks = [
                 {
                     "id": row["id"],
@@ -2078,6 +2177,7 @@ class HubStore:
             # reads it from the hub instead of keeping its own copy.
             "idle_after_s": IDLE_AFTER_S,
             "orchestrator_activity": assessment["orchestrator"],
+            "active_join_grants": active_join_grants,
             "assessed_at": to_iso(now),
         }
 
@@ -3450,6 +3550,10 @@ class HubStore:
         pin_model: str | None = None,
         bridge_compatibility: Mapping[str, str | None] | None = None,
         bridge_source: Mapping[str, Any] | None = None,
+        join_route: str = "bearer",
+        start_from: str | None = None,
+        skip_claimant_check: bool = False,
+        adopted_info: Mapping[str, Any] | None = None,
     ) -> Any:
         """Register a worker, or re-admit a returning one on its own context.
 
@@ -3483,10 +3587,13 @@ class HubStore:
         if role_obj not in WORKER_STANDING_ROLES:
             allowed = ", ".join(r.value for r in WORKER_STANDING_ROLES)
             raise ValueError(f"standing_role must be one of {allowed} (got {standing_role!r})")
-        if workspace_kind not in (None, "worktree", "clone"):
+        if workspace_kind not in (None, "worktree", "clone", "adopted"):
             raise ValueError(
-                f"workspace_kind must be 'worktree' or 'clone' (got {workspace_kind!r})"
+                f"workspace_kind must be 'worktree', 'clone', or 'adopted' (got {workspace_kind!r})"
             )
+        if join_route not in ("bearer", "grant"):
+            raise ValueError(f"join_route must be 'bearer' or 'grant' (got {join_route!r})")
+        clean_start_from = validate_start_from(start_from) if start_from is not None else None
         now = self._now_iso()
         instance_id = worker_instance_id or uuid4().hex
         bridge_source_json = json.dumps(dict(bridge_source)) if bridge_source else None
@@ -3557,6 +3664,8 @@ class HubStore:
                 profile.workspace_id,
                 workspace_path,
                 workspace_kind,
+                join_route,
+                clean_start_from,
                 profile.declared_model,
                 remote_addr,
                 remote_addr,
@@ -3572,12 +3681,12 @@ class HubStore:
                     "INSERT INTO agent (name, status, context_id, last_seen, worker_instance_id,"
                     " last_heartbeat, capabilities_json,"
                     " harness, harness_version, provider, model, model_source, workspace_id,"
-                    " workspace_path, workspace_kind,"
+                    " workspace_path, workspace_kind, join_route, start_from,"
                     " declared_model, checkin_remote_addr, last_remote_addr,"
                     " standing_role, harness_source, effort, effort_source,"
                     " bridge_source_json)"
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-                    " ?, ?)",
+                    " ?, ?, ?, ?)",
                     (
                         name,
                         AgentStatus.IDLE.value,
@@ -3616,7 +3725,7 @@ class HubStore:
                     and previous in (AgentStatus.IDLE, AgentStatus.BUSY)
                     and bool(previous_instance)
                 ) or current is not None
-                if reclaim and not pending and claimant is not None:
+                if reclaim and not pending and not skip_claimant_check and claimant is not None:
                     _require_matching_claimant(row, profile, claimant)
                 if takeover and current is not None:
                     open_task = self._require_task(connection, current)
@@ -3634,6 +3743,7 @@ class HubStore:
                         "run_id": open_task.run_id,
                         "statement_sha256": open_task.statement_sha256,
                         "branch": open_task.branch,
+                        "start_from": open_task.start_from,
                         "closeout_context": open_task.closeout_context,
                     }
                 connection.execute(
@@ -3641,7 +3751,8 @@ class HubStore:
                     " last_heartbeat = ?, last_progress_at = ?, current_task_id = ?,"
                     " capabilities_json = ?, harness = ?, harness_version = ?, provider = ?,"
                     " model = ?, model_source = ?, workspace_id = ?,"
-                    " workspace_path = ?, workspace_kind = ?, declared_model = ?,"
+                    " workspace_path = ?, workspace_kind = ?, join_route = ?, start_from = ?,"
+                    " declared_model = ?,"
                     " checkin_remote_addr = ?, last_remote_addr = ?,"
                     " standing_role = ?, harness_source = ?, effort = ?, effort_source = ?,"
                     " bridge_source_json = ?, replacement_json = NULL"
@@ -3686,7 +3797,12 @@ class HubStore:
                     "worker_instance_id": instance_id,
                     "takeover": takeover,
                     "reattached_task_id": reattached["task_id"] if reattached else None,
-                },
+                    "join_route": join_route,
+                }
+                | ({"workspace_kind": workspace_kind} if workspace_kind is not None else {})
+                | ({"workspace_path": workspace_path} if workspace_path is not None else {})
+                | ({"start_from": clean_start_from} if clean_start_from is not None else {})
+                | ({"adopted": dict(adopted_info)} if adopted_info else {}),
                 checkin_workflow_id,
             )
             # Loss is provisional until this collection finalizes. Rejoining
@@ -4043,6 +4159,7 @@ class HubStore:
         lease_min: float = DEFAULT_LEASE_MIN,
         pr_head_sha: str | None = None,
         source_event_id: int | None = None,
+        start_from: str | None = None,
     ) -> TaskRecord:
         """Create a task for an idle agent and unblock its pending wait.
 
@@ -4065,11 +4182,26 @@ class HubStore:
                 "pr_head_sha must be a 40-character hex commit SHA; copy the assigned PR/MR "
                 "head from the forge"
             )
+        clean_start_from: str | None = None
+        if start_from is not None:
+            if role != TaskRole.IMPLEMENTER.value:
+                raise ValueError(
+                    "start_from is only valid for implementer tasks; omit it for other roles"
+                )
+            clean_start_from = validate_start_from(start_from)
         head = None if pr_head_sha is None else pr_head_sha.lower()
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             task = self._assign_task(
-                connection, agent, role, title, instructions, lease_min, head, source_event_id
+                connection,
+                agent,
+                role,
+                title,
+                instructions,
+                lease_min,
+                head,
+                source_event_id,
+                start_from=clean_start_from,
             )
             context_id = self._task_context_id(connection, task)
         self.signals.notify(context_key(context_id))
@@ -4085,6 +4217,8 @@ class HubStore:
         lease_min: float,
         head: str | None,
         source_event_id: int | None,
+        *,
+        start_from: str | None = None,
     ) -> TaskRecord:
         """Assign under the caller's write lock, including operator-created successors."""
         now_moment = self._now()
@@ -4134,8 +4268,24 @@ class HubStore:
         }
         if statement_sha256 is not None:
             assignment_metadata[MetaKeys.STATEMENT_SHA256] = str(statement_sha256)
+        effective_start_from = start_from
+        if effective_start_from is None and role == TaskRole.IMPLEMENTER.value:
+            # Carry a join-grant's `start_from` ref onto the run's first
+            # implementer task when Alice did not supply one explicitly (#809).
+            prior_impl = connection.execute(
+                "SELECT 1 FROM task WHERE workflow_id = ? AND role = ? LIMIT 1",
+                (workflow_id, TaskRole.IMPLEMENTER.value),
+            ).fetchone()
+            if prior_impl is None:
+                arow = connection.execute(
+                    "SELECT start_from FROM agent WHERE name = ?", (agent,)
+                ).fetchone()
+                if arow is not None and arow["start_from"]:
+                    effective_start_from = str(arow["start_from"])
         if branch is not None:
             assignment_metadata[MetaKeys.BRANCH] = branch
+        if effective_start_from is not None:
+            assignment_metadata[MetaKeys.START_FROM] = effective_start_from
         if head is not None:
             assignment_metadata[MetaKeys.PR_HEAD_SHA] = head
         lease_cap_min = self._max_task_lease_min(connection, workflow_id)
@@ -4197,6 +4347,7 @@ class HubStore:
                     instructions,
                     effective_lease_min * 60,
                     head,
+                    effective_start_from,
                 )
                 stored = (
                     task.workflow_id,
@@ -4206,6 +4357,7 @@ class HubStore:
                     (task.closeout_context or {}).get("original_instructions", task.instructions),
                     task.lease_duration_s,
                     task.pr_head_sha,
+                    task.start_from,
                 )
                 if requested == stored:
                     return task
@@ -4280,9 +4432,9 @@ class HubStore:
         task_id = uuid4().hex
         connection.execute(
             "INSERT INTO task (id, workflow_id, assignee, role, title, instructions, state,"
-            " lease_expires, lease_duration_s, created, updated, pr_head_sha, source_event_id,"
-            " closeout_context_json)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " lease_expires, lease_duration_s, created, updated, pr_head_sha, start_from,"
+            " source_event_id, closeout_context_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 workflow_id,
@@ -4296,6 +4448,7 @@ class HubStore:
                 now,
                 now,
                 head,
+                effective_start_from,
                 source_event_id,
                 json.dumps(context, ensure_ascii=True) if context is not None else None,
             ),
@@ -5723,21 +5876,28 @@ class HubStore:
         claimant: Claimant | None = None,
         superseding: bool = False,
         bridge_source: Mapping[str, Any] | None = None,
+        join_route: str = "bearer",
+        start_from: str | None = None,
+        skip_claimant_check: bool = False,
     ) -> None:
         """Record the joined role/profile in the existing agent columns, without a worker event.
 
         Orchestrator liveness and stalls use the separate session tracker, not
         the worker heartbeat/assignment lifecycle. `workspace_path`/`kind`
-        (M2 Step 7a, #244) record the orchestrator's worktree (`worktree`) or
-        explicit clone (`clone`); None leaves a legacy row without one.
+        (M2 Step 7a, #244; widened for 'adopted' in #809) record the
+        orchestrator's worktree (`worktree`), explicit clone (`clone`), or
+        adopted checkout (`adopted`); None leaves a legacy row without one.
         `bridge_source` records where the joining bridge said its code came
         from (#814).
         """
         name = validate_agent_name(name)
-        if workspace_kind not in (None, "worktree", "clone"):
+        if workspace_kind not in (None, "worktree", "clone", "adopted"):
             raise ValueError(
-                f"workspace_kind must be 'worktree' or 'clone' (got {workspace_kind!r})"
+                f"workspace_kind must be 'worktree', 'clone', or 'adopted' (got {workspace_kind!r})"
             )
+        if join_route not in ("bearer", "grant"):
+            raise ValueError(f"join_route must be 'bearer' or 'grant' (got {join_route!r})")
+        clean_start_from = validate_start_from(start_from) if start_from is not None else None
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT * FROM agent WHERE name = ?", (name,)).fetchone()
@@ -5745,7 +5905,7 @@ class HubStore:
                 raise DuplicateAgentError(f"agent {name} is already registered as a worker")
             # The seat is shared across orchestrator names. Check its durable holder
             # before updating the role, including after the dispatcher restarts (#523).
-            if claimant is not None:
+            if claimant is not None and not skip_claimant_check:
                 holder = _joined_orchestrator_row(connection)
                 if holder is not None and (superseding or self._live_row(connection) is not None):
                     _require_matching_claimant(holder, profile, claimant)
@@ -5778,6 +5938,8 @@ class HubStore:
                 },
                 "workspace_path": workspace_path,
                 "workspace_kind": workspace_kind,
+                "join_route": join_route,
+                "start_from": clean_start_from,
                 "bridge_source_json": (json.dumps(dict(bridge_source)) if bridge_source else None),
             }
             if row is None:
@@ -5800,13 +5962,391 @@ class HubStore:
                 EventKind.AGENT_CHECKED_IN,
                 {"agent": name}
                 | _profile_fields(profile, StandingRole.ORCHESTRATOR)
-                | {"worker_instance_id": session, "superseding": superseding},
+                | {
+                    "worker_instance_id": session,
+                    "superseding": superseding,
+                    "join_route": join_route,
+                }
+                | ({"workspace_kind": workspace_kind} if workspace_kind is not None else {})
+                | ({"workspace_path": workspace_path} if workspace_path is not None else {}),
                 checkin_workflow_id,
             )
 
             from .closeout import remember
 
             remember(self, connection)
+
+    # -- join grants (#809) -------------------------------------------------
+
+    def create_join_grant(
+        self,
+        agent_name: str,
+        standing_role: StandingRole | str,
+        *,
+        secure: bool = False,
+        ttl_s: int = DEFAULT_GRANT_TTL_S,
+        adopt_workspace: bool = False,
+        start_from: str | None = None,
+        allow_takeover: bool = False,
+    ) -> dict[str, Any]:
+        """Mint one operator-issued, single-use, expiring join grant (#809)."""
+
+        clean_name = validate_agent_name(agent_name.strip())
+        try:
+            role_obj = (
+                StandingRole(standing_role.strip().lower())
+                if isinstance(standing_role, str)
+                else standing_role
+            )
+        except ValueError as exc:
+            allowed = ", ".join(r.value for r in StandingRole)
+            raise ValueError(
+                f"standing_role must be one of {allowed} (got {standing_role!r})"
+            ) from exc
+        if isinstance(ttl_s, bool) or not isinstance(ttl_s, int):
+            raise ValueError("ttl_s must be an integer number of seconds")
+        if ttl_s < MIN_GRANT_TTL_S or ttl_s > MAX_GRANT_TTL_S:
+            raise ValueError(
+                f"ttl_s must be between {MIN_GRANT_TTL_S} and {MAX_GRANT_TTL_S} (got {ttl_s})"
+            )
+        clean_start_from = validate_start_from(start_from) if start_from is not None else None
+        if clean_start_from is not None and role_obj is StandingRole.ORCHESTRATOR:
+            raise ValueError("start_from cannot be set on an orchestrator grant")
+
+        now_moment = self._now()
+        created_at = to_iso(now_moment)
+        expires_at = to_iso(now_moment + timedelta(seconds=ttl_s))
+        token_kind = "secure" if secure else "short"
+
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            live = self._live_row(connection)
+            workflow_id = str(live["id"]) if live is not None else None
+            secret = ""
+            grant_id = ""
+            for _ in range(8):
+                grant_id = uuid4().hex[:8]
+                secret = generate_secure_secret() if secure else generate_short_code()
+                secret_hash = hash_grant_secret(secret)
+                try:
+                    connection.execute(
+                        "INSERT INTO join_grant ("
+                        "id, secret_hash, token_kind, agent_name, standing_role,"
+                        " adopt_workspace, start_from, allow_takeover, created_at,"
+                        " expires_at, workflow_id"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            grant_id,
+                            secret_hash,
+                            token_kind,
+                            clean_name,
+                            role_obj.value,
+                            1 if adopt_workspace else 0,
+                            clean_start_from,
+                            1 if allow_takeover else 0,
+                            created_at,
+                            expires_at,
+                            workflow_id,
+                        ),
+                    )
+                    break
+                except sqlite3.IntegrityError:
+                    continue
+            else:  # pragma: no cover - collision across 8 tries is negligible
+                raise StoreError("could not allocate a unique join grant code; retry")
+
+        return {
+            "grant_id": grant_id,
+            "secret": secret,
+            "token_kind": token_kind,
+            "agent_name": clean_name,
+            "standing_role": role_obj.value,
+            "adopt_workspace": bool(adopt_workspace),
+            "start_from": clean_start_from,
+            "allow_takeover": bool(allow_takeover),
+            "created_at": created_at,
+            "expires_at": expires_at,
+            "ttl_s": ttl_s,
+            "workflow_id": workflow_id,
+        }
+
+    def list_join_grants(self, *, include_inactive: bool = False) -> list[dict[str, Any]]:
+        """List join grants with computed status; never returns raw secrets or hashes."""
+
+        now = self._now()
+        with database(self.path) as connection:
+            rows = connection.execute(
+                "SELECT id, token_kind, agent_name, standing_role, adopt_workspace,"
+                " start_from, allow_takeover, created_at, expires_at, redeemed_at,"
+                " redeemed_remote_addr, revoked_at, workflow_id"
+                " FROM join_grant ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            if row["revoked_at"] is not None:
+                status = "revoked"
+            elif row["redeemed_at"] is not None:
+                status = "redeemed"
+            elif _parse_timestamp(str(row["expires_at"])) <= now:
+                status = "expired"
+            else:
+                status = "active"
+            if not include_inactive and status != "active":
+                continue
+            items.append(
+                {
+                    "grant_id": str(row["id"]),
+                    "status": status,
+                    "token_kind": str(row["token_kind"]),
+                    "agent_name": str(row["agent_name"]),
+                    "standing_role": str(row["standing_role"]),
+                    "adopt_workspace": bool(row["adopt_workspace"]),
+                    "start_from": row["start_from"],
+                    "allow_takeover": bool(row["allow_takeover"]),
+                    "created_at": str(row["created_at"]),
+                    "expires_at": str(row["expires_at"]),
+                    "redeemed_at": row["redeemed_at"],
+                    "revoked_at": row["revoked_at"],
+                }
+            )
+        return items
+
+    def revoke_join_grant(self, grant_id_or_code: str) -> dict[str, Any]:
+        """Revoke an unredeemed join grant by grant_id or by its raw grant token."""
+
+        target = grant_id_or_code.strip()
+        if not target:
+            raise ValueError("grant identifier must not be empty")
+        candidate_hash: str | None = None
+        with suppress(ValueError):
+            candidate_hash = hash_grant_secret(parse_grant_token(target).secret)
+
+        now_iso = self._now_iso()
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT * FROM join_grant WHERE id = ?", (target,)).fetchone()
+            if row is None and candidate_hash is not None:
+                row = connection.execute(
+                    "SELECT * FROM join_grant WHERE secret_hash = ?", (candidate_hash,)
+                ).fetchone()
+            if row is None:
+                raise NotFoundError(f"unknown join grant {target!r}")
+            if row["redeemed_at"] is not None:
+                raise ConflictError(
+                    f"join grant {row['id']} was already redeemed at {row['redeemed_at']}"
+                )
+            already_revoked = row["revoked_at"] is not None
+            revoked_at = str(row["revoked_at"]) if already_revoked else now_iso
+            if not already_revoked:
+                connection.execute(
+                    "UPDATE join_grant SET revoked_at = ? WHERE id = ?",
+                    (revoked_at, row["id"]),
+                )
+        return {
+            "grant_id": str(row["id"]),
+            "agent_name": str(row["agent_name"]),
+            "standing_role": str(row["standing_role"]),
+            "revoked": True,
+            "already_revoked": already_revoked,
+            "revoked_at": revoked_at,
+        }
+
+    def redeem_join_grant(
+        self,
+        secret: str,
+        agent_name: str,
+        standing_role: str,
+        *,
+        takeover: bool = False,
+        remote_addr: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically validate and consume a single-use join grant, returning a session token.
+
+        Runs inside `BEGIN IMMEDIATE` so concurrent double redemptions are
+        serialized by SQLite and at most one caller receives a session credential.
+        """
+
+        try:
+            clean_name = validate_agent_name(agent_name.strip())
+        except ValueError as exc:
+            raise JoinGrantError("invalid_grant", 400, str(exc)) from exc
+        try:
+            role_obj = StandingRole(standing_role.strip().lower())
+        except ValueError as exc:
+            allowed = ", ".join(r.value for r in StandingRole)
+            raise JoinGrantError(
+                "invalid_grant",
+                400,
+                f"role must be one of {allowed}; use the standing role minted in the grant",
+            ) from exc
+
+        secret_hash = hash_grant_secret(secret)
+        now_moment = self._now()
+        now_iso = to_iso(now_moment)
+
+        def _audit_refusal(connection: Connection, grant_id: str | None, code: str) -> None:
+            connection.execute(
+                "INSERT INTO rpc_audit (ts, actor, session, method, outcome)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (now_iso, clean_name, grant_id, "join_grant.redeem", f"refused:{code}"),
+            )
+
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM join_grant WHERE secret_hash = ?", (secret_hash,)
+            ).fetchone()
+            if row is None:
+                raise JoinGrantError(
+                    "unknown_grant",
+                    404,
+                    "join grant is not valid for this hub; check the code or ask the operator "
+                    "to mint a new grant with robomate grant",
+                )
+            grant_id = str(row["id"])
+            if row["revoked_at"] is not None:
+                _audit_refusal(connection, grant_id, "grant_revoked")
+                raise JoinGrantError(
+                    "grant_revoked",
+                    403,
+                    "join grant has been revoked; ask the operator to mint a new grant "
+                    "with robomate grant",
+                )
+            if row["redeemed_at"] is not None:
+                _audit_refusal(connection, grant_id, "grant_reused")
+                raise JoinGrantError(
+                    "grant_reused",
+                    403,
+                    "join grant has already been redeemed; each grant is single-use — "
+                    "ask the operator to mint a new grant with robomate grant",
+                )
+            if _parse_timestamp(str(row["expires_at"])) <= now_moment:
+                _audit_refusal(connection, grant_id, "grant_expired")
+                raise JoinGrantError(
+                    "grant_expired",
+                    403,
+                    "join grant has expired; ask the operator to mint a new grant "
+                    "with robomate grant",
+                )
+            name_matches = str(row["agent_name"]) == clean_name
+            role_matches = str(row["standing_role"]) == role_obj.value
+            if not name_matches or not role_matches:
+                _audit_refusal(connection, grant_id, "grant_scope_mismatch")
+                if not name_matches and not role_matches:
+                    what = "agent name and standing role"
+                elif not name_matches:
+                    what = "agent name"
+                else:
+                    what = "standing role"
+                raise JoinGrantError(
+                    "grant_scope_mismatch",
+                    403,
+                    f"join grant does not match the requested {what}; pass the exact name and "
+                    "role the operator minted the grant for, or ask the operator for a new grant",
+                )
+
+            existing = connection.execute(
+                "SELECT status, standing_role, worker_instance_id FROM agent WHERE name = ?",
+                (clean_name,),
+            ).fetchone()
+            if existing is not None:
+                existing_role = str(existing["standing_role"])
+                if (existing_role == StandingRole.ORCHESTRATOR.value) != (
+                    role_obj is StandingRole.ORCHESTRATOR
+                ):
+                    _audit_refusal(connection, grant_id, "role_conflict")
+                    raise JoinGrantError(
+                        "role_conflict",
+                        409,
+                        f"agent {clean_name} is already registered as {existing_role}; "
+                        "ask the operator to mint a grant for a different agent name",
+                    )
+                is_live = existing["status"] in (
+                    AgentStatus.IDLE.value,
+                    AgentStatus.BUSY.value,
+                ) and bool(existing["worker_instance_id"])
+                if is_live and not takeover:
+                    _audit_refusal(connection, grant_id, "agent_already_live")
+                    raise JoinGrantError(
+                        "agent_already_live",
+                        409,
+                        f"agent {clean_name} already has a live instance; confirm with the "
+                        "operator before retrying with takeover=True, or ask the operator to "
+                        "mint a grant for a different agent name",
+                    )
+
+            live_wf = self._live_row(connection)
+            workflow_id = str(live_wf["id"]) if live_wf is not None else None
+            updated = connection.execute(
+                "UPDATE join_grant SET redeemed_at = ?, redeemed_remote_addr = ?,"
+                " workflow_id = COALESCE(workflow_id, ?)"
+                " WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL",
+                (now_iso, remote_addr, workflow_id, grant_id),
+            )
+            if updated.rowcount != 1:  # pragma: no cover - guarded by BEGIN IMMEDIATE
+                raise JoinGrantError(
+                    "grant_reused",
+                    403,
+                    "join grant has already been redeemed; each grant is single-use — "
+                    "ask the operator to mint a new grant with robomate grant",
+                )
+            session_token = generate_session_token()
+            session_hash = hash_session_token(session_token)
+            connection.execute(
+                "INSERT INTO grant_session ("
+                "token_hash, grant_id, agent_name, standing_role,"
+                " adopt_workspace, start_from, allow_takeover, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    session_hash,
+                    grant_id,
+                    clean_name,
+                    role_obj.value,
+                    int(row["adopt_workspace"]),
+                    row["start_from"],
+                    int(row["allow_takeover"]),
+                    now_iso,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO rpc_audit (ts, actor, session, method, outcome)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (now_iso, clean_name, grant_id, "join_grant.redeem", "ok"),
+            )
+
+        return {
+            "session_token": session_token,
+            "grant_id": grant_id,
+            "agent_name": clean_name,
+            "standing_role": role_obj.value,
+            "adopt_workspace": bool(row["adopt_workspace"]),
+            "start_from": row["start_from"],
+            "allow_takeover": bool(row["allow_takeover"]),
+        }
+
+    def verify_grant_session(self, token: str) -> GrantSessionRecord | None:
+        """Look up an active in-memory session credential by its SHA-256 hash."""
+
+        if not token:
+            return None
+        token_hash = hash_session_token(token)
+        with database(self.path) as connection:
+            row = connection.execute(
+                "SELECT grant_id, agent_name, standing_role, adopt_workspace,"
+                " start_from, allow_takeover"
+                " FROM grant_session WHERE token_hash = ? AND revoked_at IS NULL",
+                (token_hash,),
+            ).fetchone()
+        if row is None:
+            return None
+        return GrantSessionRecord(
+            grant_id=str(row["grant_id"]),
+            agent_name=str(row["agent_name"]),
+            standing_role=StandingRole(str(row["standing_role"])),
+            adopt_workspace=bool(row["adopt_workspace"]),
+            start_from=row["start_from"],
+            allow_takeover=bool(row["allow_takeover"]),
+        )
 
     def joined_orchestrator(self) -> AgentRecord | None:
         """Return the durable session identity of the last explicit orchestrator join."""
@@ -6523,7 +7063,7 @@ def _claimant_mismatches(row: Row, profile: AgentProfile, claimant: Claimant) ->
 
     mismatches: list[str] = []
     kind = row["workspace_kind"]
-    if kind == "worktree" and row["workspace_path"]:
+    if kind in ("worktree", "adopted") and row["workspace_path"]:
         held = row["workspace_path"]
         if claimant.bridge_path is None or not _path_within(claimant.bridge_path, held):
             mismatches.append(

@@ -6667,3 +6667,318 @@ def test_version_outside_checkout(tmp_path: Path) -> None:
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, encoding="utf-8")
         expected += f" ({sha.strip()})"
     assert result.stdout.strip() == expected
+
+
+def test_join_grant_cli_single_hub_auto_select_and_unbound_mcp_join(
+    repository: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    """#809: single live hub auto-selects from outside checkout, mints <=6-char code & phrase."""
+
+    root, env = repository
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    hub = start(root, env, "--name", "alpha")
+    try:
+        info = await_hub(root, hub)
+        await_registry(env, lambda found: any(e.get("hub_id") == info["hub_id"] for e in found))
+
+        # 1. Operator credential is required to mint.
+        no_op_env = env | {"ROBOMATE_OPERATOR_TOKEN_FILE": str(tmp_path / "missing-op-token")}
+        refused_op = _run_cli(
+            [CLI, "grant", "--name", "bob", "--role", "implementer"],
+            cwd=outside,
+            env=no_op_env,
+            capture_output=True,
+        )
+        assert refused_op.returncode != 0
+
+        # 2. Single live hub resolves automatically from an unrelated directory without --hub.
+        minted = _run_cli(
+            [CLI, "grant", "--name", "bob", "--role", "implementer"],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+        )
+        assert minted.returncode == 0, minted.stderr
+        assert "Hub: alpha" in minted.stdout
+        assert "join robomate with grant " in minted.stdout
+        assert " as bob, implementer" in minted.stdout
+
+        # Mint another grant in JSON mode to inspect exact code & phrase, list, status, revoke.
+        minted_json = _run_cli(
+            [CLI, "grant", "--name", "bob", "--role", "implementer", "--json"],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+        )
+        assert minted_json.returncode == 0, minted_json.stderr
+        payload = json.loads(minted_json.stdout)
+        code = payload["grant"]
+        assert len(code) <= 6 and code.isalnum()
+        assert payload["join_phrase"] == f"join robomate with grant {code} as bob, implementer"
+
+        listed = _run_cli(
+            [CLI, "grant", "--list", "--json"], cwd=outside, env=env, capture_output=True
+        )
+        assert listed.returncode == 0, listed.stderr
+        active = json.loads(listed.stdout)
+        assert any(item["grant_id"] == payload["grant_id"] for item in active)
+        assert code not in listed.stdout  # secrets are never listed
+
+        status_out = _run_cli(
+            [CLI, "status", "--hub", "alpha"], cwd=outside, env=env, capture_output=True
+        )
+        assert status_out.returncode == 0, status_out.stderr
+        assert "Active join grants:" in status_out.stdout
+
+        # Revoke a separate grant and verify it is refused on join.
+        to_revoke = json.loads(
+            _run_cli(
+                [CLI, "grant", "--name", "eve", "--role", "reviewer", "--json"],
+                cwd=outside,
+                env=env,
+                capture_output=True,
+            ).stdout
+        )
+        revoked = _run_cli(
+            [CLI, "grant", "--revoke", to_revoke["grant_id"]],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+        )
+        assert revoked.returncode == 0, revoked.stderr
+        assert "Revoked join grant" in revoked.stdout
+
+        # 3. Unbound robomate mcp bridge (no --allow-hub-selection, no pin) joins with grant.
+        worker_env = {
+            key: value
+            for key, value in env.items()
+            if not key.startswith(("ROBOMATE_HUB_", "ROBOMATE_TOKEN"))
+            and key not in ("AGENT_NAME", "ROBOMATE_OPERATOR_TOKEN_FILE")
+        }
+        with _mcp_worker_bridge(outside, worker_env) as call:
+            # Revoked grant is refused.
+            bad = call(
+                "join",
+                {"name": "eve", "role": "reviewer", "join_grant": to_revoke["grant"]},
+            )
+            assert bad.get("isError") is True
+            assert "revoked" in bad["content"][0]["text"].lower()
+
+            # Valid short grant succeeds and binds only to alpha without exposing bearer token.
+            joined = call(
+                "join",
+                {"name": "bob", "role": "implementer", "join_grant": code},
+            )
+            assert not joined.get("isError"), joined
+            joined_body = json.loads(joined["content"][0]["text"])
+            assert joined_body["status"] == "registered"
+            assert joined_body["join_route"] == "grant"
+            assert joined_body["hub"]["name"] == "alpha"
+
+            who = call("whoami", {})
+            assert not who.get("isError"), who
+            who_body = json.loads(who["content"][0]["text"])
+            assert who_body["joined"] is True
+            assert who_body["join_route"] == "grant"
+            assert who_body["token_file"] is None
+
+        # 4. Reusing the consumed grant on a fresh unbound bridge is refused, and
+        #    join(hub=...) without a grant stays refused (#526).
+        with _mcp_worker_bridge(outside, worker_env) as call:
+            reused = call(
+                "join",
+                {"name": "bob", "role": "implementer", "join_grant": code},
+            )
+            assert reused.get("isError") is True
+            assert "already been redeemed" in reused["content"][0]["text"].lower()
+
+            no_grant = call("join", {"name": "bob", "role": "implementer", "hub": "alpha"})
+            assert no_grant.get("isError") is True
+            assert "this robomate bridge has no hub" in no_grant["content"][0]["text"]
+
+        stop(root, env, hub)
+    finally:
+        if hub.poll() is None:
+            hub.terminate()
+            hub.wait(timeout=PROCESS_EXIT_TIMEOUT_S)
+
+
+def test_join_grant_cli_multiple_hubs_numbered_selection_and_secure_alias(
+    repository: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    """#809: multiple live hubs print one-per-line numbered list; -n N and join-grant --secure."""
+
+    root, env = repository
+    wt_b = tmp_path / "wt-beta"
+    wt_c = tmp_path / "wt-gamma"
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(wt_b), "origin/main"], cwd=root, check=True
+    )
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(wt_c), "origin/main"], cwd=root, check=True
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    hub_a = start(root, env, "--name", "hub-alpha")
+    hub_b = start(wt_b, env, "--name", "hub-beta")
+    hub_c = start(wt_c, env, "--name", "hub-gamma")
+    hubs = [(root, hub_a), (wt_b, hub_b), (wt_c, hub_c)]
+    try:
+        info_a = await_hub(root, hub_a)
+        info_b = await_hub(wt_b, hub_b)
+        info_c = await_hub(wt_c, hub_c)
+        expected_ids = {info_a["hub_id"], info_b["hub_id"], info_c["hub_id"]}
+        await_registry(
+            env, lambda found: expected_ids <= {e.get("hub_id") for e in found if e.get("pid")}
+        )
+
+        # 1. Ambiguous bare `robomate grant` lists all 3 live hubs one per line with ls hint.
+        ambiguous = _run_cli(
+            [CLI, "grant", "--name", "bob", "--role", "implementer"],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+        )
+        assert ambiguous.returncode != 0
+        lines = [line.strip() for line in ambiguous.stderr.splitlines() if line.strip()]
+        assert "There are currently 3 live hubs:" in lines
+        assert "1. hub-alpha" in lines
+        assert "2. hub-beta" in lines
+        assert "3. hub-gamma" in lines
+        assert "Use 'robomate ls' for more details." in lines
+
+        # 2. Numeric selection `-n 2` selects hub-beta without a hub ID.
+        short_b = _run_cli(
+            [CLI, "grant", "-n", "2", "--name", "bob", "--role", "implementer", "--json"],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+        )
+        assert short_b.returncode == 0, short_b.stderr
+        short_payload = json.loads(short_b.stdout)
+        assert short_payload["hub_id"] == info_b["hub_id"]
+        assert short_payload["hub_name"] == "hub-beta"
+        assert len(short_payload["grant"]) <= 6
+
+        # 3. `robomate join-grant --secure -n 2` mints a self-locating UUID-style grant.
+        secure_b = _run_cli(
+            [
+                CLI,
+                "join-grant",
+                "--secure",
+                "-n",
+                "2",
+                "--name",
+                "charlie",
+                "--role",
+                "reviewer",
+                "--json",
+            ],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+        )
+        assert secure_b.returncode == 0, secure_b.stderr
+        secure_payload = json.loads(secure_b.stdout)
+        assert secure_payload["token_kind"] == "secure"
+        assert secure_payload["grant"].startswith(f"rbm-join:{info_b['hub_id']}:")
+        assert len(secure_payload["grant"]) > 40
+
+        # 4. Unbound MCP bridges join hub-beta via both the short code and secure token.
+        worker_env = {
+            key: value
+            for key, value in env.items()
+            if not key.startswith(("ROBOMATE_HUB_", "ROBOMATE_TOKEN"))
+            and key not in ("AGENT_NAME", "ROBOMATE_OPERATOR_TOKEN_FILE")
+        }
+        with _mcp_worker_bridge(outside, worker_env) as call:
+            joined_bob = call(
+                "join",
+                {"name": "bob", "role": "implementer", "join_grant": short_payload["grant"]},
+            )
+            assert not joined_bob.get("isError"), joined_bob
+            assert json.loads(joined_bob["content"][0]["text"])["hub"]["name"] == "hub-beta"
+
+        with _mcp_worker_bridge(outside, worker_env) as call:
+            joined_charlie = call(
+                "join",
+                {"name": "charlie", "role": "reviewer", "join_grant": secure_payload["grant"]},
+            )
+            assert not joined_charlie.get("isError"), joined_charlie
+            assert json.loads(joined_charlie["content"][0]["text"])["hub"]["name"] == "hub-beta"
+
+        for checkout, proc in hubs:
+            stop(checkout, env, proc)
+    finally:
+        for _checkout, proc in hubs:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=PROCESS_EXIT_TIMEOUT_S)
+
+
+def test_join_grant_cli_adopt_workspace_and_start_from_end_to_end(
+    repository: tuple[Path, dict[str, str]], tmp_path: Path
+) -> None:
+    """#809: --adopt-workspace adopts live session checkout in place with uncommitted work."""
+
+    root, env = repository
+    proto_wt = tmp_path / "live-proto"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "proto/live", str(proto_wt), "origin/main"],
+        cwd=root,
+        check=True,
+    )
+    (proto_wt / "README.md").write_text("uncommitted prototype edit\n", encoding="utf-8")
+
+    hub = start(root, env, "--name", "adopt-e2e")
+    try:
+        info = await_hub(root, hub)
+        await_registry(env, lambda found: any(e.get("hub_id") == info["hub_id"] for e in found))
+
+        minted = _run_cli(
+            [
+                CLI,
+                "grant",
+                "--name",
+                "bob",
+                "--role",
+                "implementer",
+                "--adopt-workspace",
+                "--start-from",
+                "proto/live",
+                "--json",
+            ],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+        )
+        assert minted.returncode == 0, minted.stderr
+        payload = json.loads(minted.stdout)
+        assert payload["adopt_workspace"] is True
+        assert payload["start_from"] == "proto/live"
+
+        worker_env = {
+            key: value
+            for key, value in env.items()
+            if not key.startswith(("ROBOMATE_HUB_", "ROBOMATE_TOKEN"))
+            and key not in ("AGENT_NAME", "ROBOMATE_OPERATOR_TOKEN_FILE")
+        }
+        with _mcp_worker_bridge(proto_wt, worker_env) as call:
+            joined = call(
+                "join",
+                {"name": "bob", "role": "implementer", "join_grant": payload["grant"]},
+            )
+            assert not joined.get("isError"), joined
+            body = json.loads(joined["content"][0]["text"])
+            assert body["workspace_kind"] == "adopted"
+            assert Path(body["workspace_path"]).resolve() == proto_wt.resolve()
+            assert body["start_from"] == "proto/live"
+            assert body["join_route"] == "grant"
+
+        stop(root, env, hub)
+    finally:
+        if hub.poll() is None:
+            hub.terminate()
+            hub.wait(timeout=PROCESS_EXIT_TIMEOUT_S)

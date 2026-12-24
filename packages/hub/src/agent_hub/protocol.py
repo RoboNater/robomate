@@ -88,6 +88,7 @@ from .store import (
     Claimant,
     ConflictError,
     DuplicateAgentError,
+    GrantSessionRecord,
     HubStore,
     IdempotencyConflictError,
     MessageRecord,
@@ -469,6 +470,8 @@ def _task_object(
     # Additive, so wire `hub.schema_version` stays 1 (mvp-spec §3).
     if record.branch is not None:
         run_identity[MetaKeys.BRANCH] = record.branch
+    if record.start_from is not None:
+        run_identity[MetaKeys.START_FROM] = record.start_from
     if record.closeout_context is not None:
         run_identity[MetaKeys.CLOSEOUT_CONTEXT] = record.closeout_context
     # Redelivery marker (#326): additive metadata, so wire `hub.schema_version`
@@ -581,7 +584,13 @@ class A2AProtocol:
             for name, (_instance, profile, launch_mode) in self._wait_profiles.items()
         }
 
-    async def dispatch(self, payload: Any, remote_addr: str | None = None) -> Response:
+    async def dispatch(
+        self,
+        payload: Any,
+        remote_addr: str | None = None,
+        *,
+        grant_session: GrantSessionRecord | None = None,
+    ) -> Response:
         """Route one JSON-RPC request, turning refusals into error responses.
 
         remote_addr: the transport peer the request arrived from, recorded on
@@ -607,7 +616,9 @@ class A2AProtocol:
         )
         error: A2AErrorModel
         try:
-            return await self._dispatch(method, payload, request_id, remote_addr)
+            return await self._dispatch(
+                method, payload, request_id, remote_addr, grant_session=grant_session
+            )
         except (
             ResultValidationError,
             UnsupportedSchemaVersionError,
@@ -644,16 +655,26 @@ class A2AProtocol:
             )
 
     async def _dispatch(
-        self, method: str, payload: Any, request_id: RequestId, remote_addr: str | None
+        self,
+        method: str,
+        payload: Any,
+        request_id: RequestId,
+        remote_addr: str | None,
+        *,
+        grant_session: GrantSessionRecord | None = None,
     ) -> Response:
         if method == "message/send":
             params = _validate(SendMessageRequest, payload).params
             _check_message_part_sizes(params.message)
-            return JSONResponse(_success_body(request_id, self._send(params, remote_addr)))
+            return JSONResponse(
+                _success_body(
+                    request_id, self._send(params, remote_addr, grant_session=grant_session)
+                )
+            )
         if method == "message/stream":
             params = _validate(SendStreamingMessageRequest, payload).params
             _check_message_part_sizes(params.message)
-            return self._stream(request_id, params)
+            return self._stream(request_id, params, grant_session=grant_session)
         if method == "tasks/get":
             query = _validate(GetTaskRequest, payload).params
             return JSONResponse(_success_body(request_id, self._get_task(query)))
@@ -662,13 +683,19 @@ class A2AProtocol:
 
     # -- message/send -------------------------------------------------------
 
-    def _send(self, params: MessageSendParams, remote_addr: str | None) -> Task | A2AMessage:
+    def _send(
+        self,
+        params: MessageSendParams,
+        remote_addr: str | None,
+        *,
+        grant_session: GrantSessionRecord | None = None,
+    ) -> Task | A2AMessage:
         message = params.message
         metadata = _metadata(message)
         if message.task_id is None:
             if metadata.get(MetaKeys.KIND) == "closeout_report":
                 _require_schema_version(metadata)
-                agent = self._resolve_agent(message, metadata)
+                agent = self._resolve_agent(message, metadata, grant_session=grant_session)
                 self.store.note_worker_call(
                     agent.name, agent.worker_instance_id, "submit_closeout_report"
                 )
@@ -700,10 +727,10 @@ class A2AProtocol:
                     metadata={MetaKeys.KIND: "closeout_report_ack"},
                 )
             if metadata.get(MetaKeys.KIND) == "heartbeat":
-                return self._heartbeat(message, metadata, remote_addr)
-            return self._join_worker(message, metadata, remote_addr)
+                return self._heartbeat(message, metadata, remote_addr, grant_session=grant_session)
+            return self._join_worker(message, metadata, remote_addr, grant_session=grant_session)
 
-        agent = self._resolve_agent(message, metadata)
+        agent = self._resolve_agent(message, metadata, grant_session=grant_session)
         task = self._owned_task(message.task_id, agent)
         kind = metadata.get(MetaKeys.KIND, "progress")
         self.store.note_worker_call(agent.name, agent.worker_instance_id, str(kind)[:32])
@@ -788,7 +815,12 @@ class A2AProtocol:
         }
 
     def _join_worker(
-        self, message: A2AMessage, metadata: dict[str, Any], remote_addr: str | None
+        self,
+        message: A2AMessage,
+        metadata: dict[str, Any],
+        remote_addr: str | None,
+        *,
+        grant_session: GrantSessionRecord | None = None,
     ) -> A2AMessage:
         if _text(message).upper() != JOIN_TEXT:
             raise _invalid(f"a message with no taskId must be the {JOIN_TEXT} join")
@@ -811,6 +843,13 @@ class A2AProtocol:
         if standing_role not in WORKER_STANDING_ROLES:
             allowed = ", ".join(r.value for r in WORKER_STANDING_ROLES)
             raise _invalid(f"metadata.{MetaKeys.STANDING_ROLE} must be one of {allowed}")
+        if grant_session is not None and (
+            agent_name != grant_session.agent_name or standing_role != grant_session.standing_role
+        ):
+            raise _invalid(
+                "this grant session is scoped to a different agent name or standing role; "
+                "use the name and role the operator minted the grant for"
+            )
         raw_takeover = metadata.get(MetaKeys.TAKEOVER, False)
         if not isinstance(raw_takeover, bool):
             raise _invalid(f"metadata.{MetaKeys.TAKEOVER} must be a boolean")
@@ -849,7 +888,39 @@ class A2AProtocol:
 
         workspace_path: str | None = None
         workspace_kind: str | None = None
-        if workspace_explicit:
+        adopted_info: dict[str, Any] | None = None
+        join_route = "grant" if grant_session is not None else "bearer"
+        grant_start_from = grant_session.start_from if grant_session is not None else None
+        skip_claimant_check = bool(grant_session is not None and grant_session.allow_takeover)
+
+        if grant_session is not None and grant_session.adopt_workspace:
+            from .worktrees import WorktreeError, validate_adopted_workspace
+
+            try:
+                adopted_path, adopted_id = validate_adopted_workspace(
+                    reported_path,
+                    agent_name=agent_name,
+                    store=self.store,
+                    settings=self.settings,
+                    worktree_manager=self.worktree_manager,
+                )
+            except WorktreeError as exc:
+                raise _invalid(str(exc)) from exc
+            profile = replace(profile, workspace_id=adopted_id)
+            workspace_path = adopted_path
+            workspace_kind = "adopted"
+            adopted_info = {}
+            adopted_branch = _profile_text(metadata, MetaKeys.ADOPTED_BRANCH)
+            if adopted_branch is not None:
+                adopted_info["branch"] = adopted_branch
+            adopted_head = _profile_text(metadata, MetaKeys.ADOPTED_HEAD_SHA)
+            if adopted_head is not None:
+                adopted_info["head_sha"] = adopted_head
+            if isinstance(metadata.get(MetaKeys.ADOPTED_DIRTY), bool):
+                adopted_info["dirty"] = metadata[MetaKeys.ADOPTED_DIRTY]
+            if not adopted_info:
+                adopted_info = None
+        elif workspace_explicit:
             if profile.workspace_id is None:
                 raise _invalid(
                     f"explicit HUB_WORKSPACE {reported_path or '(unset)'} has no matching "
@@ -899,6 +970,8 @@ class A2AProtocol:
                 "workspace_path": workspace_path,
                 "workspace_kind": workspace_kind,
                 "workspace_explicit": workspace_explicit,
+                "join_route": join_route,
+                **({"start_from": grant_start_from} if grant_start_from is not None else {}),
                 "setup": join_setup,
             }
             | ({"wait_advertisement": asdict(ad)} if ad is not None else {})
@@ -919,6 +992,7 @@ class A2AProtocol:
                 MetaKeys.WORKER_INSTANCE_ID: agent.worker_instance_id,
                 MetaKeys.STANDING_ROLE: agent.standing_role.value,
                 MetaKeys.BRIDGE_COMPATIBILITY: compatibility,
+                MetaKeys.JOIN_ROUTE: agent.join_route or join_route,
             }
             if agent.workspace_id is not None:
                 ack_meta[MetaKeys.WORKSPACE_ID] = agent.workspace_id
@@ -926,6 +1000,8 @@ class A2AProtocol:
                 ack_meta[MetaKeys.WORKSPACE_PATH] = agent.workspace_path
             if agent.workspace_kind is not None:
                 ack_meta[MetaKeys.WORKSPACE_KIND] = agent.workspace_kind
+            if agent.start_from is not None:
+                ack_meta[MetaKeys.START_FROM] = agent.start_from
             if agent.reattached_task is not None:
                 ack_meta[MetaKeys.REATTACHED_TASK] = agent.reattached_task
             ack_meta[MetaKeys.MODEL] = agent.model
@@ -958,6 +1034,10 @@ class A2AProtocol:
             pin_model=pin_model,
             bridge_compatibility=compatibility,
             bridge_source=bridge_source,
+            join_route=join_route,
+            start_from=grant_start_from,
+            skip_claimant_check=skip_claimant_check,
+            adopted_info=adopted_info,
         )
         if registered and compatibility["warning"]:
             logger.warning("Worker %s registration: %s", agent_name, compatibility["warning"])
@@ -978,7 +1058,12 @@ class A2AProtocol:
         return response
 
     def _heartbeat(
-        self, message: A2AMessage, metadata: dict[str, Any], remote_addr: str | None
+        self,
+        message: A2AMessage,
+        metadata: dict[str, Any],
+        remote_addr: str | None,
+        *,
+        grant_session: GrantSessionRecord | None = None,
     ) -> A2AMessage:
         _require_schema_version(metadata)
         name = metadata.get(MetaKeys.AGENT)
@@ -993,6 +1078,8 @@ class A2AProtocol:
                 f"metadata.{MetaKeys.CURRENT_TASK_ID} must be a non-empty string when present"
             )
         agent_name = name.strip()
+        if grant_session is not None and agent_name != grant_session.agent_name:
+            raise _invalid("this grant session is scoped to a different agent")
         ad = self._wait_advertisement(metadata)
         launch_mode = self._harness_mode(metadata)
         if metadata.get(MetaKeys.DETACH) is True:
@@ -1088,10 +1175,16 @@ class A2AProtocol:
 
     # -- message/stream -----------------------------------------------------
 
-    def _stream(self, request_id: RequestId, params: MessageSendParams) -> Response:
+    def _stream(
+        self,
+        request_id: RequestId,
+        params: MessageSendParams,
+        *,
+        grant_session: GrantSessionRecord | None = None,
+    ) -> Response:
         message = params.message
         metadata = _metadata(message)
-        agent = self._resolve_agent(message, metadata)
+        agent = self._resolve_agent(message, metadata, grant_session=grant_session)
         timeout_s = self._timeout(agent, metadata)
 
         if message.task_id is not None:
@@ -1293,13 +1386,21 @@ class A2AProtocol:
 
     # -- shared lookups -----------------------------------------------------
 
-    def _resolve_agent(self, message: A2AMessage, metadata: Mapping[str, Any]) -> AgentRecord:
+    def _resolve_agent(
+        self,
+        message: A2AMessage,
+        metadata: Mapping[str, Any],
+        *,
+        grant_session: GrantSessionRecord | None = None,
+    ) -> AgentRecord:
         """Identify the caller by its context id, falling back to its name."""
 
         if message.context_id:
             agent = self.store.agent_by_context(message.context_id)
             if agent is None:
                 raise _invalid(f"unknown contextId {message.context_id!r}; join first")
+            if grant_session is not None and agent.name != grant_session.agent_name:
+                raise _invalid("this grant session is scoped to a different agent")
             note_a2a(actor=agent.name)
             return self._require_current_instance(agent, metadata)
         name = metadata.get(MetaKeys.AGENT)
@@ -1307,6 +1408,8 @@ class A2AProtocol:
             agent = self.store.agent_by_name(name.strip())
             if agent is None:
                 raise _invalid(f"unknown agent {name!r}; join first")
+            if grant_session is not None and agent.name != grant_session.agent_name:
+                raise _invalid("this grant session is scoped to a different agent")
             note_a2a(actor=agent.name)
             return self._require_current_instance(agent, metadata)
         raise _invalid(f"the message needs a contextId or metadata.{MetaKeys.AGENT}")

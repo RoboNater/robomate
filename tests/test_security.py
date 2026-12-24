@@ -7,6 +7,9 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
 PUBLIC_ROUTES = ["/.well-known/agent-card.json", "/healthz"]
+# Routes that authenticate by a mechanism other than the hub bearer token:
+# /join-grants/redeem requires an operator-minted single-use join grant secret (#809).
+GRANT_EXCHANGE_ROUTES = ["/join-grants/redeem"]
 
 
 async def anonymous(app: FastAPI) -> httpx.AsyncClient:
@@ -78,11 +81,56 @@ def test_no_route_reaches_state_without_the_token(app: FastAPI) -> None:
         and require_bearer not in {dependency.call for dependency in route.dependant.dependencies}
     }
 
-    assert unprotected == set(PUBLIC_ROUTES)
+    assert unprotected == set(PUBLIC_ROUTES) | set(GRANT_EXCHANGE_ROUTES)
     assert {route.path for route in app.routes if isinstance(route, APIRoute)} == {
         *PUBLIC_ROUTES,
+        *GRANT_EXCHANGE_ROUTES,
         "/a2a",
         "/rpc",
         "/guides/{role}.md",
         "/whoami",
     }
+
+
+async def test_join_grant_redeem_rejects_invalid_and_never_leaks_bearer_token(
+    app: FastAPI,
+) -> None:
+    """/join-grants/redeem requires a valid operator-minted grant and never exposes the bearer."""
+
+    async with app.router.lifespan_context(app), await anonymous(app) as client:
+        for body in (
+            {},
+            {"grant": "BAD!!", "name": "bob", "role": "implementer"},
+            {"grant": "ABC123", "name": "bob", "role": "implementer"},
+        ):
+            response = await client.post("/join-grants/redeem", json=body)
+            assert response.status_code in (400, 404)
+            assert TOKEN not in response.text
+
+        created = app.state.store.create_join_grant("bob", "implementer")
+        redeemed = await client.post(
+            "/join-grants/redeem",
+            json={"grant": created["secret"], "name": "bob", "role": "implementer"},
+        )
+        assert redeemed.status_code == 200
+        payload = redeemed.json()
+        session_token = payload["session_token"]
+        assert session_token and session_token != TOKEN
+        assert TOKEN not in redeemed.text
+
+        # The worker grant session cannot call orchestrator or operator /rpc methods.
+        denied_orch = await client.post(
+            "/rpc",
+            json={"jsonrpc": "2.0", "id": "1", "method": "get_state", "params": {}},
+            headers={"Authorization": f"Bearer {session_token}"},
+        )
+        assert denied_orch.status_code == 200
+        assert "error" in denied_orch.json()
+
+        denied_op = await client.post(
+            "/rpc",
+            json={"jsonrpc": "2.0", "id": "2", "method": "hub.grant_list", "params": {}},
+            headers={"Authorization": f"Bearer {session_token}"},
+        )
+        assert denied_op.status_code == 200
+        assert "error" in denied_op.json()

@@ -10,6 +10,8 @@ worktree; that path stays a full clone (Step 9 keeps the identity file).
 
 from __future__ import annotations
 
+import hashlib
+import os
 import secrets
 import subprocess
 from collections.abc import Mapping
@@ -23,6 +25,7 @@ from agent_hub_common.discovery import (
     checkout_git_dir,
     claim_worktree_root,
     read_binding,
+    resolve_checkout,
     validate_agent_name,
     write_binding,
 )
@@ -296,3 +299,126 @@ class WorktreeManager:
             )
         except WorktreeError as exc:
             raise WorktreeError(f"cannot lock worktree {path}: {exc}") from exc
+
+
+def _normalize_origin_url(url: str) -> str:
+    """Normalize a git remote URL for same-repository comparison."""
+
+    text = url.strip().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    return text.lower()
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    ra = Path(os.path.realpath(a))
+    rb = Path(os.path.realpath(b))
+    return ra == rb or ra.is_relative_to(rb) or rb.is_relative_to(ra)
+
+
+def validate_adopted_workspace(
+    reported_path: str | None,
+    *,
+    agent_name: str,
+    store: Any,
+    settings: Any,
+    worktree_manager: WorktreeManager | None,
+    hub_id: str | None = None,
+) -> tuple[str, str]:
+    """Validate an operator-authorized live-session checkout for in-place adoption (#809).
+
+    Returns ``(canonical_checkout_path, workspace_id)`` or raises ``WorktreeError``
+    when the directory is missing, not a checkout of the hub's repository,
+    overlaps hub state/token directories, is bound to another agent or hub, or
+    is occupied by another live agent.
+    """
+
+    if not reported_path or not reported_path.strip():
+        raise WorktreeError(
+            "workspace adoption requires the bridge's current checkout path; "
+            "run the harness inside a checkout of this repository"
+        )
+    candidate = Path(reported_path).expanduser().resolve()
+    if not candidate.is_dir():
+        raise WorktreeError(f"cannot adopt workspace {reported_path}: directory does not exist")
+
+    sensitive_dirs = [settings.state_dir]
+    if getattr(settings, "token_file", None) is not None:
+        sensitive_dirs.append(settings.token_file.parent)
+
+    def _check_not_hub_state(target: Path) -> None:
+        for sensitive in sensitive_dirs:
+            if _paths_overlap(target, sensitive):
+                raise WorktreeError(
+                    f"cannot adopt workspace {target}: it contains or overlaps the hub's "
+                    "state or token directory (relocate a legacy hub with `robomate relocate` "
+                    "before adopting its owning checkout)"
+                )
+
+    _check_not_hub_state(candidate)
+
+    if worktree_manager is not None:
+        try:
+            adopted_root, adopted_common = resolve_checkout(candidate)
+        except DiscoveryError as exc:
+            raise WorktreeError(f"cannot adopt workspace {candidate}: {exc}") from exc
+        _check_not_hub_state(adopted_root)
+        same_common = os.path.normcase(os.path.realpath(adopted_common)) == os.path.normcase(
+            os.path.realpath(worktree_manager.common)
+        )
+        if not same_common:
+            try:
+                hub_origin = _git(worktree_manager.common, "remote", "get-url", "origin")
+                adopted_origin = _git(adopted_common, "remote", "get-url", "origin")
+            except WorktreeError:
+                hub_origin, adopted_origin = "", ""
+            if (
+                not hub_origin
+                or not adopted_origin
+                or _normalize_origin_url(hub_origin) != _normalize_origin_url(adopted_origin)
+            ):
+                raise WorktreeError(
+                    f"cannot adopt workspace {adopted_root}: it belongs to a different "
+                    f"repository than hub {worktree_manager.hub_name}"
+                )
+        try:
+            git_dir = checkout_git_dir(adopted_root)
+            binding = read_binding(git_dir)
+        except DiscoveryError as exc:
+            raise WorktreeError(f"cannot adopt workspace {adopted_root}: {exc}") from exc
+        if binding is not None:
+            if binding.role == "agent" and (
+                binding.hub_id != worktree_manager.hub_id or binding.agent != agent_name
+            ):
+                raise WorktreeError(
+                    f"cannot adopt workspace {adopted_root}: it is bound to hub "
+                    f"{binding.name or binding.hub_id} as agent {binding.agent!r}"
+                )
+            if binding.role == "owner" and binding.hub_id != worktree_manager.hub_id:
+                raise WorktreeError(
+                    f"cannot adopt workspace {adopted_root}: it is the owning checkout of "
+                    f"a different hub ({binding.name or binding.hub_id})"
+                )
+        final_path = adopted_root
+        effective_hub_id = worktree_manager.hub_id
+    else:
+        final_path = candidate
+        effective_hub_id = hub_id or "hub"
+
+    for other in store.agents():
+        if other.name == agent_name:
+            continue
+        if other.status.value not in ("idle", "busy"):
+            continue
+        if not other.workspace_path:
+            continue
+        if _paths_overlap(final_path, Path(other.workspace_path)):
+            raise WorktreeError(
+                f"cannot adopt workspace {final_path}: it is currently occupied by "
+                f"live agent {other.name}"
+            )
+
+    workspace_id = hashlib.sha256(
+        f"adopted:{effective_hub_id}:{agent_name}:{final_path}".encode()
+    ).hexdigest()
+    return str(final_path), workspace_id

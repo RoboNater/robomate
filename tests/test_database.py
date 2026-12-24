@@ -1491,3 +1491,43 @@ def test_migration_v33_two_runs_with_equal_timestamps_use_refs_not_time(tmp_path
         events = connection.execute("SELECT workflow_id FROM event ORDER BY id").fetchall()
         assert events[0]["workflow_id"] == "wf-early"
         assert events[1]["workflow_id"] == "wf-late"
+
+
+def test_migration_v39_to_v40_adds_join_grants_and_adopted_workspace(tmp_path: Path) -> None:
+    """#809 (v40): migrates v39 cleanly with join_grant, grant_session, join_route, start_from."""
+
+    path = tmp_path / "v39.db"
+    _legacy_database(path, 39)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "INSERT INTO agent (name, status, context_id, last_seen)"
+            " VALUES ('bob', 'idle', 'ctx-bob', '2026-12-24T00:00:00Z')"
+        )
+
+    initialize_database(path)
+    initialize_database(path)
+
+    with database(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        tables = {
+            row["name"]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert {"join_grant", "grant_session"} <= tables
+        agent_row = connection.execute(
+            "SELECT join_route, start_from FROM agent WHERE name = 'bob'"
+        ).fetchone()
+        assert (agent_row["join_route"], agent_row["start_from"]) == (None, None)
+        # Widened CHECK admits workspace_kind='adopted' and join_route='grant'.
+        connection.execute(
+            "UPDATE agent SET workspace_kind = 'adopted', join_route = 'grant',"
+            " start_from = 'proto/wip' WHERE name = 'bob'"
+        )
+        updated = connection.execute(
+            "SELECT workspace_kind, join_route, start_from FROM agent WHERE name = 'bob'"
+        ).fetchone()
+        assert (
+            updated["workspace_kind"],
+            updated["join_route"],
+            updated["start_from"],
+        ) == ("adopted", "grant", "proto/wip")

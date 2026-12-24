@@ -21,6 +21,15 @@ change request, or merge it.
 2. Confirm the repository, base branch, and current branch before editing. For
    initial implementation, fetch with `git fetch origin`, then create the
    issue branch with `git switch --no-track -c <branch> origin/<default>`.
+   When continuing existing live-session work:
+   - If the assignment carries `start_from`, create the assigned branch from
+     that ref (`git switch --no-track -c <branch> <start_from>`) instead of
+     `origin/<default>` (fetch first if it is a remote ref).
+   - If `join` returned `workspace_kind: "adopted"`, do not report `blocked` on
+     the live session's own uncommitted tracked changes; switch onto the
+     assigned branch from the current HEAD (`git switch --no-track -c <branch>`)
+     so uncommitted edits and local commits carry onto the run branch, commit
+     them there, and update against `origin/<default>` as needed before pushing.
    When a sandbox hides the host's SSH keys so the SSH fetch fails, fetch
    the default branch over HTTPS instead (see the forge appendix) and
    create the branch from the fetched `FETCH_HEAD` after confirming it

@@ -63,6 +63,14 @@ class MetaKeys(StrEnum):
     WORKSPACE_PATH = "hub.workspace_path"
     WORKSPACE_KIND = "hub.workspace_kind"
     WORKSPACE_EXPLICIT = "hub.workspace_explicit"
+    JOIN_ROUTE = "hub.join_route"
+    ADOPT_WORKSPACE = "hub.adopt_workspace"
+    ADOPTED_GIT_COMMON_DIR = "hub.adopted_git_common_dir"
+    ADOPTED_ORIGIN = "hub.adopted_origin"
+    ADOPTED_BRANCH = "hub.adopted_branch"
+    ADOPTED_HEAD_SHA = "hub.adopted_head_sha"
+    ADOPTED_DIRTY = "hub.adopted_dirty"
+    START_FROM = "hub.start_from"
     SETUP = "hub.setup"
     STATUS = "hub.status"
     TIMEOUT = "hub.timeout"
@@ -103,6 +111,7 @@ WORKER_ASSIGNMENT_FIELDS = {
     MetaKeys.RUN_ID: "run_id",
     MetaKeys.STATEMENT_SHA256: "statement_sha256",
     MetaKeys.BRANCH: "branch",
+    MetaKeys.START_FROM: "start_from",
     MetaKeys.ALREADY_HELD: "already_held",
     MetaKeys.CLOSEOUT_CONTEXT: "closeout_context",
 }
