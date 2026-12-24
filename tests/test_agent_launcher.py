@@ -2453,6 +2453,14 @@ def test_an_earlier_release_and_finished_run_do_not_stop_a_new_start(
             ),
             "provider error 400 invalid_request_error bad code second line with tab",
         ),
+        (
+            # r2-1: a non-string (unhashable) JSON type must not end the relay;
+            # the cancellation line after it is still relayed and used.
+            23,
+            json.dumps({"type": ["step_finish"], "sessionID": "ses_7Fa9b2C"})
+            + "\nCancelled a request for input this run cannot answer: Web Search",
+            "Cancelled a request for input this run cannot answer: Web Search",
+        ),
         (0, "Cancelled a request for input this run cannot answer: Web Search", None),
     ],
 )
@@ -2493,7 +2501,9 @@ def test_released_worker_distinguishes_harness_exit(
     stop = log[-1]
     assert stop["event"] == "stop" and stop["reason"] == "released"
     assert stop["harness_exit_code"] == harness_code
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
+    assert "output relay ended unexpectedly" not in err
     assert "bob was released by the hub" in err
     if expected_reason is None:
         assert "harness_reason" not in stop
@@ -2501,6 +2511,8 @@ def test_released_worker_distinguishes_harness_exit(
     else:
         assert stop["harness_reason"] == expected_reason
         assert f"harness exited {harness_code} ({expected_reason})" in err
+        if expected_reason.startswith("Cancelled"):
+            assert expected_reason in captured.out
 
 
 def test_provider_reason_is_cleaned_and_bounded(tmp_path: Path) -> None:
@@ -2532,6 +2544,20 @@ def test_provider_reason_is_cleaned_and_bounded(tmp_path: Path) -> None:
     assert launcher.harness_reason() == expected
     assert launcher.terminal_harness_fields()["harness_reason"] == expected
     assert "\n" not in expected
+
+
+def test_harness_lifecycle_line_rejects_non_string_types() -> None:
+    """r2-1: only a string type can be a lifecycle event; other JSON shapes are output."""
+
+    import launcher_common as common  # type: ignore[import-not-found]
+
+    assert common.is_harness_lifecycle_line('{"type": "step_finish"}')
+    assert not common.is_harness_lifecycle_line('{"type": ["step_finish"]}')
+    assert not common.is_harness_lifecycle_line('{"type": {"name": "step_finish"}}')
+    assert not common.is_harness_lifecycle_line('{"type": 3}')
+    assert not common.is_harness_lifecycle_line('{"type": null}')
+    assert not common.is_harness_lifecycle_line('{"type": "text"}')
+    assert not common.is_harness_lifecycle_line("not json")
 
 
 def test_a_done_workflow_names_the_fresh_start_and_never_resumes(

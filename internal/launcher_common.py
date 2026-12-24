@@ -297,7 +297,10 @@ def is_harness_lifecycle_line(line: str) -> bool:
         event = json.loads(line)
     except ValueError:
         return False
-    return isinstance(event, dict) and event.get("type") in HARNESS_LIFECYCLE_EVENT_TYPES
+    kind = event.get("type") if isinstance(event, dict) else None
+    # Only a string type can match; an unhashable JSON value (r2-1) is output,
+    # and testing it against the frozenset would raise and end the relay.
+    return isinstance(kind, str) and kind in HARNESS_LIFECYCLE_EVENT_TYPES
 
 
 def provider_error(line: str, provider: str) -> tuple[str | None, ProviderSignature | None] | None:
