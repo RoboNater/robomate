@@ -105,6 +105,7 @@ class OperatorDisposition:
     question: str
     answer: str
     answered: str | None
+    is_disposition: bool = True
 
 
 @dataclass(slots=True)
@@ -131,6 +132,23 @@ def _addressed_finding_ids(question: str, answer: str, known: set[str]) -> set[s
     # The operator's answer selects the finding when it names IDs; otherwise
     # the answered question's IDs identify what the disposition addresses.
     return _finding_ids_in(answer, known) or _finding_ids_in(question, known)
+
+
+_DISPOSITION = re.compile(
+    r"\b(?:accept(?:s|ed|ing)?|waiv(?:e[sd]?|ing|er[s]?)|defer(?:s|red|ring|ral[s]?)?)\b",
+    re.IGNORECASE,
+)
+_NEGATED = re.compile(
+    r"\b(?:not|never|don't|dont|doesn't|no)\b(?:\s+\w+){0,2}\s*$", re.IGNORECASE
+)
+
+
+def _is_explicit_disposition(answer: str) -> bool:
+    """Whether the answer explicitly accepts, waives or defers something."""
+    for match in _DISPOSITION.finditer(answer):
+        if not _NEGATED.search(answer[max(0, match.start() - 40) : match.start()]):
+            return True
+    return False
 
 
 DeliveryState = Literal["pending", "merged", "pr_open", "not_recorded", "abandoned"]
@@ -202,12 +220,16 @@ def read_evidence(connection: Connection, workflow: Row) -> RunEvidence:
             question = str(row["question"] or "")
             answer = str(row["answer"] or "")
             answered = row["answered"] if isinstance(row["answered"], str) else None
+            clears = _is_explicit_disposition(answer)
             for finding_id in sorted(
                 _addressed_finding_ids(question, answer, set(findings.keys()))
             ):
                 entry = findings[finding_id]
-                entry.events.append(OperatorDisposition(question_id, question, answer, answered))
-                entry.state = "operator disposition recorded"
+                entry.events.append(
+                    OperatorDisposition(question_id, question, answer, answered, clears)
+                )
+                if clears:
+                    entry.state = "operator disposition recorded"
             continue
         task = item
         result = task.result
@@ -1207,7 +1229,8 @@ def render(report: RunReport) -> str:
                 out.value("Response head SHA", event.head_sha)
                 out.value("Response PR/MR", event.pr_url)
             elif isinstance(event, OperatorDisposition):
-                out.field("Operator disposition", f"question {event.question_id}")
+                label = "Operator disposition" if event.is_disposition else "Operator answered"
+                out.field(label, f"question {event.question_id}")
                 out.value("Operator question", event.question)
                 out.value("Operator answer", event.answer)
                 out.value("Answered at", event.answered)
