@@ -3064,3 +3064,8 @@ async def test_join_grant_workspace_adoption_isolation_and_start_from(
                 settings=legacy_settings,
                 worktree_manager=None,
             )
+
+        # 7. Workspace adoption is refused on reviewer and orchestrator grants (r1-4).
+        for disallowed_role in ("reviewer", "orchestrator"):
+            with pytest.raises(ValueError, match="implementer and worker grants"):
+                store.create_join_grant("charlie", disallowed_role, adopt_workspace=True, ttl_s=300)

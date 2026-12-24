@@ -344,10 +344,11 @@ file.
   `robomate join-grant --secure --name bob --role implementer`) to mint a
   self-locating UUID-style grant (`rbm-join:<hub_id>:<uuid>`).
 - **Continuing existing live-session work:**
-  - Pass `--adopt-workspace` to authorize adopting the live session's current
-    checkout in place (`workspace_kind: "adopted"`) after verifying it belongs
-    to the same repository, does not overlap hub state/token directories, and
-    does not collide with another live agent. The implementer creates the run's
+  - Pass `--adopt-workspace` (supported for `implementer` and `worker` grants)
+    to authorize adopting the live session's current checkout in place
+    (`workspace_kind: "adopted"`) after verifying it belongs to the same
+    repository, does not overlap hub state/token directories, and does not
+    collide with another live agent. The implementer creates the run's
     `robomate/<hub>/<agent>/<label>` branch from its current HEAD so uncommitted
     prototype edits carry straight into the PR.
   - Pass `--start-from <branch|sha>` to carry committed prototype work into the
@@ -358,6 +359,12 @@ file.
   `robomate grant --revoke <grant_id|code>` revokes an unredeemed grant;
   `robomate status` also lists active grants. Pass `--takeover` when
   authorizing a grant to supersede an already-live seat with the same name.
+- **Single-use consumption and restarts:** The bridge redeems a grant for an
+  in-memory session credential before workspace adoption or takeover validation
+  runs, so a join refused during those checks still consumes the grant — mint a
+  new `robomate grant` after resolving the refusal. Because the session
+  credential lives only in the bridge's memory, a bridge or harness restart
+  also requires minting a fresh `robomate grant` to rejoin.
 
 **Local interactive join (before starting the harness).** Select the hub on the
 CLI and let the worktree binding name it to the bridge.

@@ -320,6 +320,7 @@ def test_skills_name_unchanged_guide_replies() -> None:
 
     root = CHECKED_IN_GUIDES.parent
     worker_skill = " ".join((root / "skills/worker/SKILL.md").read_text(encoding="utf-8").split())
+    assert "`join_grant`" in worker_skill
     assert "call `await_assignment` without timeout_s" in worker_skill
     assert "`unchanged (<sha256>)` reply satisfies that fresh fetch" in worker_skill
     assert "`force=True`" in worker_skill

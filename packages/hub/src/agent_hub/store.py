@@ -6012,6 +6012,11 @@ class HubStore:
         clean_start_from = validate_start_from(start_from) if start_from is not None else None
         if clean_start_from is not None and role_obj is StandingRole.ORCHESTRATOR:
             raise ValueError("start_from cannot be set on an orchestrator grant")
+        if adopt_workspace and role_obj not in (StandingRole.IMPLEMENTER, StandingRole.WORKER):
+            raise ValueError(
+                "adopt_workspace is only supported for implementer and worker grants "
+                "(reviewers and orchestrators must not adopt a dirty prototype checkout)"
+            )
 
         now_moment = self._now()
         created_at = to_iso(now_moment)

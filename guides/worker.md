@@ -142,15 +142,19 @@ continuing existing work via workspace adoption or `start_from` below. Check
 uncommitted changes to tracked files in a normal generated worktree or clone,
 report `blocked`, never discard them. Untracked harness files are not
 uncommitted work.
-- **Adopted live-session workspace (`workspace_kind: "adopted"`):** when `join`
-  returned `workspace_kind: "adopted"`, the operator authorized adopting this
-  live session's current checkout in place so existing prototype work can enter
-  the run's change request without restarting the harness. Do not report
-  `blocked` for the live session's own uncommitted tracked changes; create the
-  assigned run branch from the current HEAD (`git switch --no-track -c <branch>`)
-  to preserve existing commits and working-tree edits, commit the work on that
-  branch, and rebase/update against fresh `origin/<default>` as needed before
-  pushing.
+- **Adopted live-session workspace (`workspace_kind: "adopted"`):** available
+  only on `implementer` and `worker` grants. When `join` returned
+  `workspace_kind: "adopted"` and you hold an **implementer** task, the
+  operator authorized adopting this live session's current checkout in place so
+  existing prototype work can enter the run's change request without restarting
+  the harness. Do not report `blocked` for the live session's own uncommitted
+  tracked changes; create the assigned run branch from the current HEAD
+  (`git switch --no-track -c <branch>`) to preserve existing commits and
+  working-tree edits, commit the work on that branch, and rebase/update against
+  fresh `origin/<default>` as needed before pushing. If a `worker` agent in an
+  adopted checkout is assigned a **reviewer** task, still report `blocked` on
+  uncommitted tracked changes rather than reviewing inside a dirty prototype
+  tree.
 - **Explicit starting ref (`start_from`):** when an implementer assignment
   carries `start_from` (a branch or commit SHA), branch from `start_from`
   (`git switch --no-track -c <branch> <start_from>`) instead of

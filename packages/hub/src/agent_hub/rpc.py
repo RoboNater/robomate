@@ -816,27 +816,11 @@ class RpcDispatcher:
             join_route = "grant" if grant_session is not None else "bearer"
             skip_claimant_check = bool(grant_session is not None and grant_session.allow_takeover)
             if grant_session is not None and grant_session.adopt_workspace:
-                from .worktrees import WorktreeError, validate_adopted_workspace
-
-                try:
-                    adopted_path, adopted_id = validate_adopted_workspace(
-                        reported_path,
-                        agent_name=name,
-                        store=self.ops.store,
-                        settings=request.app.state.settings,
-                        worktree_manager=self.worktree_manager,
-                    )
-                except WorktreeError as exc:
-                    raise RpcError(INVALID_PARAMS, str(exc)) from exc
-                from dataclasses import replace as _replace_adopted
-
-                params = params.model_copy(
-                    update={"profile": _replace_adopted(params.profile, workspace_id=adopted_id)}
+                raise RpcError(
+                    INVALID_PARAMS,
+                    "adopt_workspace is only supported for implementer and worker grants",
                 )
-                workspace_path = adopted_path
-                workspace_kind = "adopted"
-                workspace_id = adopted_id
-            elif params.workspace_explicit:
+            if params.workspace_explicit:
                 if params.profile.workspace_id is None:
                     raise RpcError(
                         INVALID_PARAMS,
