@@ -2883,6 +2883,7 @@ def test_devin_mcp_entry_is_checked_like_the_other_harnesses(
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("APPDATA", str(tmp_path / ".config"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     with pytest.raises(ValueError, match="robomate install devin"):
         START.check_mcp_entry("devin", mode="cli")
     config = tmp_path / ".config" / "devin" / "mcp_config.json"
