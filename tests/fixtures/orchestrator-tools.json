@@ -51,7 +51,7 @@
   },
   {
     "name": "submit_closeout_report",
-    "description": "Submit your final retrospective: summary, outstanding_items, lessons, claims.\n\n        Outstanding items need URL or reason; verified claims need evidence.\n        Omit credentials/transcripts. One immutable report per author, 32 KiB;\n        identical retries return the receipt. Caller determines author.\n        ",
+    "description": "Submit your final retrospective: summary, outstanding_items, lessons, claims.\n\n        Outstanding items need URL or reason; verified claims need evidence.\n        Forge-state claims (change-request state, remote-branch existence,\n        follow-up issue existence/URLs) are verified live at write time with\n        the method and time recorded where the claim is made.\n        Omit credentials/transcripts. One immutable report per author, 32 KiB;\n        identical retries return the receipt. Caller determines author.\n        ",
     "inputSchema": {
       "properties": {
         "run_id": {

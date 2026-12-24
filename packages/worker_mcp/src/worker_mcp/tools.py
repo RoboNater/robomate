@@ -211,7 +211,11 @@ def create_worker_mcp(
 
         Required fields: summary, outstanding_items (summary and URL or reason,
         optional finding_id), lessons, claims (text, verification verified or
-        unverified, evidence required for verified). A finding_id must be recorded
+        unverified, evidence required for verified). Forge-state claims
+        (change-request state, remote-branch existence, follow-up issue
+        existence/URLs) must be verified live at write time with the forge
+        appendix's read for that state, recording the method and time where
+        the claim is made; unverifiable claims stay unverified. A finding_id must be recorded
         in a typed review result; cite findings added later only as PR comments by
         URL. Empty lists are explicit.
         Omit credentials and transcripts. Maximum 32 KiB; identical retries

@@ -22,7 +22,15 @@ gh pr view <pr_url> --json headRefOid,headRefName,state,baseRefName,mergeCommit
 Before a report states whether the change request is open or merged, or what
 its checks show, read it again with
 `gh pr view <pr_url> --json state,mergedAt,statusCheckRollup` and give the time
-of the read.
+of the read. The same live-verification rule covers every other forge-state
+claim her report makes: before stating whether a remote branch exists, read
+it with `gh api repos/<owner>/<repo>/git/ref/heads/<branch>` (the
+branch-existence read below); before stating whether a follow-up issue has
+been filed, its state, or its URL, read it with
+`gh issue view <number> --json state,url,title`. Verify at write time, never
+infer from a remembered guide rule or an earlier read, and record the read
+and the time of the read where the claim is made; a claim that cannot be
+verified live is reported unverified, not as fact.
 
 When the final merge gate invariant holds, checkpoint the event/action and run:
 

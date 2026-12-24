@@ -94,4 +94,15 @@ For resume and head verification, use the MR API above; read `.sha`, `.state`,
 with the approved head before routing a recovered merged MR to close-out.
 Before a report states whether the change request is open or merged, or what
 its checks show, read the MR again through that API and give the time of the
-read; `.merged_at` and the head pipeline carry the merge and check state.
+read; `.merged_at` and the head pipeline carry the merge and check state. The
+same live-verification rule covers every other forge-state claim her report
+makes: before stating whether a remote branch exists, read it with
+`glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>`
+(the branch-existence read; check the response body as well as the exit
+status); before stating whether a follow-up issue has been filed, its state,
+or its URL, read it with
+`glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>` and read
+`.state` and `.web_url`. Verify at write time, never infer from a remembered
+guide rule or an earlier read, and record the read and the time of the read
+where the claim is made; a claim that cannot be verified live is reported
+unverified, not as fact.

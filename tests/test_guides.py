@@ -2076,6 +2076,103 @@ def test_served_orchestrator_guide_reports_triage_removed_checks_outstanding(
         assert fragment in wrap_up, f"orchestrator/{forge} WRAP-UP missing {fragment!r}"
 
 
+_FORGE_STATE_FRAGMENTS = (
+    "any other forge state",
+    "whether a remote branch exists",
+    "whether a follow-up issue has been filed and at what URL",
+    "verify that claim live at write time rather than inferring it from a remembered guide rule",
+    "branch-existence read",
+    "appendix's issue read",
+    "record where the claim is made how you verified it",
+    "cannot be verified live, mark it unverified",
+)
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_worker_guide_verifies_every_forge_state_claim_live(forge: str) -> None:
+    """#1037: the worker live-check rule covers branches and follow-up issues, not only PR state."""
+
+    guide = served_guide("worker", forge)
+    section = guide.split(
+        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        1,
+    )[1].split("3. When assigned", 1)[0]
+    for fragment in _FORGE_STATE_FRAGMENTS:
+        assert fragment in section, f"worker/{forge} closeout paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_verifies_every_forge_state_claim_live(forge: str) -> None:
+    """#1037: Alice's own report carries the same all-forge-state live-check rule."""
+
+    guide = served_guide("orchestrator", forge)
+    section = guide.split(
+        "Workers' one final report is labelled `collected_before_closeout`",
+        1,
+    )[1].split("Ordinary runs require no roadmap decision", 1)[0]
+    for fragment in _FORGE_STATE_FRAGMENTS:
+        assert fragment in section, f"orchestrator/{forge} report paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_closeout_guide_verifies_every_forge_state_claim_live(forge: str) -> None:
+    """#1037: every CloseoutResult field's forge-state claims are verified live at write time."""
+
+    guide = served_guide("closeout", forge)
+    section = guide.split("Do not silently mark unfinished work done", 1)[1].split(
+        "Submit a `CloseoutResult`", 1
+    )[0]
+    for fragment in (
+        "any other forge state",
+        "whether a remote branch exists",
+        "whether a follow-up issue has been filed and at what URL",
+        "verify that claim live at write time rather than inferring it from a remembered "
+        "guide rule",
+        "branch-existence read",
+        "appendix's issue read",
+        "record in that field how you verified it",
+        "cannot be verified live, say so in that field",
+    ):
+        assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command"),
+    [
+        ("github.md", "gh issue view <number> --json state,url,title"),
+        (
+            "gitlab.md",
+            "glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>",
+        ),
+    ],
+)
+def test_forge_appendices_name_the_issue_state_read(appendix: str, command: str) -> None:
+    """#1037: each worker appendix names the read that verifies a follow-up issue claim."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    assert "Read an issue's current state" in raw, f"{appendix} missing the issue-state read"
+    assert command in raw, f"{appendix} missing {command!r}"
+    assert "follow-up issue has been filed" in raw
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command"),
+    [
+        ("orchestrator-github.md", "gh issue view <number> --json state,url,title"),
+        (
+            "orchestrator-gitlab.md",
+            "glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>",
+        ),
+    ],
+)
+def test_orchestrator_appendices_name_the_issue_state_read(appendix: str, command: str) -> None:
+    """#1037: Alice's appendices name the same follow-up issue read for her report."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    assert command in raw, f"{appendix} missing {command!r}"
+    assert "follow-up issue has been filed" in raw
+
+
 @pytest.mark.parametrize("role", ["orchestrator", "implementer", "reviewer"])
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
 def test_served_guides_use_generic_live_validation_wording(role: str, forge: str) -> None:
