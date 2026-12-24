@@ -865,11 +865,14 @@ def grants(
 ) -> list[str]:
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
-    Claude Code: its sandbox with the forge hosts, a read-deny on the hub's
-    token directory, writes to the uv and ``gh`` caches, and, for a non-GitHub
-    origin host, the narrow ``robomate forge*`` excluded command (#974). Codex:
-    workspace-write with network and the linked worktree's own git roots plus
-    the uv and ``gh`` caches, never the whole common directory. Other
+    Claude Code: its sandbox with the forge hosts, unsandboxed commands
+    forbidden (``allowUnsandboxedCommands=false``, so
+    ``dangerouslyDisableSandbox`` cannot bypass the sandbox and reach host
+    SSH keys, #936), a read-deny on the hub's token directory, writes to the
+    uv and ``gh`` caches, and, for a non-GitHub origin host, the narrow
+    ``robomate forge*`` excluded command (#974). Codex: workspace-write with
+    network and the linked worktree's own git roots plus the uv and ``gh``
+    caches, never the whole common directory. Other
     harnesses' grants are measured in M3 (§9.2): none here.
     An agent's own isolated ``uv_cache`` (#285) replaces the shared one and is
     also writable inside Claude Code's sandbox; without one both harnesses get
@@ -884,6 +887,10 @@ def grants(
     if harness == "claude-code":
         sandbox: dict[str, Any] = {
             "enabled": True,
+            # #936: forbid the dangerouslyDisableSandbox bypass in every
+            # profile built on grants() (worker, orchestrator, ask,
+            # post-run), matching ask/post-run's own explicit setting.
+            "allowUnsandboxedCommands": False,
             "network": {"allowedDomains": forge_hosts(workdir)},
         }
         exclusions = forge_sandbox_exclusions(workdir)

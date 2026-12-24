@@ -47,6 +47,49 @@ def test_worker_guide_documents_runtime_neutral_etiquette() -> None:
     )
 
 
+def test_worker_and_reviewer_guides_document_the_sandbox_safe_forge_fetch() -> None:
+    """#936: a sandbox that hides SSH keys must not push agents to bypass it."""
+
+    shared = (
+        "Permission denied (publickey)",
+        "dangerouslyDisableSandbox",
+        "allowUnsandboxedCommands=false",
+        "HTTPS",
+        "forge appendix",
+        "known-good",
+        "FETCH_HEAD",
+    )
+    assert_fragments(read("guides/worker.md"), shared)
+    assert_fragments(read("guides/reviewer.md"), shared)
+    # r1-2: initial pickup has no PR/MR ref to fetch; the implementer guide
+    # must route the SSH-failing fetch to the HTTPS default-branch fetch.
+    assert_fragments(
+        read("guides/implementer.md"),
+        ("HTTPS", "FETCH_HEAD", "forge appendix"),
+    )
+    assert_fragments(
+        read("guides/forge/github.md"),
+        (
+            "git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head",
+            "git fetch https://github.com/<owner>/<repo>.git <default-branch>",
+            "gh api repos/<owner>/<repo>/branches/<branch>",
+            "known-good",
+            '"Branch not found"',
+            "404",
+        ),
+    )
+    assert_fragments(
+        read("guides/forge/gitlab.md"),
+        (
+            "git fetch https://<host>/<project>.git <default-branch>",
+            "projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>",
+            "feature%2Fexample-branch",
+            "known-good",
+            "404",
+        ),
+    )
+
+
 def test_codex_hub_waits_start_with_a_yield_above_the_hold() -> None:
     """#558: Codex hands a hub wait back to the model at each short exec yield."""
 
