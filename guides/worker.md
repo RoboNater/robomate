@@ -9,12 +9,10 @@ owns orchestration; you own only the task currently assigned to you.
 
 1. Call `join(name, role, ...)` once when the runtime starts, using the name and
    standing role (`implementer`, `reviewer`, or `worker`) the operator gave you.
-   When the operator gives you an operator-issued join grant (a short code or
-   `rbm-join:<hub_id>:<token>`, for example `join robomate with grant ABC123 as
-   bob, implementer`), pass it as `join_grant=...` and omit `hub=`. The bridge
-   redeems the single-use grant directly with the hub for an in-memory session
-   credential and binds only to that hub without reading the hub's bearer token
-   file.
+   When given an operator join grant (short code or
+   `rbm-join:<hub_id>:<token>`), pass `join_grant=...` and omit `hub=`; the
+   bridge exchanges it for an in-memory session credential without reading the
+   bearer token file.
    Report only capabilities, a model identifier, and an effort
    level you actually know; configured launcher values take precedence, and
    unknown identity fields must never be guessed. The `join` response includes
@@ -142,23 +140,15 @@ continuing existing work via workspace adoption or `start_from` below. Check
 uncommitted changes to tracked files in a normal generated worktree or clone,
 report `blocked`, never discard them. Untracked harness files are not
 uncommitted work.
-- **Adopted live-session workspace (`workspace_kind: "adopted"`):** available
-  only on `implementer` and `worker` grants. When `join` returned
-  `workspace_kind: "adopted"` and you hold an **implementer** task, the
-  operator authorized adopting this live session's current checkout in place so
-  existing prototype work can enter the run's change request without restarting
-  the harness. Do not report `blocked` for the live session's own uncommitted
-  tracked changes; create the assigned run branch from the current HEAD
-  (`git switch --no-track -c <branch>`) to preserve existing commits and
-  working-tree edits, commit the work on that branch, and rebase/update against
-  fresh `origin/<default>` as needed before pushing. If a `worker` agent in an
-  adopted checkout is assigned a **reviewer** task, still report `blocked` on
-  uncommitted tracked changes rather than reviewing inside a dirty prototype
-  tree.
-- **Explicit starting ref (`start_from`):** when an implementer assignment
-  carries `start_from` (a branch or commit SHA), branch from `start_from`
-  (`git switch --no-track -c <branch> <start_from>`) instead of
-  `origin/<default>`, after fetching `origin` if `start_from` is a remote ref.
+- **Adopted workspace (`workspace_kind: "adopted"`):** implementer/worker grants
+  only. On an **implementer** task, do not block on your own uncommitted tracked
+  edits; create `<branch>` from current HEAD (`git switch --no-track -c <branch>`),
+  commit them, and rebase onto fresh `origin/<default>` as needed. On a
+  **reviewer** task in an adopted checkout, still report `blocked` on uncommitted
+  tracked changes.
+- **Starting ref (`start_from`):** on an implementer task with `start_from`,
+  branch from `<start_from>` (`git switch --no-track -c <branch> <start_from>`)
+  instead of `origin/<default>`.
 
 Fetch with `git fetch origin` before
 selecting the task's starting point; that refreshes `origin/<default>`. When
