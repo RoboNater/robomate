@@ -514,6 +514,24 @@ def worker(endpoint: HubEndpoint, name: str) -> WorkerHubClient:
     )
 
 
+def implementer_workspace(joined: Mapping[str, Any]) -> Path:
+    """The managed worktree the hub resolved for the joined implementer."""
+
+    raw = joined.get("workspace_path")
+    if not isinstance(raw, str) or not raw:
+        raise DriverError(f"{IMPLEMENTER} join carries no workspace path: {joined!r}")
+    return Path(raw).resolve()
+
+
+def implementer_branch(assignment: Mapping[str, Any]) -> str:
+    """The run branch the hub named for the implementer assignment."""
+
+    raw = assignment.get("branch")
+    if not isinstance(raw, str) or not raw:
+        raise DriverError(f"{IMPLEMENTER} assignment carries no branch: {assignment!r}")
+    return raw
+
+
 # -- forge -------------------------------------------------------------------
 
 
@@ -672,7 +690,7 @@ async def scenario(
                 "role_policy": {"reviewer_harness_differs": False},
             },
         )
-        await bob.join(IMPLEMENTER, "implementer")
+        joined_bob = await bob.join(IMPLEMENTER, "implementer")
         await charlie.join(REVIEWER, "reviewer")
         checked_in: dict[str, int] = {}
         while len(checked_in) < 2:
@@ -704,9 +722,8 @@ async def scenario(
         if assignment.get("task_id") != task["id"]:
             raise DriverError(f"{IMPLEMENTER} received {assignment}, not task {task['id']}")
         guide = await bob.get_role_guide("implementer")
-        workspace = temp / IMPLEMENTER
-        clone_repository(repository, workspace)
-        branch = f"operator-channel/{run_id}"
+        workspace = implementer_workspace(joined_bob)
+        branch = implementer_branch(assignment)
         marker = f"runs/operator-channel-{run_id}.txt"
         run(["git", "switch", "--quiet", "-c", branch], cwd=workspace)
         (workspace / marker).write_text(

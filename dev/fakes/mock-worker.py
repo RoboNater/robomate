@@ -21,7 +21,10 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -421,6 +424,38 @@ def join_via_mcp(
     return asyncio.run(join())
 
 
+@asynccontextmanager
+async def _synthetic_worker(
+    settings: WorkerSettings, http_client: Any | None
+) -> AsyncIterator[WorkerHubClient]:
+    """Scripted mock results are deliberately synthetic: use an explicit non-Git fixture.
+
+    The bridge guard skips workspaces that are not a Git checkout, so ordinary
+    and manifest runs must not accidentally inherit a caller's Git checkout.
+    """
+
+    with tempfile.TemporaryDirectory(prefix="mock-worker-synthetic-") as synthetic:
+        fixture = Path(synthetic)
+        inherited_ceilings = (settings.environ or {}).get("GIT_CEILING_DIRECTORIES")
+        if inherited_ceilings is None:
+            inherited_ceilings = os.environ.get("GIT_CEILING_DIRECTORIES")
+        ceilings = [str(fixture.parent.resolve())]
+        if inherited_ceilings:
+            ceilings.append(inherited_ceilings)
+        environment = {
+            key: value for key, value in (settings.environ or {}).items() if key != "HUB_WORKSPACE"
+        }
+        environment["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(ceilings)
+        configured = replace(
+            settings,
+            cwd=fixture,
+            workspace=None,
+            environ=environment,
+        )
+        async with WorkerHubClient(configured, http_client=http_client) as client:
+            yield client
+
+
 async def _await_work(client: WorkerHubClient, timeout_s: float) -> dict[str, Any]:
     """Consume retrospective requests without mistaking them for tasks/release."""
     while True:
@@ -451,7 +486,7 @@ async def run_worker(
 
     join -> await_assignment -> get_role_guide -> work -> submit_result -> release
     """
-    async with WorkerHubClient(settings, http_client=http_client) as client:
+    async with _synthetic_worker(settings, http_client) as client:
         logger.info(
             "Worker %r (%s) joining as %s at %s...",
             settings.agent_name,
@@ -465,6 +500,7 @@ async def run_worker(
             capabilities=["python", "testing"],
             harness=settings.profile.harness or None,
         )
+        client.workspace_path = client.settings.cwd
         logger.info(
             "Joined successfully: role=%s context_id=%s",
             join_res.get("role"),
@@ -587,8 +623,9 @@ async def _run_scenario_worker(
         profile=profile,
         default_wait_s=min(timeout_s, 120.0),
     )
-    async with WorkerHubClient(settings) as client:
+    async with _synthetic_worker(settings, None) as client:
         checked_in = await client.join(name, "implementer" if name == "bob" else "reviewer")
+        client.workspace_path = client.settings.cwd
         async with manifest_lock:
             manifest = _read_json(manifest_path)
             workers = manifest.setdefault("workers", {})

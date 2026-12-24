@@ -1,6 +1,7 @@
 import ast
 import hashlib
 import json
+import subprocess
 from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
@@ -1010,3 +1011,111 @@ def test_guide_pages_bound_json_escaped_unicode() -> None:
         guide_page(guide, 0)
     with pytest.raises(ValueError, match="exceeds"):
         guide_page(guide, 100)
+
+
+def _tool_git_run(cwd: Path, *args: str) -> str:
+    return (
+        subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+
+
+def _tool_commit(cwd: Path, message: str) -> str:
+    _tool_git_run(
+        cwd,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+    return _tool_git_run(cwd, "rev-parse", "HEAD")
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_mcp_submit_result_refuses_unpushed_head(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    """#949: the MCP tool passes the dict payload through the client's git refusal."""
+
+    from agent_hub.database import database
+    from agent_hub_common import AgentProfile
+
+    branch = "robomate/testhub/bob/949"
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-q", str(origin)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _tool_git_run(workspace, "init", "-q", "-b", branch)
+    _tool_git_run(workspace, "remote", "add", "origin", str(origin))
+    (workspace / "work.txt").write_text("one\n", encoding="utf-8")
+    _tool_git_run(workspace, "add", "work.txt")
+    pushed = _tool_commit(workspace, "one")
+    _tool_git_run(workspace, "push", "-q", "origin", branch)
+    (workspace / "work.txt").write_text("two\n", encoding="utf-8")
+    _tool_git_run(workspace, "add", "work.txt")
+    unpushed = _tool_commit(workspace, "two")
+
+    hub_store.hub_name = "testhub"
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    with database(hub_store.path) as connection:
+        connection.execute(
+            "UPDATE workflow SET goal = ? WHERE id = ?",
+            ("Address issue `o/r#949`, merge it.", workflow_id),
+        )
+    configured = WorkerSettings(
+        hub_url=BASE_URL,
+        token=TOKEN,
+        agent_name="bob",
+        profile=AgentProfile(harness="claude-code"),
+        cwd=workspace,
+        default_wait_s=0.2,
+        max_retries=2,
+        backoff_factor_s=0.01,
+    )
+    worker = WorkerHubClient(configured, http_client=client)
+    server = create_worker_mcp(worker)
+    joined = await server.call_tool("join", {"name": "bob", "role": "worker"})
+    assert isinstance(joined, tuple)
+    task = hub_store.assign_task("bob", "implementer", "Fix #949", "Implement it")
+    assignment = await server.call_tool("await_assignment", {"timeout_s": LIVENESS_S})
+    assert isinstance(assignment, tuple)
+    assert assignment[1]["task_id"] == task.id
+    assert assignment[1]["branch"] == branch
+
+    payload = {
+        "outcome": "completed",
+        "summary": "Done",
+        "pr_url": "https://github.com/RoboNater/robomate/pull/949",
+        "head_sha": unpushed,
+        "commits": [pushed],
+    }
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("submit_result", {"task_id": task.id, "result": payload})
+    message = str(exc_info.value)
+    assert "head_sha" in message
+    assert branch in message
+    assert "not the pushed head" in message
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.state is TaskState.WORKING
+
+    _tool_git_run(workspace, "push", "-q", "origin", branch)
+    result = await server.call_tool("submit_result", {"task_id": task.id, "result": payload})
+    assert isinstance(result, tuple)
+    assert result[1]["status"] == "completed"
