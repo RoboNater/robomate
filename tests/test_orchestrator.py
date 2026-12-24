@@ -435,6 +435,10 @@ async def test_rpc_and_mcp_return_the_same_result(
         "Review it. Wait for CI before approving.",
         "Review it. Materiality as before (subprocess/job/pgid).",
         "Review it. This change is immaterial to native Windows.",
+        "Review it. Treat this as material to Windows.",
+        "Review it. Do not wait for Windows CI.",
+        "Review it. This change is normally material to native Windows.",
+        "Review it. This change is non-material to native Windows.",
     ],
 )
 async def test_assign_task_warns_when_review_instructions_steer_the_review(
@@ -471,6 +475,10 @@ async def test_assign_task_warns_when_review_instructions_steer_the_review(
             "reviewer",
             "State your materiality judgement and its reasoning in the review comment.",
         ),
+        (
+            "reviewer",
+            "Decide whether the change is material to a platform the project supports.",
+        ),
         ("implementer", "This change is material to native Windows; do not wait for required CI."),
     ],
 )
@@ -492,6 +500,75 @@ async def test_assign_task_does_not_warn_without_review_steering(
     assert "warning" not in result
 
 
+@pytest.mark.parametrize(
+    "instructions",
+    [
+        "Address r1-1. Wait for CI before submitting.",
+        "Address r1-1. Wait for the Windows CI job to finish, then submit.",
+        "Address r1-1. Wait for the required checks to finish.",
+        "Fix it and confirm CI results at the new head before submitting.",
+        "Verify the Windows changed-test step at the next head.",
+        "Provide Windows changed-test evidence with your result.",
+        "Return CI evidence at the next head.",
+    ],
+)
+async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
+    store: HubStore, instructions: str
+) -> None:
+    """#1041: an implementer assignment steering toward CI is flagged to Alice."""
+
+    event_id = checked_in(store, "bob")
+    ops = OrchestratorOps(store, StubGate(), caller=Caller("alice", SESSION))
+
+    result = await ops.assign_task(
+        "bob",
+        "implementer",
+        "ADDRESS for t1",
+        instructions,
+        event_id,
+    )
+
+    assert "warning" in result, result
+    assert "submit with CI pending" in result["warning"]
+    assert "reviewer confirm it" in result["warning"]
+    assert "(#1041)" in result["warning"]
+
+
+@pytest.mark.parametrize(
+    "instructions",
+    [
+        "Submit with CI pending; the reviewer confirms CI evidence.",
+        (
+            "Do not wait for forge CI before submitting. Submit as soon as your "
+            "validation passes and say whether CI was pending, passed, or had "
+            "already failed at submission."
+        ),
+        (
+            "Address r1-1 and push a fix. The reviewer will confirm the changed-test "
+            "step in CI at the new head."
+        ),
+        "Fix the findings, confirm the change-request head SHA from the forge, and submit.",
+    ],
+)
+async def test_assign_task_does_not_warn_without_implementer_steering(
+    store: HubStore, instructions: str
+) -> None:
+    """#1041: negated and reviewer-confirming wording stays warning-free."""
+
+    event_id = checked_in(store, "bob")
+    ops = OrchestratorOps(store, StubGate(), caller=Caller("alice", SESSION))
+
+    result = await ops.assign_task(
+        "bob",
+        "implementer",
+        "ADDRESS for t1",
+        instructions,
+        event_id,
+    )
+
+    assert "warning" not in result
+
+
 NEUTRAL_REVIEW_WORDING = "Judge materiality from the diff and name the CI-evidence method you used."
 
 
@@ -508,6 +585,35 @@ async def test_neutral_review_wording_has_no_warning_over_mcp_and_rpc(
         "event_id": checked_in(hub_store, "bob"),
         "lease_min": 30,
         "pr_head_sha": HEAD,
+    }
+    with closing(snapshot(hub_store.path)) as before:
+        async with alice_mcp(app, hub_store) as session:
+            over_mcp = await session.call_tool("assign_task", args)
+        restore(before, hub_store.path)
+    over_rpc = (await client.post("/rpc", json=rpc("assign_task", args))).json()
+
+    assert over_mcp.isError is False
+    assert over_mcp.structuredContent is not None
+    assert "warning" not in over_mcp.structuredContent
+    assert "result" in over_rpc
+    assert "warning" not in over_rpc["result"]
+
+
+NEUTRAL_IMPLEMENTER_WORDING = "Submit with CI pending; the reviewer confirms CI evidence."
+
+
+async def test_neutral_implementer_wording_has_no_warning_over_mcp_and_rpc(
+    app: FastAPI, hub_store: HubStore, client: httpx.AsyncClient
+) -> None:
+    """#1041: the guide's own neutral implementer sentence stays warning-free."""
+
+    args = {
+        "agent": "bob",
+        "role": "implementer",
+        "title": "ADDRESS for t1",
+        "instructions": NEUTRAL_IMPLEMENTER_WORDING,
+        "event_id": checked_in(hub_store, "bob"),
+        "lease_min": 30,
     }
     with closing(snapshot(hub_store.path)) as before:
         async with alice_mcp(app, hub_store) as session:

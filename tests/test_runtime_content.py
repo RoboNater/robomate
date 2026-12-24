@@ -1368,8 +1368,9 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         (
             *per_section,
             ci_repair,
-            "When a finding asks the implementer to confirm something in CI",
+            "A finding never asks the implementer to confirm something in CI at the next head",
             "name the job or test",
+            "say the implementer submits with CI pending at submission",
             "confirm that evidence yourself at the reviewed head",
             "rather than requiring the implementer to wait for it",
             "If a required check had already failed, name it",
@@ -1378,6 +1379,15 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "The reviewer judges materiality from the diff",
             "an assignment never states or hints at a judgement in either direction",
             "test code counts when it launches a subprocess or exercises paths, locks or encoding",
+        ),
+    )
+    step3 = section(reviewer, "3. Review the actual diff", "4. Run tests for the changed code")
+    assert_fragments(
+        step3,
+        (
+            "a CI line explicitly labelled `at submit_result`",
+            "valid submission-time snapshot",
+            "whether CI was pending, passed, or had already failed at submission",
         ),
     )
     assert_fragments(
@@ -1399,9 +1409,10 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         initial_review,
         (
             "A REVIEW assignment carries no materiality statement in either direction",
-            'no hint at one ("normally material", "as before", or a parenthetical naming '
-            "tests or subprocesses)",
+            'no hint at one ("normally material", "as before", "treat this as material", or a '
+            "parenthetical naming tests or subprocesses)",
             "and no instruction about waiting for CI",
+            '("wait for CI" or "do not wait for <platform> CI")',
             "asks the reviewer to judge materiality from the diff",
             "name the CI-evidence method it used",
             "Judge materiality from the diff and name the CI-evidence method you used.",
@@ -1415,6 +1426,32 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "no materiality statement in either direction",
             "no hint at one",
             "and no instruction about waiting for CI",
+        ),
+    )
+    address = section(
+        orchestrator,
+        "For `changes_requested`, assign the implementer an ADDRESS task",
+        "After a completed address task",
+    )
+    assert_fragments(
+        address,
+        (
+            "never asks the implementer to confirm CI results or to wait for CI",
+            "including asking it to verify a step or job for a platform only CI can run "
+            "at the next head",
+            "It says to submit with CI pending",
+            "the reviewer confirms any CI evidence at the reviewed head",
+            "The hub warns when an implementer assignment's instructions steer toward "
+            "waiting for or confirming CI",
+            'The neutral wording "Submit with CI pending; the reviewer confirms CI '
+            'evidence." does not warn.',
+        ),
+    )
+    assert_fragments(
+        orchestrator,
+        (
+            "an unfiltered run over the changed files, that unfiltered run listed "
+            "separately and without the filter, so the filter does not narrow it",
         ),
     )
     assert_fragments(

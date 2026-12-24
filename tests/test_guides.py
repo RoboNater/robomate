@@ -1301,10 +1301,14 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "test code counts when it launches a subprocess or exercises paths, locks or encoding",
         "CI failure after approval takes the existing CI-REPAIR route and a "
         "re-review of the new head",
-        "When a finding asks the implementer to confirm something in CI",
+        "A finding never asks the implementer to confirm something in CI at the next head",
+        "including verifying a step or job for a platform only CI can run",
         "name the job or test",
+        "say the implementer submits with CI pending at submission",
         "confirm that evidence yourself at the reviewed head",
         "rather than requiring the implementer to wait for it",
+        "a CI line explicitly labelled `at submit_result`",
+        "valid submission-time snapshot",
         "State the materiality judgement and its reasoning in the review comment",
         "a test counts when it launches a subprocess or uses paths, locks or encodings",
     ):
@@ -1341,9 +1345,10 @@ def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> No
     for fragment in (
         "A REVIEW assignment carries no materiality statement in either direction",
         "no hint at one",
-        'no hint at one ("normally material", "as before", or a parenthetical naming '
-        "tests or subprocesses)",
+        'no hint at one ("normally material", "as before", "treat this as material", or a '
+        "parenthetical naming tests or subprocesses)",
         "and no instruction about waiting for CI",
+        '("wait for CI" or "do not wait for <platform> CI")',
         "It asks the reviewer to judge materiality from the diff",
         "name the CI-evidence method it used",
         "the neutral wording "
@@ -1363,6 +1368,46 @@ def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> No
         "even when an earlier round or the implementer's summary framed it that way",
     ):
         assert fragment in rereview, f"RE-REVIEW paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_forbids_asking_the_implementer_to_confirm_ci(
+    forge: str,
+) -> None:
+    """#1041: ADDRESS/fix assignments submit with CI pending; the reviewer confirms."""
+
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    address = served_section(
+        text,
+        "For `changes_requested`, assign the implementer an ADDRESS task",
+        "After a completed address task",
+    )
+    for fragment in (
+        "An ADDRESS assignment — and any other implementer assignment",
+        "never asks the implementer to confirm CI results or to wait for CI",
+        "including asking it to verify a step or job for a platform only CI can run "
+        "at the next head",
+        "It says to submit with CI pending",
+        "saying in the result whether CI was pending, passed, or had already failed at submission",
+        "the reviewer confirms any CI evidence at the reviewed head",
+        "The hub warns when an implementer assignment's instructions steer toward "
+        "waiting for or confirming CI",
+        "that warning means drop the steering from later assignments, not repeat it",
+        'The neutral wording "Submit with CI pending; the reviewer confirms CI '
+        'evidence." does not warn',
+    ):
+        assert fragment in address, f"ADDRESS paragraph missing {fragment!r}"
+
+    for fragment in (
+        "an unfiltered run over the changed files, that unfiltered run listed "
+        "separately and without the filter",
+        "so the filter does not narrow it",
+    ):
+        assert fragment in text, f"orchestrator guide missing {fragment!r}"
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])

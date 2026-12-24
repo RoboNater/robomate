@@ -50,14 +50,17 @@ logger = logging.getLogger(__name__)
 # #900: Alice's review assignments had been steering the reviewer's materiality
 # judgement. The guides forbid it, and this warning catches the hub's own words.
 # The pattern matches a verdict ("is/normally/not material", "materiality as
-# before"), not the noun alone, so the neutral instruction the guide prescribes
-# ("Judge materiality from the diff...") does not warn.
+# before", "treat this as material"), not the noun alone, so the neutral
+# instruction the guide prescribes ("Judge materiality from the diff...") does
+# not warn.
 REVIEW_STEERING_RE = re.compile(
     r"\b(?:is|are|was|were|isn't|not|normally|probably|likely|clearly|definitely|obviously)"
     r"\s+material(?:ity)?\b"
     r"|\b(?:non-?|im)material\b"
     r"|\bmateriality\s+(?:as|is|was|stays|remains)\b"
-    r"|wait for (?:required )?CI",
+    r"|\btreat\b[^.;:]{0,40}?\bas\s+(?:material|non-?material|immaterial)\b"
+    r"|\bas\s+(?:material|non-?material|immaterial)\b"
+    r"|wait for (?:\w+\s+){0,3}?CI\b",
     re.IGNORECASE,
 )
 REVIEW_STEERING_WARNING = (
@@ -66,13 +69,86 @@ REVIEW_STEERING_WARNING = (
     "repeat the statement or hint in a later assignment."
 )
 
+# #1041: the same steering reached implementers. A finding or fix assignment
+# that asks the implementer to wait for CI, or to confirm CI results or
+# evidence for a platform only CI can run at the next head, makes it wait
+# although its guide says to submit with CI pending and leave that evidence
+# to the reviewer. The patterns match affirmative steering only: a negated
+# wait ("do not wait for CI") and the guide's neutral wording ("Submit with
+# CI pending; the reviewer confirms CI evidence.") do not warn.
+IMPLEMENTER_STEERING_RE = re.compile(
+    r"\bwait(?:s|ing|ed)?\b[^.;:]{0,60}?\bCI\b"
+    r"|\bwait(?:s|ing|ed)?\b[^.;:]{0,60}?\bchecks?\b"
+    r"|\b(?:confirm|verify|check|provide|supply)\w*\b[^.;:]{0,80}?\bCI\b"
+    r"|\b(?:confirm|verify|check|provide|supply|return|report|bring)\w*\b[^.;:]{0,80}?\bwindows\b[^.;:]{0,60}?\b(?:evidence|step|job|checks?|CI)\b"
+    r"|\bCI\b[^.;:]{0,60}?\bevidence\b",
+    re.IGNORECASE,
+)
+IMPLEMENTER_STEERING_WARNING = (
+    "the implementer instructions ask the implementer to wait for or confirm CI; an "
+    "implementer assignment leaves CI evidence to the reviewer: say to submit with "
+    "CI pending and let the reviewer confirm it (#1041). Do not repeat the steering "
+    "in a later assignment."
+)
+
+
+def _clause_before(text: str, pos: int) -> str:
+    """The text in the same clause before `pos` (after the last ., ;, : or newline)."""
+
+    start = max(
+        text.rfind(".", 0, pos),
+        text.rfind(";", 0, pos),
+        text.rfind(":", 0, pos),
+        text.rfind("\n", 0, pos),
+    )
+    return text[start + 1 : pos]
+
 
 def review_steering_warning(role: str, instructions: str) -> str | None:
     """The warning for a review assignment that steers, or None when it does not."""
 
-    if role != "reviewer" or REVIEW_STEERING_RE.search(instructions) is None:
+    if role != "reviewer":
         return None
-    return REVIEW_STEERING_WARNING
+    for match in REVIEW_STEERING_RE.finditer(instructions):
+        # "Decide whether the change is material..." asks for the judgement
+        # rather than stating one, so it is the reviewer's to make.
+        clause = _clause_before(instructions, match.start())
+        if re.search(
+            r"\b(?:judge|decide|determine|assess|evaluate|whether)\b", clause, re.IGNORECASE
+        ):
+            continue
+        return REVIEW_STEERING_WARNING
+    return None
+
+
+def implementer_steering_warning(role: str, instructions: str) -> str | None:
+    """The warning for an implementer assignment that steers toward CI, or None."""
+
+    if role != "implementer":
+        return None
+    for match in IMPLEMENTER_STEERING_RE.finditer(instructions):
+        clause = _clause_before(instructions, match.start())
+        # A negated wait is the prescribed wording, not steering.
+        if re.search(
+            r"\b(?:do not|don't|does not|is not|are not|not|never|need not|no need to)\b",
+            clause,
+            re.IGNORECASE,
+        ):
+            continue
+        # "The reviewer confirms..." assigns the confirmation elsewhere.
+        words = re.findall(r"[A-Za-z']+", clause)
+        if any(word.lower() == "reviewer" for word in words[-4:]):
+            continue
+        return IMPLEMENTER_STEERING_WARNING
+    return None
+
+
+def assignment_steering_warning(role: str, instructions: str) -> str | None:
+    """The steering warning for an assignment of this role, or None when it is clean."""
+
+    return review_steering_warning(role, instructions) or implementer_steering_warning(
+        role, instructions
+    )
 
 
 class OrchestratorOps(OrchestratorTools):
@@ -197,7 +273,7 @@ class OrchestratorOps(OrchestratorTools):
                 source_event_id=event_id,
             )
         )
-        if warning := review_steering_warning(role, instructions):
+        if warning := assignment_steering_warning(role, instructions):
             task["warning"] = warning
         return task
 

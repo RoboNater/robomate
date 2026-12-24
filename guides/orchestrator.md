@@ -544,7 +544,10 @@ for the policy-selected reviewer with `role="reviewer"` and
 `pr_head_sha=<verified current head>` (the hub requires `pr_head_sha` on every
 `reviewer` and `rebase` assignment, including same-head correction and
 follow-up tasks). Include each named issue URL (or the
-statement of work when it names none), the PR URL, acceptance criteria, and:
+statement of work when it names none), the PR URL, acceptance criteria, and,
+when acceptance lists both a filtered command (for example one using `-k`) and
+an unfiltered run over the changed files, that unfiltered run listed
+separately and without the filter, so the filter does not narrow it. Then:
 
 ```text
 Please review and comment on <PR URL> at <full head SHA>. Identify yourself in
@@ -568,8 +571,9 @@ read native forge review state.
 CI belongs to the merge gate, not the review round: the merge gate owns CI and
 requires the project's required CI checks green on the approved head. A
 REVIEW assignment carries no materiality statement in either direction, no
-hint at one ("normally material", "as before", or a parenthetical naming
-tests or subprocesses), and no instruction about waiting for CI. It asks the
+hint at one ("normally material", "as before", "treat this as material", or a
+parenthetical naming tests or subprocesses), and no instruction about waiting
+for CI ("wait for CI" or "do not wait for <platform> CI"). It asks the
 reviewer to judge materiality from the diff and to name the CI-evidence
 method it used; the neutral wording "Judge materiality from the diff and name
 the CI-evidence method you used." does not warn; test code counts when it
@@ -594,7 +598,17 @@ IDs/text. Tell the implementer to adjudicate each item, respond on the PR, push
 any fixes, and return the newest head. Do not tell it which findings to accept.
 If the implementer identifies a valid out-of-scope finding, tell it to open a
 follow-up issue and reference that issue in the PR rather than expanding the
-current change.
+current change. An ADDRESS assignment — and any other implementer assignment
+that fixes findings or a failed check — never asks the implementer to confirm
+CI results or to wait for CI, including asking it to verify a step or job for
+a platform only CI can run at the next head or to return that step's evidence
+from CI. It says to submit with CI pending, saying in the result whether CI
+was pending, passed, or had already failed at submission; the reviewer
+confirms any CI evidence at the reviewed head. The hub warns when an
+implementer assignment's instructions steer toward waiting for or confirming
+CI: that warning means drop the steering from later assignments, not repeat
+it. The neutral wording "Submit with CI pending; the reviewer confirms CI
+evidence." does not warn.
 After a completed address task, verify the current head and assign RE-REVIEW
 bound to that newest SHA. If there was a response but no commit, say so and
 review the same head. A RE-REVIEW assignment follows the same rule as a
