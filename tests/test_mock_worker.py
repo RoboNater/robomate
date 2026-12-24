@@ -759,6 +759,14 @@ async def test_mock_worker_concurrent_fixtures_isolate_git_and_restore_caller_en
         second_cwd = second_client.settings.cwd
         assert first_cwd is not None and second_cwd is not None
         assert first_cwd != second_cwd
+        for client in (first_client, second_client):
+            fixture_env = worker_client._git_environment(client.settings.environ)
+            assert fixture_env is not None
+            parts = fixture_env["GIT_CEILING_DIRECTORIES"].split(os.pathsep)
+            assert client.settings.cwd is not None
+            assert str(client.settings.cwd.parent.resolve()) in parts
+            if expected_caller is not None:
+                assert expected_caller in parts
         first_client._check_completed_result_workspace("task-1", result)
         second_client._check_completed_result_workspace("task-1", result)
         assert os.environ.get("GIT_CEILING_DIRECTORIES") == expected_caller
