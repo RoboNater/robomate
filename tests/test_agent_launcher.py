@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import _thread
 import argparse
+import ast
 import importlib.util
 import io
 import json
@@ -1540,6 +1541,173 @@ def test_forge_exclusion_is_narrow_and_only_for_a_non_github_origin(
         assert sandbox["filesystem"]["denyRead"] == [str(token.parent)]
 
     assert CLI.forge_sandbox_exclusions(tmp_path / "not-a-repository") == []
+
+
+def _cli_top_level_subcommands() -> dict[str, str]:
+    """Top-level `robomate` subcommands found from the CLI's parser producers (#1034).
+
+    Walks every module under ``packages/cli/src/robomate``: it locates the
+    ``add_subparsers()`` action built in ``cli.main``, reads the string literal
+    of each ``add_parser`` call on it, and follows calls that pass that action
+    to a registration helper (for example ``forge.add_subparser(commands)``),
+    reading the helper's ``add_parser`` literals too. Returns
+    ``{name: "path:line"}`` without a hand-kept list.
+    """
+
+    package = ROOT / "packages" / "cli" / "src" / "robomate"
+    parsed: dict[Path, ast.Module] = {
+        path: ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for path in sorted(package.glob("*.py"))
+    }
+    functions: dict[Path, dict[str, ast.FunctionDef]] = {
+        path: {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        for path, tree in parsed.items()
+    }
+
+    def import_map(path: Path) -> dict[str, tuple[Path, str | None]]:
+        aliases: dict[str, tuple[Path, str | None]] = {}
+        for node in ast.walk(parsed[path]):
+            if not isinstance(node, ast.ImportFrom) or node.level != 1:
+                continue
+            if node.module:
+                target = package / f"{node.module}.py"
+                if not target.exists():
+                    continue
+                for alias in node.names:
+                    aliases[alias.asname or alias.name] = (target, alias.name)
+            else:
+                for alias in node.names:
+                    target = package / f"{alias.name}.py"
+                    if target.exists():
+                        aliases[alias.asname or alias.name] = (target, None)
+        return aliases
+
+    def resolve_call(node: ast.Call, current: Path) -> tuple[Path, str] | None:
+        aliases = import_map(current)
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id in aliases:
+                target, name = aliases[func.id]
+                if name is not None and target in parsed:
+                    return target, name
+                return None
+            if func.id in functions[current]:
+                return current, func.id
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            imported = aliases.get(func.value.id)
+            if imported is not None and imported[1] is None:
+                target = imported[0]
+                if target in functions and func.attr in functions[target]:
+                    return target, func.attr
+        return None
+
+    cli_path = package / "cli.py"
+    main = functions[cli_path]["main"]
+    top_var: str | None = None
+    for node in main.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target, value = node.targets[0], node.value
+        if (
+            isinstance(target, ast.Name)
+            and isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Attribute)
+            and value.func.attr == "add_subparsers"
+        ):
+            top_var = target.id
+            break
+    assert top_var is not None, "cli.main no longer builds its subparsers action plainly"
+
+    found: dict[str, str] = {}
+    seen: set[tuple[Path, str, str]] = set()
+
+    def collect(function: ast.FunctionDef, path: Path, variable: str) -> None:
+        key = (path, function.name, variable)
+        if key in seen:
+            return
+        seen.add(key)
+        for node in ast.walk(function):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "add_parser"
+                and isinstance(func.value, ast.Name)
+                and func.value.id == variable
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                found[node.args[0].value] = f"{path.relative_to(ROOT).as_posix()}:{node.lineno}"
+                continue
+            resolved = resolve_call(node, path)
+            if resolved is None:
+                continue
+            target_path, target_name = resolved
+            target_function = functions.get(target_path, {}).get(target_name)
+            if target_function is None:
+                continue
+            params = [
+                argument.arg
+                for argument in (target_function.args.posonlyargs + target_function.args.args)
+            ]
+            passed: list[str] = []
+            for index, argument in enumerate(node.args):
+                if (
+                    isinstance(argument, ast.Name)
+                    and argument.id == variable
+                    and index < len(params)
+                ):
+                    passed.append(params[index])
+            for keyword in node.keywords:
+                if (
+                    keyword.arg is not None
+                    and keyword.arg in params
+                    and isinstance(keyword.value, ast.Name)
+                    and keyword.value.id == variable
+                ):
+                    passed.append(keyword.arg)
+            for param in passed:
+                collect(target_function, target_path, param)
+
+    collect(main, cli_path, top_var)
+    return dict(sorted(found.items()))
+
+
+# #1034: the only top-level CLI name sharing the measured "robomate forge"
+# prefix. It is operator-only and refuses launcher-injected agent environment
+# (test_cli.py::test_forget_refuses_a_launched_agent_environment). Any new
+# overlap must be renamed or guarded and reviewed here.
+REVIEWED_FORGE_PREFIX_OVERLAPS = {"forget"}
+
+
+def test_no_unreviewed_cli_subcommand_shares_the_forge_exclusion_prefix(
+    tmp_path: Path,
+) -> None:
+    """#1034: grep the CLI producers for top-level names matching `robomate forge*`."""
+
+    repo = tmp_path / "gitlab"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "remote", "add", "origin", "https://gitlab-box.local/group/target.git")
+    [pattern] = CLI.forge_sandbox_exclusions(repo)
+    assert pattern.endswith("*")
+    command, intended = pattern[:-1].split()
+    assert command == "robomate"
+    subcommands = _cli_top_level_subcommands()
+    assert intended in subcommands
+    collisions = sorted(
+        name
+        for name in subcommands
+        if name != intended and f"{command} {name}".startswith(pattern[:-1])
+    )
+    assert collisions == sorted(REVIEWED_FORGE_PREFIX_OVERLAPS), (
+        "top-level robomate subcommands share the Claude Code excludedCommands "
+        f"prefix {pattern!r} beyond {intended!r}: "
+        + ", ".join(f"{name} ({subcommands[name]})" for name in collisions)
+        + ". Rename a colliding subcommand or guard it and update the review here (#1034)."
+    )
 
 
 def test_grants_omit_paths_that_are_not_existing_directories(

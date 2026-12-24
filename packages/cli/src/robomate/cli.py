@@ -803,6 +803,34 @@ def _down_all(as_json: bool) -> None:
         raise RuntimeError(f"failed to stop {failed} of {len(outcomes)} hub(s)")
 
 
+# Joined launcher and certification children carry these; an operator's shell
+# does not. `robomate forget` is operator-only, and its name shares the
+# `robomate forge` string prefix that Claude Code's `robomate forge*`
+# excludedCommands matches (#1034). Refusing while any marker is set keeps the
+# excluded command from changing the machine registry; clearing a marker needs
+# a different command line, which no longer matches the exclusion and stays in
+# the sandbox.
+AGENT_CONTEXT_ENV_MARKERS = (
+    "AGENT_NAME",
+    HUB_ID_ENV,
+    "ROBOMATE_HUB_URL",
+    "ROBOMATE_LAUNCH_HUB_CHECKOUT",
+    "ROBOMATE_TOKEN",
+    "ROBOMATE_TOKEN_FILE",
+)
+
+
+def _refuse_operator_only_in_agent_context(command: str) -> None:
+    """Refuse an operator-only command under a launched agent's environment (#1034)."""
+
+    present = sorted(name for name in AGENT_CONTEXT_ENV_MARKERS if os.environ.get(name, "").strip())
+    if present:
+        raise RuntimeError(
+            f"robomate {command} is operator-only and refuses to run in a launched agent "
+            f"environment ({', '.join(present)} is set); run it from the operator's shell"
+        )
+
+
 def _forget(selectors: list[str], forget_all: bool, as_json: bool) -> None:
     """Forget stopped hubs: remove the registry entry and release
     the port; keep the stored state (#159).
@@ -812,8 +840,12 @@ def _forget(selectors: list[str], forget_all: bool, as_json: bool) -> None:
     started_at. A forgotten hub's next `up` takes the first free port and
     says so. Only a legacy hub's name becomes reusable.
     Live hubs are never forgotten; stop them first.
+
+    Operator-only: refuses to run with a joined agent's environment variables
+    set (#1034), before reading or writing the registry.
     """
 
+    _refuse_operator_only_in_agent_context("forget")
     if forget_all and selectors:
         raise ValueError("give either hub names or --all, not both")
     if not forget_all and not selectors:

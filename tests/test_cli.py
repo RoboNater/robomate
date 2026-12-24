@@ -3259,6 +3259,48 @@ def test_up_forge_flag_overrides_detection(repository: tuple[Path, dict[str, str
             process.wait(timeout=PROCESS_EXIT_TIMEOUT_S)
 
 
+def test_agent_context_markers_cover_launcher_and_certify_identity() -> None:
+    """#1034: the forget guard checks every launcher/certify agent marker."""
+
+    assert set(cli.AGENT_CONTEXT_ENV_MARKERS) == {
+        "AGENT_NAME",
+        "ROBOMATE_HUB_ID",
+        "ROBOMATE_HUB_URL",
+        "ROBOMATE_LAUNCH_HUB_CHECKOUT",
+        "ROBOMATE_TOKEN",
+        "ROBOMATE_TOKEN_FILE",
+    }
+
+
+@pytest.mark.parametrize("marker", cli.AGENT_CONTEXT_ENV_MARKERS)
+def test_forget_refuses_a_launched_agent_environment(
+    marker: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1034: forget is operator-only and refuses launcher-injected agent env.
+
+    Refusal happens before reading the machine registry, so Claude Code's
+    `robomate forge*` excludedCommands cannot make an agent forget hubs.
+    """
+
+    for name in cli.AGENT_CONTEXT_ENV_MARKERS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(marker, "launched-agent")
+    monkeypatch.setattr(sys, "argv", ["robomate", "forget", "--all"])
+
+    def unexpected_registry_read(*args: object, **kwargs: object) -> None:
+        raise AssertionError("forget read the registry despite the agent guard")
+
+    monkeypatch.setattr(cli, "hub_entries", unexpected_registry_read)
+    registry = registry_path()
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "robomate forget is operator-only" in err
+    assert marker in err
+    assert not registry.exists()
+
+
 def test_forget_releases_name_and_port_and_next_up_takes_first_free(
     repository: tuple[Path, dict[str, str]], tmp_path: Path
 ) -> None:

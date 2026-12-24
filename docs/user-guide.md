@@ -1034,7 +1034,27 @@ and keeps `--output` inside the working directory.
 `"robomate forge*"` is the match measured on Claude Code `2.1.337`;
 `"robomate forge"`, `"robomate forge:*"`, `"robomate forge *"` and
 `"robomate"` did not match the standalone command, and `"robomate:*"` matched
-but is broader. The joined-agent launcher adds `"robomate forge*"` to its
+but is broader. The measured behaviour is a plain string-prefix match, so
+`"robomate forge*"` also matches a top-level `robomate` subcommand whose name
+starts with `forge`. The only such subcommand is the operator-only
+`robomate forget` (#1034). The launcher and certification keep the measured
+pattern unchanged, and `robomate forget` refuses to run while a launched
+agent's environment is present (`AGENT_NAME`, `ROBOMATE_HUB_ID`,
+`ROBOMATE_HUB_URL`, `ROBOMATE_LAUNCH_HUB_CHECKOUT`, `ROBOMATE_TOKEN` or
+`ROBOMATE_TOKEN_FILE`); the refusal happens before it reads or writes the
+registry. Its audit: it can read the machine `hubs.json` and registered
+`hub.json` files (never token contents) and modify the machine registry, a
+stopped hub's `hub.json`, and its `up.lock`; it refuses live hubs and deletes
+no state, reports or tokens. A CLI hygiene test builds the top-level
+subcommand set from the CLI parser producers (`cli.main` and
+`forge.add_subparser`) and fails on any new `forge`-prefixed top-level
+subcommand beyond this reviewed, guarded overlap. Whether Claude Code `2.1.337`
+actually runs `robomate forget` outside the Linux sandbox is the live probe
+tracked on [#1035](https://github.com/RoboNater/robomate/issues/1035); this
+guard does not depend on that result, and a narrower pattern such as
+`"robomate forge auth-check*"` has no measured evidence on `2.1.337` yet.
+
+The joined-agent launcher adds `"robomate forge*"` to its
 generated Claude Code settings when the checkout's origin host is not
 `github.com`; a `github.com` origin keeps the ordinary network grant and gets
 no exclusion. The utility is a stepping stone toward hub-brokered forge
@@ -1365,7 +1385,7 @@ Closing Alice's session stops only her bridge; it does not stop the HTTP hub. `d
 
 A stopped hub keeps its registry entry, so its name stays taken and its port stays
 reserved for its next `up`. When you no longer need a stopped hub in the list, remove
-the registry entry and release the port; keep the stored state (these are operator-only; agents never call them):
+the registry entry and release the port; keep the stored state (these are operator-only; agents never call them). `robomate forget` also refuses to run with a launched agent's environment present ([prefix-overlap guard](#co-located-or-private-gitlab-hosts), #1034):
 
 ```sh
 uv run --project /absolute/path/to/robomate robomate forget <name | hub_id | checkout path>
