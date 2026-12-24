@@ -822,8 +822,8 @@ def _pr_subjects(text: str) -> set[tuple[str | None, str | None, str]]:
         forge = "github" if kind == "pull" else "gitlab"
         subjects.add((forge, project.lower(), number))
     for sigil, number in _PR_BARE_REF.findall(text):
-        forge = "gitlab" if sigil == "!" else "github" if sigil == "#" else None
-        subjects.add((forge, None, number))
+        bare_forge: str | None = "gitlab" if sigil == "!" else "github" if sigil == "#" else None
+        subjects.add((bare_forge, None, number))
     return subjects
 
 
