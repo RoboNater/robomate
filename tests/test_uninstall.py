@@ -710,7 +710,9 @@ def test_uninstall_devin_user_removes_xdg_paths_and_leaves_legacy(
     xdg = home / "xdg-custom"
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
     legacy = home / ".config" / "devin" / "mcp_config.json"
-    legacy_entry = {"mcpServers": {"robomate": {"command": "robomate", "args": []}}}
+    legacy_entry = {
+        "mcpServers": {"robomate": {"command": "robomate", "args": ["mcp", "--harness", "devin"]}}
+    }
     _write(legacy, json.dumps(legacy_entry))
     legacy_rule = _write(
         home / ".config" / "devin" / "AGENTS.md",
@@ -722,6 +724,7 @@ def test_uninstall_devin_user_removes_xdg_paths_and_leaves_legacy(
     options: dict[str, Any] = {"list_only": False, "with_rules": True, "asserted": None}
     assert install.run_install("devin", scope="user", **options) == 0
     config = xdg / "devin" / "mcp_config.json"
+    assert config.exists()
     assert "robomate" in _parse_config(config)["mcpServers"]
     assert install._RULE in (xdg / "devin" / "AGENTS.md").read_text(encoding="utf-8")
     assert (xdg / "devin" / "skills" / "worker").exists()

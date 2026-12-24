@@ -656,7 +656,7 @@ def test_devin_user_paths_xdg_fallback_and_windows_unchanged(
     assert mcp_discovery.user_paths("devin") == expected_fallback
 
     monkeypatch.setattr(sys, "platform", "win32")
-    appdata = home / "AppData" / "Roaming"
+    appdata = home / "appdata-custom"
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg-custom"))
     assert mcp_discovery.user_paths("devin") == [appdata / "devin" / "mcp_config.json"]
