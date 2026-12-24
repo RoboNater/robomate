@@ -2415,6 +2415,38 @@ async def test_submit_result_refuses_failed_workspace_inspection(
     assert stored is not None and stored.state == TaskState.WORKING
 
 
+async def test_submit_result_refuses_damaged_checkout_metadata(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    """r1-2: real Git reports 'not a git repository' for a broken .git/HEAD."""
+
+    worker, task, workspace, head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    (workspace / "work.txt").write_text("dirty tracked\n", encoding="utf-8")
+    head_file = workspace / ".git" / "HEAD"
+    moved_head = workspace / ".git" / "HEAD.moved"
+    head_file.rename(moved_head)
+    try:
+        with pytest.raises(ValueError) as exc_info:
+            await worker.submit_result(task.id, _completed_result(head))
+    finally:
+        moved_head.rename(head_file)
+    message = str(exc_info.value)
+    assert "could not inspect the workspace" in message
+    assert "Git metadata is present" in message
+    assert "check the repository and retry" in message
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.state == TaskState.WORKING
+
+    (workspace / "work.txt").write_text("work\n", encoding="utf-8")
+    res = await worker.submit_result(task.id, _completed_result(head))
+    assert res["status"] == "completed"
+
+
 async def test_submit_result_refuses_dirty_tracked_tree_and_ignores_untracked(
     client: httpx.AsyncClient,
     worker_settings: WorkerSettings,

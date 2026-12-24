@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +98,13 @@ async def test_mock_worker_implements_task_end_to_end(
         max_retries=2,
         backoff_factor_s=0.01,
     )
-    monkeypatch.chdir(_git_checkout(tmp_path / "caller-checkout"))
+    checkout = _git_checkout(tmp_path / "caller-checkout")
+    temp_root = checkout / "tmp-root"
+    temp_root.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(temp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    monkeypatch.chdir(checkout)
 
     async with (
         app.router.lifespan_context(app),
@@ -672,6 +679,11 @@ async def test_mock_worker_synthetic_fixture_is_explicit_non_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checkout = _git_checkout(tmp_path / "caller-checkout")
+    temp_root = checkout / "tmp-root"
+    temp_root.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(temp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
     monkeypatch.chdir(checkout)
     settings = WorkerSettings(
         hub_url="http://hub.invalid",
@@ -684,6 +696,7 @@ async def test_mock_worker_synthetic_fixture_is_explicit_non_git(
     async with mock_worker._synthetic_worker(settings, None) as client:
         cwd = client.settings.cwd
         assert cwd is not None and cwd != checkout
+        assert cwd.is_relative_to(checkout)
         assert client.settings.workspace is None
         assert client.settings.environ == {"KEEP": "1"}
         code, inside, _ = worker_client._git_probe(cwd, "rev-parse", "--is-inside-work-tree")
@@ -696,6 +709,11 @@ async def test_mock_worker_manifest_mode_uses_non_git_fixture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checkout = _git_checkout(tmp_path / "caller-checkout")
+    temp_root = checkout / "tmp-root"
+    temp_root.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(temp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
     monkeypatch.chdir(checkout)
     manifest_path = tmp_path / "manifest.json"
     manifest: dict[str, Any] = {
@@ -718,6 +736,8 @@ async def test_mock_worker_manifest_mode_uses_non_git_fixture(
             self.worker_instance_id = "fake-instance"
             self.calls = 0
             self.submitted: list[Any] = []
+            self.live_probe: tuple[int | None, str] | None = None
+            self.live_cwd_exists = False
             instances.append(self)
 
         async def __aenter__(self) -> "FakeClient":
@@ -747,6 +767,13 @@ async def test_mock_worker_manifest_mode_uses_non_git_fixture(
             return {"ok": True}
 
         async def submit_result(self, task_id: str, result: ImplementerResult) -> dict[str, Any]:
+            assert self.settings.cwd is not None
+            assert self.workspace_path == self.settings.cwd
+            self.live_cwd_exists = self.settings.cwd.is_dir()
+            code, inside, _ = worker_client._git_probe(
+                self.settings.cwd, "rev-parse", "--is-inside-work-tree"
+            )
+            self.live_probe = (code, inside)
             self.submitted.append((task_id, result))
             return {"status": "completed"}
 
@@ -768,11 +795,12 @@ async def test_mock_worker_manifest_mode_uses_non_git_fixture(
     client = instances[0]
     assert client.settings.cwd is not None
     assert client.settings.cwd != checkout
+    assert client.settings.cwd.is_relative_to(checkout)
+    assert client.live_cwd_exists is True
+    assert client.live_probe is not None
+    code, inside = client.live_probe
+    assert not (code == 0 and inside == "true")
     assert client.workspace_path == client.settings.cwd
     assert client.settings.workspace is None
-    code, inside, _ = worker_client._git_probe(
-        client.settings.cwd, "rev-parse", "--is-inside-work-tree"
-    )
-    assert not (code == 0 and inside == "true")
     assert client.submitted
     assert client.submitted[0][1].head_sha == "a" * 40

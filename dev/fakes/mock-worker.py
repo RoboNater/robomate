@@ -435,18 +435,30 @@ async def _synthetic_worker(
     """
 
     with tempfile.TemporaryDirectory(prefix="mock-worker-synthetic-") as synthetic:
-        configured = replace(
-            settings,
-            cwd=Path(synthetic),
-            workspace=None,
-            environ={
-                key: value
-                for key, value in (settings.environ or {}).items()
-                if key != "HUB_WORKSPACE"
-            },
-        )
-        async with WorkerHubClient(configured, http_client=http_client) as client:
-            yield client
+        fixture = Path(synthetic)
+        previous_ceilings = os.environ.get("GIT_CEILING_DIRECTORIES")
+        ceilings = [str(fixture.parent.resolve())]
+        if previous_ceilings:
+            ceilings.append(previous_ceilings)
+        os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(ceilings)
+        try:
+            configured = replace(
+                settings,
+                cwd=fixture,
+                workspace=None,
+                environ={
+                    key: value
+                    for key, value in (settings.environ or {}).items()
+                    if key != "HUB_WORKSPACE"
+                },
+            )
+            async with WorkerHubClient(configured, http_client=http_client) as client:
+                yield client
+        finally:
+            if previous_ceilings is None:
+                os.environ.pop("GIT_CEILING_DIRECTORIES", None)
+            else:
+                os.environ["GIT_CEILING_DIRECTORIES"] = previous_ceilings
 
 
 async def _await_work(client: WorkerHubClient, timeout_s: float) -> dict[str, Any]:

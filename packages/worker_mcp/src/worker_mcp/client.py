@@ -111,6 +111,35 @@ def _git_probe(workspace: Path, *args: str) -> tuple[int | None, str, str]:
     )
 
 
+def _workspace_has_git_metadata(workspace: Path) -> bool:
+    """Whether the workspace or an ancestor before GIT_CEILING_DIRECTORIES has `.git`."""
+
+    ceilings: set[Path] = set()
+    for raw in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
+        if raw:
+            with suppress(OSError):
+                ceilings.add(Path(raw).resolve())
+    try:
+        current = workspace.resolve()
+    except OSError:
+        return True
+    for index, directory in enumerate((current, *current.parents)):
+        try:
+            resolved = directory.resolve()
+        except OSError:
+            return True
+        if index > 0 and resolved in ceilings:
+            return False
+        try:
+            os.lstat(directory / ".git")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return False
+
+
 class WorkerProtocolError(Exception):
     """Raised when the hub returns a JSON-RPC error or protocol failure."""
 
@@ -1600,11 +1629,17 @@ class WorkerHubClient:
                 f"{detail}; check the repository and retry"
             )
         if code != 0:
-            if "not a git repository" in detail.lower():
+            has_metadata = _workspace_has_git_metadata(workspace)
+            if "not a git repository" in detail.lower() and not has_metadata:
                 return
+            hint = (
+                " Git metadata is present; check the repository and retry."
+                if has_metadata
+                else " Check the repository and retry."
+            )
             raise ValueError(
                 "could not inspect the workspace with `git rev-parse --is-inside-work-tree`: "
-                f"{detail or f'exit {code}'}; check the repository and retry"
+                f"{detail or f'exit {code}'};{hint}"
             )
         if inside != "true":
             return
