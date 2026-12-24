@@ -701,6 +701,48 @@ def test_partial_apply_with_error_reports_removed_with_errors(
     assert _parse_config(good) == {}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Devin honours XDG_CONFIG_HOME only on POSIX (#1124)")
+def test_uninstall_devin_user_removes_xdg_paths_and_leaves_legacy(
+    fake_bridge: Catalog, home: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Uninstall resolves Devin's XDG user paths; a legacy ~/.config entry is left alone (#1124)."""
+    monkeypatch.setattr(install, "version_for", lambda _: (3000, 18, 2))
+    xdg = home / "xdg-custom"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    legacy = home / ".config" / "devin" / "mcp_config.json"
+    legacy_entry = {
+        "mcpServers": {"robomate": {"command": "robomate", "args": ["mcp", "--harness", "devin"]}}
+    }
+    _write(legacy, json.dumps(legacy_entry))
+    legacy_rule = _write(
+        home / ".config" / "devin" / "AGENTS.md",
+        f"{install._RULE_START}\n{install._RULE}\n{install._RULE_END}\n",
+    )
+    legacy_bytes = legacy.read_bytes()
+    legacy_rule_bytes = legacy_rule.read_bytes()
+
+    options: dict[str, Any] = {"list_only": False, "with_rules": True, "asserted": None}
+    assert install.run_install("devin", scope="user", **options) == 0
+    config = xdg / "devin" / "mcp_config.json"
+    assert config.exists()
+    assert "robomate" in _parse_config(config)["mcpServers"]
+    assert install._RULE in (xdg / "devin" / "AGENTS.md").read_text(encoding="utf-8")
+    assert (xdg / "devin" / "skills" / "worker").exists()
+    # Decision (#1124): install does not migrate or rewrite the legacy ~/.config entry.
+    assert legacy.read_bytes() == legacy_bytes
+    assert legacy_rule.read_bytes() == legacy_rule_bytes
+
+    assert uninstall.run_uninstall("devin", all_harnesses=False, scope="user", dry_run=False) == 0
+    assert "robomate" not in _parse_config(config).get("mcpServers", {})
+    agents = xdg / "devin" / "AGENTS.md"
+    assert not agents.exists() or install._RULE not in agents.read_text(encoding="utf-8")
+    assert not (xdg / "devin" / "skills" / "worker").exists()
+    # Decision (#1124): uninstall removes only Devin's current (XDG) paths; the
+    # inert legacy entry under ~/.config/devin is left untouched while XDG is set.
+    assert legacy.read_bytes() == legacy_bytes
+    assert legacy_rule.read_bytes() == legacy_rule_bytes
+
+
 def test_uninstall_removes_devin_user_rule_from_both_paths(
     fake_bridge: Catalog, home: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

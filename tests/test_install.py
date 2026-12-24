@@ -612,6 +612,56 @@ def test_provisional_adapters(
     assert Snapshot.read(cline).config()["mcpServers"]["robomate"]["autoApprove"] == sorted(TOOLS)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Devin honours XDG_CONFIG_HOME only on POSIX (#1124)")
+def test_devin_install_list_and_skills_use_xdg_config_home(
+    fake_bridge: Catalog,
+    home: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Devin reads $XDG_CONFIG_HOME/devin on POSIX, so install/list/skills go there (#1124)."""
+    from robomate import install_skills
+
+    monkeypatch.setattr(install, "version_for", lambda _: (3000, 18, 2))
+    xdg = home / "xdg-custom"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert mcp_discovery.user_paths("devin") == [xdg / "devin" / "mcp_config.json"]
+    assert (
+        install_skills.skill_roots("devin", project, project)["user"][0]
+        == (xdg / "devin" / "skills").resolve()
+    )
+
+    assert _run("devin", "rule") == 0
+    config = xdg / "devin" / "mcp_config.json"
+    entry = Snapshot.read(config).config()["mcpServers"]["robomate"]
+    assert entry == {"command": "robomate", "args": ["mcp", "--harness", "devin"]}
+    assert install._RULE in (xdg / "devin" / "AGENTS.md").read_text(encoding="utf-8")
+    assert (xdg / "devin" / "skills" / "worker").exists()
+    assert not (home / ".config" / "devin").exists()
+    # --list audits Devin's user entry, so it must resolve the same XDG path.
+    assert _run("devin", "list") == 0
+
+
+def test_devin_user_paths_xdg_fallback_and_windows_unchanged(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unset/empty/relative XDG falls back to ~/.config; Windows keeps APPDATA (#1124)."""
+    expected_fallback = [home / ".config" / "devin" / "mcp_config.json"]
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative/xdg")
+    assert mcp_discovery.user_paths("devin") == expected_fallback
+    monkeypatch.setenv("XDG_CONFIG_HOME", "")
+    assert mcp_discovery.user_paths("devin") == expected_fallback
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    assert mcp_discovery.user_paths("devin") == expected_fallback
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    appdata = home / "appdata-custom"
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg-custom"))
+    assert mcp_discovery.user_paths("devin") == [appdata / "devin" / "mcp_config.json"]
+
+
 def test_devin_project_rule_is_always_on_and_upgrades_an_old_one(
     fake_bridge: Catalog,
     home: Path,

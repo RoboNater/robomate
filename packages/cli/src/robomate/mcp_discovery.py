@@ -46,9 +46,21 @@ def home_dir(name: str, fallback: Path) -> Path:
     return Path(os.environ.get(name) or fallback).expanduser()
 
 
-def opencode_home() -> Path:
+def _xdg_config_home() -> Path:
     base = home_dir("XDG_CONFIG_HOME", Path.home() / ".config")
-    return (base if base.is_absolute() else Path.home() / ".config") / "opencode"
+    return base if base.is_absolute() else Path.home() / ".config"
+
+
+def opencode_home() -> Path:
+    return _xdg_config_home() / "opencode"
+
+
+def devin_home() -> Path:
+    home = Path.home()
+    if sys.platform == "win32":
+        # Native Windows Devin ignores XDG_CONFIG_HOME and uses %APPDATA%.
+        return home_dir("APPDATA", home / "AppData/Roaming") / "devin"
+    return _xdg_config_home() / "devin"
 
 
 def cline_path() -> Path | None:
@@ -107,12 +119,7 @@ def user_paths(harness: str) -> list[Path]:
         case "antigravity":
             return [home / ".gemini/config/mcp_config.json"]
         case "devin":
-            base = (
-                home_dir("APPDATA", home / "AppData/Roaming")
-                if os.name == "nt"
-                else (home / ".config")
-            )
-            return [base / "devin/mcp_config.json"]
+            return [devin_home() / "mcp_config.json"]
         case "cline":
             path = cline_path()
             return [path] if path else []

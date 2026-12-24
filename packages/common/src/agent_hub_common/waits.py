@@ -138,7 +138,8 @@ _ANTIGRAVITY = HarnessProfile(
 _DEVIN_CLI = HarnessProfile(
     supported_client_range="Provisional; holds measured on 3000.17.27 (Linux)",
     max_hold_s=FALLBACK_WAIT_S,
-    user_config="~/.config/devin/mcp_config.json or %APPDATA%/devin/mcp_config.json",
+    user_config="$XDG_CONFIG_HOME/devin/mcp_config.json (default ~/.config/devin/mcp_config.json) "
+    "or %APPDATA%/devin/mcp_config.json",
     project_config=".devin/mcp_config.json",
     timeout=None,
     approval_controls="Named-tool permission and workspace trust in the selected mode",
