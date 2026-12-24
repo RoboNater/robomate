@@ -1009,6 +1009,132 @@ def test_run_report_flags_merged_claim_when_delivery_is_pr_open(tmp_path: Path) 
     assert "pr_open" in section
 
 
+def test_run_report_flags_shorthand_issue_claim_contradicting_url_filing(
+    hub_store: HubStore,
+) -> None:
+    """r2-1: octo/sandbox#960 shorthand is the same subject as its full GitHub URL."""
+
+    issue_url = "https://github.com/octo/sandbox/issues/960"
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": "Follow-up octo/sandbox#960 still unfiled.",
+                    "verification": "unverified",
+                }
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro(
+            claims=[
+                {
+                    "text": f"Filed the follow-up at {issue_url}.",
+                    "verification": "verified",
+                    "evidence": "gh issue view 960 showed OPEN",
+                }
+            ]
+        ),
+    )
+    section = _contradiction_section(hub_store.read_run_report())
+    assert fenced("Follow-up octo/sandbox#960 still unfiled.") in section
+    assert issue_url in section
+
+
+def test_run_report_does_not_flag_issue_open_state_as_pr_state(hub_store: HubStore) -> None:
+    """r2-2: 'Follow-up issue #960 is open' is not a claim that the merged PR is open."""
+
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            summary=f"Change request {PR} is merged. Follow-up issue #960 is open.",
+            claims=[
+                {
+                    "text": f"Change request {PR} is merged. Follow-up issue #960 is open.",
+                    "verification": "verified",
+                    "evidence": "gh pr view showed MERGED; gh issue view 960 showed OPEN",
+                }
+            ],
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro("Orchestrated."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_flags_json_state_spelling_for_run_pr(hub_store: HubStore) -> None:
+    """r2-3: the documented read's JSON output {"state":"OPEN"} is an open-state claim."""
+
+    payload = '{"state":"OPEN"}'
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": f"Change request {PR} read returned {payload}.",
+                    "verification": "verified",
+                    "evidence": f"gh pr view returned {payload} at 2026-12-24T00:00Z",
+                }
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro("Orchestrated."),
+    )
+    section = _contradiction_section(hub_store.read_run_report())
+    assert payload in section
+    assert "merged" in section.lower()
+
+
+def test_run_report_does_not_flag_claim_about_a_different_gitlab_mr(
+    hub_store: HubStore,
+) -> None:
+    """r2-3: GitLab MR !9999 is a different request from this run's PR #7, ! spelling or not."""
+
+    _closeout_case(
+        hub_store,
+        bob=_retro(claims=[{"text": "MR !9999 is still open.", "verification": "unverified"}]),
+        charlie=_retro("Reviewed."),
+        alice=_retro("Orchestrated."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_flags_gitlab_spelling_for_run_pr_number(hub_store: HubStore) -> None:
+    """r2-3: MR !7 binds to the run's request #7 by number when it says still open."""
+
+    _closeout_case(
+        hub_store,
+        bob=_retro(claims=[{"text": "MR !7 is still open.", "verification": "unverified"}]),
+        charlie=_retro("Reviewed."),
+        alice=_retro("Orchestrated."),
+    )
+    section = _contradiction_section(hub_store.read_run_report())
+    assert fenced("MR !7 is still open.") in section
+    assert "merged" in section.lower()
+
+
+def test_run_report_does_not_flag_branch_claim_when_deletion_is_unverified(
+    hub_store: HubStore,
+) -> None:
+    """r2-4: 'could not verify whether branch X was deleted' asserts nothing about deletion."""
+
+    branch = "robomate/j2059-i1037/bob/1037"
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": f"Branch {branch} remains on origin for the operator to clean up.",
+                    "verification": "unverified",
+                }
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro(f"Could not verify whether branch {branch} was deleted."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
 def test_manifest_and_run_report_use_agent_dir_mode_and_preserve_windows_acls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

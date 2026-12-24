@@ -573,28 +573,44 @@ _BRANCH_TOKEN = re.compile(r"\b((?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)")
 _PR_OPEN = re.compile(
     r"\bstill\s+open\b|\bremains?\s+open\b|\bis\s+open\b"
     r"|\bnot\s+(?:yet\s+)?merged\b|\bhas\s+not\s+merged\b|\bunmerged\b"
-    r"|\bstate\s+(?:was|is)\s+(?:open|opened)\b|\bstate\s*[:=]\s*\"?(?:open|opened)\b"
+    r"|\bstate\s+(?:was|is)\s+(?:open|opened)\b|\bstate\"?\s*[:=]\s*\"?(?:open|opened)\b"
 )
 _PR_MERGED = re.compile(
     r"\bis\s+merged\b|\bwas\s+merged\b|\bhas\s+merged\b|\bnow\s+merged\b"
-    r"|\bstate\s+(?:was|is)\s+merged\b|\bstate\s*[:=]\s*\"?merged\b"
+    r"|\bstate\s+(?:was|is)\s+merged\b|\bstate\"?\s*[:=]\s*\"?merged\b"
 )
 _PR_CONTEXT = re.compile(
     r"\bchange\s+request\b|\bpull\s+request\b|\bmerge\s+request\b|\bPR\b|\bMR\b", re.IGNORECASE
 )
 _PR_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?(?:pull|merge_requests)/(\d+)")
 _PR_BARE_REF = re.compile(
-    r"\b(?:change\s+request|pull\s+request|merge\s+request|PR|MR)\s*#(\d+)\b", re.IGNORECASE
+    r"\b(?:change\s+request|pull\s+request|merge\s+request|PR|MR)\s*[#!]?(\d+)\b", re.IGNORECASE
+)
+_BRANCH_UNCERTAIN = re.compile(
+    r"\b(?:could\s+not|cannot|can't|can\s+not|unable|did\s+not\s+(?:verify|confirm)"
+    r"|unverified|unknown|unsure|not\s+sure|whether)\b"
 )
 
 
-def _issue_subjects(text: str) -> set[tuple[str | None, str]]:
+def _forge_host(pr_url: str | None) -> str | None:
+    found = re.match(r"https?://([^/]+)", pr_url or "")
+    return found.group(1).lower() if found else None
+
+
+def _issue_subjects(text: str, host: str | None = None) -> set[tuple[str | None, str]]:
     subjects: set[tuple[str | None, str]] = set()
     for project, number in _ISSUE_URL_REF.findall(text):
         subjects.add((project.lower(), number))
     for project, number in _ISSUE_PROJECT_REF.findall(text):
-        if "://" not in project and "." not in project.split("/", 1)[0]:
-            subjects.add((project.lower(), number))
+        # ``octo/sandbox#960`` is the run forge's shorthand for the same issue
+        # a full URL names ``github.com/octo/sandbox#960`` (r2-1); qualify it
+        # with the run's forge host so the two forms are one subject, while
+        # different explicit projects still never match.
+        if "." in project.split("/", 1)[0] or host is None:
+            qualified = project.lower()
+        else:
+            qualified = f"{host}/{project}".lower()
+        subjects.add((qualified, number))
     for number in _ISSUE_BARE_REF.findall(text):
         subjects.add((None, number))
     return subjects
@@ -609,17 +625,46 @@ def _subjects_match(left: set[tuple[str | None, str]], right: set[tuple[str | No
     )
 
 
-def _branch_deleted(lower: str) -> bool:
-    """Whether ``lower`` affirmatively asserts deletion, ignoring negated mentions (r1-2)."""
+def _uncertain_before(lower: str, position: int) -> bool:
+    """Whether the sentence segment before ``position`` explicitly leaves state unknown (r2-4)."""
 
-    if _BRANCH_ABSENT.search(lower):
-        return True
+    start = (
+        max(
+            lower.rfind(".", 0, position),
+            lower.rfind(";", 0, position),
+            lower.rfind("\n", 0, position),
+        )
+        + 1
+    )
+    return bool(_BRANCH_UNCERTAIN.search(lower[start:position]))
+
+
+def _branch_deleted(lower: str) -> bool:
+    """Whether ``lower`` affirmatively asserts deletion.
+
+    Negated mentions ("was not deleted", r1-2) and explicitly unknown ones
+    ("could not verify whether ... was deleted", r2-4) are not assertions.
+    """
+
+    for match in _BRANCH_ABSENT.finditer(lower):
+        if not _uncertain_before(lower, match.start()):
+            return True
     for match in _BRANCH_DELETED_WORD.finditer(lower):
+        if _uncertain_before(lower, match.start()):
+            continue
         prefix = lower[max(0, match.start() - 24) : match.start()]
         if re.search(r"\b(?:not|never|n't)\s+(?:been\s+|be\s+)?$", prefix):
             continue
         return True
     return False
+
+
+def _branch_present(lower: str) -> bool:
+    """Whether ``lower`` affirmatively asserts the branch remains, ignoring uncertainty (r2-4)."""
+
+    return any(
+        not _uncertain_before(lower, match.start()) for match in _BRANCH_PRESENT.finditer(lower)
+    )
 
 
 def _branch_tokens(text: str) -> set[str]:
@@ -728,11 +773,15 @@ def _issue_present(claim: _ForgeClaim) -> bool:
     )
 
 
-def _same_issue_subject(worker: _ForgeClaim, other: _ForgeClaim) -> bool:
+def _same_issue_subject(worker: _ForgeClaim, other: _ForgeClaim, host: str | None = None) -> bool:
     if worker.finding_id and worker.finding_id in (other.finding_id, other.source):
         return True
-    worker_subjects = _issue_subjects(worker.match) | _issue_subjects(" ".join(worker.urls))
-    other_subjects = _issue_subjects(other.match) | _issue_subjects(" ".join(other.urls))
+    worker_subjects = _issue_subjects(worker.match, host) | _issue_subjects(
+        " ".join(worker.urls), host
+    )
+    other_subjects = _issue_subjects(other.match, host) | _issue_subjects(
+        " ".join(other.urls), host
+    )
     return _subjects_match(worker_subjects, other_subjects)
 
 
@@ -766,8 +815,8 @@ def _pr_subjects(text: str) -> set[tuple[str | None, str]]:
     return subjects
 
 
-def _pr_context(claim: _ForgeClaim, report: RunReport) -> bool:
-    """Whether the claim is about the run's change request (r1-3).
+def _pr_context_text(text: str, report: RunReport) -> bool:
+    """Whether ``text`` is about the run's change request (r1-3).
 
     An explicit PR/MR identifier must match the run's request (same number,
     and the same project when both are explicit); a claim naming a different
@@ -775,10 +824,33 @@ def _pr_context(claim: _ForgeClaim, report: RunReport) -> bool:
     generic change-request wording is about the run's request.
     """
 
-    subjects = _pr_subjects(claim.match)
+    subjects = _pr_subjects(text)
     if not subjects:
-        return _PR_CONTEXT.search(claim.match) is not None
+        return _PR_CONTEXT.search(text) is not None
     return _subjects_match(subjects, _pr_subjects(report.pr_url or ""))
+
+
+def _pr_polarity(text: str, report: RunReport) -> tuple[bool, bool]:
+    """``(open, merged)`` asserted about the run's request within ``text`` (r2-2).
+
+    Polarity is read segment by segment (sentences and ``and``-clauses), and
+    a segment counts only when it is itself about the run's request, so
+    "Change request <URL> is merged. Follow-up issue #960 is open." asserts
+    merged for the request and says nothing about its state in the second
+    segment.
+    """
+
+    open_claim = False
+    merged_claim = False
+    for segment in re.split(r"(?<=[.!?;])\s+|\band\b|\n+", text):
+        if not _pr_context_text(segment, report):
+            continue
+        lower = segment.lower()
+        if _PR_OPEN.search(lower):
+            open_claim = True
+        elif _PR_MERGED.search(lower):
+            merged_claim = True
+    return open_claim, merged_claim and not open_claim
 
 
 def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradiction]:
@@ -793,6 +865,7 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
     """
 
     claims = _collect_forge_claims(report)
+    host = _forge_host(report.pr_url)
     worker_claims = [c for c in claims if c.kind in ("worker", "closeout")]
     orchestrator_claims = [c for c in claims if c.kind == "orchestrator"]
     contradictions: list[CloseoutContradiction] = []
@@ -813,7 +886,7 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
         present = _issue_present(worker)
         if not (absent or present):
             continue
-        subjects = _issue_subjects(worker.match)
+        subjects = _issue_subjects(worker.match, host)
         if subjects:
             project, number = next(
                 iter(sorted(subjects, key=lambda s: (s[0] is None, s[0] or "", s[1])))
@@ -826,7 +899,7 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
         for other in claims:
             if other is worker or other.author == worker.author:
                 continue
-            if not _same_issue_subject(worker, other):
+            if not _same_issue_subject(worker, other, host):
                 continue
             other_lower = other.match.lower()
             if (absent and _issue_present(other)) or (
@@ -842,14 +915,14 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
                     other is not worker
                     and other.urls
                     and _is_filing_evidence(other)
-                    and _same_issue_subject(worker, other)
+                    and _same_issue_subject(worker, other, host)
                 ):
                     add(subject, worker, f"recorded URL {other.urls[0]} ({other.describe()})")
 
     # Remote branch existence: worker vs orchestrator, both directions.
     for worker in worker_claims:
         lower = worker.match.lower()
-        worker_present = bool(_BRANCH_PRESENT.search(lower))
+        worker_present = _branch_present(lower)
         worker_absent = _branch_deleted(lower)
         if not (worker_present or worker_absent):
             continue
@@ -862,7 +935,7 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
             if (worker_present and _branch_deleted(other_lower)) or (
                 worker_absent
                 and not worker_present
-                and _BRANCH_PRESENT.search(other_lower)
+                and _branch_present(other_lower)
                 and not _branch_deleted(other_lower)
             ):
                 add(subject, worker, other.describe())
@@ -871,11 +944,9 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
     # worker vs orchestrator polarity on the same change request.
     delivery = report.evidence.headline["delivery_state"]
     for worker in worker_claims:
-        if not _pr_context(worker, report):
+        open_claim, merged_claim = _pr_polarity(worker.match, report)
+        if not open_claim and not merged_claim:
             continue
-        lower = worker.match.lower()
-        open_claim = bool(_PR_OPEN.search(lower))
-        merged_claim = bool(_PR_MERGED.search(lower)) and not open_claim
         subject = f"change request {report.pr_url}" if report.pr_url else "change request"
         if delivery == "merged" and open_claim:
             add(
@@ -886,11 +957,7 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
         elif delivery == "pr_open" and merged_claim:
             add(subject, worker, "hub record: recorded delivery is pr_open (not merged)")
         for other in orchestrator_claims:
-            if not _pr_context(other, report):
-                continue
-            other_lower = other.match.lower()
-            other_open = bool(_PR_OPEN.search(other_lower))
-            other_merged = bool(_PR_MERGED.search(other_lower)) and not other_open
+            other_open, other_merged = _pr_polarity(other.match, report)
             if (open_claim and other_merged) or (merged_claim and other_open):
                 add(subject, worker, other.describe())
     return contradictions
