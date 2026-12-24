@@ -2300,7 +2300,9 @@ async def test_submit_result_refuses_unpushed_head_naming_branch(
     res = await worker.submit_result(task.id, _completed_result(unpushed))
     assert res["status"] == "completed"
     stored = hub_store.get_task(task.id)
-    assert stored is not None and stored.result["head_sha"] == unpushed
+    assert stored is not None
+    assert stored.result is not None
+    assert stored.result["head_sha"] == unpushed
 
 
 async def test_submit_result_refuses_dirty_tracked_tree_and_ignores_untracked(
@@ -2387,6 +2389,7 @@ async def test_submit_result_accepts_pushed_head_and_commit_history(
     assert res["status"] == "completed"
     stored = hub_store.get_task(task.id)
     assert stored is not None and stored.state == TaskState.COMPLETED
+    assert stored.result is not None
     assert stored.result["head_sha"] == head
     assert stored.result["commits"] == [parent, head]
 
