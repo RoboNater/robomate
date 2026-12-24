@@ -24,7 +24,7 @@ its checks show, read it again with
 `gh pr view <pr_url> --json state,mergedAt,statusCheckRollup` and give the time
 of the read. The same live-verification rule covers every other forge-state
 claim her report makes: before stating whether a remote branch exists, read
-it with `gh api repos/{owner}/{repo}/git/ref/heads/<branch>` (the
+it with `gh api repos/<owner>/<repo>/git/ref/heads/<branch>` (the
 branch-existence read below); before stating whether a follow-up issue has
 been filed, its state, or its URL, read it with
 `gh issue view <number> --json state,url,title`. Verify at write time, never
