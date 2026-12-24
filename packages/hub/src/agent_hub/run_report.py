@@ -536,6 +536,7 @@ class _ForgeClaim:
     urls: tuple[str, ...] = ()
     finding_id: str | None = None
     source: str | None = None
+    action: str | None = None
 
     def describe(self) -> str:
         return f"{self.author} ({self.kind} {self.label}): {self.text}"
@@ -555,28 +556,70 @@ _ISSUE_ABSENT = re.compile(
     r"|\bstill\s+unfiled\b"
 )
 _ISSUE_PRESENT = re.compile(r"\b(?:filed|created|exists?)\b")
-_ISSUE_REF = re.compile(r"/(?:-/)?issues/(\d+)|\#(\d+)")
+# An issue subject is (project, number): a full URL keeps its host/project, a
+# bare ``#960`` has project ``None`` and matches any project with that number,
+# but two different projects with the same number never match (r1-1).
+_ISSUE_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?issues/(\d+)")
+_ISSUE_PROJECT_REF = re.compile(r"\b([A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+)#(\d+)")
+_ISSUE_BARE_REF = re.compile(r"(?<![A-Za-z0-9_./-])#(\d+)")
 _BRANCH_PRESENT = re.compile(
     r"\bremains?\s+on\s+origin\b|\bstill\s+(?:exists?|present|on\s+origin)\b"
     r"|\bleft\s+in\s+place\b|\bexists?\s+on\s+origin\b"
+    r"|\bnot\s+(?:been\s+)?deleted\b|\bnever\s+deleted\b"
 )
-_BRANCH_ABSENT = re.compile(
-    r"\bdeleted\b|\bno\s+longer\s+exists?\b|\bwas\s+removed\b"
-    r"|\bremoved\s+after\s+merge\b|\bverified\s+404\b"
-)
+_BRANCH_DELETED_WORD = re.compile(r"\b(?:deleted|removed)\b")
+_BRANCH_ABSENT = re.compile(r"\bno\s+longer\s+exists?\b|\bverified\s+404\b")
 _BRANCH_TOKEN = re.compile(r"\b((?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)")
 _PR_OPEN = re.compile(
     r"\bstill\s+open\b|\bremains?\s+open\b|\bis\s+open\b"
     r"|\bnot\s+(?:yet\s+)?merged\b|\bhas\s+not\s+merged\b|\bunmerged\b"
+    r"|\bstate\s+(?:was|is)\s+(?:open|opened)\b|\bstate\s*[:=]\s*\"?(?:open|opened)\b"
 )
-_PR_MERGED = re.compile(r"\bis\s+merged\b|\bwas\s+merged\b|\bhas\s+merged\b|\bnow\s+merged\b")
+_PR_MERGED = re.compile(
+    r"\bis\s+merged\b|\bwas\s+merged\b|\bhas\s+merged\b|\bnow\s+merged\b"
+    r"|\bstate\s+(?:was|is)\s+merged\b|\bstate\s*[:=]\s*\"?merged\b"
+)
 _PR_CONTEXT = re.compile(
-    r"\bchange\s+request\b|\bpull\s+request\b|\bmerge\s+request\b|\bPR\b|\bMR\b"
+    r"\bchange\s+request\b|\bpull\s+request\b|\bmerge\s+request\b|\bPR\b|\bMR\b", re.IGNORECASE
+)
+_PR_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?(?:pull|merge_requests)/(\d+)")
+_PR_BARE_REF = re.compile(
+    r"\b(?:change\s+request|pull\s+request|merge\s+request|PR|MR)\s*#(\d+)\b", re.IGNORECASE
 )
 
 
-def _issue_refs(text: str) -> set[str]:
-    return {number for pair in _ISSUE_REF.findall(text) for number in pair if number}
+def _issue_subjects(text: str) -> set[tuple[str | None, str]]:
+    subjects: set[tuple[str | None, str]] = set()
+    for project, number in _ISSUE_URL_REF.findall(text):
+        subjects.add((project.lower(), number))
+    for project, number in _ISSUE_PROJECT_REF.findall(text):
+        if "://" not in project and "." not in project.split("/", 1)[0]:
+            subjects.add((project.lower(), number))
+    for number in _ISSUE_BARE_REF.findall(text):
+        subjects.add((None, number))
+    return subjects
+
+
+def _subjects_match(left: set[tuple[str | None, str]], right: set[tuple[str | None, str]]) -> bool:
+    return any(
+        left_number == right_number
+        and (left_project is None or right_project is None or left_project == right_project)
+        for left_project, left_number in left
+        for right_project, right_number in right
+    )
+
+
+def _branch_deleted(lower: str) -> bool:
+    """Whether ``lower`` affirmatively asserts deletion, ignoring negated mentions (r1-2)."""
+
+    if _BRANCH_ABSENT.search(lower):
+        return True
+    for match in _BRANCH_DELETED_WORD.finditer(lower):
+        prefix = lower[max(0, match.start() - 24) : match.start()]
+        if re.search(r"\b(?:not|never|n't)\s+(?:been\s+|be\s+)?$", prefix):
+            continue
+        return True
+    return False
 
 
 def _branch_tokens(text: str) -> set[str]:
@@ -655,6 +698,7 @@ def _collect_forge_claims(report: RunReport) -> list[_ForgeClaim]:
                     match,
                     (item.url,) if item.url else (),
                     source=item.source,
+                    action=item.action,
                 )
             )
         for step in result.steps:
@@ -687,9 +731,15 @@ def _issue_present(claim: _ForgeClaim) -> bool:
 def _same_issue_subject(worker: _ForgeClaim, other: _ForgeClaim) -> bool:
     if worker.finding_id and worker.finding_id in (other.finding_id, other.source):
         return True
-    worker_refs = _issue_refs(worker.match) | _issue_refs(" ".join(worker.urls))
-    other_refs = _issue_refs(other.match) | _issue_refs(" ".join(other.urls))
-    return bool(worker_refs & other_refs)
+    worker_subjects = _issue_subjects(worker.match) | _issue_subjects(" ".join(worker.urls))
+    other_subjects = _issue_subjects(other.match) | _issue_subjects(" ".join(other.urls))
+    return _subjects_match(worker_subjects, other_subjects)
+
+
+def _is_filing_evidence(claim: _ForgeClaim) -> bool:
+    """Whether a claim affirmatively records a filing, not merely links an issue (r1-1)."""
+
+    return claim.action in ("issue", "nit") or _issue_present(claim)
 
 
 def _branch_subject(worker: _ForgeClaim, other: _ForgeClaim, report: RunReport) -> str | None:
@@ -710,20 +760,25 @@ def _branch_subject(worker: _ForgeClaim, other: _ForgeClaim, report: RunReport) 
     return None
 
 
-def _pr_number(pr_url: str | None) -> str | None:
-    if pr_url is None:
-        return None
-    found = re.search(r"/(?:pull|merge_requests)/(\d+)", pr_url)
-    return found.group(1) if found else None
+def _pr_subjects(text: str) -> set[tuple[str | None, str]]:
+    subjects = {(project.lower(), number) for project, number in _PR_URL_REF.findall(text)}
+    subjects.update((None, number) for number in _PR_BARE_REF.findall(text))
+    return subjects
 
 
 def _pr_context(claim: _ForgeClaim, report: RunReport) -> bool:
-    if _PR_CONTEXT.search(claim.match, re.IGNORECASE):
-        return True
-    if report.pr_url is not None and report.pr_url in claim.match:
-        return True
-    number = _pr_number(report.pr_url)
-    return number is not None and number in _issue_refs(claim.match)
+    """Whether the claim is about the run's change request (r1-3).
+
+    An explicit PR/MR identifier must match the run's request (same number,
+    and the same project when both are explicit); a claim naming a different
+    request is not about this run's. A claim with no explicit identifier but
+    generic change-request wording is about the run's request.
+    """
+
+    subjects = _pr_subjects(claim.match)
+    if not subjects:
+        return _PR_CONTEXT.search(claim.match) is not None
+    return _subjects_match(subjects, _pr_subjects(report.pr_url or ""))
 
 
 def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradiction]:
@@ -758,8 +813,16 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
         present = _issue_present(worker)
         if not (absent or present):
             continue
-        refs = _issue_refs(worker.match)
-        subject = f"follow-up issue #{next(iter(sorted(refs)))}" if refs else "follow-up issue"
+        subjects = _issue_subjects(worker.match)
+        if subjects:
+            project, number = next(
+                iter(sorted(subjects, key=lambda s: (s[0] is None, s[0] or "", s[1])))
+            )
+            subject = (
+                f"follow-up issue {project}#{number}" if project else f"follow-up issue #{number}"
+            )
+        else:
+            subject = "follow-up issue"
         for other in claims:
             if other is worker or other.author == worker.author:
                 continue
@@ -770,18 +833,24 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
                 present and other.kind == "orchestrator" and _ISSUE_ABSENT.search(other_lower)
             ):
                 add(subject, worker, other.describe())
-        # A recorded follow-up URL (a typed disposition or step) for the same
-        # issue contradicts an "unfiled" claim, whoever filed it.
+        # A recorded follow-up URL for the same issue contradicts an "unfiled"
+        # claim only when its source affirmatively records a filing (a typed
+        # issue/nit disposition, or filing prose); a mere link is not (r1-1).
         if absent:
             for other in claims:
-                if other is not worker and other.urls and _same_issue_subject(worker, other):
+                if (
+                    other is not worker
+                    and other.urls
+                    and _is_filing_evidence(other)
+                    and _same_issue_subject(worker, other)
+                ):
                     add(subject, worker, f"recorded URL {other.urls[0]} ({other.describe()})")
 
     # Remote branch existence: worker vs orchestrator, both directions.
     for worker in worker_claims:
         lower = worker.match.lower()
         worker_present = bool(_BRANCH_PRESENT.search(lower))
-        worker_absent = bool(_BRANCH_ABSENT.search(lower))
+        worker_absent = _branch_deleted(lower)
         if not (worker_present or worker_absent):
             continue
         for other in orchestrator_claims:
@@ -790,11 +859,11 @@ def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradictio
             if subject_token is None:
                 continue
             subject = f"remote branch {subject_token}"
-            if (worker_present and _BRANCH_ABSENT.search(other_lower)) or (
+            if (worker_present and _branch_deleted(other_lower)) or (
                 worker_absent
                 and not worker_present
                 and _BRANCH_PRESENT.search(other_lower)
-                and not _BRANCH_ABSENT.search(other_lower)
+                and not _branch_deleted(other_lower)
             ):
                 add(subject, worker, other.describe())
 
