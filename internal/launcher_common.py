@@ -824,7 +824,13 @@ class Launcher:
                 "run_id": workflow.get("run_id"),
             }
         )
-        own: dict[str, Any] = {}
+        # An absent agent and a present agent with no task or progress note
+        # contribute the same fields (r1-1): a fresh join alone is not progress.
+        own: dict[str, Any] = {
+            "current_task": None,
+            "last_progress_at": None,
+            "latest_note": None,
+        }
         for entry in getattr(self.reader, "last_agents", ()) or ():
             if isinstance(entry, dict) and entry.get("name") == self.agent:
                 own = {

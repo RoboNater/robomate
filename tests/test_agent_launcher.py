@@ -4232,6 +4232,55 @@ def test_fast_nonzero_exits_with_hub_progress_do_not_stop(
     assert not [row for row in rows(area) if row["event"] in ("fast_exit_cap", "fast_exit_warning")]
 
 
+def test_fast_exit_loop_counts_a_fresh_idle_join_as_no_progress(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1043 r1-1: joining with no task or progress note does not reset the count."""
+
+    absent = {"workflow": workflow(), "agents": []}
+    idle = {"workflow": workflow(), "agents": [agent_row("idle")]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1"] * 6,
+        (absent, *([idle] * 6), released),
+    )
+
+    assert code == LAUNCHER.EXIT_FAST_EXITS_SPENT
+    assert len(launches(area)) == 4
+    log = rows(area)
+    assert [
+        row["consecutive_fast_exits"] for row in log if row["event"] == "fast_exit_warning"
+    ] == [2]
+    assert log[-1]["reason"] == "fast_exits_spent"
+
+
+def test_fast_exit_streak_resets_on_a_clean_run(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1043 r1-2: a clean run between fast failures clears a partial streak."""
+
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1", "exit:1", "exit:1", "exit:0", "exit:1", "exit:1"],
+        fast_exit_phases("bob", "implementer"),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 7
+    log = rows(area)
+    assert not [row for row in log if row["event"] == "fast_exit_cap"]
+    # Two separate streaks of two: the warning fires once in each.
+    assert [
+        row["consecutive_fast_exits"] for row in log if row["event"] == "fast_exit_warning"
+    ] == [
+        2,
+        2,
+    ]
+
+
 @pytest.mark.parametrize(
     "extra",
     [
