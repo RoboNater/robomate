@@ -58,7 +58,6 @@ REVIEW_STEERING_RE = re.compile(
     r"\s+material(?:ity)?\b"
     r"|\b(?:non-?|im)material\b"
     r"|\bmateriality\s+(?:as|is|was|stays|remains)\b"
-    r"|\btreat\b[^.;:]{0,40}?\bas\s+(?:material|non-?material|immaterial)\b"
     r"|\bas\s+(?:material|non-?material|immaterial)\b"
     r"|wait for (?:\w+\s+){0,3}?CI\b",
     re.IGNORECASE,
