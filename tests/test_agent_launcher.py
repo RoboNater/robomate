@@ -7836,14 +7836,15 @@ def test_broken_fake_child_fails_with_finite_attempts_and_diagnostics(
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
     # The hub reports the join the child's bridge made before it died; a later
     # phase stays active/busy however many attempts happen, so only the finite
-    # resume count can end the supervision.
+    # resume count can end the supervision. The #1043 fast-exit cap is disabled
+    # here: this deliberately fast-failing child would otherwise stop it first.
     active = {"workflow": workflow(), "agents": [agent_row()]}
     joined: dict[str, Any] = {"workflow": workflow(), "agents": [agent_row()]}
     joined["agents"][0]["activity"] = {"instance": "instance-1"}
     hub = FakeHub(after_attempts(area, active, joined))
 
     code = invoke(
-        start_words(area, "bob", "implementer", "claude-code"),
+        start_words(area, "bob", "implementer", "claude-code", "--max-fast-exits", "0"),
         programs=programs(area),
         reader=hub,
         workspace=workspace_of(area),
@@ -7890,8 +7891,19 @@ def test_a_resume_stop_names_the_full_runnable_ask_command(
     joined["agents"][0]["activity"] = {"instance": "instance-1"}
     hub = snapshotting(FakeHub(after_attempts(area, active, joined, events=("manual_resume",))))
 
+    # --max-fast-exits 0: the #1043 cap would stop this deliberately
+    # fast-failing child before the bounded resume count the hint follows.
     code = invoke(
-        ["resume", "bob", "--hub", str(area["checkout"]), "--resume-delay-s", "0"],
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--resume-delay-s",
+            "0",
+            "--max-fast-exits",
+            "0",
+        ],
         programs=programs(area),
         reader=hub,
     )
@@ -7940,13 +7952,15 @@ def test_hung_child_on_every_attempt_is_bounded_and_cleaned_up(
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
     # The hub reports the join the child's bridge made before it hung; the
     # later phase stays active/busy, so only the finite resume count ends it.
+    # The #1043 fast-exit cap is disabled for the same reason as in the
+    # broken-child test above.
     active = {"workflow": workflow(), "agents": [agent_row()]}
     joined: dict[str, Any] = {"workflow": workflow(), "agents": [agent_row()]}
     joined["agents"][0]["activity"] = {"instance": "instance-1"}
     hub = FakeHub(after_attempts(area, active, joined))
 
     code = invoke(
-        start_words(area, "bob", "implementer", "claude-code"),
+        start_words(area, "bob", "implementer", "claude-code", "--max-fast-exits", "0"),
         programs=programs(area),
         reader=hub,
         workspace=workspace_of(area),
