@@ -507,6 +507,35 @@ def test_cli_validation_and_project_scope_requires_git(
     assert "Git worktree" in capsys.readouterr().err
 
 
+def test_cline_4_nested_entry_is_removed(
+    home: Path, fake_bridge: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cline 4.x moves the launch fields under `transport` when it migrates (#663)."""
+    monkeypatch.setattr(install, "version_for", lambda _: (4, 1, 30))
+    path = home / ".cline/data/settings/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(path))
+    before = _seed_other_server("cline", path)
+    assert (
+        install.run_install("cline", scope="user", list_only=False, with_rules=False, asserted=None)
+        == 0
+    )
+    config = _parse_config(path)
+    entry = config["mcpServers"]["robomate"]
+    transport = {"type": "stdio", "command": entry.pop("command"), "args": entry.pop("args")}
+    entry["transport"] = transport
+
+    # A nested entry with its own working directory is not ours to remove.
+    transport["cwd"] = str(home)
+    _write(path, json.dumps(config))
+    assert uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False) == 1
+    assert _parse_config(path) == config
+
+    del transport["cwd"]
+    _write(path, json.dumps(config))
+    assert uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False) == 0
+    assert _parse_config(path) == before
+
+
 def test_shared_skill_root_preserved_for_other_configured_harness(
     home: Path,
     fake_bridge: Catalog,
