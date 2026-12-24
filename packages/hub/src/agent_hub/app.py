@@ -25,6 +25,7 @@ from agent_hub_common.accounting import CallRecord
 from agent_hub_common.clock import utcnow_iso
 from agent_hub_common.compatibility import installed_version
 from agent_hub_common.discovery import repository_dir
+from agent_hub_common.grants import parse_grant_token
 from agent_hub_common.startup import stage
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -48,7 +49,7 @@ from .protocol import A2AProtocol, parse_error_response
 from .rpc import RpcDispatcher
 from .security import require_bearer
 from .signals import Signals
-from .store import HubStore
+from .store import HubStore, JoinGrantError
 from .sweeper import run_ci_watcher, start_sweeper, stop_sweeper
 
 logger = logging.getLogger(__name__)
@@ -276,6 +277,7 @@ def create_app(
         openapi_url=None,
     )
     app.state.settings = resolved
+    app.state.hub_id = hub_id
     app.state.config_layers = config_layers
     app.state.store = store
     app.state.orchestrator = orchestrator
@@ -328,10 +330,92 @@ def create_app(
     async def health() -> dict[str, str]:
         return {"status": "ok", "hub_id": hub_id}
 
+    @app.post("/join-grants/redeem", include_in_schema=False)
+    async def redeem_join_grant(request: Request) -> Response:
+        """Exchange a single-use operator join grant for an in-memory session token (#809)."""
+
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse(
+                {"error": "invalid_grant", "message": "request body must be a JSON object"},
+                status_code=400,
+            )
+        if not isinstance(body, dict):
+            return JSONResponse(
+                {"error": "invalid_grant", "message": "request body must be a JSON object"},
+                status_code=400,
+            )
+        raw_grant = body.get("grant")
+        raw_name = body.get("name")
+        raw_role = body.get("role")
+        takeover = body.get("takeover", False)
+        if (
+            not isinstance(raw_grant, str)
+            or not isinstance(raw_name, str)
+            or not isinstance(raw_role, str)
+            or not isinstance(takeover, bool)
+        ):
+            return JSONResponse(
+                {
+                    "error": "invalid_grant",
+                    "message": "grant, name, and role strings are required (takeover is boolean)",
+                },
+                status_code=400,
+            )
+        try:
+            parsed = parse_grant_token(raw_grant)
+        except ValueError as exc:
+            return JSONResponse({"error": "invalid_grant", "message": str(exc)}, status_code=400)
+        if parsed.hub_id is not None and parsed.hub_id != hub_id:
+            return JSONResponse(
+                {
+                    "error": "grant_hub_mismatch",
+                    "message": (
+                        "join grant was issued for a different hub; ask the operator "
+                        "to mint a grant for this hub with robomate grant"
+                    ),
+                },
+                status_code=403,
+            )
+        peer = request.client.host if request.client is not None else None
+        try:
+            redeemed = store.redeem_join_grant(
+                parsed.secret,
+                raw_name,
+                raw_role,
+                takeover=takeover,
+                remote_addr=peer,
+            )
+        except JoinGrantError as exc:
+            logger.info("Join grant redemption refused (%s) from %s", exc.code, peer)
+            return JSONResponse(
+                {"error": exc.code, "message": exc.message}, status_code=exc.status_code
+            )
+        info = dict(hub_info or {})
+        hub_name = info.get("name") or info.get("hub_name") or "hub"
+        logger.info(
+            "Join grant %s redeemed by %s (%s) from %s",
+            redeemed["grant_id"],
+            redeemed["agent_name"],
+            redeemed["standing_role"],
+            peer,
+        )
+        return JSONResponse(
+            {
+                **redeemed,
+                "hub_id": hub_id,
+                "hub_name": hub_name,
+            }
+        )
+
     @app.get("/whoami", include_in_schema=False, dependencies=[Depends(require_bearer)])
     async def whoami(request: Request) -> Response:
         call = begin_a2a("whoami") if accounting.enabled else None
+        grant_session = getattr(request.state, "grant_session", None)
         claimed = request.headers.get(AGENT_HEADER, "")
+        if grant_session is not None:
+            claimed = grant_session.agent_name
         agent = store.agent_by_name(claimed) if claimed else None
         if call is not None and agent is not None:
             call.actor = agent.name
@@ -391,6 +475,7 @@ def create_app(
             "default_branch": info.get("default_branch"),
             "url": hub_url,
             "port": info.get("port") or resolved.port,
+            "join_route": agent.join_route if agent else None,
             "agents": agents,
         }
         return measured(call, 0, JSONResponse(payload))
@@ -401,7 +486,8 @@ def create_app(
             payload = await request.json()
         except ValueError:
             payload = None
-        body = await dispatcher.dispatch(payload, request, background)
+        grant_session = getattr(request.state, "grant_session", None)
+        body = await dispatcher.dispatch(payload, request, background, grant_session=grant_session)
         return JSONResponse(body, background=background)
 
     @app.get("/guides/{role}.md", include_in_schema=False, dependencies=[Depends(require_bearer)])
@@ -458,6 +544,11 @@ def create_app(
         # The connection's peer, not a header such as X-Forwarded-For: a
         # worker can set any header it likes, but not the socket it dials from.
         peer = request.client.host if request.client is not None else None
-        return measured(call, len(body), await protocol.dispatch(payload, peer))
+        grant_session = getattr(request.state, "grant_session", None)
+        return measured(
+            call,
+            len(body),
+            await protocol.dispatch(payload, peer, grant_session=grant_session),
+        )
 
     return app

@@ -152,6 +152,7 @@ class OrchestratorTools:
         event_id: int,
         lease_min: Lease = 30,
         pr_head_sha: Sha | None = None,
+        start_from: str | None = None,
     ) -> dict[str, Any]:
         """Assign work to an idle worker and wake its pending NEXT.
 
@@ -161,6 +162,8 @@ class OrchestratorTools:
         role: implementer, reviewer, rebase or closeout — the guide the worker fetches.
         A post-merge CLOSE-OUT is always role "closeout", never "implementer".
         pr_head_sha: the PR head a review or rebase is bound to.
+        start_from: optional git branch or commit SHA for an implementer task to
+        branch from instead of origin/<default> when continuing existing work.
         """
         raise NotImplementedError
 

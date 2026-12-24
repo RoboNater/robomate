@@ -24,6 +24,9 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v40 adds join_grant and grant_session tables, agent.join_route,
+# agent.start_from, task.start_from, and widens agent.workspace_kind for
+# 'adopted' (#809).
 # v39 adds idx_call_log_workflow_started for per-run reports and retention (#23).
 # v38 widens event.kind for orchestrator_action_due (#937).
 # v37 widens event.kind for agent_replaced and stores the pending handoff (#907).
@@ -65,7 +68,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 
 
 class DatabaseVersionError(RuntimeError):
@@ -117,13 +120,21 @@ JOIN_COLUMNS = {
     "effort_source": f"TEXT NOT NULL DEFAULT '{UNKNOWN}'"
     f" CHECK (effort_source IN ({_sql_values(ModelSource)}))",
 }
-# Agent workspace path and kind (#244, v25). Worktrees created at join record
-# their path with kind `worktree`; an explicit `HUB_WORKSPACE` clone records
-# its path with kind `clone`. Rows written before v25 (and legacy registrations
-# clones that report no path) hold NULL, which the CHECK admits.
+# Agent workspace path and kind (#244, v25; widened for 'adopted' in v40, #809).
+# Worktrees created at join record their path with kind `worktree`; an
+# explicit `HUB_WORKSPACE` clone records its path with kind `clone`; an
+# operator-authorized live-session adoption records its path with kind
+# `adopted`. Rows written before v25 (and legacy registrations that report no
+# path) hold NULL, which the CHECK admits.
 WORKSPACE_COLUMNS = {
     "workspace_path": "TEXT",
-    "workspace_kind": "TEXT CHECK (workspace_kind IN ('worktree', 'clone'))",
+    "workspace_kind": "TEXT CHECK (workspace_kind IN ('worktree', 'clone', 'adopted'))",
+}
+# How the agent joined and any starting ref carried from a grant (#809, v40).
+# Rows written before v40 hold NULL.
+JOIN_GRANT_AGENT_COLUMNS = {
+    "join_route": "TEXT CHECK (join_route IN ('bearer', 'grant'))",
+    "start_from": "TEXT",
 }
 # The joining bridge's reported source identity (#814, v36). Stored as a small
 # JSON object so a manifest can show each agent's bridge beside the hub's
@@ -139,6 +150,7 @@ _AGENT_SQL = "".join(
         | PEER_ADDRESS_COLUMNS
         | JOIN_COLUMNS
         | WORKSPACE_COLUMNS
+        | JOIN_GRANT_AGENT_COLUMNS
         | BRIDGE_SOURCE_COLUMNS
     ).items()
 )
@@ -204,6 +216,7 @@ CREATE TABLE IF NOT EXISTS task (
     created TEXT NOT NULL,
     updated TEXT NOT NULL,
     pr_head_sha TEXT,
+    start_from TEXT,
     source_event_id INTEGER,
     closeout_context_json TEXT,
     FOREIGN KEY (workflow_id) REFERENCES workflow(id) ON DELETE CASCADE,
@@ -397,6 +410,37 @@ CREATE TABLE IF NOT EXISTS agent_closeout_report (
     FOREIGN KEY (workflow_id, author) REFERENCES closeout_expected(workflow_id, author)
 );
 
+CREATE TABLE IF NOT EXISTS join_grant (
+    id TEXT PRIMARY KEY,
+    secret_hash TEXT NOT NULL UNIQUE,
+    token_kind TEXT NOT NULL CHECK (token_kind IN ('short', 'secure')),
+    agent_name TEXT NOT NULL,
+    standing_role TEXT NOT NULL CHECK (standing_role IN ({_sql_values(StandingRole)})),
+    adopt_workspace INTEGER NOT NULL DEFAULT 0 CHECK (adopt_workspace IN (0, 1)),
+    start_from TEXT,
+    allow_takeover INTEGER NOT NULL DEFAULT 0 CHECK (allow_takeover IN (0, 1)),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    redeemed_at TEXT,
+    redeemed_remote_addr TEXT,
+    revoked_at TEXT,
+    workflow_id TEXT,
+    FOREIGN KEY (workflow_id) REFERENCES workflow(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS grant_session (
+    token_hash TEXT PRIMARY KEY,
+    grant_id TEXT NOT NULL UNIQUE,
+    agent_name TEXT NOT NULL,
+    standing_role TEXT NOT NULL CHECK (standing_role IN ({_sql_values(StandingRole)})),
+    adopt_workspace INTEGER NOT NULL DEFAULT 0 CHECK (adopt_workspace IN (0, 1)),
+    start_from TEXT,
+    allow_takeover INTEGER NOT NULL DEFAULT 0 CHECK (allow_takeover IN (0, 1)),
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    FOREIGN KEY (grant_id) REFERENCES join_grant(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_task_workflow_state ON task(workflow_id, state);
 CREATE INDEX IF NOT EXISTS idx_task_assignee ON task(assignee);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_task_source_event_id
@@ -411,6 +455,8 @@ CREATE INDEX IF NOT EXISTS idx_decision_workflow ON decision(workflow_id);
 CREATE INDEX IF NOT EXISTS idx_call_log_actor ON call_log(actor, tool);
 CREATE INDEX IF NOT EXISTS idx_call_log_workflow_started ON call_log(workflow_id, started);
 CREATE INDEX IF NOT EXISTS idx_stall_episode_open ON stall_episode(cleared, role, actor);
+CREATE INDEX IF NOT EXISTS idx_join_grant_agent ON join_grant(agent_name, created_at);
+CREATE INDEX IF NOT EXISTS idx_join_grant_active ON join_grant(redeemed_at, revoked_at, expires_at);
 """
 # `idx_decision_key` — not a column-level UNIQUE on `decision.key` — is what
 # makes `log_decision` idempotent. It is partial (`key IS NOT NULL`), which is
@@ -523,6 +569,7 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         _migrate_workspace_path_and_kind(connection)
         _migrate_workflow_branch(connection)
         _migrate_bridge_source(connection)
+        _migrate_join_grants(connection)
         if "replacement_json" not in _columns(connection, "agent"):
             connection.execute("ALTER TABLE agent ADD COLUMN replacement_json TEXT")
         for table in (
@@ -670,6 +717,30 @@ def _migrate_bridge_source(connection: sqlite3.Connection) -> None:
     for name, spec in BRIDGE_SOURCE_COLUMNS.items():
         if name not in columns:
             connection.execute(f"ALTER TABLE agent ADD COLUMN {name} {spec}")
+
+
+def _migrate_join_grants(connection: sqlite3.Connection) -> None:
+    """Add join_grant, grant_session, join_route, start_from and adopted workspace (#809, v40).
+
+    Rows written before v40 hold NULL for `join_route` and `start_from`; the
+    table rebuild widens `agent.workspace_kind` to admit `'adopted'`.
+    """
+
+    for table in ("join_grant", "grant_session"):
+        connection.execute(_canonical_tables()[table])
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_join_grant_agent ON join_grant(agent_name, created_at)"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_join_grant_active "
+        "ON join_grant(redeemed_at, revoked_at, expires_at)"
+    )
+    agent_columns = _columns(connection, "agent")
+    for name, spec in JOIN_GRANT_AGENT_COLUMNS.items():
+        if name not in agent_columns:
+            connection.execute(f"ALTER TABLE agent ADD COLUMN {name} {spec}")
+    if "start_from" not in _columns(connection, "task"):
+        connection.execute("ALTER TABLE task ADD COLUMN start_from TEXT")
 
 
 def _migrate_workflow_branch(connection: sqlite3.Connection) -> None:

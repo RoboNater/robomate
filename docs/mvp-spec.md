@@ -364,6 +364,20 @@ on a hub. **There is no silent attach**: a checkout never reaches a hub it was n
    --allow-hub-selection`; the refusal uses the unbound-bridge message above and names no
    hub, so an agent cannot choose its run's hub (#526). A launcher pin still wins: a
    matching `hub=` is accepted and a conflicting one is refused.
+   **Operator-issued single-use join grants (#809):** an unbound, unpinned bridge without
+   `--allow-hub-selection` may join a hub when given an operator-minted single-use grant
+   (`robomate grant`, alias `robomate join-grant`, operator-only). Each grant is scoped to
+   one hub, one agent name, and one standing role, expires after its TTL (default 10m),
+   can be listed and revoked, and is redeemed atomically once via `POST /join-grants/redeem`
+   for an in-memory session credential (`join_route: "grant"`). The bridge never reads or
+   exposes the hub's bearer token file. Default grants use a short 6-character code resolved
+   through the local machine registry; `--secure` mints a self-locating UUID-style grant
+   (`rbm-join:<hub_id>:<uuid>`). Grants never dial untrusted URLs parsed from the token
+   string (local-only self-location; a remote bridge with operator-configured
+   `ROBOMATE_HUB_URL` redeems directly against that URL). Refusals (expired, reused,
+   revoked, mismatched name/role/hub, or bridge pinned/bound to another hub) return
+   actionable text naming no other hub. `join(hub=...)` without a grant on an unbound
+   bridge remains refused (#526).
 2. From the working directory, through git: this checkout's binding (from M2), or the hub
    this checkout owns. Works from any directory inside the checkout.
 3. Otherwise an error that lists the live hubs (name, owning checkout, repository, URL) and
@@ -427,9 +441,17 @@ roadmap for reservations and sequencing).
 | Out-of-scope follow-up issue | Implementer or reviewer (identifies the out-of-scope item or declines a non-blocking finding with a reason) | Reviewer (verifies deferral and files/references the follow-up issue) | Routes `FOLLOW-UP` before merge; verifies the tracking issue URL is recorded; escalates if forge filing is refused |
 | Merge readiness | Implementer (pushes the candidate head and reports test outcomes) | Reviewer (verifies diff, acceptance criteria, and tests at `reviewed_head_sha`) | Verifies the `check_merge_gate` invariant on the reviewer-approved head; merges when it holds; routes `REBASE`, `CI-REPAIR`, or `RE-REVIEW`, or escalates when it does not |
 
-**`join(name, role, model?, effort?, harness?, hub?, takeover=false)`** — the one tool an
+**`join(name, role, model?, effort?, harness?, hub?, takeover=false, join_grant?)`** — the one tool an
 unjoined session can call besides `whoami`. Its description is the install-free instruction:
-*"Call when the user asks you to join robomate. Use the name and role the user gives."*
+*"Call when the user asks you to join robomate. Use the name, role, and optional join_grant the user gives."*
+
+- **Workspace adoption and `start_from` (#809, DB schema v40):** an operator grant minted
+  with `--adopt-workspace` authorizes adopting the live session's current checkout in place
+  (`workspace_kind: "adopted"`), subject to same-repository, hub-state/token isolation,
+  binding, and live-agent collision checks. A grant or `assign_task` may also carry
+  `start_from` (a git branch or commit SHA) so the first implementer task branches from
+  existing committed work instead of `origin/<default>`. Minting and redemption are audited
+  in the hub log, `rpc_audit`, `agent.join_route`, and the run manifest (`join_grants`).
 
 - **Standing roles:** `orchestrator`, `implementer`, `reviewer`, `worker` (any task role),
   stored on `agent.standing_role` (DB schema v21).

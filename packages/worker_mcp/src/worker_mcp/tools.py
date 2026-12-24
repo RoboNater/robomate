@@ -78,7 +78,8 @@ def create_worker_mcp(
 
     @server.tool(
         description=(
-            "Call when the user asks you to join robomate. Use the name and role the user gives."
+            "Call when the user asks you to join robomate. Use the name, role, and optional "
+            "join_grant the user gives."
         )
     )
     async def join(
@@ -90,6 +91,7 @@ def create_worker_mcp(
         hub: str | None = None,
         takeover: bool = False,
         capabilities: list[str] | None = None,
+        join_grant: str | None = None,
     ) -> dict[str, Any]:
         """Join the hub under the given agent name and standing role."""
         resolved = await resolve()
@@ -105,6 +107,7 @@ def create_worker_mcp(
                 hub=hub,
                 takeover=takeover,
                 capabilities=capabilities,
+                join_grant=join_grant,
             ),
             {
                 "name": name,
@@ -115,6 +118,7 @@ def create_worker_mcp(
                 "hub": hub,
                 "takeover": takeover,
                 "capabilities": capabilities,
+                "join_grant": "<redacted>" if join_grant else None,
             },
         )
 
@@ -186,7 +190,8 @@ def create_worker_mcp(
         A review or rebase assignment also carries pr_head_sha, the head it is bound to.
         An implementer assignment carries branch (`robomate/<hub>/<agent>/<label>`)
         named in the run's first implementer assignment and reused afterwards, plus
-        run_id and statement_sha256 for the run's identity and statement.
+        run_id and statement_sha256 for the run's identity and statement (and
+        optional start_from when continuing from an existing branch or commit).
         A redelivery of a task you already hold carries already_held true: it is not
         new work, so continue it instead of starting over (#326). Compare its
         task_id with your local ID. Repeat reminders hold for timeout_s and contain

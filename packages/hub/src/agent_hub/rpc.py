@@ -15,8 +15,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from agent_hub_common import UNKNOWN, AgentProfile, ModelSource, token_matches, validate_agent_name
+from agent_hub_common import (
+    UNKNOWN,
+    AgentProfile,
+    ModelSource,
+    StandingRole,
+    token_matches,
+    validate_agent_name,
+)
 from agent_hub_common.accounting import CallRecord, hub_id
+from agent_hub_common.grants import (
+    DEFAULT_GRANT_TTL_S,
+    format_join_phrase,
+    format_secure_grant,
+)
 from agent_hub_common.orchestrator_tools import OPERATIONS, Timeout
 from agent_hub_common.waits import (
     FALLBACK_WAIT_S,
@@ -46,7 +58,7 @@ from .rpc_errors import NOT_FOUND as NOT_FOUND
 from .rpc_errors import OPERATOR_REQUIRED as OPERATOR_REQUIRED
 from .rpc_errors import PAYLOAD_TOO_LARGE as PAYLOAD_TOO_LARGE
 from .rpc_errors import error_code
-from .store import Claimant, _robomate_revision
+from .store import Claimant, GrantSessionRecord, _robomate_revision
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +89,16 @@ UNAUDITED_METHODS = frozenset(
         "hub.questions",
         "hub.operator_answer",
         "hub.get_statement",
+        "hub.grant_list",
+    }
+)
+# Read-only /rpc methods a non-orchestrator grant session may call (#809).
+WORKER_GRANT_RPC_METHODS = frozenset(
+    {
+        "hub.get_statement",
+        "hub.operator_answer",
+        "hub.questions",
+        "hub.info",
     }
 )
 # The audit row a takeover leaves, under the session that took over.
@@ -222,12 +244,19 @@ class RpcDispatcher:
         }
 
     async def dispatch(
-        self, payload: Any, request: Request, background: BackgroundTasks
+        self,
+        payload: Any,
+        request: Request,
+        background: BackgroundTasks,
+        *,
+        grant_session: GrantSessionRecord | None = None,
     ) -> dict[str, Any]:
         request_id = payload.get("id") if isinstance(payload, dict) else None
         audit = _Audit()
         try:
-            result = await self._dispatch(payload, request, background, audit)
+            result = await self._dispatch(
+                payload, request, background, audit, grant_session=grant_session
+            )
         except RpcError as exc:
             self._audit(audit, f"error {exc.code}")
             return _error(request_id, exc.code, exc.message)
@@ -276,7 +305,13 @@ class RpcDispatcher:
             logger.exception("Could not record the rpc_audit row for %s", method)
 
     async def _dispatch(
-        self, payload: Any, request: Request, background: BackgroundTasks, audit: _Audit
+        self,
+        payload: Any,
+        request: Request,
+        background: BackgroundTasks,
+        audit: _Audit,
+        *,
+        grant_session: GrantSessionRecord | None = None,
     ) -> Any:
         if isinstance(payload, dict) and isinstance(payload.get("method"), str):
             audit.method = payload["method"]
@@ -296,6 +331,19 @@ class RpcDispatcher:
         if caller is not None:
             audit.actor, audit.session = caller
         method = payload["method"]
+        if grant_session is not None:
+            if grant_session.standing_role is not StandingRole.ORCHESTRATOR:
+                if method not in WORKER_GRANT_RPC_METHODS:
+                    raise RpcError(
+                        INVALID_REQUEST,
+                        f"grant session for worker {grant_session.agent_name} "
+                        f"({grant_session.standing_role.value}) cannot call {method}",
+                    )
+            elif caller is not None and caller[0] != grant_session.agent_name:
+                raise RpcError(
+                    INVALID_REQUEST,
+                    "orchestrator grant session is scoped to a different agent name",
+                )
         if method == "hub.info" and self.hub_info is not None:
             return dict(self.hub_info)
         if method == "hub.status" and self.hub_info is not None:
@@ -562,6 +610,121 @@ class RpcDispatcher:
                 "path": str(_wt_path),
                 "workspace_id": _wt_id,
             }
+        # Operator-only join-grant lifecycle (#809): mint, list, and revoke.
+        if method == "hub.grant_create":
+            require_operator(headers, self.operator_token)
+            audit.actor, audit.session = "operator", None
+            params = payload.get("params")
+            if not isinstance(params, dict):
+                raise RpcError(INVALID_PARAMS, "hub.grant_create takes an object params")
+            allowed_keys = {
+                "name",
+                "role",
+                "secure",
+                "ttl_s",
+                "adopt_workspace",
+                "start_from",
+                "allow_takeover",
+            }
+            if params.keys() - allowed_keys:
+                extra = sorted(params.keys() - allowed_keys)
+                raise RpcError(
+                    INVALID_PARAMS,
+                    f"unexpected params for hub.grant_create: {extra}",
+                )
+            raw_name = params.get("name")
+            raw_role = params.get("role")
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                raise RpcError(INVALID_PARAMS, "hub.grant_create requires a string name")
+            if not isinstance(raw_role, str) or not raw_role.strip():
+                raise RpcError(INVALID_PARAMS, "hub.grant_create requires a string role")
+            secure = params.get("secure", False)
+            adopt_workspace = params.get("adopt_workspace", False)
+            allow_takeover = params.get("allow_takeover", False)
+            if not isinstance(secure, bool):
+                raise RpcError(INVALID_PARAMS, "secure must be a boolean")
+            if not isinstance(adopt_workspace, bool):
+                raise RpcError(INVALID_PARAMS, "adopt_workspace must be a boolean")
+            if not isinstance(allow_takeover, bool):
+                raise RpcError(INVALID_PARAMS, "allow_takeover must be a boolean")
+            ttl_s = params.get("ttl_s", DEFAULT_GRANT_TTL_S)
+            if isinstance(ttl_s, bool) or not isinstance(ttl_s, int):
+                raise RpcError(INVALID_PARAMS, "ttl_s must be an integer number of seconds")
+            start_from = params.get("start_from")
+            if start_from is not None and not isinstance(start_from, str):
+                raise RpcError(INVALID_PARAMS, "start_from must be a string when present")
+            created = self.ops.store.create_join_grant(
+                raw_name,
+                raw_role,
+                secure=secure,
+                ttl_s=ttl_s,
+                adopt_workspace=adopt_workspace,
+                start_from=start_from,
+                allow_takeover=allow_takeover,
+            )
+            current_hub_id = (
+                str(self.hub_info.get("hub_id"))
+                if self.hub_info is not None and self.hub_info.get("hub_id")
+                else str(getattr(request.app.state, "hub_id", "") or "hub")
+            )
+            current_hub_name = (
+                str(self.hub_info.get("name") or self.hub_info.get("hub_name") or "")
+                if self.hub_info is not None
+                else ""
+            ) or None
+            secret = str(created.pop("secret"))
+            grant_token = format_secure_grant(current_hub_id, secret) if secure else secret
+            join_phrase = format_join_phrase(
+                grant_token, created["agent_name"], created["standing_role"]
+            )
+            logger.info(
+                "Join grant %s minted for %s (%s, kind=%s, ttl=%ss, adopt_workspace=%s, "
+                "start_from=%s)",
+                created["grant_id"],
+                created["agent_name"],
+                created["standing_role"],
+                created["token_kind"],
+                created["ttl_s"],
+                created["adopt_workspace"],
+                created["start_from"] or "-",
+            )
+            return {
+                **created,
+                "hub_id": current_hub_id,
+                "hub_name": current_hub_name,
+                "grant": grant_token,
+                "join_phrase": join_phrase,
+            }
+        if method == "hub.grant_list":
+            require_operator(headers, self.operator_token)
+            params = payload.get("params", {})
+            if not isinstance(params, dict) or params.keys() - {"include_inactive"}:
+                raise RpcError(
+                    INVALID_PARAMS, "hub.grant_list accepts only optional include_inactive"
+                )
+            include_inactive = params.get("include_inactive", False)
+            if not isinstance(include_inactive, bool):
+                raise RpcError(INVALID_PARAMS, "include_inactive must be a boolean")
+            return {"grants": self.ops.store.list_join_grants(include_inactive=include_inactive)}
+        if method == "hub.grant_revoke":
+            require_operator(headers, self.operator_token)
+            audit.actor, audit.session = "operator", None
+            params = payload.get("params")
+            if (
+                not isinstance(params, dict)
+                or set(params) != {"grant"}
+                or not isinstance(params["grant"], str)
+                or not params["grant"].strip()
+            ):
+                raise RpcError(INVALID_PARAMS, "hub.grant_revoke takes a string grant id or code")
+            revoked = self.ops.store.revoke_join_grant(params["grant"])
+            logger.info(
+                "Join grant %s revoked for %s (%s)",
+                revoked["grant_id"],
+                revoked["agent_name"],
+                revoked["standing_role"],
+            )
+            return revoked
         if method == "join":
             if caller is None:
                 raise RpcError(INVALID_REQUEST, "orchestrator session headers are required")
@@ -650,6 +813,13 @@ class RpcDispatcher:
             workspace_path: str | None
             workspace_kind: str | None
             workspace_id: str | None
+            join_route = "grant" if grant_session is not None else "bearer"
+            skip_claimant_check = bool(grant_session is not None and grant_session.allow_takeover)
+            if grant_session is not None and grant_session.adopt_workspace:
+                raise RpcError(
+                    INVALID_PARAMS,
+                    "adopt_workspace is only supported for implementer and worker grants",
+                )
             if params.workspace_explicit:
                 if params.profile.workspace_id is None:
                     raise RpcError(
@@ -699,6 +869,8 @@ class RpcDispatcher:
                 claimant=claimant,
                 superseding=current is not None and current.session != caller[1],
                 bridge_source=bridge_source,
+                join_route=join_route,
+                skip_claimant_check=skip_claimant_check,
             )
             if warning := bridge_revision_warning(bridge_source, _robomate_revision()):
                 logger.warning("Orchestrator %s join: %s", name, warning)
@@ -744,6 +916,7 @@ class RpcDispatcher:
                 "workspace_path": workspace_path,
                 "workspace_id": workspace_id,
                 "workspace_kind": workspace_kind,
+                "join_route": join_route,
                 "setup": _join_setup,
                 "model": params.profile.model,
                 "model_source": params.profile.model_source.value,

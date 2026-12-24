@@ -1940,8 +1940,8 @@ async def test_assignment_metadata_contract(
         stored_metadata = json.loads(row["parts_json"])[0]["metadata"]
         check_classified(stored_metadata)
         connection.execute(
-            "UPDATE task SET closeout_context_json = ? WHERE id = ?",
-            (json.dumps(context), task.id),
+            "UPDATE task SET closeout_context_json = ?, start_from = ? WHERE id = ?",
+            (json.dumps(context), "proto/wip", task.id),
         )
 
     await worker.await_assignment(timeout_s=LIVENESS_S)
@@ -1959,6 +1959,7 @@ async def test_assignment_metadata_contract(
         MetaKeys.RUN_ID: task.run_id,
         MetaKeys.STATEMENT_SHA256: statement,
         MetaKeys.BRANCH: branch,
+        MetaKeys.START_FROM: "proto/wip",
         MetaKeys.ALREADY_HELD: True,
         MetaKeys.CLOSEOUT_CONTEXT: context,
     }
@@ -2653,3 +2654,418 @@ async def test_takeover_recovers_branch_for_submit_result_checks(
     _git_run(workspace, "push", "-q", "origin", _BRANCH)
     res = await replacement.submit_result(task.id, _completed_result(unpushed))
     assert res["status"] == "completed"
+
+
+# -- #809: operator-issued single-use join grants & workspace adoption ---------
+
+
+async def test_join_grant_short_and_secure_bind_unbound_bridge_without_reading_bearer(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    settings: HubSettings,
+    tmp_path: Path,
+) -> None:
+    """An unbound bridge without --allow-hub-selection joins with short or secure grant."""
+
+    from agent_hub.database import database
+    from agent_hub_common.grants import format_secure_grant
+
+    _join_guides(settings)
+    unbound = tmp_path / "unbound"
+    unbound.mkdir()
+    # Short 6-char alphanumeric code.
+    short = hub_store.create_join_grant("bob", "implementer", secure=False, ttl_s=300)
+    assert len(short["secret"]) <= 6 and short["secret"].isalnum()
+
+    bob = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    joined = await bob.join("bob", "implementer", join_grant=short["secret"])
+    assert joined["status"] == "registered"
+    assert joined["join_route"] == "grant"
+    assert bob.settings.token != TOKEN
+    assert bob.settings.token_file is None
+
+    who = await bob.whoami()
+    assert who["joined"] is True
+    assert who["join_route"] == "grant"
+    assert who["token_file"] is None
+
+    # Agent profile and run manifest record join_route='grant' and redacted grant audit.
+    state = hub_store.get_state()
+    bob_row = next(a for a in state["agents"] if a["name"] == "bob")
+    assert bob_row["join_route"] == "grant"
+    task = hub_store.assign_task("bob", "implementer", "Work", "Do work")
+    wf_row_id = state["workflow"]["id"]
+    with database(hub_store.path) as conn:
+        wf_row = conn.execute("SELECT * FROM workflow WHERE id = ?", (wf_row_id,)).fetchone()
+    manifest = json.loads(hub_store._write_manifest(wf_row).read_text(encoding="utf-8"))
+    assert manifest["agents"][0]["join_route"] == "grant"
+    assert any(
+        g["id"] == short["grant_id"] and g["redeemed_at"] is not None
+        for g in manifest["join_grants"]
+    )
+    assert short["secret"] not in json.dumps(manifest)
+    assert bob.settings.token not in json.dumps(manifest)
+    assert task.id
+
+    # Secure UUID-style self-locating grant.
+    secure = hub_store.create_join_grant("charlie", "reviewer", secure=True, ttl_s=300)
+    hub_id = (await client.get("/healthz")).json()["hub_id"]
+    secure_token = format_secure_grant(hub_id, secure["secret"])
+    assert secure_token.startswith(f"rbm-join:{hub_id}:")
+
+    charlie = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    joined_c = await charlie.join("charlie", "reviewer", join_grant=secure_token)
+    assert joined_c["status"] == "registered"
+    assert joined_c["join_route"] == "grant"
+    assert charlie.settings.token != TOKEN
+    assert charlie.settings.token_file is None
+
+
+async def test_join_grant_ttl_expiry_uses_frozen_clock(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    settings: HubSettings,
+    frozen_clock: FrozenClock,
+    tmp_path: Path,
+) -> None:
+    """Grant TTL expiry is governed by the hub clock (frozen_clock.advance)."""
+
+    _join_guides(settings)
+    unbound = tmp_path / "unbound"
+    unbound.mkdir()
+    created = hub_store.create_join_grant("bob", "implementer", ttl_s=120)
+
+    # Just before expiry: still active in list_join_grants.
+    frozen_clock.advance(119)
+    assert any(g["grant_id"] == created["grant_id"] for g in hub_store.list_join_grants())
+
+    # Past TTL: expired and refused with actionable text naming no other hub.
+    frozen_clock.advance(2)
+    assert not any(g["grant_id"] == created["grant_id"] for g in hub_store.list_join_grants())
+
+    bob = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    with pytest.raises(DiscoveryError) as refused:
+        await bob.join("bob", "implementer", join_grant=created["secret"])
+    msg = str(refused.value).lower()
+    assert "expired" in msg
+    assert "robomate grant" in msg
+    assert "http://" not in msg
+
+
+async def test_join_grant_single_use_and_concurrent_double_redemption(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    settings: HubSettings,
+    tmp_path: Path,
+) -> None:
+    """Concurrent double redemption lets strictly one caller succeed; reuse is refused."""
+
+    import concurrent.futures
+
+    _join_guides(settings)
+    # 1. Concurrent thread-level double redemption directly against SQLite BEGIN IMMEDIATE.
+    race_grant = hub_store.create_join_grant("bob", "implementer", ttl_s=300)
+
+    def attempt() -> str:
+        try:
+            res = hub_store.redeem_join_grant(race_grant["secret"], "bob", "implementer")
+            return f"ok:{res['session_token']}"
+        except Exception as exc:
+            return f"err:{exc}"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        outcomes = list(pool.map(lambda _: attempt(), range(6)))
+    successes = [o for o in outcomes if o.startswith("ok:")]
+    failures = [o for o in outcomes if o.startswith("err:")]
+    assert len(successes) == 1, outcomes
+    assert len(failures) == 5, outcomes
+    assert all("already been redeemed" in f for f in failures)
+
+    # 2. Concurrent async HTTP redemptions via /join-grants/redeem.
+    http_grant = hub_store.create_join_grant("charlie", "reviewer", ttl_s=300)
+    responses = await asyncio.gather(
+        *(
+            client.post(
+                "/join-grants/redeem",
+                json={"grant": http_grant["secret"], "name": "charlie", "role": "reviewer"},
+                headers={"Authorization": ""},
+            )
+            for _ in range(5)
+        )
+    )
+    codes = sorted(r.status_code for r in responses)
+    assert codes == [200, 403, 403, 403, 403]
+    assert all(r.json()["error"] == "grant_reused" for r in responses if r.status_code == 403)
+
+    # 3. Sequential reuse via WorkerHubClient is refused.
+    unbound = tmp_path / "unbound"
+    unbound.mkdir()
+    reuse = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    with pytest.raises(DiscoveryError, match="already been redeemed"):
+        await reuse.join("charlie", "reviewer", join_grant=http_grant["secret"])
+
+
+async def test_join_grant_refusals_revoked_scope_hub_and_pinned_bridge(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    settings: HubSettings,
+    healthz: Callable[[str], str],
+    tmp_path: Path,
+) -> None:
+    """Every refusal case returns actionable text revealing no other hubs."""
+
+    from agent_hub_common.grants import format_secure_grant
+
+    _join_guides(settings)
+    unbound = tmp_path / "unbound"
+    unbound.mkdir()
+
+    # 1. Revoked grant refused.
+    rev = hub_store.create_join_grant("bob", "implementer", ttl_s=300)
+    hub_store.revoke_join_grant(rev["grant_id"])
+    w = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    with pytest.raises(DiscoveryError) as exc:
+        await w.join("bob", "implementer", join_grant=rev["secret"])
+    assert "revoked" in str(exc.value).lower()
+
+    # 2. Mismatched name and mismatched role refused (without consuming the grant).
+    scoped = hub_store.create_join_grant("bob", "implementer", ttl_s=300)
+    w_bad_name = WorkerHubClient(
+        WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client
+    )
+    with pytest.raises(DiscoveryError) as exc_name:
+        await w_bad_name.join("charlie", "implementer", join_grant=scoped["secret"])
+    assert "agent name" in str(exc_name.value).lower()
+
+    w_bad_role = WorkerHubClient(
+        WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client
+    )
+    with pytest.raises(DiscoveryError) as exc_role:
+        await w_bad_role.join("bob", "reviewer", join_grant=scoped["secret"])
+    assert "standing role" in str(exc_role.value).lower()
+
+    # 3. Grant naming a different hub_id is refused.
+    scoped_secure = hub_store.create_join_grant("bob", "implementer", secure=True, ttl_s=300)
+    wrong_hub = format_secure_grant("other-hub-id", scoped_secure["secret"])
+    w_wrong_hub = WorkerHubClient(
+        WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client
+    )
+    with pytest.raises(DiscoveryError) as exc_hub:
+        await w_wrong_hub.join("bob", "implementer", join_grant=wrong_hub)
+    assert "different hub" in str(exc_hub.value).lower()
+    assert "other-hub-id" not in str(exc_hub.value)
+
+    # 4. Bridge pinned to hub-a refuses a grant for hub-b without revealing hub-a or hub-b.
+    env = {"XDG_STATE_HOME": str(tmp_path / "xdg"), "LOCALAPPDATA": str(tmp_path / "local")}
+    _register_live_hub(tmp_path, "hub-a", "alpha", env, healthz)
+    _register_live_hub(tmp_path, "hub-b", "beta", env, healthz)
+    pinned_env = env | {"ROBOMATE_HUB_ID": "hub-a"}
+    w_pinned = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ=pinned_env))
+    other_secure = format_secure_grant("hub-b", "11111111-2222-4333-8444-555555555555")
+    with pytest.raises(DiscoveryError) as exc_pinned:
+        await w_pinned.join("bob", "implementer", join_grant=other_secure)
+    pinned_msg = str(exc_pinned.value)
+    assert "different hub" in pinned_msg.lower()
+    assert "alpha" not in pinned_msg and "beta" not in pinned_msg
+    assert "hub-a" not in pinned_msg and "hub-b" not in pinned_msg
+    assert "http://" not in pinned_msg
+
+    # 5. Unbound bridge without grant still refuses join(hub=...) (#526 unchanged).
+    w_no_grant = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ=env))
+    with pytest.raises(DiscoveryError) as exc_526:
+        await w_no_grant.join("bob", "implementer", hub="alpha")
+    assert "this robomate bridge has no hub" in str(exc_526.value)
+    assert "alpha" not in str(exc_526.value)
+
+    # 6. Refused redemptions committed their rpc_audit trail (not rolled back on exception).
+    from agent_hub.database import database
+
+    with database(hub_store.path) as conn:
+        outcomes = {
+            (str(r["session"]), str(r["outcome"]))
+            for r in conn.execute(
+                "SELECT session, outcome FROM rpc_audit WHERE method = 'join_grant.redeem'"
+            ).fetchall()
+        }
+    assert (rev["grant_id"], "refused:grant_revoked") in outcomes
+    assert (scoped["grant_id"], "refused:grant_scope_mismatch") in outcomes
+
+
+async def test_join_grant_name_collision_and_takeover(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    settings: HubSettings,
+    tmp_path: Path,
+) -> None:
+    """Live seat collision refuses without consuming; allow_takeover + takeover=True supersedes."""
+
+    _join_guides(settings)
+    unbound = tmp_path / "unbound"
+    unbound.mkdir()
+    first = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    g1 = hub_store.create_join_grant("bob", "implementer", ttl_s=300)
+    await first.join("bob", "implementer", join_grant=g1["secret"])
+
+    # Collision without takeover=True is refused AND leaves the grant unredeemed.
+    g2 = hub_store.create_join_grant("bob", "implementer", ttl_s=300, allow_takeover=True)
+    second = WorkerHubClient(WorkerSettings.unjoined(cwd=unbound, environ={}), http_client=client)
+    with pytest.raises(DiscoveryError, match="already has a live instance"):
+        await second.join("bob", "implementer", join_grant=g2["secret"], takeover=False)
+
+    # Retrying with takeover=True succeeds because g2 was not consumed and authorized takeover.
+    joined = await second.join("bob", "implementer", join_grant=g2["secret"], takeover=True)
+    assert joined["status"] == "registered"
+    assert joined["join_route"] == "grant"
+
+
+async def test_join_grant_workspace_adoption_isolation_and_start_from(
+    tmp_path: Path,
+) -> None:
+    """Adopt-in-place validates repo/state/occupancy isolation and start_from flows to tasks."""
+
+    from agent_hub.app import create_app
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)], check=True)
+    owner_repo = tmp_path / "repo"
+    subprocess.run(["git", "clone", str(origin), str(owner_repo)], check=True)
+    _git_run(owner_repo, "config", "user.email", "t@example.com")
+    _git_run(owner_repo, "config", "user.name", "Test")
+    (owner_repo / "app.txt").write_text("base\n", encoding="utf-8")
+    _git_run(owner_repo, "add", "app.txt")
+    _git_run(owner_repo, "commit", "-m", "init")
+    _git_run(owner_repo, "push", "-u", "origin", "main")
+    _git_run(owner_repo, "remote", "set-head", "origin", "main")
+
+    # Prototype sibling worktree with uncommitted edits.
+    proto_wt = tmp_path / "proto-wt"
+    _git_run(owner_repo, "worktree", "add", "-b", "proto/wip", str(proto_wt), "origin/main")
+    (proto_wt / "app.txt").write_text("prototype\n", encoding="utf-8")
+
+    # Separate unrelated repo (must be refused for adoption).
+    other_repo = tmp_path / "other-repo"
+    other_repo.mkdir()
+    _git_run(other_repo, "init", "--initial-branch=main")
+    _git_run(other_repo, "config", "user.email", "t@example.com")
+    _git_run(other_repo, "config", "user.name", "Test")
+    (other_repo / "x.txt").write_text("other\n", encoding="utf-8")
+    _git_run(other_repo, "add", "x.txt")
+    _git_run(other_repo, "commit", "-m", "other")
+
+    state_dir = tmp_path / "hub-state"
+    token_dir = tmp_path / "hub-token"
+    token_dir.mkdir()
+    guides_dir = tmp_path / "guides"
+    hub_settings = HubSettings(
+        host="127.0.0.1",
+        port=8420,
+        public_url=BASE_URL,
+        state_dir=state_dir,
+        database_path=state_dir / "hub.db",
+        token_file=token_dir / "token",
+        token=TOKEN,
+        guides_dir=guides_dir,
+    )
+    _join_guides(hub_settings)
+    common_dir = (owner_repo / ".git").resolve()
+    hub_info = {
+        "hub_id": "hub-adopt-1",
+        "name": "adopthub",
+        "checkout": str(owner_repo),
+        "repo_root": str(owner_repo),
+        "git_common_dir": str(common_dir),
+        "origin": str(origin),
+        "forge": "github",
+        "default_branch": "main",
+        "url": BASE_URL,
+        "port": 8420,
+    }
+    app = create_app(hub_settings, hub_info=hub_info)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as asgi_client,
+    ):
+        store = app.state.store
+        store.start_workflow("Address #809")
+
+        # 1. Refused: unrelated repository cannot be adopted.
+        g_bad_repo = store.create_join_grant("bob", "implementer", adopt_workspace=True, ttl_s=300)
+        w_bad_repo = WorkerHubClient(
+            WorkerSettings.unjoined(cwd=other_repo, environ={}), http_client=asgi_client
+        )
+        with pytest.raises(WorkerProtocolError, match="different repository"):
+            await w_bad_repo.join("bob", "implementer", join_grant=g_bad_repo["secret"])
+
+        # 2. Refused: non-git directory cannot be adopted.
+        plain_dir = tmp_path / "plain"
+        plain_dir.mkdir()
+        g_plain = store.create_join_grant("bob", "implementer", adopt_workspace=True, ttl_s=300)
+        w_plain = WorkerHubClient(
+            WorkerSettings.unjoined(cwd=plain_dir, environ={}), http_client=asgi_client
+        )
+        with pytest.raises(WorkerProtocolError, match="not inside a git repository"):
+            await w_plain.join("bob", "implementer", join_grant=g_plain["secret"])
+
+        # 3. Accepted: same-repo sibling worktree adopted in place + start_from propagated.
+        g_ok = store.create_join_grant(
+            "bob",
+            "implementer",
+            adopt_workspace=True,
+            start_from="proto/wip",
+            ttl_s=300,
+        )
+        bob = WorkerHubClient(
+            WorkerSettings.unjoined(cwd=proto_wt, environ={}), http_client=asgi_client
+        )
+        joined = await bob.join("bob", "implementer", join_grant=g_ok["secret"])
+        assert joined["workspace_kind"] == "adopted"
+        assert Path(joined["workspace_path"]).resolve() == proto_wt.resolve()
+        assert joined["start_from"] == "proto/wip"
+        assert joined["join_route"] == "grant"
+
+        # 4. Refused: another agent cannot adopt the same occupied checkout.
+        g_collide = store.create_join_grant("dave", "implementer", adopt_workspace=True, ttl_s=300)
+        dave = WorkerHubClient(
+            WorkerSettings.unjoined(cwd=proto_wt, environ={}), http_client=asgi_client
+        )
+        with pytest.raises(WorkerProtocolError, match="occupied by live agent bob"):
+            await dave.join("dave", "implementer", join_grant=g_collide["secret"])
+
+        # 5. First implementer assignment automatically carries grant's start_from.
+        task = store.assign_task("bob", "implementer", "IMPLEMENT #809", "Continue prototype")
+        assert task.start_from == "proto/wip"
+        assignment = await bob.await_assignment(timeout_s=LIVENESS_S)
+        assert assignment["start_from"] == "proto/wip"
+        assert assignment["branch"].startswith("robomate/adopthub/bob/")
+
+        # 6. Legacy hub checkout containing state_dir cannot be adopted.
+        legacy_state = owner_repo / ".robomate"
+        legacy_settings = HubSettings(
+            host="127.0.0.1",
+            port=8420,
+            public_url=BASE_URL,
+            state_dir=legacy_state,
+            database_path=legacy_state / "hub.db",
+            token_file=legacy_state / "token",
+            token=TOKEN,
+            guides_dir=guides_dir,
+        )
+        from agent_hub.worktrees import WorktreeError, validate_adopted_workspace
+
+        with pytest.raises(WorktreeError, match="state or token directory"):
+            validate_adopted_workspace(
+                str(owner_repo),
+                agent_name="bob",
+                store=store,
+                settings=legacy_settings,
+                worktree_manager=None,
+            )
+
+        # 7. Workspace adoption is refused on reviewer and orchestrator grants (r1-4).
+        for disallowed_role in ("reviewer", "orchestrator"):
+            with pytest.raises(ValueError, match="implementer and worker grants"):
+                store.create_join_grant("charlie", disallowed_role, adopt_workspace=True, ttl_s=300)

@@ -260,6 +260,7 @@ class OrchestratorOps(OrchestratorTools):
         event_id: int,
         lease_min: Lease = 30,
         pr_head_sha: Sha | None = None,
+        start_from: str | None = None,
     ) -> dict[str, Any]:
         task = asdict(
             self.store.assign_task(
@@ -270,6 +271,7 @@ class OrchestratorOps(OrchestratorTools):
                 lease_min,
                 pr_head_sha,
                 source_event_id=event_id,
+                start_from=start_from,
             )
         )
         if warning := assignment_steering_warning(role, instructions):

@@ -304,11 +304,70 @@ A hub belongs to its owning checkout. Another linked worktree of the target repo
 ### Interactive joins
 
 An interactive agent joins like a launched one: the bridge finds the hub, and
-the agent calls `join(name, role)` with no `hub=` argument. Choose the hub
-before starting the harness.
+the agent calls `join(name, role)` with no `hub=` argument. You can either
+**join a live session without restarting** using an operator-issued join grant,
+or choose the hub before starting the harness.
 
-**Local interactive join.** Select the hub on the CLI and let the worktree
-binding name it to the bridge.
+**Live session without restarting (`robomate grant`).** Keep the plain shared
+`robomate` MCP entry (no `--allow-hub-selection`) installed in user config
+(`robomate install <harness>`), so every live session starts with an unjoined
+bridge already loaded. Adding a new MCP server mid-session depends on the
+harness and generally requires restarting or resuming the session (Claude Code,
+Codex, OpenCode, Antigravity, Cline, and Devin all load configured stdio MCP
+entries at session start), so keeping the plain entry installed avoids restarts.
+
+When a live session's exploration or prototype is ready to enter a robomate run,
+mint a single-use, short-lived grant from any terminal (requires the operator
+credential):
+
+```sh
+robomate grant --name bob --role implementer
+# Hub: my-hub
+# Grant: K7M3P9 (id a1b2c3d4, expires ..., single-use)
+# Join phrase:
+#   join robomate with grant K7M3P9 as bob, implementer
+```
+
+Then type or paste the printed join phrase into your live harness session. The
+agent calls `join(name="bob", role="implementer", join_grant="K7M3P9")`. The
+bridge redeems the grant directly with the hub for an in-memory session
+credential and binds only to that hub — it never reads the hub's bearer token
+file.
+
+- **Automatic single-hub selection and numbered selection:** When run outside a
+  bound checkout and exactly one live hub is running, `robomate grant` selects
+  that hub automatically without needing `--hub` or a hub ID. When multiple
+  live hubs are running, `robomate grant` lists them one per line (referring to
+  `robomate ls` for full details) and lets you pick by number:
+  `robomate grant -n 2 --name bob --role implementer`.
+- **Longer UUID-style token (`--secure`):** Pass `--secure` (or use the alias
+  `robomate join-grant --secure --name bob --role implementer`) to mint a
+  self-locating UUID-style grant (`rbm-join:<hub_id>:<uuid>`).
+- **Continuing existing live-session work:**
+  - Pass `--adopt-workspace` (supported for `implementer` and `worker` grants)
+    to authorize adopting the live session's current checkout in place
+    (`workspace_kind: "adopted"`) after verifying it belongs to the same
+    repository, does not overlap hub state/token directories, and does not
+    collide with another live agent. The implementer creates the run's
+    `robomate/<hub>/<agent>/<label>` branch from its current HEAD so uncommitted
+    prototype edits carry straight into the PR.
+  - Pass `--start-from <branch|sha>` to carry committed prototype work into the
+    first implementer assignment (works with either a clean hub worktree or an
+    adopted checkout).
+- **Managing grants:** `--ttl <duration>` sets lifetime (`10s`–`1h`, default
+  `10m`); `robomate grant --list` (or `--list --all`) lists grants;
+  `robomate grant --revoke <grant_id|code>` revokes an unredeemed grant;
+  `robomate status` also lists active grants. Pass `--takeover` when
+  authorizing a grant to supersede an already-live seat with the same name.
+- **Single-use consumption and restarts:** The bridge redeems a grant for an
+  in-memory session credential before workspace adoption or takeover validation
+  runs, so a join refused during those checks still consumes the grant — mint a
+  new `robomate grant` after resolving the refusal. Because the session
+  credential lives only in the bridge's memory, a bridge or harness restart
+  also requires minting a fresh `robomate grant` to rejoin.
+
+**Local interactive join (before starting the harness).** Select the hub on the
+CLI and let the worktree binding name it to the bridge.
 
 ```sh
 robomate workspace bob [--hub <name|hub_id|checkout>]
@@ -321,27 +380,27 @@ claude   # or codex / opencode / agy, using the normal shared entry
 and prints its path; without `--hub` it uses this checkout's hub, as the other
 commands do. The worktree's binding selects the hub, so the join needs no
 selector. A bridge started in a directory that is not bound to a hub refuses
-`join` with “this robomate bridge has no hub … report blocked” instead of
-attaching to another hub.
+`join` (and `join(hub=...)` without a grant) with “this robomate bridge has no
+hub … report blocked” instead of attaching to another hub.
 
 **Another host, or an IDE that starts MCP servers outside the opened folder.**
 Set `ROBOMATE_HUB_URL` and `ROBOMATE_TOKEN_FILE` in that session's launch
 environment, as in [Remote workers](#remote-workers). The pin selects the hub
-wherever the bridge starts, so no flag or `hub=` argument is needed.
+wherever the bridge starts, so no flag or `hub=` argument is needed. (A remote
+bridge with `ROBOMATE_HUB_URL` set can also redeem a join grant against that
+configured URL without needing `ROBOMATE_TOKEN_FILE` on the remote host.)
 
 **`robomate mcp --allow-hub-selection`** lets an unbound worker bridge accept
 an agent's `join(hub=...)`. Never add it to the shared `robomate` entry or any
 other user-level entry: every session of that harness loads the entry, so the
 grant would let an agent choose a hub once a launcher pin is missing or
-dropped, and it applies to unattended agents too (#526). The two routes
-above make it unnecessary for an interactive join. If it is ever needed, scope
-it to one launch instead: for Claude Code, keep the shared entry clean and
-start with a separate config file,
-`claude --mcp-config <file> --strict-mcp-config`.
+dropped, and it applies to unattended agents too (#526). The routes above make
+it unnecessary for an interactive join. If it is ever needed, scope it to one
+launch instead: for Claude Code, keep the shared entry clean and start with a
+separate config file, `claude --mcp-config <file> --strict-mcp-config`.
 
-Don't tell an agent to pass `hub=`. Choose the hub with
-`robomate workspace --hub` or the environment pin, and let the agent join
-without one.
+Don't tell an agent to pass `hub=`. Use `robomate grant` for a live session, or
+`robomate workspace --hub` / the environment pin before launch.
 
 ## Submit work
 

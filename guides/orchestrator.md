@@ -286,7 +286,13 @@ its associated action ran.
 
 Checkpoint the decision, then call `assign_task` with `role="implementer"`,
 title `IMPLEMENT for <work label>`, the KICKOFF instructions,
-and no `pr_head_sha`. Leave the reviewer idle. Never assign a second task for a
+and no `pr_head_sha`. When continuing existing live-session work — the selected
+implementer joined with `workspace_kind: "adopted"` or `start_from` in
+`get_state.agents` / `agent_checked_in`, or the statement names a starting
+branch/SHA — note that existing work is being carried forward and pass
+`start_from` on `assign_task` when branching from a committed ref (a grant's
+recorded `start_from` is also carried automatically onto the first implementer
+task if omitted). Leave the reviewer idle. Never assign a second task for a
 completed or active phase.
 
 ## Durable event loop

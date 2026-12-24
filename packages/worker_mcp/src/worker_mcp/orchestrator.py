@@ -59,9 +59,11 @@ class OrchestratorBridge:
         cwd: Path | None = None,
         harness: str | None = None,
         http_client: httpx.AsyncClient | None = None,
+        auth_token: str | None = None,
     ) -> None:
         self.name = name
         self.harness_hint = harness
+        self.auth_token = auth_token
         configured = profile_from_env(os.environ).harness
         effective_harness = harness if configured == "unknown" and harness else configured
         self.default_wait_s = default_wait_s(effective_harness, os.environ)
@@ -196,6 +198,8 @@ class OrchestratorBridge:
                 params["timeout_s"] = self.default_wait_s
         timeout = float(params["timeout_s"]) + HTTP_MARGIN_S if method == "wait_for_event" else 75.0
         headers = {"X-Robomate-Actor": self.name, "X-Robomate-Session": self.session}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
         if self.harness_mode is not None:
             headers[HARNESS_MODE_HEADER] = self.harness_mode
         ad = join_ad
@@ -318,6 +322,7 @@ class OrchestratorBridge:
         hub: str | None = None,
         takeover: bool = False,
         capabilities: list[str] | None = None,
+        join_grant: str | None = None,
     ) -> dict[str, Any]:
         """Join as orchestrator; use takeover only when replacing an attached session."""
         from .client import WorkerHubClient
@@ -366,6 +371,7 @@ class OrchestratorBridge:
             harness=harness,
             takeover=takeover,
             capabilities=capabilities,
+            join_grant=join_grant,
         )
 
     def _guide_adapter(self) -> Any:

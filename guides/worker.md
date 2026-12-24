@@ -9,6 +9,10 @@ owns orchestration; you own only the task currently assigned to you.
 
 1. Call `join(name, role, ...)` once when the runtime starts, using the name and
    standing role (`implementer`, `reviewer`, or `worker`) the operator gave you.
+   When given an operator join grant (short code or
+   `rbm-join:<hub_id>:<token>`), pass `join_grant=...` and omit `hub=`; the
+   bridge exchanges it for an in-memory session credential without reading the
+   bearer token file.
    Report only capabilities, a model identifier, and an effort
    level you actually know; configured launcher values take precedence, and
    unknown identity fields must never be guessed. The `join` response includes
@@ -130,10 +134,23 @@ Use only the configured robomate MCP tools to reach the hub. Never import
 robomate packages, call the hub's HTTP or RPC routes, or run `robomate` CLI
 commands that require the hub token as a substitute.
 
-Start every task from fresh `origin/<default>` or the assigned SHA. Check
+Start every task from fresh `origin/<default>` or the assigned SHA, except when
+continuing existing work via workspace adoption or `start_from` below. Check
 `git status --porcelain --untracked-files=no` before changing anything; on
-uncommitted changes to tracked files, report `blocked`, never discard them.
-Untracked harness files are not uncommitted work. Fetch with `git fetch origin` before
+uncommitted changes to tracked files in a normal generated worktree or clone,
+report `blocked`, never discard them. Untracked harness files are not
+uncommitted work.
+- **Adopted workspace (`workspace_kind: "adopted"`):** implementer/worker grants
+  only. On an **implementer** task, do not block on your own uncommitted tracked
+  edits; create `<branch>` from current HEAD (`git switch --no-track -c <branch>`),
+  commit them, and rebase onto fresh `origin/<default>` as needed. On a
+  **reviewer** task in an adopted checkout, still report `blocked` on uncommitted
+  tracked changes.
+- **Starting ref (`start_from`):** on an implementer task with `start_from`,
+  branch from `<start_from>` (`git switch --no-track -c <branch> <start_from>`)
+  instead of `origin/<default>`.
+
+Fetch with `git fetch origin` before
 selecting the task's starting point; that refreshes `origin/<default>`. When
 the sandbox hides SSH keys (next paragraph), fetch the default branch over
 HTTPS instead (forge appendix) and treat the fetched `FETCH_HEAD` as the

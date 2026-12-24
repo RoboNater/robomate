@@ -47,6 +47,7 @@ from agent_hub_common.discovery import (
     create_hub_dirs,
     derive_hub_name,
     ensure_excluded,
+    entry_hub,
     find_hub,
     hub_checkout,
     is_legacy_state_dir,
@@ -69,6 +70,7 @@ from agent_hub_common.discovery import (
     write_binding,
     write_hub_json,
 )
+from agent_hub_common.grants import parse_ttl_seconds
 from agent_hub_common.logging_setup import default_log_file, setup_hub_logging
 from agent_hub_common.registry import (
     HEALTHZ_LIVE_PID_TIMEOUT_S,
@@ -2287,6 +2289,20 @@ def _status(
     if operator_questions is not None:
         hint = "  (see robomate inbox)" if operator_questions else ""
         print(f"Operator questions: {operator_questions}{hint}")
+    active_grants = status.get("active_join_grants") or []
+    if active_grants:
+        print(f"Active join grants: {len(active_grants)}")
+        for grant in active_grants:
+            extras: list[str] = []
+            if grant.get("adopt_workspace"):
+                extras.append("adopt-workspace")
+            if grant.get("start_from"):
+                extras.append(f"start-from={_printable(str(grant['start_from']))}")
+            suffix = f"  [{', '.join(extras)}]" if extras else ""
+            print(
+                f"  {grant['id']}: {grant['agent_name']} ({grant['standing_role']})"
+                f"  {grant['token_kind']}  expires {grant['expires_at']}{suffix}"
+            )
     if stalled:
         print(STALL_NOTE)
 
@@ -2913,6 +2929,190 @@ def _remote_workspace(agent: str, destination: str, hub_url: str, token_path: st
     print(create_clone(path, origin, agent))
 
 
+def _sorted_live_hubs() -> list[dict[str, Any]]:
+    """Return live hubs in a stable order for numbered `-n` selection (#809)."""
+
+    return sorted(
+        live_entries(),
+        key=lambda entry: (str(entry.get("name") or "").lower(), str(entry.get("hub_id") or "")),
+    )
+
+
+def _format_numbered_live_hubs(entries: list[dict[str, Any]]) -> str:
+    """Format one live hub per line for terminal selection with `robomate grant -n N`."""
+
+    lines = [f"There are currently {len(entries)} live hubs:"]
+    for idx, entry in enumerate(entries, start=1):
+        label = entry.get("name") or entry.get("hub_id") or "(unnamed)"
+        lines.append(f"  {idx}. {label}")
+    lines.append("Use 'robomate ls' for more details.")
+    lines.append("Select one with: robomate grant -n <number> (or --hub <name|hub_id|checkout>)")
+    return "\n".join(lines)
+
+
+def _select_grant_hub(
+    selector: str | None, hub_number: int | None
+) -> tuple[HubEndpoint, LocalHub | None]:
+    """Resolve the target hub for `robomate grant` (#809).
+
+    With an explicit `--hub`, `-n`, env pin, or bound checkout, selects that
+    hub. From an unbound directory, automatically selects the sole live hub,
+    or lists multiple live hubs one per line for numeric `-n` selection.
+    """
+
+    if selector is not None and hub_number is not None:
+        raise ValueError("give either --hub or -n, not both")
+    if hub_number is not None:
+        entries = _sorted_live_hubs()
+        if not entries:
+            raise DiscoveryError("No live hubs found. Start one with robomate up.")
+        if hub_number < 1 or hub_number > len(entries):
+            raise DiscoveryError(
+                f"-n {hub_number} is out of range (1..{len(entries)}).\n"
+                + _format_numbered_live_hubs(entries)
+            )
+        chosen = entry_hub(entries[hub_number - 1])
+        verify_local_hub(chosen)
+        return chosen.endpoint(), chosen
+
+    env_pinned = bool(
+        (os.environ.get("ROBOMATE_HUB_URL") or "").strip()
+        or (os.environ.get(HUB_ID_ENV) or "").strip()
+    )
+    if selector is not None or env_pinned:
+        return _connect(selector)
+
+    with suppress(DiscoveryError):
+        checkout, _ = resolve_checkout(Path.cwd())
+        bound = local_hub(checkout)
+        if bound is not None:
+            verify_local_hub(bound)
+            return bound.endpoint(), bound
+
+    entries = _sorted_live_hubs()
+    if not entries:
+        raise DiscoveryError("No live hubs found. Start one with robomate up.")
+    if len(entries) == 1:
+        chosen = entry_hub(entries[0])
+        verify_local_hub(chosen)
+        return chosen.endpoint(), chosen
+    print(_format_numbered_live_hubs(entries), file=sys.stderr)
+    raise SystemExit(1)
+
+
+def _grant(args: argparse.Namespace) -> None:
+    """Mint, list, or revoke operator-issued single-use join grants (#809)."""
+
+    escape_unencodable_output()
+    if args.list and args.revoke:
+        raise ValueError("give either --list or --revoke, not both")
+    if args.all and not args.list:
+        raise ValueError("--all goes with --list")
+    if (args.list or args.revoke) and (
+        args.name
+        or args.role
+        or args.secure
+        or args.adopt_workspace
+        or args.start_from
+        or args.takeover
+    ):
+        raise ValueError("--list and --revoke cannot be combined with mint options")
+
+    endpoint, local = _select_grant_hub(args.hub, args.hub_number)
+    operator_token = read_token_file(operator_token_path(), "operator token")
+
+    if args.list:
+        result = _rpc(
+            endpoint.url,
+            endpoint.token,
+            "hub.grant_list",
+            operator_token=operator_token,
+            params={"include_inactive": bool(args.all)},
+        )
+        grants = result.get("grants")
+        if not isinstance(grants, list):
+            raise RuntimeError("invalid hub.grant_list response")
+        if args.json:
+            print(json.dumps(grants))
+            return
+        if not grants:
+            print("No join grants." if args.all else "No active join grants.")
+            return
+        for item in grants:
+            extras: list[str] = []
+            if item.get("adopt_workspace"):
+                extras.append("adopt-workspace")
+            if item.get("start_from"):
+                extras.append(f"start-from={_printable(str(item['start_from']))}")
+            if item.get("allow_takeover"):
+                extras.append("takeover")
+            suffix = f"  [{', '.join(extras)}]" if extras else ""
+            print(
+                f"{item['grant_id']}  {item['status']}  {item['agent_name']} "
+                f"({item['standing_role']})  {item['token_kind']}  "
+                f"expires {item['expires_at']}{suffix}"
+            )
+        return
+
+    if args.revoke:
+        result = _rpc(
+            endpoint.url,
+            endpoint.token,
+            "hub.grant_revoke",
+            operator_token=operator_token,
+            params={"grant": args.revoke},
+        )
+        if args.json:
+            print(json.dumps(result))
+            return
+        state = "already revoked" if result.get("already_revoked") else "Revoked"
+        print(
+            f"{state} join grant {result['grant_id']} "
+            f"({result['agent_name']}, {result['standing_role']})"
+        )
+        return
+
+    if not args.name or not args.role:
+        raise ValueError(
+            "minting a join grant requires --name and --role "
+            "(e.g. robomate grant --name bob --role implementer)"
+        )
+    clean_name = validate_agent_name(args.name.strip())
+    ttl_s = parse_ttl_seconds(args.ttl)
+    params: dict[str, Any] = {
+        "name": clean_name,
+        "role": args.role,
+        "secure": bool(args.secure),
+        "ttl_s": ttl_s,
+        "adopt_workspace": bool(args.adopt_workspace),
+        "allow_takeover": bool(args.takeover),
+    }
+    if args.start_from is not None:
+        params["start_from"] = args.start_from
+    result = _rpc(
+        endpoint.url,
+        endpoint.token,
+        "hub.grant_create",
+        operator_token=operator_token,
+        params=params,
+    )
+    if args.json:
+        print(json.dumps(result))
+        return
+    hub_label = result.get("hub_name") or (local.name if local else None) or result.get("hub_id")
+    print(f"Hub: {hub_label}")
+    print(
+        f"Grant: {result['grant']} "
+        f"(id {result['grant_id']}, expires {result['expires_at']}, single-use)"
+    )
+    if result.get("adopt_workspace"):
+        print("Workspace: adopt live session checkout in place")
+    if result.get("start_from"):
+        print(f"Start from: {result['start_from']}")
+    print("Join phrase:")
+    print(f"  {result['join_phrase']}")
+
+
 def _workspace(agent_name: str, selector: str | None) -> None:
     """Create an agent's worktree ahead of join via operator-only `hub.workspace` (M2 Step 7b).
 
@@ -3219,6 +3419,82 @@ def main() -> None:
         "--hub-url", metavar="URL", help="remote hub public URL (requires --clone)"
     )
     workspace.add_argument("--token-file", metavar="FILE", help="remote hub bearer token file")
+    grant = commands.add_parser(
+        "grant",
+        aliases=["join-grant"],
+        help="mint, list, or revoke a single-use join grant for a live harness session",
+        description=(
+            "Mint, list, or revoke an operator-issued, scoped, single-use, expiring join "
+            "grant so a live harness session can join a hub without restarting. With one "
+            "live hub, resolves it automatically from any directory; with multiple live "
+            "hubs, lists them one per line for numeric selection with -n. By default "
+            "mints an easy-to-type 6-character code and join phrase; pass --secure for a "
+            "longer self-locating UUID-style grant."
+        ),
+    )
+    grant.add_argument(
+        "--name", metavar="AGENT", help="agent name to scope the grant to (e.g. bob)"
+    )
+    grant.add_argument(
+        "--role",
+        choices=("implementer", "reviewer", "worker", "orchestrator"),
+        help="standing role to scope the grant to",
+    )
+    grant.add_argument(
+        "--ttl",
+        default="10m",
+        metavar="DURATION",
+        help="grant lifetime (e.g. 5m, 10m, 300s, 1h; default: 10m)",
+    )
+    grant.add_argument(
+        "--secure",
+        action="store_true",
+        help="mint a longer self-locating UUID-style grant (rbm-join:<hub_id>:<uuid>)",
+    )
+    grant.add_argument(
+        "--adopt-workspace",
+        action="store_true",
+        help=(
+            "authorize adopting the live session's current checkout in place "
+            "instead of a new worktree"
+        ),
+    )
+    grant.add_argument(
+        "--start-from",
+        metavar="REF",
+        help=(
+            "git branch or commit SHA for the first implementer task to branch "
+            "from instead of origin/<default>"
+        ),
+    )
+    grant.add_argument(
+        "--takeover",
+        action="store_true",
+        help="authorize the joining session to supersede a live agent seat with the same name",
+    )
+    grant.add_argument(
+        "-n",
+        "--hub-number",
+        type=int,
+        metavar="N",
+        help="select live hub number N from the numbered list",
+    )
+    grant.add_argument(
+        "--list",
+        action="store_true",
+        help="list active join grants on the selected hub",
+    )
+    grant.add_argument(
+        "--all",
+        action="store_true",
+        help="with --list: include redeemed, revoked, and expired grants",
+    )
+    grant.add_argument(
+        "--revoke",
+        metavar="GRANT",
+        help="revoke an unredeemed join grant by grant ID or code",
+    )
+    grant.add_argument("--json", action="store_true", help="print JSON output")
     clean = commands.add_parser(
         "clean",
         help=(
@@ -3257,6 +3533,7 @@ def main() -> None:
         submit,
         relocate,
         workspace,
+        grant,
         clean,
     ):
         command.add_argument(
@@ -3450,6 +3727,8 @@ def main() -> None:
                 if args.hub_url is not None or args.token_file is not None:
                     raise ValueError("--hub-url and --token-file require --clone")
                 _workspace(args.agent, args.hub)
+        elif args.command in ("grant", "join-grant"):
+            _grant(args)
         elif args.command == "clean":
             _clean(args.hub, safe=args.safe)
         elif args.command == "ls":

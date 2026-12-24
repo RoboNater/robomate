@@ -37,12 +37,18 @@ from agent_hub_common.compatibility import installed_version, result_schema_fing
 from agent_hub_common.discovery import (
     HUB_ID_ENV,
     DiscoveryError,
+    LocalHub,
     NoHubError,
     discover,
+    entry_hub,
     find_hub,
+    local_hub,
     resolve_checkout,
     select_hub,
+    verify_local_hub,
 )
+from agent_hub_common.grants import parse_grant_token
+from agent_hub_common.registry import check_healthz, live_entries, recorded_entries
 from agent_hub_common.waits import (
     HTTP_MARGIN_S,
     declared_harness_mode,
@@ -176,6 +182,8 @@ class WorkerHubClient:
         self.context_id: str | None = None
         self.standing_role: StandingRole | None = None
         self._joined: bool = False
+        self._joined_via_grant: bool = False
+        self._grant_hub_id: str | None = None
         self.orchestrator: OrchestratorBridge | None = None
         self.worker_instance_id = uuid4().hex
         advertisement = settings.wait_advertisement
@@ -696,7 +704,237 @@ class WorkerHubClient:
             return True
         return True
 
+    async def _post_grant_redeem(
+        self, url: str | None, body: dict[str, Any]
+    ) -> tuple[int, dict[str, Any]]:
+        """POST /join-grants/redeem without sending any hub bearer token."""
+
+        if self._external_client is not None:
+            response = await self._external_client.post(
+                "/join-grants/redeem",
+                json=body,
+                headers={"Authorization": ""},
+            )
+        else:
+            assert url is not None
+            async with httpx.AsyncClient(base_url=url, timeout=15.0) as anon:
+                response = await anon.post("/join-grants/redeem", json=body)
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        return response.status_code, data if isinstance(data, dict) else {}
+
+    async def _redeem_join_grant(
+        self,
+        raw_grant: str,
+        name: str,
+        role: str,
+        *,
+        takeover: bool,
+        hub: str | None,
+    ) -> dict[str, Any]:
+        """Redeem an operator-issued join grant for an in-memory session token (#809).
+
+        Never reads the hub's bearer token file. A pinned or bound bridge only
+        contacts its pinned/bound hub and refuses grants for other hubs without
+        naming any other hub.
+        """
+
+        try:
+            parsed = parse_grant_token(raw_grant)
+        except ValueError as exc:
+            raise DiscoveryError(str(exc)) from None
+
+        if self._grant_hub_id is not None and (
+            parsed.hub_id is not None and parsed.hub_id != self._grant_hub_id
+        ):
+            raise DiscoveryError(
+                "join grant is for a different hub than the one this bridge is already bound to; "
+                "do not override it — ask the operator to start a fresh session"
+            )
+
+        env = self.settings.environ or {}
+        cwd = self.settings.cwd or Path.cwd()
+        pinned_id = (env.get(HUB_ID_ENV) or "").strip()
+        pinned_url = (env.get("ROBOMATE_HUB_URL") or "").strip()
+        pinned = bool(pinned_id or pinned_url)
+        bound_local: LocalHub | None = None
+        if not pinned:
+            with suppress(DiscoveryError):
+                checkout, _ = resolve_checkout(cwd)
+                bound_local = local_hub(checkout)
+
+        body = {
+            "grant": parsed.normalized,
+            "name": name,
+            "role": role,
+            "takeover": takeover,
+        }
+
+        target_url: str | None = None
+        redeemed: dict[str, Any] | None = None
+
+        if pinned:
+            if hub is not None:
+                self._guard_hub_override(hub, pinned_id, pinned_url, env)
+            if pinned_id and parsed.hub_id is not None and parsed.hub_id != pinned_id:
+                raise DiscoveryError(
+                    "join grant is for a different hub than the one this bridge's launcher "
+                    "pinned; do not override it — ask the operator to mint a grant for this "
+                    "hub or join from an unbound session"
+                )
+            if pinned_url:
+                if pinned_id:
+                    health = check_healthz(pinned_url)
+                    if health.hub_id != pinned_id:
+                        raise DiscoveryError(
+                            f"{HUB_ID_ENV} does not match the hub at the configured URL; "
+                            "report blocked to the operator"
+                        )
+                target_url = pinned_url.rstrip("/")
+            elif self._external_client is None:
+                pinned_hub = select_hub(pinned_id, env, list_hubs=False)
+                verify_local_hub(pinned_hub)
+                target_url = pinned_hub.url.rstrip("/")
+            else:
+                target_url = str(self._external_client.base_url).rstrip("/")
+            status_code, data = await self._post_grant_redeem(target_url, body)
+            if status_code != 200:
+                if data.get("error") == "unknown_grant":
+                    raise DiscoveryError(
+                        "join grant is not valid for this bridge's pinned hub (unknown or "
+                        "issued for a different hub); ask the operator to mint a grant for "
+                        "this hub"
+                    )
+                raise DiscoveryError(
+                    str(data.get("message") or "join grant redemption was refused")
+                )
+            if pinned_id and data.get("hub_id") != pinned_id:
+                raise DiscoveryError(
+                    "join grant is for a different hub than the one this bridge's launcher "
+                    "pinned; do not override it — report blocked to the operator"
+                )
+            redeemed = data
+        elif bound_local is not None:
+            if parsed.hub_id is not None and parsed.hub_id != bound_local.hub_id:
+                raise DiscoveryError(
+                    "join grant is for a different hub than the one this checkout is bound to; "
+                    "ask the operator to mint a grant for this hub or join from an unbound "
+                    "directory"
+                )
+            if self._external_client is None:
+                verify_local_hub(bound_local)
+                target_url = bound_local.url.rstrip("/")
+            else:
+                target_url = str(self._external_client.base_url).rstrip("/")
+            status_code, data = await self._post_grant_redeem(target_url, body)
+            if status_code != 200:
+                if data.get("error") == "unknown_grant":
+                    raise DiscoveryError(
+                        "join grant is not valid for this checkout's bound hub (unknown or "
+                        "issued for a different hub); ask the operator to mint a grant for "
+                        "this hub"
+                    )
+                raise DiscoveryError(
+                    str(data.get("message") or "join grant redemption was refused")
+                )
+            redeemed = data
+        elif self._external_client is not None:
+            target_url = str(self._external_client.base_url).rstrip("/")
+            status_code, data = await self._post_grant_redeem(None, body)
+            if status_code != 200:
+                raise DiscoveryError(
+                    str(data.get("message") or "join grant redemption was refused")
+                )
+            redeemed = data
+        elif parsed.hub_id is not None:
+            matches = [
+                entry for entry in recorded_entries(env) if entry.get("hub_id") == parsed.hub_id
+            ]
+            if not matches:
+                raise DiscoveryError(
+                    "join grant refers to a hub that is not registered or not running on this "
+                    "machine; ask the operator to verify the hub is up and mint a new grant"
+                )
+            try:
+                local = entry_hub(matches[0])
+                verify_local_hub(local)
+            except DiscoveryError:
+                raise DiscoveryError(
+                    "join grant refers to a hub that is not currently reachable; ask the "
+                    "operator to check that the hub is running and mint a new grant"
+                ) from None
+            target_url = local.url.rstrip("/")
+            status_code, data = await self._post_grant_redeem(target_url, body)
+            if status_code != 200:
+                raise DiscoveryError(
+                    str(data.get("message") or "join grant redemption was refused")
+                )
+            redeemed = data
+        else:
+            entries = live_entries(env)
+            if not entries:
+                raise DiscoveryError(
+                    "join grant could not be redeemed because no live hub was found on this "
+                    "machine; ask the operator to start the hub and mint a new grant"
+                )
+            specific_refusal: str | None = None
+            for entry in entries:
+                candidate_url = str(entry.get("url") or "").rstrip("/")
+                if not candidate_url:
+                    continue
+                try:
+                    status_code, data = await self._post_grant_redeem(candidate_url, body)
+                except (httpx.TransportError, httpx.TimeoutException):
+                    continue
+                if status_code == 200:
+                    target_url = candidate_url
+                    redeemed = data
+                    break
+                if data.get("error") != "unknown_grant" and data.get("message"):
+                    specific_refusal = str(data["message"])
+            if redeemed is None:
+                if specific_refusal is not None:
+                    raise DiscoveryError(specific_refusal)
+                raise DiscoveryError(
+                    "join grant was not recognized by any running hub; check the code or ask "
+                    "the operator to mint a new grant with robomate grant"
+                )
+
+        assert redeemed is not None and target_url is not None
+        if hub is not None and not pinned:
+            allowed_selectors = {
+                str(redeemed.get("hub_id") or ""),
+                str(redeemed.get("hub_name") or ""),
+            }
+            if hub.strip() not in allowed_selectors:
+                raise DiscoveryError(
+                    "join(hub=...) does not match the hub authorized by the join grant; "
+                    "omit hub= when joining with a grant"
+                )
+
+        session_token = str(redeemed.get("session_token") or "")
+        if not session_token:
+            raise WorkerProtocolError(None, "grant redemption did not return a session token")
+        if self._external_client is None and self._client is not None:
+            await self._client.aclose()
+            self._client = None
+        self.settings = replace(
+            self.settings,
+            hub_url=target_url,
+            token=session_token,
+            token_file=None,
+        )
+        self._joined_via_grant = True
+        self._grant_hub_id = str(redeemed.get("hub_id") or "") or None
+        return redeemed
+
     async def _bind_hub(self, hub: str | None = None) -> None:
+        if self._joined_via_grant:
+            if hub is not None and self._grant_hub_id is not None and hub != self._grant_hub_id:
+                raise DiscoveryError(HUB_OVERRIDE_MESSAGE.format(hub=hub))
+            return
         env = self.settings.environ or {}
         pinned_id = (env.get(HUB_ID_ENV) or "").strip()
         pinned_url = (env.get("ROBOMATE_HUB_URL") or "").strip()
@@ -860,6 +1098,7 @@ class WorkerHubClient:
         hub: str | None = None,
         takeover: bool = False,
         capabilities: list[str] | None = None,
+        join_grant: str | None = None,
         operation_id: str | None = None,
     ) -> dict[str, Any]:
         """Register this worker by name and standing role and fetch its role guide (§5)."""
@@ -881,67 +1120,109 @@ class WorkerHubClient:
                 "the session or ask the operator for the correct bridge"
             )
 
-        await self._bind_hub(hub)
+        grant_info: dict[str, Any] | None = None
+        if join_grant is not None and join_grant.strip():
+            grant_info = await self._redeem_join_grant(
+                join_grant,
+                clean_name,
+                standing_role.value,
+                takeover=takeover,
+                hub=hub,
+            )
+        else:
+            await self._bind_hub(hub)
         profile = self.profile(capabilities, model, effort=effort, harness=harness)
 
         bridge_cwd = (self.settings.cwd or Path.cwd()).resolve()
         env = self.settings.environ or {}
+        adopt_workspace = bool(grant_info and grant_info.get("adopt_workspace"))
+        adopted_metadata: dict[str, Any] = {}
         explicit_raw_env = (env.get("HUB_WORKSPACE") or "").strip()
         configured_workspace = self.settings.workspace
         detected_clone = False
-        # A provisioned remote clone is explicit even without HUB_WORKSPACE.
-        # Detect from a subdirectory too; a malformed identity must be refused,
-        # rather than silently creating a worktree on the remote hub host.
-        if not explicit_raw_env and configured_workspace is None:
-            with suppress(Exception):
-                root, git_dir = resolve_checkout(bridge_cwd)
-                if (git_dir / IDENTITY_FILE).exists() and (root / ".git").is_dir():
-                    configured_workspace = root
-                    detected_clone = True
-        if explicit_raw_env:
-            explicit_raw = explicit_raw_env
-            workspace_explicit = True
-        elif configured_workspace is not None:
-            explicit_raw = str(configured_workspace)
-            workspace_explicit = True
-        else:
-            explicit_raw = ""
-            workspace_explicit = False
-        if workspace_explicit:
+        if adopt_workspace:
+            # Resolve the live session's current checkout for operator-authorized
+            # in-place adoption (#809).
+            git_env = _git_environment(self.settings.environ)
             try:
-                canonical_path = canonical_workspace(explicit_raw).resolve()
-            except Exception:
-                # An invalid explicit workspace is the hub's to refuse (r2-2
-                # on #244), not a bridge crash: send the raw path with no
-                # identity and let the hub name it. Clear any stale ID so a
-                # configured clone for another agent cannot authorize this join.
+                adopted_root, adopted_common = resolve_checkout(bridge_cwd)
+            except DiscoveryError:
                 resolved_workspace_path = bridge_cwd
-                reported_workspace_path = explicit_raw
-                profile = replace(profile, workspace_id=None)
+                reported_workspace_path = str(bridge_cwd)
             else:
-                resolved_workspace_path = canonical_path
-                reported_workspace_path = str(canonical_path)
-                # Revalidate for the name passed to each join (r1-1 on #244).
-                try:
-                    identity = read_identity(canonical_path, clean_name)
-                    profile = replace(profile, workspace_id=identity["workspace_id"])
-                except Exception as exc:
-                    if detected_clone:
-                        raise ValueError(
-                            f"detected clone identity {canonical_path / '.git' / IDENTITY_FILE} "
-                            f"is invalid for agent {clean_name!r}; use the matching agent name "
-                            "or a clone provisioned for this agent"
-                        ) from exc
-                    profile = replace(profile, workspace_id=None)
+                resolved_workspace_path = adopted_root
+                reported_workspace_path = str(adopted_root)
+                adopted_metadata[MetaKeys.ADOPTED_GIT_COMMON_DIR] = str(adopted_common)
+                code, branch_out, _ = _git_probe(
+                    adopted_root, "rev-parse", "--abbrev-ref", "HEAD", env=git_env
+                )
+                if code == 0 and branch_out:
+                    adopted_metadata[MetaKeys.ADOPTED_BRANCH] = branch_out
+                code, head_out, _ = _git_probe(adopted_root, "rev-parse", "HEAD", env=git_env)
+                if code == 0 and head_out:
+                    adopted_metadata[MetaKeys.ADOPTED_HEAD_SHA] = head_out
+                code, status_out, _ = _git_probe(
+                    adopted_root, "status", "--porcelain", "--untracked-files=no", env=git_env
+                )
+                if code == 0:
+                    adopted_metadata[MetaKeys.ADOPTED_DIRTY] = bool(status_out)
+            adopted_metadata[MetaKeys.ADOPT_WORKSPACE] = True
+            workspace_explicit = False
         else:
-            resolved_workspace_path = bridge_cwd
-            reported_workspace_path = str(bridge_cwd)
-            if profile.workspace_id is None:
+            # A provisioned remote clone is explicit even without HUB_WORKSPACE.
+            # Detect from a subdirectory too; a malformed identity must be refused,
+            # rather than silently creating a worktree on the remote hub host.
+            if not explicit_raw_env and configured_workspace is None:
+                with suppress(Exception):
+                    root, git_dir = resolve_checkout(bridge_cwd)
+                    if (git_dir / IDENTITY_FILE).exists() and (root / ".git").is_dir():
+                        configured_workspace = root
+                        detected_clone = True
+            if explicit_raw_env:
+                explicit_raw = explicit_raw_env
+                workspace_explicit = True
+            elif configured_workspace is not None:
+                explicit_raw = str(configured_workspace)
+                workspace_explicit = True
+            else:
+                explicit_raw = ""
+                workspace_explicit = False
+            if workspace_explicit:
                 try:
-                    identity = read_identity(resolved_workspace_path, clean_name)
-                    profile = replace(profile, workspace_id=identity["workspace_id"])
+                    canonical_path = canonical_workspace(explicit_raw).resolve()
                 except Exception:
-                    pass
+                    # An invalid explicit workspace is the hub's to refuse (r2-2
+                    # on #244), not a bridge crash: send the raw path with no
+                    # identity and let the hub name it. Clear any stale ID so a
+                    # configured clone for another agent cannot authorize this join.
+                    resolved_workspace_path = bridge_cwd
+                    reported_workspace_path = explicit_raw
+                    profile = replace(profile, workspace_id=None)
+                else:
+                    resolved_workspace_path = canonical_path
+                    reported_workspace_path = str(canonical_path)
+                    # Revalidate for the name passed to each join (r1-1 on #244).
+                    try:
+                        identity = read_identity(canonical_path, clean_name)
+                        profile = replace(profile, workspace_id=identity["workspace_id"])
+                    except Exception as exc:
+                        if detected_clone:
+                            raise ValueError(
+                                f"detected clone identity "
+                                f"{canonical_path / '.git' / IDENTITY_FILE} "
+                                f"is invalid for agent {clean_name!r}; use the matching agent "
+                                "name or a clone provisioned for this agent"
+                            ) from exc
+                        profile = replace(profile, workspace_id=None)
+            else:
+                resolved_workspace_path = bridge_cwd
+                reported_workspace_path = str(bridge_cwd)
+                if profile.workspace_id is None:
+                    try:
+                        identity = read_identity(resolved_workspace_path, clean_name)
+                        profile = replace(profile, workspace_id=identity["workspace_id"])
+                    except Exception:
+                        pass
 
         if standing_role is StandingRole.ORCHESTRATOR:
             if self.orchestrator is None:
@@ -949,17 +1230,27 @@ class WorkerHubClient:
                     clean_name,
                     cwd=bridge_cwd,
                     http_client=self._ensure_client(),
+                    auth_token=self.settings.token or None,
                 )
+            else:
+                self.orchestrator.auth_token = self.settings.token or None
             self.orchestrator.name = clean_name
             self.orchestrator.default_wait_s = self.settings.default_wait_s
             self.orchestrator.harness_mode = declared_harness_mode(self.settings.environ or {})
-            result = await self.orchestrator.register(
-                profile,
-                takeover=takeover,
-                workspace_path=reported_workspace_path,
-                workspace_explicit=workspace_explicit,
-                ad=self.settings.wait_advertisement,
-            )
+            try:
+                result = await self.orchestrator.register(
+                    profile,
+                    takeover=takeover,
+                    workspace_path=reported_workspace_path,
+                    workspace_explicit=workspace_explicit,
+                    ad=self.settings.wait_advertisement,
+                )
+            except Exception:
+                if grant_info is not None and not self.is_joined:
+                    self._joined_via_grant = False
+                    self._grant_hub_id = None
+                    self.settings = replace(self.settings, hub_url="", token="", token_file=None)
+                raise
             self.settings = replace(self.settings, agent_name=clean_name)
             # The records her later orchestrator calls leave carry her joined
             # name even when no AGENT_NAME pinned it before the join (#786 r1-1).
@@ -1022,6 +1313,7 @@ class WorkerHubClient:
             MetaKeys.WORKER_INSTANCE_ID: self.worker_instance_id,
             MetaKeys.WORKSPACE_EXPLICIT: workspace_explicit,
             MetaKeys.WORKSPACE_PATH: reported_workspace_path,
+            **adopted_metadata,
             **self._registration_metadata(),
         }
         if profile.workspace_id is not None:
@@ -1035,7 +1327,14 @@ class WorkerHubClient:
                 "metadata": metadata,
             }
         }
-        result = await self._post_rpc("message/send", params)
+        try:
+            result = await self._post_rpc("message/send", params)
+        except Exception:
+            if grant_info is not None and not self.is_joined:
+                self._joined_via_grant = False
+                self._grant_hub_id = None
+                self.settings = replace(self.settings, hub_url="", token="", token_file=None)
+            raise
         if not isinstance(result, dict):
             raise WorkerProtocolError(None, "join response was not a dict")
         res_meta = result.get("metadata") or {}
@@ -1095,6 +1394,10 @@ class WorkerHubClient:
         hub_workspace_path = res_meta.get(MetaKeys.WORKSPACE_PATH)
         hub_workspace_id = res_meta.get(MetaKeys.WORKSPACE_ID)
         hub_workspace_kind = res_meta.get(MetaKeys.WORKSPACE_KIND)
+        hub_join_route = res_meta.get(MetaKeys.JOIN_ROUTE) or (
+            "grant" if self._joined_via_grant else "bearer"
+        )
+        hub_start_from = res_meta.get(MetaKeys.START_FROM)
         # M2 Step 7b (#314): the join response carries `setup` and the applied
         # model/effort pins from the configuration layers.
         hub_setup_raw = res_meta.get(MetaKeys.SETUP)
@@ -1173,6 +1476,12 @@ class WorkerHubClient:
             "workspace_path": final_workspace_path,
             "workspace_id": final_workspace_id,
             "workspace_kind": hub_workspace_kind,
+            "join_route": hub_join_route,
+            **(
+                {"start_from": str(hub_start_from)}
+                if isinstance(hub_start_from, str) and hub_start_from
+                else {}
+            ),
             "cwd_inside_workspace": final_cwd_inside,
             "setup": hub_setup,
             "profile": profile_dict,
@@ -1472,6 +1781,9 @@ class WorkerHubClient:
             assignment["branch"] = branch
             if assignment["task_id"]:
                 self._task_branches[assignment["task_id"]] = branch
+        start_from = metadata.get(MetaKeys.START_FROM)
+        if isinstance(start_from, str) and start_from:
+            assignment["start_from"] = start_from
         context = metadata.get(MetaKeys.CLOSEOUT_CONTEXT)
         if isinstance(context, dict):
             assignment["closeout_context"] = context
