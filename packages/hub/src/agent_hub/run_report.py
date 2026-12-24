@@ -582,10 +582,11 @@ _PR_MERGED = re.compile(
 _PR_CONTEXT = re.compile(
     r"\bchange\s+request\b|\bpull\s+request\b|\bmerge\s+request\b|\bPR\b|\bMR\b", re.IGNORECASE
 )
-_PR_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?(?:pull|merge_requests)/(\d+)")
+_PR_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?(pull|merge_requests)/(\d+)")
 _PR_BARE_REF = re.compile(
-    r"\b(?:change\s+request|pull\s+request|merge\s+request|PR|MR)\s*[#!]?(\d+)\b", re.IGNORECASE
+    r"\b(?:change\s+request|pull\s+request|merge\s+request|PR|MR)\s*([#!]?)(\d+)\b", re.IGNORECASE
 )
+_SENTENCE_BOUNDARY = re.compile(r"[.!?;](?=\s)|\n")
 _BRANCH_UNCERTAIN = re.compile(
     r"\b(?:could\s+not|cannot|can't|can\s+not|unable|did\s+not\s+(?:verify|confirm)"
     r"|unverified|unknown|unsure|not\s+sure|whether)\b"
@@ -626,16 +627,15 @@ def _subjects_match(left: set[tuple[str | None, str]], right: set[tuple[str | No
 
 
 def _uncertain_before(lower: str, position: int) -> bool:
-    """Whether the sentence segment before ``position`` explicitly leaves state unknown (r2-4)."""
+    """Whether the sentence segment before ``position`` explicitly leaves state unknown (r2-4).
 
-    start = (
-        max(
-            lower.rfind(".", 0, position),
-            lower.rfind(";", 0, position),
-            lower.rfind("\n", 0, position),
-        )
-        + 1
-    )
+    A period only ends a sentence when followed by whitespace, so periods
+    inside a branch name (``release/v1.2``, r3-2) do not reset the segment.
+    """
+
+    start = 0
+    for boundary in _SENTENCE_BOUNDARY.finditer(lower, 0, position):
+        start = boundary.end()
     return bool(_BRANCH_UNCERTAIN.search(lower[start:position]))
 
 
@@ -809,10 +809,35 @@ def _branch_subject(worker: _ForgeClaim, other: _ForgeClaim, report: RunReport) 
     return None
 
 
-def _pr_subjects(text: str) -> set[tuple[str | None, str]]:
-    subjects = {(project.lower(), number) for project, number in _PR_URL_REF.findall(text)}
-    subjects.update((None, number) for number in _PR_BARE_REF.findall(text))
+def _pr_subjects(text: str) -> set[tuple[str | None, str | None, str]]:
+    """Explicit change-request subjects as ``(forge, project, number)`` (r3-1).
+
+    A URL's ``pull`` path is GitHub and ``merge_requests`` is GitLab; a bare
+    ``#n`` is the GitHub shorthand and ``!n`` the GitLab one, so a GitLab
+    ``!7`` never matches a delivered GitHub PR #7 (or the reverse).
+    """
+
+    subjects: set[tuple[str | None, str | None, str]] = set()
+    for project, kind, number in _PR_URL_REF.findall(text):
+        forge = "github" if kind == "pull" else "gitlab"
+        subjects.add((forge, project.lower(), number))
+    for sigil, number in _PR_BARE_REF.findall(text):
+        forge = "gitlab" if sigil == "!" else "github" if sigil == "#" else None
+        subjects.add((forge, None, number))
     return subjects
+
+
+def _pr_subjects_match(
+    left: set[tuple[str | None, str | None, str]],
+    right: set[tuple[str | None, str | None, str]],
+) -> bool:
+    return any(
+        left_number == right_number
+        and (left_forge is None or right_forge is None or left_forge == right_forge)
+        and (left_project is None or right_project is None or left_project == right_project)
+        for left_forge, left_project, left_number in left
+        for right_forge, right_project, right_number in right
+    )
 
 
 def _pr_context_text(text: str, report: RunReport) -> bool:
@@ -827,7 +852,7 @@ def _pr_context_text(text: str, report: RunReport) -> bool:
     subjects = _pr_subjects(text)
     if not subjects:
         return _PR_CONTEXT.search(text) is not None
-    return _subjects_match(subjects, _pr_subjects(report.pr_url or ""))
+    return _pr_subjects_match(subjects, _pr_subjects(report.pr_url or ""))
 
 
 def _pr_polarity(text: str, report: RunReport) -> tuple[bool, bool]:

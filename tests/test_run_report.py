@@ -1099,16 +1099,62 @@ def test_run_report_does_not_flag_claim_about_a_different_gitlab_mr(
     assert "Forge-state contradictions" not in hub_store.read_run_report()
 
 
-def test_run_report_flags_gitlab_spelling_for_run_pr_number(hub_store: HubStore) -> None:
-    """r2-3: MR !7 binds to the run's request #7 by number when it says still open."""
+def test_run_report_does_not_flag_gitlab_mr_claim_on_github_run(hub_store: HubStore) -> None:
+    """r3-1: GitLab MR !7 is not this run's GitHub PR #7, even at the same number."""
 
     _closeout_case(
         hub_store,
-        bob=_retro(claims=[{"text": "MR !7 is still open.", "verification": "unverified"}]),
+        bob=_retro(claims=[{"text": "GitLab MR !7 is still open.", "verification": "unverified"}]),
         charlie=_retro("Reviewed."),
         alice=_retro("Orchestrated."),
     )
-    section = _contradiction_section(hub_store.read_run_report())
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_flags_gitlab_mr_claim_on_gitlab_run(tmp_path: Path) -> None:
+    """r3-1 positive: MR !7 binds when the run actually delivered GitLab MR !7."""
+
+    store = HubStore(tmp_path / "hub.db")
+    initialize_database(store.path)
+    workflow_id = store.start_workflow("Work")
+    run_id = str(store.get_workflow(workflow_id)["run_id"])
+    gitlab_mr = "https://gitlab.example.com/group/project/-/merge_requests/7"
+    with database(store.path) as connection:
+        row = connection.execute("SELECT id FROM workflow WHERE run_id = ?", (run_id,)).fetchone()
+        connection.execute(
+            "UPDATE workflow SET pr_url = ?, approved_sha = ? WHERE id = ?",
+            (gitlab_mr, HEAD, row["id"]),
+        )
+    for name in ("bob", "charlie"):
+        store.register_worker(name, worker_instance_id=name + "-instance")
+        task = store.assign_task(name, "implementer", "Work", "Work")
+        store.submit_result(task.id, name, TaskState.COMPLETED, "Done")
+    store.request_closeout_reports(run_id, "alice", "alice-session", 100)
+
+    def submit(author: str, body: dict[str, object]) -> None:
+        store.submit_closeout_report(
+            run_id,
+            author,
+            "alice-session" if author == "alice" else author + "-instance",
+            "orchestrator" if author == "alice" else "worker",
+            body,
+        )
+
+    submit(
+        "bob",
+        _retro(claims=[{"text": "MR !7 is still open.", "verification": "unverified"}]),
+    )
+    submit("charlie", _retro("Reviewed."))
+    close = store.assign_task("bob", "closeout", "Close out", "")
+    store.submit_result(
+        close.id,
+        "bob",
+        {"outcome": "completed", "summary": "Closed", "items": [], "steps": []},
+    )
+    submit("alice", _retro("Orchestrated."))
+    finish_run(store, "Done", actor="alice", session="alice-session")
+    assert fenced(gitlab_mr) in store.read_run_report(run_id)
+    section = _contradiction_section(store.read_run_report(run_id))
     assert fenced("MR !7 is still open.") in section
     assert "merged" in section.lower()
 
@@ -1131,6 +1177,72 @@ def test_run_report_does_not_flag_branch_claim_when_deletion_is_unverified(
         ),
         charlie=_retro("Reviewed."),
         alice=_retro(f"Could not verify whether branch {branch} was deleted."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_does_not_flag_dotted_branch_when_deletion_is_unverified(
+    hub_store: HubStore,
+) -> None:
+    """r3-2: a period inside release/v1.2 does not reset the uncertainty qualifier."""
+
+    branch = "release/v1.2"
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": f"Branch {branch} remains on origin for the operator to clean up.",
+                    "verification": "unverified",
+                }
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro(f"Could not verify whether branch {branch} was deleted."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_does_not_flag_branch_when_alternate_absence_is_unverified(
+    hub_store: HubStore,
+) -> None:
+    """r3-2: the alternate-absence ('no longer exists') guard keeps unknown state out."""
+
+    branch = "robomate/j2059-i1037/bob/1037"
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": f"Branch {branch} remains on origin for the operator to clean up.",
+                    "verification": "unverified",
+                }
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro(f"Could not verify whether branch {branch} no longer exists."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_does_not_flag_when_worker_presence_claim_is_unverified(
+    hub_store: HubStore,
+) -> None:
+    """r3-2: an uncertain worker 'remains' claim is not contradicted by a deletion claim."""
+
+    branch = "robomate/j2059-i1037/bob/1037"
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": f"Could not verify whether branch {branch} remains on origin.",
+                    "verification": "unverified",
+                }
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro(f"Branch {branch} was deleted after merge (verified 404)."),
     )
     assert "Forge-state contradictions" not in hub_store.read_run_report()
 
