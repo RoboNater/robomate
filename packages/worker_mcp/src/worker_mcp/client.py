@@ -240,10 +240,13 @@ class WorkerHubClient:
 
         if self.context_id is None:
             raise RuntimeError("Worker has not joined yet; call join first")
-        if self._released:
-            # #1068: after release this instance sends no more heartbeats
-            # (a fresh join clears the flag). Report the ignored ack a
-            # stale instance receives, without contacting the hub.
+        if self._released and not detach:
+            # #1068: after release this instance sends no more (periodic)
+            # heartbeats — a fresh join clears the flag. Report the ignored
+            # ack a stale instance receives, without contacting the hub.
+            # The one-shot shutdown detach at close is exempt: it is this
+            # bridge's last word (#115), not a timer heartbeat, and the hub
+            # accounting replay counts it.
             return False
         metadata: dict[str, Any] = {
             MetaKeys.KIND: "heartbeat",
