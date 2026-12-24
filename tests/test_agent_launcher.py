@@ -4276,6 +4276,235 @@ def test_invalid_series_reset_bounds_are_refused(
     assert launches(area) == []
 
 
+def fast_exit_run(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    plan: list[str],
+    phases: tuple[dict[str, Any], ...],
+    agent: str = "bob",
+    role: str = "implementer",
+    extra: tuple[str, ...] = (),
+) -> int:
+    """Run a scripted fast-exit plan against hub phases keyed by launch count (#1043)."""
+
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(plan))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    hub = FakeHub(after_launches(area, *phases), agent)
+    return invoke(
+        start_words(area, agent, role, "claude-code", "--max-resumes", "20", *extra),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+
+def fast_exit_phases(
+    agent: str, role: str, *, progress: bool = False
+) -> tuple[dict[str, Any], ...]:
+    """Seven active phases then the terminal one, for a six-failure plan plus a clean run."""
+
+    if progress:
+        active = [
+            {
+                "workflow": workflow(),
+                "agents": [
+                    agent_row(
+                        last_progress_at=f"2026-11-09T00:00:0{index}Z",
+                        latest_note=f"progress {index}",
+                    )
+                ],
+            }
+            for index in range(7)
+        ]
+    else:
+        active = [{"workflow": workflow(), "agents": [agent_row()]}] * 7
+    final = (
+        {"workflow": workflow("done"), "agents": []}
+        if role == "orchestrator"
+        else {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    )
+    return (*active, final)
+
+
+@pytest.mark.parametrize(
+    ("agent", "role"),
+    [("bob", "implementer"), ("alice", "orchestrator")],
+)
+def test_fast_exit_loop_stops_instead_of_backing_off_silently(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent: str,
+    role: str,
+) -> None:
+    """#1043: four fast nonzero exits with an unchanged hub stop the launcher (#169 case)."""
+
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1"] * 6,
+        fast_exit_phases(agent, role),
+        agent=agent,
+        role=role,
+    )
+
+    assert code == LAUNCHER.EXIT_FAST_EXITS_SPENT
+    assert len(launches(area)) == 4
+    log = rows(area, agent)
+    warnings = [row for row in log if row["event"] == "fast_exit_warning"]
+    assert [(row["consecutive_fast_exits"]) for row in warnings] == [2]
+    (cap,) = [row for row in log if row["event"] == "fast_exit_cap"]
+    assert cap["consecutive_fast_exits"] == 4
+    assert cap["exit_code"] == 1
+    assert log[-1]["event"] == "stop"
+    assert log[-1]["reason"] == "fast_exits_spent"
+    err = capsys.readouterr().err
+    assert "stuck in a fast-exit loop" in err
+    assert "no hub-visible progress" in err
+
+
+def test_fast_exit_cap_is_configurable_and_warn_can_be_disabled(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1043: --max-fast-exits sets the stop count; --warn-fast-exits 0 silences the warning."""
+
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1"] * 6,
+        fast_exit_phases("bob", "implementer"),
+        extra=("--max-fast-exits", "2", "--warn-fast-exits", "0"),
+    )
+
+    assert code == LAUNCHER.EXIT_FAST_EXITS_SPENT
+    assert len(launches(area)) == 2
+    log = rows(area)
+    assert not [row for row in log if row["event"] == "fast_exit_warning"]
+    assert log[-1]["reason"] == "fast_exits_spent"
+
+
+def test_fast_nonzero_exits_with_hub_progress_do_not_stop(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1043: progress between fast exits clears the count, so the run continues."""
+
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1"] * 6,
+        fast_exit_phases("bob", "implementer", progress=True),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 7
+    assert not [row for row in rows(area) if row["event"] in ("fast_exit_cap", "fast_exit_warning")]
+
+
+def test_fast_exit_loop_counts_a_fresh_idle_join_as_no_progress(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1043 r1-1: joining with no task or progress note does not reset the count."""
+
+    absent = {"workflow": workflow(), "agents": []}
+    idle = {"workflow": workflow(), "agents": [agent_row("idle")]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1"] * 6,
+        (absent, *([idle] * 6), released),
+    )
+
+    assert code == LAUNCHER.EXIT_FAST_EXITS_SPENT
+    assert len(launches(area)) == 4
+    log = rows(area)
+    assert [
+        row["consecutive_fast_exits"] for row in log if row["event"] == "fast_exit_warning"
+    ] == [2]
+    assert log[-1]["reason"] == "fast_exits_spent"
+
+
+def test_fast_exit_streak_resets_on_a_clean_run(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1043 r1-2: a clean run between fast failures clears a partial streak."""
+
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        ["exit:1", "exit:1", "exit:1", "exit:0", "exit:1", "exit:1"],
+        fast_exit_phases("bob", "implementer"),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 7
+    log = rows(area)
+    assert not [row for row in log if row["event"] == "fast_exit_cap"]
+    # Two separate streaks of two: the warning fires once in each.
+    assert [
+        row["consecutive_fast_exits"] for row in log if row["event"] == "fast_exit_warning"
+    ] == [
+        2,
+        2,
+    ]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        (),
+        ("--fast-exit-max-s", "0.001"),
+        ("--max-fast-exits", "0"),
+    ],
+    ids=["clean-exits", "slower-than-threshold", "cap-disabled"],
+)
+def test_fast_exit_non_triggering_cases_do_not_stop(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch, extra: tuple[str, ...]
+) -> None:
+    """#1043: clean exits, runs over the fast threshold, and a disabled cap never stop."""
+
+    plan = ["exit:0"] * 6 if not extra else ["exit:1"] * 6
+    code = fast_exit_run(
+        area,
+        monkeypatch,
+        plan,
+        fast_exit_phases("bob", "implementer"),
+        extra=extra,
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 7
+    assert not [row for row in rows(area) if row["event"] == "fast_exit_cap"]
+    if extra != ("--max-fast-exits", "0"):
+        # Disabling only the cap still warns, as for the #169 series counts.
+        assert not [row for row in rows(area) if row["event"] == "fast_exit_warning"]
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ("--max-fast-exits", "-1"),
+        ("--warn-fast-exits", "-1"),
+        ("--fast-exit-max-s", "-1"),
+        ("--warn-fast-exits", "4"),
+        ("--warn-fast-exits", "5", "--max-fast-exits", "4"),
+        ("--warn-fast-exits", "2", "--max-fast-exits", "2"),
+    ],
+)
+def test_invalid_fast_exit_bounds_are_refused(
+    area: dict[str, Path], option: tuple[str, ...]
+) -> None:
+    code = invoke(
+        start_words(area, "bob", "implementer", "claude-code", *option),
+        programs=programs(area),
+        reader=FakeHub(lambda method: pytest.fail(f"read the hub: {method}")),
+        workspace=workspace_of(area),
+    )
+
+    assert code == 2
+    assert launches(area) == []
+
+
 @pytest.mark.parametrize("environment_exists", [True, False])
 @pytest.mark.parametrize("interactive", [True, False])
 def test_resume_exports_the_saved_identity_uv_cache_and_workers_again(
@@ -7824,14 +8053,15 @@ def test_broken_fake_child_fails_with_finite_attempts_and_diagnostics(
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
     # The hub reports the join the child's bridge made before it died; a later
     # phase stays active/busy however many attempts happen, so only the finite
-    # resume count can end the supervision.
+    # resume count can end the supervision. The #1043 fast-exit cap is disabled
+    # here: this deliberately fast-failing child would otherwise stop it first.
     active = {"workflow": workflow(), "agents": [agent_row()]}
     joined: dict[str, Any] = {"workflow": workflow(), "agents": [agent_row()]}
     joined["agents"][0]["activity"] = {"instance": "instance-1"}
     hub = FakeHub(after_attempts(area, active, joined))
 
     code = invoke(
-        start_words(area, "bob", "implementer", "claude-code"),
+        start_words(area, "bob", "implementer", "claude-code", "--max-fast-exits", "0"),
         programs=programs(area),
         reader=hub,
         workspace=workspace_of(area),
@@ -7878,8 +8108,19 @@ def test_a_resume_stop_names_the_full_runnable_ask_command(
     joined["agents"][0]["activity"] = {"instance": "instance-1"}
     hub = snapshotting(FakeHub(after_attempts(area, active, joined, events=("manual_resume",))))
 
+    # --max-fast-exits 0: the #1043 cap would stop this deliberately
+    # fast-failing child before the bounded resume count the hint follows.
     code = invoke(
-        ["resume", "bob", "--hub", str(area["checkout"]), "--resume-delay-s", "0"],
+        [
+            "resume",
+            "bob",
+            "--hub",
+            str(area["checkout"]),
+            "--resume-delay-s",
+            "0",
+            "--max-fast-exits",
+            "0",
+        ],
         programs=programs(area),
         reader=hub,
     )
@@ -7928,13 +8169,15 @@ def test_hung_child_on_every_attempt_is_bounded_and_cleaned_up(
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0"]))
     # The hub reports the join the child's bridge made before it hung; the
     # later phase stays active/busy, so only the finite resume count ends it.
+    # The #1043 fast-exit cap is disabled for the same reason as in the
+    # broken-child test above.
     active = {"workflow": workflow(), "agents": [agent_row()]}
     joined: dict[str, Any] = {"workflow": workflow(), "agents": [agent_row()]}
     joined["agents"][0]["activity"] = {"instance": "instance-1"}
     hub = FakeHub(after_attempts(area, active, joined))
 
     code = invoke(
-        start_words(area, "bob", "implementer", "claude-code"),
+        start_words(area, "bob", "implementer", "claude-code", "--max-fast-exits", "0"),
         programs=programs(area),
         reader=hub,
         workspace=workspace_of(area),

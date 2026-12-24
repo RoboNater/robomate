@@ -803,6 +803,12 @@ keys: `max_resumes` (-1, the default, is unlimited), `resume_delay_s`,
 `resume_max_delay_s`, `resume_total_s` and `resume_series_reset_s`. The #169
 warning and cap keep their defaults (3 and 6 consecutive long failing runs); to
 change them, add `--warn-series-resets` or `--max-series-resets` on the launcher command line (0 disables either).
+The fast-exit warning and cap (#1043) likewise keep their defaults (warn after
+2 and stop after 4 consecutive runs that exit non-zero in under
+`--fast-exit-max-s`, 30 s by default, with no hub-visible progress; the launcher
+then exits 9 and resumes nothing until an operator resumes it by hand); to
+change them, add `--warn-fast-exits` or `--max-fast-exits` on the launcher
+command line (0 disables either).
 
 The hub collects agent retrospectives before release and exports them to
 `<state>/runs/<run_id>/closeout/`. The command prints that path. Put per-run
