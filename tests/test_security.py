@@ -118,14 +118,22 @@ async def test_join_grant_redeem_rejects_invalid_and_never_leaks_bearer_token(
         assert session_token and session_token != TOKEN
         assert TOKEN not in redeemed.text
 
-        # The worker grant session cannot call orchestrator or operator /rpc methods.
+        # The worker grant session cannot call orchestrator or operator /rpc methods,
+        # even when presenting valid orchestrator actor/session headers.
         denied_orch = await client.post(
             "/rpc",
             json={"jsonrpc": "2.0", "id": "1", "method": "get_state", "params": {}},
-            headers={"Authorization": f"Bearer {session_token}"},
+            headers={
+                "Authorization": f"Bearer {session_token}",
+                "X-Robomate-Actor": "alice",
+                "X-Robomate-Session": "11111111-2222-4333-8444-555555555555",
+            },
         )
         assert denied_orch.status_code == 200
-        assert "error" in denied_orch.json()
+        assert (
+            "grant session for worker bob (implementer) cannot call get_state"
+            in denied_orch.json()["error"]["message"]
+        )
 
         denied_op = await client.post(
             "/rpc",
@@ -133,4 +141,7 @@ async def test_join_grant_redeem_rejects_invalid_and_never_leaks_bearer_token(
             headers={"Authorization": f"Bearer {session_token}"},
         )
         assert denied_op.status_code == 200
-        assert "error" in denied_op.json()
+        assert (
+            "grant session for worker bob (implementer) cannot call hub.grant_list"
+            in denied_op.json()["error"]["message"]
+        )

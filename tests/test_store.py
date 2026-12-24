@@ -154,6 +154,7 @@ def test_join_worker_registers_an_agent_and_queues_the_event(store: HubStore) ->
         "worker_instance_id": "bob-1",
         "takeover": False,
         "reattached_task_id": None,
+        "join_route": "bearer",
     }
 
 
@@ -255,6 +256,8 @@ def test_get_state_shows_each_workers_profile(store: HubStore) -> None:
         "workspace_id": None,
         "workspace_path": None,
         "workspace_kind": None,
+        "join_route": "bearer",
+        "start_from": None,
         "declared_model": "unknown",
         # A direct store call has no connection, so nothing was observed.
         "checkin_remote_addr": None,

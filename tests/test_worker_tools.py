@@ -133,7 +133,8 @@ async def test_worker_mcp_tools_list_and_dispatch() -> None:
     assert set(tool_by_name) == EXPECTED_TOOLS
     assert (
         tool_by_name["join"].description
-        == "Call when the user asks you to join robomate. Use the name and role the user gives."
+        == "Call when the user asks you to join robomate. Use the name, role, and optional "
+        "join_grant the user gives."
     )
 
     async def call(tool_name: str, **args: Any) -> Any:

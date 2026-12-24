@@ -48,7 +48,7 @@ STDIN_EXEMPTIONS = {
         "`input=body` with `body: bytes` makes `subprocess.run` set "
         "`stdin=PIPE`; passing `stdin=` alongside `input=` is a ValueError"
     ),
-    "packages/cli/src/robomate/cli.py:2572": (
+    "packages/cli/src/robomate/cli.py:2588": (
         "operator-only `agent replace --relaunch` runs from the operator "
         "terminal, never inside the MCP stdio bridge, and inherits that "
         "terminal for the launcher session"
