@@ -2549,15 +2549,13 @@ def test_provider_reason_is_cleaned_and_bounded(tmp_path: Path) -> None:
 def test_harness_lifecycle_line_rejects_non_string_types() -> None:
     """r2-1: only a string type can be a lifecycle event; other JSON shapes are output."""
 
-    import launcher_common as common  # type: ignore[import-not-found]
-
-    assert common.is_harness_lifecycle_line('{"type": "step_finish"}')
-    assert not common.is_harness_lifecycle_line('{"type": ["step_finish"]}')
-    assert not common.is_harness_lifecycle_line('{"type": {"name": "step_finish"}}')
-    assert not common.is_harness_lifecycle_line('{"type": 3}')
-    assert not common.is_harness_lifecycle_line('{"type": null}')
-    assert not common.is_harness_lifecycle_line('{"type": "text"}')
-    assert not common.is_harness_lifecycle_line("not json")
+    assert LAUNCHER.is_harness_lifecycle_line('{"type": "step_finish"}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": ["step_finish"]}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": {"name": "step_finish"}}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": 3}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": null}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": "text"}')
+    assert not LAUNCHER.is_harness_lifecycle_line("not json")
 
 
 def test_a_done_workflow_names_the_fresh_start_and_never_resumes(
