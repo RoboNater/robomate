@@ -35,7 +35,13 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   gh pr view <number> --json state,mergedAt,statusCheckRollup
   ```
   Use this read before a report states whether the change request is open or
-  merged, or what its checks show, and give the time of the read.
+  merged, or what its checks show, and give the time of the read. The same
+  live-verification rule covers every other forge-state claim a closeout
+  report or disposition makes: before stating whether a remote branch exists,
+  use the branch-existence read below; before stating whether a follow-up
+  issue has been filed, its state, or its URL, use the issue-state read below.
+  Verify at write time, never infer from a remembered guide rule, and record
+  the read and the time of the read where the claim is made.
 - **Create pull request** (implementer):
   ```sh
   gh pr create --head <branch> --base <base_branch> --title "..." --body-file <file>
@@ -79,6 +85,9 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   ```sh
   gh api repos/<owner>/<repo>/branches/<branch>
   ```
+  Use this branch-existence read before a closeout report or disposition
+  states whether a remote branch exists; record the read, what it showed, and
+  the time of the read where the claim is made.
   A response naming that branch means it exists. GitHub also returns 404
   for an existing resource in a private repository when the credentials lack
   access, so a 404 alone does not prove absence: first make the same branch
@@ -90,6 +99,16 @@ refusal and posts under a different identity (a GitHub App), not the worker's
 
 ## Follow-up issues
 
+- **Read an issue's current state** (closeout report):
+  ```sh
+  gh issue view <number> --json state,url,title
+  ```
+  Use this issue read before a closeout report or disposition states whether
+  a follow-up issue has been filed or is still open, what state it is in, or
+  its URL; record the read, what it showed, and the time of the read where the
+  claim is made. A claim that a follow-up issue has not been filed is a
+  forge-state claim too: verify it with this read rather than inferring it
+  from an earlier pass that had not filed it yet.
 - **Create a follow-up issue** (implementer, reviewer; FOLLOW-UP tasks):
   ```sh
   gh issue create --title "..." --body-file <file>

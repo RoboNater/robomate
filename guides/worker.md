@@ -36,8 +36,17 @@ owns orchestration; you own only the task currently assigned to you.
    instructions and call `submit_closeout_report(run_id, report)` before the
    deadline, then await again. Before you write `outstanding_items`, or make
    any claim about the change request (that it is open, merged, or has checks
-   pending), re-read its current state from the forge with your forge
-   appendix's change-request state read; report what that read shows, with the
+   pending) or any other forge state — whether a remote branch exists, whether
+   a follow-up issue has been filed and at what URL, or what state any other
+   issue is in — verify that claim live at write time rather than inferring it
+   from a remembered guide rule or an earlier read: re-read its current state
+   from the forge with your forge appendix's change-request state read (for a
+   branch, the appendix's branch-existence read; for an issue, the appendix's
+   issue read), and record where the claim is made how you verified it (the
+   read, what it showed, and the time of the read; in a verified claim's
+   `evidence`, or in the outstanding item's summary or reason). If a
+   forge-state claim cannot be verified live, mark it unverified where you
+   make it and do not assert it as fact, and report what that read shows, with the
    time of the read. Include `summary`, `outstanding_items` (each
    needs summary and HTTPS issue/comment URL or reason, optional finding_id),
    `lessons`, and `claims` (text, verification verified/unverified, evidence

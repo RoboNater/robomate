@@ -25,9 +25,16 @@ no obligations. Do not silently mark unfinished work done.
 
 Before any field of the `CloseoutResult` — `summary`, an item, a step's `note`,
 or `blocker` — states whether the change request is open, merged, or has checks
-pending, re-read its current state from the forge with your forge appendix's
-change-request state read; report what that read shows, with the time of the
-read.
+pending, or states any other forge state (whether a remote branch exists,
+whether a follow-up issue has been filed and at what URL, or what state any
+other issue is in), verify that claim live at write time rather than inferring
+it from a remembered guide rule or an earlier read: re-read its current state
+from the forge with your forge appendix's change-request state read (for a
+branch, the appendix's branch-existence read; for an issue, the appendix's
+issue read), and record in that field how you verified it (the read, what it
+showed, and the time of the read). If a forge-state claim cannot be verified
+live, say so in that field and do not assert it as fact, and report what that read
+shows, with the time of the read.
 
 Submit a `CloseoutResult` with `outcome` (`completed`, `blocked`, or `failed`),
 `items`, `steps`, and `summary`. For blocked or failed work explain the reason

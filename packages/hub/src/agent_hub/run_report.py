@@ -260,6 +260,7 @@ class RunReport:
     evidence: RunEvidence
     abandonment: Abandonment | None
     agent_models: dict[str, list[ModelUsage]] = field(default_factory=dict)
+    branch: str | None = None
 
     def abandonment_manifest(self) -> dict[str, Any]:
         abandoned = self.abandonment
@@ -352,6 +353,7 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
         evidence,
         abandonment,
         agent_models,
+        branch=workflow["branch"],
     )
 
 
@@ -514,6 +516,317 @@ def _statement_link(store: HubStore, source: str | None, issue: str | None) -> s
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class CloseoutContradiction:
+    """One worker forge-state claim contradicted by a later or recorded claim (#1037)."""
+
+    subject: str
+    worker_author: str
+    worker_text: str
+    contrasting_claim: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ForgeClaim:
+    author: str
+    kind: str
+    label: str
+    text: str
+    match: str
+    urls: tuple[str, ...] = ()
+    finding_id: str | None = None
+    source: str | None = None
+
+    def describe(self) -> str:
+        return f"{self.author} ({self.kind} {self.label}): {self.text}"
+
+
+# Mechanical polarity patterns for forge-state claims (#1037). These only flag a
+# claim when another report, a typed disposition, or the hub's own recorded
+# delivery state asserts the opposite about the same subject; they never
+# certify any claim, and a claim with no identifiable subject is not flagged.
+_ISSUE_ABSENT = re.compile(
+    r"\b(?:still\s+)?unfiled\b"
+    r"|\bnot\s+(?:yet\s+)?(?:filed|created|submitted)\b"
+    r"|\bhas\s+not\s+been\s+(?:filed|created)\b"
+    r"|\bno\s+follow[- ]up(?:\s+issue)?\s+(?:has\s+been\s+|was\s+)?(?:filed|created)\b"
+    r"|\bstill\s+(?:needs\s+to\s+be|to\s+be)\s+(?:filed|created)\b"
+    r"|\bnever\s+(?:filed|created)\b"
+    r"|\bstill\s+unfiled\b"
+)
+_ISSUE_PRESENT = re.compile(r"\b(?:filed|created|exists?)\b")
+_ISSUE_REF = re.compile(r"/(?:-/)?issues/(\d+)|\#(\d+)")
+_BRANCH_PRESENT = re.compile(
+    r"\bremains?\s+on\s+origin\b|\bstill\s+(?:exists?|present|on\s+origin)\b"
+    r"|\bleft\s+in\s+place\b|\bexists?\s+on\s+origin\b"
+)
+_BRANCH_ABSENT = re.compile(
+    r"\bdeleted\b|\bno\s+longer\s+exists?\b|\bwas\s+removed\b"
+    r"|\bremoved\s+after\s+merge\b|\bverified\s+404\b"
+)
+_BRANCH_TOKEN = re.compile(r"\b((?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)")
+_PR_OPEN = re.compile(
+    r"\bstill\s+open\b|\bremains?\s+open\b|\bis\s+open\b"
+    r"|\bnot\s+(?:yet\s+)?merged\b|\bhas\s+not\s+merged\b|\bunmerged\b"
+)
+_PR_MERGED = re.compile(r"\bis\s+merged\b|\bwas\s+merged\b|\bhas\s+merged\b|\bnow\s+merged\b")
+_PR_CONTEXT = re.compile(
+    r"\bchange\s+request\b|\bpull\s+request\b|\bmerge\s+request\b|\bPR\b|\bMR\b"
+)
+
+
+def _issue_refs(text: str) -> set[str]:
+    return {number for pair in _ISSUE_REF.findall(text) for number in pair if number}
+
+
+def _branch_tokens(text: str) -> set[str]:
+    tokens = set()
+    for token in _BRANCH_TOKEN.findall(text):
+        first = token.split("/", 1)[0]
+        # A dotted first segment is a host name (a URL path), not a branch.
+        if "." in first or token.startswith(("http", "www.")):
+            continue
+        if "/issues/" in token or "/pull/" in token or "/merge_requests/" in token:
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def _collect_forge_claims(report: RunReport) -> list[_ForgeClaim]:
+    claims: list[_ForgeClaim] = []
+    for row in report.retrospective_rows:
+        if row["report_id"] is None:
+            continue
+        try:
+            body = json.loads(row["report_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        author = str(row["author"])
+        kind = str(row["author_kind"])
+        summary = body.get("summary")
+        if isinstance(summary, str) and summary:
+            claims.append(_ForgeClaim(author, kind, "summary", summary, summary))
+        for item in body.get("outstanding_items") or []:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("summary")
+            if not isinstance(text, str) or not text:
+                continue
+            reason = item.get("reason") if isinstance(item.get("reason"), str) else ""
+            url = item.get("url") if isinstance(item.get("url"), str) else None
+            finding_id = item.get("finding_id") if isinstance(item.get("finding_id"), str) else None
+            claims.append(
+                _ForgeClaim(
+                    author,
+                    kind,
+                    "outstanding item",
+                    text,
+                    f"{text} {reason}".strip(),
+                    (url,) if url else (),
+                    finding_id,
+                )
+            )
+        for claim in body.get("claims") or []:
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            evidence = claim.get("evidence") if isinstance(claim.get("evidence"), str) else ""
+            claims.append(_ForgeClaim(author, kind, "claim", text, f"{text} {evidence}".strip()))
+    result = report.evidence.closeout_result
+    if result is not None:
+        task = report.evidence.closeout_task
+        author = task.assignee if task is not None and task.assignee else "closeout"
+        if result.summary:
+            claims.append(
+                _ForgeClaim(author, "closeout", "closeout summary", result.summary, result.summary)
+            )
+        for item in result.items:
+            match = item.summary if item.reason is None else f"{item.summary} {item.reason}"
+            claims.append(
+                _ForgeClaim(
+                    author,
+                    "closeout",
+                    "disposition",
+                    item.summary,
+                    match,
+                    (item.url,) if item.url else (),
+                    source=item.source,
+                )
+            )
+        for step in result.steps:
+            if step.note:
+                claims.append(
+                    _ForgeClaim(
+                        author,
+                        "closeout",
+                        "closeout step",
+                        step.note,
+                        step.note,
+                        (step.url,) if step.url else (),
+                    )
+                )
+            elif step.url:
+                claims.append(
+                    _ForgeClaim(
+                        author, "closeout", "closeout step", step.url, step.url, (step.url,)
+                    )
+                )
+    return claims
+
+
+def _issue_present(claim: _ForgeClaim) -> bool:
+    return bool(_ISSUE_PRESENT.search(claim.match.lower())) and not _ISSUE_ABSENT.search(
+        claim.match.lower()
+    )
+
+
+def _same_issue_subject(worker: _ForgeClaim, other: _ForgeClaim) -> bool:
+    if worker.finding_id and worker.finding_id in (other.finding_id, other.source):
+        return True
+    worker_refs = _issue_refs(worker.match) | _issue_refs(" ".join(worker.urls))
+    other_refs = _issue_refs(other.match) | _issue_refs(" ".join(other.urls))
+    return bool(worker_refs & other_refs)
+
+
+def _branch_subject(worker: _ForgeClaim, other: _ForgeClaim, report: RunReport) -> str | None:
+    worker_tokens = _branch_tokens(worker.match)
+    other_tokens = _branch_tokens(other.match)
+    shared = worker_tokens & other_tokens
+    if shared:
+        return next(iter(sorted(shared)))
+    if worker_tokens and other_tokens:
+        # Both sides name a branch and it is not the same one.
+        return None
+    # One side names no branch; only a generic "branch" claim on both sides
+    # can then be about the same subject.
+    if re.search(r"\bbranch\b", worker.match, re.IGNORECASE) and re.search(
+        r"\bbranch\b", other.match, re.IGNORECASE
+    ):
+        return report.branch or "the remote branch"
+    return None
+
+
+def _pr_number(pr_url: str | None) -> str | None:
+    if pr_url is None:
+        return None
+    found = re.search(r"/(?:pull|merge_requests)/(\d+)", pr_url)
+    return found.group(1) if found else None
+
+
+def _pr_context(claim: _ForgeClaim, report: RunReport) -> bool:
+    if _PR_CONTEXT.search(claim.match, re.IGNORECASE):
+        return True
+    if report.pr_url is not None and report.pr_url in claim.match:
+        return True
+    number = _pr_number(report.pr_url)
+    return number is not None and number in _issue_refs(claim.match)
+
+
+def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradiction]:
+    """Flag worker forge-state claims contradicted by the orchestrator or hub record (#1037).
+
+    The check is purely mechanical over already-recorded text: a worker
+    claim (retrospective or typed closeout disposition) asserting that a
+    follow-up issue is unfiled, that a remote branch remains, or that the
+    change request is still open is flagged when an orchestrator report, a
+    recorded follow-up URL, or the hub's recorded delivery state asserts the
+    opposite about the same subject. Nothing here queries a forge.
+    """
+
+    claims = _collect_forge_claims(report)
+    worker_claims = [c for c in claims if c.kind in ("worker", "closeout")]
+    orchestrator_claims = [c for c in claims if c.kind == "orchestrator"]
+    contradictions: list[CloseoutContradiction] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(subject: str, worker: _ForgeClaim, contrasting: str) -> None:
+        key = (subject, worker.text, contrasting)
+        if key not in seen:
+            seen.add(key)
+            contradictions.append(
+                CloseoutContradiction(subject, worker.author, worker.text, contrasting)
+            )
+
+    # Follow-up issue existence: worker absence/presence vs the opposite claim.
+    for worker in worker_claims:
+        lower = worker.match.lower()
+        absent = bool(_ISSUE_ABSENT.search(lower))
+        present = _issue_present(worker)
+        if not (absent or present):
+            continue
+        refs = _issue_refs(worker.match)
+        subject = f"follow-up issue #{next(iter(sorted(refs)))}" if refs else "follow-up issue"
+        for other in claims:
+            if other is worker or other.author == worker.author:
+                continue
+            if not _same_issue_subject(worker, other):
+                continue
+            other_lower = other.match.lower()
+            if (absent and _issue_present(other)) or (
+                present and other.kind == "orchestrator" and _ISSUE_ABSENT.search(other_lower)
+            ):
+                add(subject, worker, other.describe())
+        # A recorded follow-up URL (a typed disposition or step) for the same
+        # issue contradicts an "unfiled" claim, whoever filed it.
+        if absent:
+            for other in claims:
+                if other is not worker and other.urls and _same_issue_subject(worker, other):
+                    add(subject, worker, f"recorded URL {other.urls[0]} ({other.describe()})")
+
+    # Remote branch existence: worker vs orchestrator, both directions.
+    for worker in worker_claims:
+        lower = worker.match.lower()
+        worker_present = bool(_BRANCH_PRESENT.search(lower))
+        worker_absent = bool(_BRANCH_ABSENT.search(lower))
+        if not (worker_present or worker_absent):
+            continue
+        for other in orchestrator_claims:
+            other_lower = other.match.lower()
+            subject_token = _branch_subject(worker, other, report)
+            if subject_token is None:
+                continue
+            subject = f"remote branch {subject_token}"
+            if (worker_present and _BRANCH_ABSENT.search(other_lower)) or (
+                worker_absent
+                and not worker_present
+                and _BRANCH_PRESENT.search(other_lower)
+                and not _BRANCH_ABSENT.search(other_lower)
+            ):
+                add(subject, worker, other.describe())
+
+    # Change-request state: worker claims vs the hub's recorded delivery, and
+    # worker vs orchestrator polarity on the same change request.
+    delivery = report.evidence.headline["delivery_state"]
+    for worker in worker_claims:
+        if not _pr_context(worker, report):
+            continue
+        lower = worker.match.lower()
+        open_claim = bool(_PR_OPEN.search(lower))
+        merged_claim = bool(_PR_MERGED.search(lower)) and not open_claim
+        subject = f"change request {report.pr_url}" if report.pr_url else "change request"
+        if delivery == "merged" and open_claim:
+            add(
+                subject,
+                worker,
+                f"hub record: recorded delivery is merged (merged SHA {report.merged_sha})",
+            )
+        elif delivery == "pr_open" and merged_claim:
+            add(subject, worker, "hub record: recorded delivery is pr_open (not merged)")
+        for other in orchestrator_claims:
+            if not _pr_context(other, report):
+                continue
+            other_lower = other.match.lower()
+            other_open = bool(_PR_OPEN.search(other_lower))
+            other_merged = bool(_PR_MERGED.search(other_lower)) and not other_open
+            if (open_claim and other_merged) or (merged_claim and other_open):
+                add(subject, worker, other.describe())
+    return contradictions
+
+
 class ReportMarkdown:
     def __init__(self, title: str) -> None:
         self.lines = [title, "", HEADER, ""]
@@ -644,6 +957,7 @@ def render(report: RunReport) -> str:
                 _render_disposition(out, event)
 
     _render_closeout(out, report)
+    _render_contradictions(out, report)
     _render_retrospectives(out, report)
     return out.text()
 
@@ -739,6 +1053,24 @@ def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
             out.value("Step URL", step.url)
         if step is not None and step.note is not None:
             out.value("Step note", step.note)
+
+
+def _render_contradictions(out: ReportMarkdown, report: RunReport) -> None:
+    contradictions = find_closeout_contradictions(report)
+    if not contradictions:
+        return
+    out.section("## Forge-state contradictions")
+    out.section(
+        "Warning: a worker closeout claim below contradicts the orchestrator's closeout "
+        "report, a recorded follow-up action, or the hub's recorded delivery state. "
+        "Treat the worker claim as stale until the forge state is re-read live; this "
+        "section flags the contradiction, it does not certify either claim."
+    )
+    for contradiction in contradictions:
+        out.value("Contradicted subject", contradiction.subject)
+        out.value("Worker claim author", contradiction.worker_author)
+        out.value("Worker claim", contradiction.worker_text)
+        out.value("Contrasting claim", contradiction.contrasting_claim)
 
 
 def _render_retrospectives(out: ReportMarkdown, report: RunReport) -> None:
