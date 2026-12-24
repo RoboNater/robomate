@@ -1100,6 +1100,20 @@ def test_agent_stalled_with_pushed_head_inspects_pr_and_state() -> None:
     )
 
 
+def test_orchestrator_guide_names_derived_stall_action_default() -> None:
+    """#924: omitted stall_action_after_min derives stall_after_min + 10 (30 by default)."""
+    skill = read("guides/orchestrator.md")
+    assert_fragments(
+        skill,
+        (
+            '"stall_action_after_min": 30',
+            "derived as `stall_after_min + 10` when omitted",
+            "an explicit `0` disables it",
+            "for a worker or\n  for you as orchestrator",
+        ),
+    )
+
+
 def test_agents_md_searches_copies_and_consumers_of_shared_changes() -> None:
     """#588/#600: a shared change searches copies, and a set is found by its producers."""
 

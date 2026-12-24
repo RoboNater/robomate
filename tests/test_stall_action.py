@@ -14,19 +14,33 @@ from pydantic import ValidationError
 from timing import FrozenClock
 
 
-def setup(tmp_path: Path, clock: FrozenClock, action: float = 3) -> tuple[HubStore, str]:
+def setup(tmp_path: Path, clock: FrozenClock, action: float | None = 3) -> tuple[HubStore, str]:
     clock.start = clock.start.replace(microsecond=0)
     path = tmp_path / "stall.db"
     initialize_database(path)
     store = HubStore(path, detect_host_pauses=False)
     clock.install(store)
-    store.start_workflow(
-        DEFAULT_GOAL, policy={"stall_after_min": 1, "stall_action_after_min": action}
-    )
+    policy: dict[str, Any] = {"stall_after_min": 1}
+    if action is not None:
+        policy["stall_action_after_min"] = action
+    store.start_workflow(DEFAULT_GOAL, policy=policy)
     agent = store.register_worker("bob")
     instance = str(agent.worker_instance_id)
     store.note_worker_call("bob", instance, "join")
     return store, instance
+
+
+def orchestrate(store: HubStore, session: str = "alice-session") -> None:
+    store.note_orchestrator_session("alice", session)
+    with store.orchestrator_call(session, "wait_for_event", 75):
+        pass
+
+
+def alice_active(store: HubStore) -> None:
+    """Alice calls the hub and consumes her inbox, as a live Alice would."""
+    orchestrate(store)
+    while (event := store.next_event()) is not None:
+        assert store.ack_event(event.delivery_id)
 
 
 def advance(
@@ -34,6 +48,10 @@ def advance(
 ) -> list[EventRecord]:
     clock.advance(seconds)
     assert store.heartbeat("bob", instance, None)
+    # Keep Alice fresh so these worker tests isolate worker episodes; since
+    # #924 an idle orchestrator reaches its own stall action (tested below
+    # with a setup that registers no worker).
+    alice_active(store)
     return store.sweep_stalls()
 
 
@@ -110,6 +128,9 @@ def test_lost_worker_keeps_operator_question_open(
     question_id = store.open_operator_questions()[0]["question_id"]
     # The bridge now stops too: loss is not evidence that the worker recovered.
     frozen_clock.advance(180)
+    # #924 isolation: Alice is present and consuming events; this test is
+    # about bob's loss, not her own stall action.
+    alice_active(store)
     events = store.sweep(180)
     assert EventKind.AGENT_LOST in [e.kind for e in events]
     assert store.sweep_stalls() == []
@@ -205,6 +226,9 @@ def test_host_pause_freezes_action_until_grace_and_allows_recovery(
     assert store.heartbeat("bob", instance, None)
     assert store.sweep_stalls() == []
     frozen_clock.advance(1)
+    # #924 isolation: Alice resumes consuming events when grace ends; this
+    # test is about bob's frozen episode, not her own stall action.
+    alice_active(store)
     events = store.sweep_stalls()
     assert [e.kind for e in events] == ([EventKind.STALL_ACTION] if already_asked else [])
     assert not store.open_operator_questions()
@@ -236,6 +260,156 @@ def test_action_transaction_rolls_back_without_partial_question(
     assert not store.open_operator_questions()
     assert store.get_state()["workflow"]["status"] == "active"
     assert [e.kind for e in store.sweep_stalls()] == [EventKind.STALL_ACTION]
+
+
+@pytest.mark.parametrize(
+    ("stall_after", "expected_action"),
+    [(20, 30), (5, 15), (3.5, 13.5), (1, 11)],
+)
+def test_default_stall_action_derives_from_stall_after(
+    stall_after: float, expected_action: float
+) -> None:
+    """#924: an omitted stall_action_after_min is stall_after_min + 10."""
+    assert WorkflowPolicy(stall_after_min=stall_after).stall_action_after_min == expected_action
+    assert WorkflowPolicy(stall_after_min=stall_after).stall_after_min == stall_after
+
+
+def test_default_stall_action_is_thirty_without_any_policy() -> None:
+    policy = WorkflowPolicy()
+    assert (policy.stall_after_min, policy.stall_action_after_min) == (20, 30)
+
+
+def test_explicit_stall_action_values_are_not_derived_over() -> None:
+    """Explicit 0 disables (#924 opt-out); an explicit finite value is kept."""
+    assert WorkflowPolicy(stall_after_min=5, stall_action_after_min=0).stall_action_after_min == 0
+    assert WorkflowPolicy(stall_after_min=5, stall_action_after_min=99).stall_action_after_min == 99
+
+
+def test_derived_default_reaches_stored_new_run_and_worker_action(
+    tmp_path: Path, frozen_clock: FrozenClock
+) -> None:
+    """A run created with only stall_after_min persists stall_after_min + 10 (#924)."""
+    store, instance = setup(tmp_path, frozen_clock, action=None)
+    assert store.assess_activity()["stall_action_after_min"] == 11
+    assert [e.kind for e in advance(store, frozen_clock, instance, 60)] == [EventKind.AGENT_STALLED]
+    assert not store.open_operator_questions()
+    events = advance(store, frozen_clock, instance, 600)
+    assert [e.kind for e in events] == [EventKind.STALL_ACTION]
+    assert events[0].payload["stall_action_after_min"] == 11
+    assert len(store.open_operator_questions()) == 1
+
+
+def test_legacy_stored_policy_without_stall_action_stays_disabled(
+    tmp_path: Path, frozen_clock: FrozenClock
+) -> None:
+    """#924 derives for new runs; a pre-existing row with no key stays disabled."""
+    store, instance = setup(tmp_path, frozen_clock, action=0)
+    with database(store.path) as connection:
+        connection.execute(
+            "UPDATE workflow SET policy_json = ? WHERE status != 'done'",
+            ['{"stall_after_min": 1}'],
+        )
+    assert store.assess_activity()["stall_action_after_min"] == 0
+    advance(store, frozen_clock, instance, 3600)
+    assert not store.open_operator_questions()
+
+
+def orchestrator_setup(tmp_path: Path, clock: FrozenClock, action: float = 3) -> HubStore:
+    """A live run with Alice present and silent, and no worker to also stall."""
+    clock.start = clock.start.replace(microsecond=0)
+    path = tmp_path / "orchestrator-stall.db"
+    initialize_database(path)
+    store = HubStore(path, detect_host_pauses=False)
+    clock.install(store)
+    store.start_workflow(
+        DEFAULT_GOAL, policy={"stall_after_min": 1, "stall_action_after_min": action}
+    )
+    orchestrate(store)
+    return store
+
+
+def advance_orchestrator(
+    store: HubStore, clock: FrozenClock, seconds: float = 60
+) -> list[EventRecord]:
+    clock.advance(seconds)
+    return store.sweep_stalls()
+
+
+def test_orchestrator_stall_action_asks_operator_once(
+    tmp_path: Path, frozen_clock: FrozenClock
+) -> None:
+    """#924: an idle orchestrator episode reaches the operator at the second threshold."""
+    store = orchestrator_setup(tmp_path, frozen_clock)
+    assert advance_orchestrator(store, frozen_clock, 59) == []
+    # The episode opens at stall_after_min but queues no agent_stalled event
+    # to the stalled orchestrator herself.
+    assert advance_orchestrator(store, frozen_clock, 1) == []
+    episode = next(e for e in store.stall_episodes() if e["role"] == "orchestrator")
+    assert episode["actor"] == "alice" and episode["escalation_question_id"] is None
+    assert not store.open_operator_questions()
+    assert advance_orchestrator(store, frozen_clock, 119) == []
+    events = advance_orchestrator(store, frozen_clock, 1)
+    assert [e.kind for e in events] == [EventKind.STALL_ACTION]
+    payload = events[0].payload
+    assert payload["action"] == "operator_question"
+    assert payload["agent"] == "alice" and payload["instance"] == "alice-session"
+    assert payload["task_id"] is None and payload["stall_action_after_min"] == 3
+    assert "no_hub_call" in payload["reasons"]
+    assert (
+        next(e for e in store.stall_episodes() if e["role"] == "orchestrator")[
+            "escalation_question_id"
+        ]
+        == payload["question_id"]
+    )
+    question = store.open_operator_questions()[0]
+    assert "Orchestrator alice" in question["question"]
+    assert "stall_action_after_min=3" in question["question"]
+    assert store.get_state()["workflow"]["status"] == "escalated"
+    assert advance_orchestrator(store, frozen_clock, 60) == []
+    assert len(store.open_operator_questions()) == 1
+
+
+@pytest.mark.parametrize("answer", [False, True])
+def test_orchestrator_recovery_withdraws_only_unanswered_hub_question(
+    tmp_path: Path, frozen_clock: FrozenClock, answer: bool
+) -> None:
+    store = orchestrator_setup(tmp_path, frozen_clock)
+    advance_orchestrator(store, frozen_clock, 180)
+    question_id = store.open_operator_questions()[0]["question_id"]
+    if answer:
+        store.answer_operator_question(question_id, "Alice is back; carry on")
+    orchestrate(store)
+    events = store.sweep_stalls()
+    assert [e.kind for e in events] == ([] if answer else [EventKind.STALL_ACTION])
+    if not answer:
+        assert events[0].payload["action"] == "question_withdrawn"
+        assert events[0].payload["agent"] == "alice"
+    result = store.operator_answer(question_id)
+    assert result["status"] == ("answered" if answer else "withdrawn")
+    assert result["answer"] == ("Alice is back; carry on" if answer else None)
+    episode = next(e for e in store.stall_episodes() if e["role"] == "orchestrator")
+    assert episode["cleared_reason"] == "recovered"
+
+
+def test_orchestrator_disabled_action_never_asks(tmp_path: Path, frozen_clock: FrozenClock) -> None:
+    store = orchestrator_setup(tmp_path, frozen_clock, action=0)
+    advance_orchestrator(store, frozen_clock, 3600)
+    assert [e for e in store.stall_episodes() if e["role"] == "orchestrator"]
+    assert not store.open_operator_questions()
+    assert store.get_state()["workflow"]["status"] == "active"
+
+
+def test_orchestrator_hold_exempts_silence_until_it_ends(
+    tmp_path: Path, frozen_clock: FrozenClock
+) -> None:
+    store = orchestrator_setup(tmp_path, frozen_clock)
+    with store.orchestrator_call("alice-session", "wait_for_event", 3600):
+        assert advance_orchestrator(store, frozen_clock, 180) == []
+    assert not store.open_operator_questions()
+    assert not [e for e in store.stall_episodes(open_only=True) if e["role"] == "orchestrator"]
+    events = advance_orchestrator(store, frozen_clock, 180)
+    assert [e.kind for e in events] == [EventKind.STALL_ACTION]
+    assert store.open_operator_questions()
 
 
 @pytest.mark.parametrize("bad", [-1, 1, 0.5, True, float("inf"), float("nan")])

@@ -58,7 +58,8 @@ async def test_tools_and_durable_actions(tmp_path: Path) -> None:
         statement="Address issue #5",
         policy={"max_task_lease_min": 10},
     )
-    assert initialized["policy"] == {"max_task_lease_min": 10}
+    # #924: a new run also persists the derived stall_action_after_min.
+    assert initialized["policy"] == {"max_task_lease_min": 10, "stall_action_after_min": 30}
     bob = store.register_worker("bob", AgentProfile(capabilities=("python",)))
     checkin_event = store.lease_next_event()
     assert checkin_event is not None

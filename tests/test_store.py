@@ -1125,7 +1125,11 @@ def test_initial_workflow_policy_is_immutable_durable_and_used_by_rails(
     restarted = HubStore(path, clock=clock)
 
     assert restarted.get_state()["workflow"]["id"] == workflow_id
-    assert restarted.get_state()["workflow"]["policy"] == policy
+    # #924: the stored new-run policy also persists the derived stall action.
+    assert restarted.get_state()["workflow"]["policy"] == {
+        **policy,
+        "stall_action_after_min": 30,
+    }
     restarted.register_worker("bob", worker_instance_id="bob-1")
     task = restarted.assign_task("bob", "implementer", "Task", "Work", lease_min=30)
     assert task.lease_expires == to_iso(clock.now + timedelta(minutes=10))

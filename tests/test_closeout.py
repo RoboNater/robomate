@@ -830,9 +830,10 @@ def test_closeout_default_uses_policy_300_and_explicit_overrides(
         run_id = str(hub_store.get_state()["workflow"]["run_id"])
         return hub_store, run_id
 
-    # Stored policy without the key reads as the 300 s default.
+    # Stored policy without closeout_wait_s reads as the 300 s default; its
+    # only key is #924's derived stall_action_after_min.
     default_store, default_run = fresh(None)
-    assert default_store.get_state()["workflow"]["policy"] == {}
+    assert default_store.get_state()["workflow"]["policy"] == {"stall_action_after_min": 30}
     default_store.request_closeout_reports(default_run, "alice", "alice-session")
     assert _deadline_delta_s(default_store, default_run) == pytest.approx(300, abs=1)
 

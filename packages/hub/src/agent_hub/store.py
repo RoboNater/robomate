@@ -690,7 +690,12 @@ def _validated_workflow_policy(policy: Mapping[str, Any] | None) -> dict[str, An
             "invalid workflow policy: allow_no_ci 'auto' must be resolved to a bool "
             "via `robomate submit` (pass an explicit bool from chat)"
         )
-    return validated.model_dump(mode="json", exclude_unset=True)
+    stored = validated.model_dump(mode="json", exclude_unset=True)
+    # #924: persist the derived stall_action_after_min for new runs.
+    # exclude_unset omits it (derivation leaves it unset on the model), and
+    # rows written before #924 without the key stay disabled in _assess.
+    stored.setdefault("stall_action_after_min", validated.stall_action_after_min)
+    return stored
 
 
 def _result_transcript_part(summary: str, status: TaskState) -> dict[str, Any]:
@@ -5925,8 +5930,9 @@ class HubStore:
         policy = _json_object(row["policy_json"]) or {}
         threshold_min = self._stall_after_min(policy)
         action_min = policy.get("stall_action_after_min", 0)
-        # Legacy workflows may contain unvalidated policy. Invalid action settings
-        # fail closed rather than silently enabling an operator action.
+        # Legacy workflows may contain unvalidated policy. Invalid or absent
+        # action settings fail closed (disabled) rather than silently enabling
+        # an operator action; new runs persist the derived default (#924).
         if (
             isinstance(action_min, bool)
             or not isinstance(action_min, int | float)
@@ -6208,8 +6214,9 @@ class HubStore:
         Changes nothing about any agent or task. A worker's episode starts
         with one diagnostic `agent_stalled` event for Alice. An enabled second
         threshold asks the operator once, and notifies Alice of that action.
-        An orchestrator stall can only reach the operator, so it is
-        recorded and shown, never queued to the stalled orchestrator itself.
+        An orchestrator episode queues no `agent_stalled` event to the
+        stalled orchestrator herself; at its second threshold (#924) it
+        asks the operator like a worker episode does.
         An episode stays open while any reason holds and closes once none does,
         so a recovered agent can start a new one.
         """
@@ -6327,17 +6334,19 @@ class HubStore:
     def _sweep_stall_actions(
         self, connection: Connection, report: Mapping[str, Any], now: datetime, emitted: list[int]
     ) -> None:
-        """Ask once per eligible worker episode; withdraw only on confirmed recovery.
+        """Ask once per eligible worker or orchestrator episode (#924).
 
-        The episode link, question, decision and Alice event commit together.
-        An answer is never synthesized and workflow resumption stays with Alice.
+        Withdraw only on confirmed recovery. The episode link, question,
+        decision and Alice event commit together. An answer is never
+        synthesized and workflow resumption stays with Alice.
         """
 
         now_iso = to_iso(now)
         if report["workflow_status"] not in LIVE_STATUS_VALUES:
             return
         rows = connection.execute(
-            "SELECT * FROM stall_episode WHERE workflow_id = ? AND role = 'worker'"
+            "SELECT * FROM stall_episode WHERE workflow_id = ?"
+            " AND role IN ('worker', 'orchestrator')"
             " AND (cleared IS NULL OR"
             " escalation_question_id IN (SELECT id FROM operator_question"
             " WHERE answered IS NULL AND withdrawn IS NULL))",
@@ -6402,25 +6411,53 @@ class HubStore:
                 or row["workflow_id"] != report["workflow_id"]
             ):
                 continue
-            agent_row = connection.execute(
-                "SELECT * FROM agent WHERE name = ?", (row["actor"],)
-            ).fetchone()
-            if agent_row is None or agent_row["worker_instance_id"] != row["instance"]:
-                continue
-            current = self._assess_worker(
-                connection, _agent(agent_row), now, timedelta(minutes=action_min), None
-            )
-            if not current["stalled"]:
-                continue
-            evidence = json.dumps(_stall_evidence(current) | {"reasons": current["reasons"]})
-            question = (
-                f"Worker {row['actor']} (instance {row['instance']}, task {row['task_id']}) "
-                f"has reached stall_action_after_min={action_min} in stall episode {row['id']}. "
-                f"Reasons and ages: {evidence}. "
-                "Inspect latest PR comments, worker state and manual recovery guidance (#223). "
-                "What should happen next? This question authorizes no process control, "
-                "task reassignment or lease change."
-            )
+            if row["role"] == "orchestrator":
+                # #924: the orchestrator's own idle episode reaches the
+                # operator too. Her episode is keyed by role, not session,
+                # and sweep_stalls refreshed its instance above, so the
+                # current assessment is the episode's assessment.
+                current = self._assess_orchestrator(
+                    connection,
+                    now,
+                    timedelta(minutes=action_min),
+                    WorkflowStatus(report["workflow_status"]),
+                    None,
+                )
+                if not current["stalled"]:
+                    continue
+                evidence = json.dumps(_stall_evidence(current) | {"reasons": current["reasons"]})
+                question = (
+                    f"Orchestrator {row['actor']} (instance {row['instance']}) "
+                    f"has reached stall_action_after_min={action_min} in stall episode "
+                    f"{row['id']}. "
+                    f"Reasons and ages: {evidence}. "
+                    "Inspect latest PR comments, orchestrator state and manual recovery "
+                    "guidance (#223). "
+                    "What should happen next? This question authorizes no process control, "
+                    "task reassignment or lease change."
+                )
+            else:
+                agent_row = connection.execute(
+                    "SELECT * FROM agent WHERE name = ?", (row["actor"],)
+                ).fetchone()
+                if agent_row is None or agent_row["worker_instance_id"] != row["instance"]:
+                    continue
+                current = self._assess_worker(
+                    connection, _agent(agent_row), now, timedelta(minutes=action_min), None
+                )
+                if not current["stalled"]:
+                    continue
+                evidence = json.dumps(_stall_evidence(current) | {"reasons": current["reasons"]})
+                question = (
+                    f"Worker {row['actor']} (instance {row['instance']}, task {row['task_id']}) "
+                    f"has reached stall_action_after_min={action_min} in stall episode "
+                    f"{row['id']}. "
+                    f"Reasons and ages: {evidence}. "
+                    "Inspect latest PR comments, worker state and manual recovery "
+                    "guidance (#223). "
+                    "What should happen next? This question authorizes no process control, "
+                    "task reassignment or lease change."
+                )
             question_id = self._ask_operator_question(
                 connection, row["workflow_id"], question, None, actor="hub", session=None
             )

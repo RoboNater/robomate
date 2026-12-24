@@ -67,11 +67,24 @@ def _resolve_policy(
     """Merge configuration-layer defaults with `--policy` overrides and validate."""
 
     base: dict[str, Any] = resolved_policy.model_dump(mode="json")
+    # #924: a derived stall_action_after_min (in neither the layers nor the
+    # overrides) must re-derive from the final stall_after_min, not ride
+    # along from the resolved default and fail or freeze. An explicit
+    # action from either source is kept and validated as supplied.
+    action_explicit = "stall_action_after_min" in resolved_policy.model_fields_set
     if overrides:
         for key, value in overrides.items():
             if not isinstance(key, str) or not key.strip():
                 raise ValueError("policy override keys must be non-empty strings")
-            _apply_policy_override(base, key.strip(), value)
+            stripped = key.strip()
+            parts = [part.strip() for part in stripped.split(".")]
+            if parts[:1] == ["policy"]:
+                parts = parts[1:]
+            if parts == ["stall_action_after_min"]:
+                action_explicit = True
+            _apply_policy_override(base, stripped, value)
+    if not action_explicit:
+        base.pop("stall_action_after_min", None)
     try:
         validated = WorkflowPolicy.model_validate(base)
     except ValidationError as exc:

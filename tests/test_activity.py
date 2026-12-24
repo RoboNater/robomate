@@ -519,6 +519,11 @@ def test_one_event_per_worker_episode_then_recovery_and_a_second_episode(
 
     hub.record_progress(task.id, "bob", "still going")
     hub.note_worker_call("bob", instance, "progress")
+    # #924 isolation: Alice consumes her inbox at bob's recovery, so her own
+    # derived stall action does not fire during the second worker episode.
+    orchestrate(hub)
+    while (event := hub.next_event()) is not None:
+        assert hub.ack_event(event.delivery_id)
     assert hub.sweep_stalls() == []
     episodes = worker_episodes(hub)
     assert len(episodes) == 1 and episodes[0]["cleared_reason"] == "recovered"
@@ -834,7 +839,12 @@ def test_host_pause_grace_suppresses_worker_and_orchestrator_stalls(
     clock.advance(seconds=1)
     mono[0] += 1
     events = hub.sweep_stalls()
-    assert [e.kind for e in events] == ([] if recover else [EventKind.AGENT_STALLED])
+    # #924: without recovery the jump+grace ages pass both thresholds, so
+    # each agent also reaches the derived stall action (20 + 10) here.
+    expected = (
+        [] if recover else [EventKind.AGENT_STALLED, EventKind.STALL_ACTION, EventKind.STALL_ACTION]
+    )
+    assert [e.kind for e in events] == expected
     assert assessed(hub, "bob")["stalled"] is (not recover)
     assert alice(hub)["stalled"] is (not recover)
 
