@@ -220,7 +220,7 @@ POLICY_COMMENT = """\
 # allow_no_ci = "auto"
 # reviewer_harness_differs = true
 # stall_after_min = 20
-# stall_action_after_min = 0
+# stall_action_after_min = 30  # default stall_after_min + 10; 0 disables
 """
 #: The counter and close-out text included in every scripted statement (#34).
 COUNTER_CLOSE_OUT = (

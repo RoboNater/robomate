@@ -677,17 +677,19 @@ Set `stall_after_min` in the run TOML's `[policy]`, in the configuration
 layers, or for one submission with
 `robomate submit statement.md --policy stall_after_min=30`.
 
-An optional `stall_action_after_min` threshold defaults to `0` (disabled).
-Enable it with a finite number greater than `stall_after_min` in the same
-configuration or with `--policy stall_action_after_min=60`. Each reason
+An omitted `stall_action_after_min` derives `stall_after_min + 10` for new
+runs (#924); set it explicitly to a finite number greater than
+`stall_after_min` in the same configuration (or `--policy
+stall_action_after_min=60`), or to `0` to disable it. Each reason
 must independently reach the second threshold.
 
-The second threshold opens one durable operator question per worker episode,
-escalates the workflow, and sends Alice a `stall_action` event with the question,
-worker instance, task, reasons and ages. Alice checks PR comments, worker state
-and the manual recovery guidance. This never stops or restarts a process,
-changes task ownership, shortens a lease or grants authority. When the worker
-recovers (`cleared_reason: recovered`), the hub withdraws its own unanswered
+The second threshold opens one durable operator question per worker or
+orchestrator episode, escalates the workflow, and sends Alice a `stall_action`
+event with the question, agent instance, task, reasons and ages. Alice checks
+PR comments, agent state and the manual recovery guidance. This never stops
+or restarts a process, changes task ownership, shortens a lease or grants
+authority. When the agent recovers (`cleared_reason: recovered`), the hub
+withdraws its own unanswered
 question and notifies Alice again; it preserves operator answers and unrelated
 questions. Loss, release, removal, replacement and workflow changes leave the
 question open for the operator because they do not confirm recovery. Withdrawal grants no

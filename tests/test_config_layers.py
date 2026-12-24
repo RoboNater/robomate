@@ -44,6 +44,47 @@ def test_stall_timeout_layer_precedence(tmp_path: Path) -> None:
     assert _resolve_policy(resolved.policy, {key: value})["stall_action_after_min"] == 15
 
 
+def test_stall_action_default_derives_after_layers_and_submit_overrides(
+    tmp_path: Path,
+) -> None:
+    """#924: omitted stall_action_after_min derives from the merged stall_after_min.
+
+    Derivation happens once layers merge and again when submit overrides
+    change only stall_after_min; an explicit action from any layer or
+    override is validated as supplied, never silently re-derived over.
+    """
+    from agent_hub.submit import _resolve_policy
+    from agent_hub_common import WorkflowPolicy
+
+    hub = tmp_path / "hub.toml"
+    repo = tmp_path / "repo.toml"
+    user = tmp_path / "user.toml"
+
+    resolved = load_config_layers(hub, repo, user)
+    assert (resolved.policy.stall_after_min, resolved.policy.stall_action_after_min) == (20, 30)
+
+    _write_toml(repo, "[policy]\nstall_after_min = 5\n")
+    resolved = load_config_layers(hub, repo, user)
+    assert (resolved.policy.stall_after_min, resolved.policy.stall_action_after_min) == (5, 15)
+    # Layer overrides record only what a layer supplied, not the derivation.
+    assert resolved.policy_overrides == {"stall_after_min": 5}
+
+    merged = _resolve_policy(resolved.policy, {"stall_after_min": 40})
+    assert (merged["stall_after_min"], merged["stall_action_after_min"]) == (40, 50)
+    merged = _resolve_policy(WorkflowPolicy(), {"stall_after_min": 40})
+    assert (merged["stall_after_min"], merged["stall_action_after_min"]) == (40, 50)
+    merged = _resolve_policy(resolved.policy, {"stall_after_min": 40, "stall_action_after_min": 0})
+    assert merged["stall_action_after_min"] == 0
+
+    _write_toml(hub, "stall_after_min = 7\nstall_action_after_min = 12\n")
+    resolved = load_config_layers(hub, repo, user)
+    assert (resolved.policy.stall_after_min, resolved.policy.stall_action_after_min) == (7, 12)
+    merged = _resolve_policy(resolved.policy, {"stall_after_min": 3})
+    assert (merged["stall_after_min"], merged["stall_action_after_min"]) == (3, 12)
+    with pytest.raises(ValueError, match="stall_action_after_min"):
+        _resolve_policy(resolved.policy, {"stall_after_min": 40})
+
+
 def test_stall_thresholds_validate_after_merging_layers(tmp_path: Path) -> None:
     user = _write_toml(tmp_path / "user.toml", "stall_action_after_min = 10\n")
     repo = _write_toml(tmp_path / "repo.toml", "stall_after_min = 2\n")

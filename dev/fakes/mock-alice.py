@@ -49,6 +49,7 @@ from agent_hub_common import (
     HubSettings,
     TaskRole,
     TaskState,
+    WorkflowPolicy,
 )
 from agent_hub_common.discovery import select_hub, verify_local_hub
 from mcp import ClientSession, StdioServerParameters
@@ -337,6 +338,17 @@ def _check_harness(agent_name: str, checked_in_harness: Any, expected_harness: s
         logger.info("Worker %r harness verified: %s", agent_name, checked_in_harness)
 
 
+def _policy_matches(stored: Any, requested: dict[str, Any] | None) -> bool:
+    """Compare policies semantically: stored rows persist #924's derived
+    stall_action_after_min, which a requested policy may omit or spell out."""
+    try:
+        return WorkflowPolicy.model_validate(stored or {}) == WorkflowPolicy.model_validate(
+            requested or {}
+        )
+    except Exception:  # noqa: BLE001 - an unvalidatable policy never matches
+        return False
+
+
 async def drive_one_task_with_backend(
     backend: AliceBackend,
     expected_agent: str,
@@ -356,7 +368,7 @@ async def drive_one_task_with_backend(
     workflow = state["workflow"]
     if workflow is None or workflow["status"] in ("done", "abandoned"):
         await backend.start_workflow(workflow_goal, dict(policy or {}))
-    elif workflow["goal"] != workflow_goal or workflow["policy"] != dict(policy or {}):
+    elif workflow["goal"] != workflow_goal or not _policy_matches(workflow["policy"], policy):
         raise RuntimeError("The live workflow differs from the requested mock goal or policy.")
     logger.info(
         "Alice (%s) is ready. Waiting for worker %r to check in...",

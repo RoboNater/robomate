@@ -540,12 +540,14 @@ Queue and run identity enter the compact state in M2 Step 3.
   queues one `agent_stalled` event; nothing is failed or restarted. Episodes are kept in
   `stall_episode` (DB schema v17). A stalled agent with open work keeps that evidence rather
   than becoming a nudge.
-  Optional `stall_action_after_min` (#272, default 0/disabled) must exceed
+  `stall_action_after_min` (#272; omitted derives `stall_after_min + 10`
+  for new runs, #924; an explicit `0` disables it) must exceed
   `stall_after_min` when enabled. It measures the same eligible inactivity,
   independently per reason, and atomically opens one operator question per
-  worker episode, escalates the workflow and queues `stall_action` for Alice
-  to inspect PR comments, worker state and manual recovery (#223). The hub
-  withdraws its own unanswered question when the worker recovers and queues a
+  worker or orchestrator episode, escalates the workflow and queues
+  `stall_action` for Alice to inspect PR comments, agent state and manual
+  recovery (#223). The hub
+  withdraws its own unanswered question when the agent recovers and queues a
   withdrawal `stall_action`; it preserves answers and unrelated questions.
   Loss, release, removal, replacement and workflow changes leave it open for
   the operator; ending an episode does not itself confirm recovery.

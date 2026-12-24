@@ -400,7 +400,11 @@ async def test_mock_alice_drives_worker_through_full_task(
 
         assert alice_res["task_id"] is not None
         assert store.get_state()["workflow"]["status"] == WorkflowStatus.ACTIVE.value
-        assert store.get_state()["workflow"]["policy"] == {"max_task_lease_min": 45}
+        # #924: a new run also persists the derived stall_action_after_min.
+        assert store.get_state()["workflow"]["policy"] == {
+            "max_task_lease_min": 45,
+            "stall_action_after_min": 30,
+        }
         with database(store.path) as connection:
             decisions = connection.execute("SELECT * FROM decision ORDER BY id").fetchall()
             assert any("Assigned task" in d["summary"] for d in decisions)

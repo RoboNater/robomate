@@ -205,7 +205,7 @@ Read `get_state.workflow.policy` and apply these defaults for omitted values:
   "max_wall_minutes": 120,
   "max_task_lease_min": 120,
   "stall_after_min": 20,
-  "stall_action_after_min": 0,
+  "stall_action_after_min": 30,
   "closeout": true,
   "closeout_wait_s": 300,
   "on_done": "release"
@@ -408,12 +408,14 @@ Handle events as follows:
   `lease_expired` or `agent_lost` follows if it has really stopped. If the
   stall blocks the workflow, escalate with `ask_user`. One event arrives per
   stall episode.
-- `stall_action`: the optional second inactivity threshold opened an operator
-  question (`action: operator_question`), or the hub withdrew its own unanswered
-  question when the worker recovered (`action: question_withdrawn`). Loss,
+- `stall_action`: the second inactivity threshold (`stall_action_after_min`,
+  derived as `stall_after_min + 10` when omitted; an explicit `0` disables it)
+  opened an operator question (`action: operator_question`) for a worker or
+  for you as orchestrator, or the hub withdrew its own unanswered
+  question when the agent recovered (`action: question_withdrawn`). Loss,
   release, removal, replacement or workflow changes leave the question open
   for the operator; they do not confirm recovery. Read the
-  linked `question_id` and current worker/task state; inspect the latest PR
+  linked `question_id` and current agent/task state; inspect the latest PR
   comments and the manual recovery guidance (#223) before deciding the next
   step. Do not ask the same question again. A fresh bridge heartbeat does not
   prove agent progress. Neither event nor withdrawal authorizes stopping,
