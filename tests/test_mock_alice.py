@@ -361,9 +361,12 @@ async def test_mock_alice_drives_worker_through_full_task(
             # 5. Submit result
             res = await worker.submit_result(
                 task_id,
-                "completed",
-                "Feature implemented and tested",
-                artifacts=[{"name": "pr", "url": "https://github.com/repo/pull/1"}],
+                {
+                    "outcome": "completed",
+                    "summary": "Feature implemented and tested",
+                    "pr_url": "https://github.com/repo/pull/1",
+                    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                },
             )
             assert res["status"] == "completed"
 

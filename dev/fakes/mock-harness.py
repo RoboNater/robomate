@@ -33,6 +33,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 import uuid
@@ -73,6 +74,21 @@ _TAKEOVER = re.compile(r'join\(name="([a-z0-9_-]+)", role="([a-z]+)", takeover=t
 
 def say(message: str) -> None:
     print(f"mock-harness: {message}", file=sys.stderr, flush=True)
+
+
+def git_output(*args: str) -> str:
+    """Run one local git step in the stand-in's worktree and return stdout."""
+
+    return (
+        subprocess.run(
+            ["git", *args],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
 
 
 def install(directory: Path) -> None:
@@ -214,12 +230,37 @@ class Agent:
                     "steps": [{"index": step["index"], "done": True} for step in context["steps"]],
                 }
             else:
+                branch = str(assignment.get("branch") or "")
+                if branch:
+                    if git_output("rev-parse", "--abbrev-ref", "HEAD") != branch:
+                        exists = subprocess.run(
+                            ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                        )
+                        if exists.returncode == 0:
+                            git_output("switch", "-q", branch)
+                        else:
+                            git_output("switch", "-q", "--no-track", "-c", branch)
+                    git_output(
+                        "-c",
+                        "user.name=mock-harness",
+                        "-c",
+                        "user.email=mock-harness@example.invalid",
+                        "commit",
+                        "--allow-empty",
+                        "-q",
+                        "-m",
+                        "scripted implementation",
+                    )
+                    git_output("push", "-q", "origin", branch)
+                head = git_output("rev-parse", "HEAD")
                 result = {
                     "outcome": "completed",
                     "summary": "Scripted implementation.",
                     "pr_url": PR,
-                    "head_sha": SHA,
-                    "commits": [SHA],
+                    "head_sha": head,
+                    "commits": [head],
                     "tests": [{"command": "scripted", "status": "passed"}],
                 }
             await self.call("submit_result", task_id=task_id, result=result)

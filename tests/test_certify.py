@@ -987,6 +987,23 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 assert isinstance(payload, dict)
                 return payload
 
+            def implement_cycle(task: dict[str, Any], cycle: int) -> str:
+                branch = str(task["branch"])
+                if certify._git(worktree, "rev-parse", "--abbrev-ref", "HEAD") != branch:
+                    try:
+                        certify._git(worktree, "switch", branch)
+                    except subprocess.CalledProcessError:
+                        certify._git(worktree, "switch", "--no-track", "-c", branch)
+                certify._git(
+                    worktree,
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    f"Scripted implementation cycle {cycle}",
+                )
+                certify._git(worktree, "push", "origin", branch)
+                return certify._git(worktree, "rev-parse", "HEAD")
+
             async with asyncio.timeout(LIVENESS_S):
                 joined = await call("join", name=certify.AGENT, role="implementer")
                 assert joined["cwd_inside_workspace"]
@@ -1028,6 +1045,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                                 cfg.token_probe,
                                 str(launch["synthetic"]),
                             )
+                    head = implement_cycle(task, cycle)
                     await call(
                         "submit_result",
                         task_id=task_id,
@@ -1035,7 +1053,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                             "outcome": "completed",
                             "summary": f"Completed cycle {cycle}",
                             "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
-                            "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                            "head_sha": head,
                         },
                     )
                     if cycle == 1:
