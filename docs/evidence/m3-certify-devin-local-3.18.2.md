@@ -4,7 +4,8 @@ Lane 4 attempt for #663, 2026-12-23. The operator pasted the join line and answe
 
 ## Host and versions
 
-- Windows 11 (`Windows-11-10.0.26300-SP0`). Devin Desktop 3.18.2, which bundles `devin` 3000.18.2. The separately installed Devin CLI is 3000.11.3, and that is the "shared install version" in the report.
+- Windows 11 (`Windows-11-10.0.26300-SP0`), x64 (AMD64). The certifier doesn't record the architecture; it was read from the same machine after the attempt.
+- Devin Desktop 3.18.2, which bundles `devin` 3000.18.2. The separately installed Devin CLI is 3000.11.3, and that is the "shared install version" in the report.
 - gh 2.97.0, glab 1.120.0, uv 0.12.18, git 2.48.1.windows.1, Python 3.12.5.
 - The scratch hub ran natively, from a Windows checkout of robomate 0.4.0 at `2a1a788495fe`, a commit of this change before a rebase.
 

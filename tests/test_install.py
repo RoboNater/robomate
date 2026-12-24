@@ -425,15 +425,23 @@ def test_versioned_scope_detection(
 
 @pytest.mark.parametrize("profiles", [["4.1.30"], ["4.1.30"] * 2, ["3.82.0", "4.1.30"], []])
 @pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("default", [None, "4.1.30", "3.82.0"])
 def test_cline_in_a_named_vs_code_profile(
-    home: Path, monkeypatch: pytest.MonkeyPatch, profiles: list[str], legacy: bool
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profiles: list[str],
+    legacy: bool,
+    default: str | None,
 ) -> None:
     """The isolated extension listing shows only the default profile (#663)."""
+    listed = "unrelated.id@1.2.3\n"
+    if default is not None:
+        listed += f"saoudrizwan.claude-dev@{default}\n"
     monkeypatch.setattr(shutil, "which", lambda command, **_: command)
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda argv, **_: subprocess.CompletedProcess(argv, 0, "unrelated.id@1.2.3\n", ""),
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, listed, ""),
     )
     if legacy:
         user = home / "custom/User"
@@ -451,19 +459,48 @@ def test_cline_in_a_named_vs_code_profile(
         cline = {"identifier": {"id": "saoudrizwan.claude-dev"}, "version": version}
         listing.write_text(json.dumps([other, cline]), encoding="utf-8")
 
-    if len(set(profiles)) > 1:
-        with pytest.raises(ValueError, match="different Cline versions"):
+    versions = {*profiles, default} - {None}
+    if len(versions) > 1:
+        with pytest.raises(ValueError, match=r"different Cline versions: 3\.82\.0, 4\.1\.30"):
             mcp_discovery.version_for("cline")
     else:
-        assert mcp_discovery.version_for("cline") == ((4, 1, 30) if profiles else None)
+        expected = {"4.1.30": (4, 1, 30), "3.82.0": (3, 82, 0), None: None}
+        assert mcp_discovery.version_for("cline") == expected[next(iter(versions), None)]
 
 
-def test_undetected_cline_does_not_blame_path_alone(
-    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("code", "cause", "remedy"),
+    [
+        (None, "code is not on PATH", "make code available on PATH"),
+        ("code", "VS Code has no Cline extension", "install the Cline extension"),
+    ],
+)
+def test_undetected_cline_names_the_missing_part(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    code: str | None,
+    cause: str,
+    remedy: str,
 ) -> None:
-    monkeypatch.setattr(install, "version_for", lambda _: None)
+    for variable in ("APPDATA", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(variable, str(home / "config"))
+    real_which, real_run = shutil.which, subprocess.run
+
+    def which(command: str, *args: Any, **kwargs: Any) -> str | None:
+        return code if command == "code" else real_which(command, *args, **kwargs)
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        if argv[0] == "code":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", which)
+    monkeypatch.setattr(subprocess, "run", run)
     assert install.audit_install("cline", home, None) is None
-    assert "VS Code has no Cline extension" in capsys.readouterr().out
+    assert cause in capsys.readouterr().out
+    with pytest.raises(ValueError, match=f"{cause}; {remedy}"):
+        _run("cline")
 
 
 def test_cline_4_nested_entry_is_current(
@@ -484,6 +521,63 @@ def test_cline_4_nested_entry_is_current(
     transport["cwd"] = str(home)
     path.write_text(json.dumps(config), encoding="utf-8")
     assert install.audit_install("cline", home, None) is False
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        {"type": "stdio", "command": "other-server", "args": []},
+        {"type": "sse", "url": "https://example.invalid/mcp"},
+        "stdio",
+    ],
+)
+def test_cline_entry_with_two_launch_forms_is_refused(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    transport: Any,
+) -> None:
+    """Cline launches the nested server, so the portable outer fields prove nothing."""
+    monkeypatch.setattr(install, "version_for", lambda _: (4, 1, 30))
+    path = home / ".cline/data/settings/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(path))
+    _write(path, json.dumps({"mcpServers": {"other": {"command": "other"}}}))
+    assert _run("cline") == 0
+    config = Snapshot.read(path).config()
+    config["mcpServers"]["robomate"]["transport"] = transport
+    original = json.dumps(config)
+    _write(path, original)
+    assert install.audit_install("cline", home, None) is False
+    assert "not a plain stdio launch" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="not a plain stdio launch"):
+        _run("cline")
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("version", [(3, 82, 0), (4, 1, 30)])
+def test_cline_approval_follows_the_version(
+    fake_bridge: Catalog,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    version: tuple[int, int, int],
+) -> None:
+    """Cline 4.x ignores autoApprove and asks its global MCP switch (#663)."""
+    global_switch = version[0] >= 4
+    monkeypatch.setattr(install, "version_for", lambda _: version)
+    path = home / "cline/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(path))
+    assert _run("cline") == 0
+    assert ("global auto-approve" in capsys.readouterr().out) is global_switch
+    config = Snapshot.read(path).config()
+    entry = config["mcpServers"]["robomate"]
+    assert ("autoApprove" in entry) is not global_switch
+
+    entry["autoApprove"] = ["join"]
+    _write(path, json.dumps(config))
+    assert install.audit_install("cline", home, None) is global_switch
+    assert ("autoApprove differs" in capsys.readouterr().out) is not global_switch
 
 
 def test_provisional_adapters(

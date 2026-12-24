@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -524,13 +525,22 @@ def test_cline_4_nested_entry_is_removed(
     transport = {"type": "stdio", "command": entry.pop("command"), "args": entry.pop("args")}
     entry["transport"] = transport
 
-    # A nested entry with its own working directory is not ours to remove.
-    transport["cwd"] = str(home)
-    _write(path, json.dumps(config))
-    assert uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False) == 1
-    assert _parse_config(path) == config
+    # Neither a nested working directory nor outer launch fields beside another
+    # nested command are ours to remove.
+    with_cwd = copy.deepcopy(config)
+    with_cwd["mcpServers"]["robomate"]["transport"]["cwd"] = str(home)
+    two_forms = copy.deepcopy(config)
+    two_forms["mcpServers"]["robomate"] |= {
+        "command": transport["command"],
+        "args": transport["args"],
+        "transport": {"type": "stdio", "command": "other-server", "args": []},
+    }
+    for foreign in (with_cwd, two_forms):
+        _write(path, json.dumps(foreign))
+        rc = uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False)
+        assert rc == 1
+        assert _parse_config(path) == foreign
 
-    del transport["cwd"]
     _write(path, json.dumps(config))
     assert uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False) == 0
     assert _parse_config(path) == before

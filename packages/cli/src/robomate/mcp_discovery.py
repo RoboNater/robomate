@@ -77,8 +77,8 @@ def _vscode_user_dir() -> Path:
     return base / "Code/User"
 
 
-def _cline_profile_version() -> str:
-    """Cline's version when only a named VS Code profile has it.
+def _cline_profile_versions() -> set[str]:
+    """Cline's versions in the named VS Code profiles.
 
     `code --list-extensions` with a scratch user data directory lists the default
     profile alone, so read the named profiles' extension lists directly.
@@ -88,9 +88,7 @@ def _cline_profile_version() -> str:
         for item in json.loads(listing.read_text(encoding="utf-8")):
             if item["identifier"]["id"].lower() == CLINE_EXTENSION:
                 versions.add(item["version"])
-    if len(versions) > 1:
-        raise ValueError(f"VS Code profiles have different Cline versions: {sorted(versions)}")
-    return versions.pop() if versions else ""
+    return versions
 
 
 def _opencode_paths(directory: Path) -> list[Path]:
@@ -151,11 +149,16 @@ def bridge_path_remedy(expected: Path | None = None) -> str:
     )
 
 
-def version_for(harness: str) -> tuple[int, int, int] | None:
-    command = HARNESSES[harness].command
+def harness_program(harness: str) -> tuple[str | None, str]:
+    """The client's command on the harness PATH, and that PATH."""
     path, _ = harness_path(os.environ)
     path = os.defpath if path is None else path
-    program = shutil.which(command, path=path)
+    return shutil.which(HARNESSES[harness].command, path=path), path
+
+
+def version_for(harness: str) -> tuple[int, int, int] | None:
+    command = HARNESSES[harness].command
+    program, path = harness_program(harness)
     if program is None:
         return None
     args = ["--list-extensions", "--show-versions"] if harness == "cline" else ["--version"]
@@ -184,21 +187,23 @@ def version_for(harness: str) -> tuple[int, int, int] | None:
         raise ValueError(f"{command} {' '.join(args)} failed: {exc}") from exc
     output = result.stdout.strip() or result.stderr.strip()
     if harness == "cline":
-        output = next(
-            (
-                line.split("@", 1)[1]
-                for line in output.splitlines()
-                if line.lower().startswith(f"{CLINE_EXTENSION}@")
-            ),
-            "",
-        )
-        if not output:
-            try:
-                output = _cline_profile_version()
-            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-                raise ValueError(f"could not read Cline from the VS Code profiles: {exc}") from exc
-        if not output:
+        versions = {
+            line.split("@", 1)[1].strip()
+            for line in output.splitlines()
+            if line.lower().startswith(f"{CLINE_EXTENSION}@")
+        }
+        try:
+            versions |= _cline_profile_versions()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"could not read Cline from the VS Code profiles: {exc}") from exc
+        if not versions:
             return None
+        if len(versions) > 1:
+            raise ValueError(
+                f"VS Code profiles have different Cline versions: {', '.join(sorted(versions))}; "
+                "update Cline in every profile that has it"
+            )
+        output = versions.pop()
     match = re.search(r"(?<![\w.])(\d+)\.(\d+)(?:\.(\d+))?", output.lstrip("vV"))
     if match is None:
         # OpenCode 2.x prefixes its version with the command name and a v.
