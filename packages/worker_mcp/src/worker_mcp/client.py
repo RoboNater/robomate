@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import subprocess
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict, replace
@@ -18,6 +19,7 @@ import httpx
 from agent_hub_common import (
     AGENT_HEADER,
     SCHEMA_VERSION,
+    SHA_HEX_40_RE,
     UNKNOWN,
     AgentProfile,
     CloseoutResult,
@@ -76,6 +78,26 @@ HUB_OVERRIDE_MESSAGE = (
     "selected; do not override it — report blocked"
 )
 
+# Local git probes answer at once; a hung child must fail fast rather than hold
+# submit_result (same bound and stdin rule as discovery's git helper, #65/#301).
+_GIT_CHECK_TIMEOUT_S = 10.0
+
+
+def _git_probe(workspace: Path, *args: str) -> tuple[bool, str]:
+    """Run one read-only git command in the workspace; return (ok, decoded stdout)."""
+
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(workspace), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=_GIT_CHECK_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, ""
+    return proc.returncode == 0, proc.stdout.decode("utf-8", errors="replace").strip()
+
 
 class WorkerProtocolError(Exception):
     """Raised when the hub returns a JSON-RPC error or protocol failure."""
@@ -128,6 +150,9 @@ class WorkerHubClient:
             },
         )
         self.current_task_id: str | None = None
+        # Assigned branch per held task (#949): carried by await_assignment and
+        # the join reattached_task, and checked by submit_result.
+        self._task_branches: dict[str, str] = {}
         self._last_redelivered_task_id: str | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
         # Active pending question (question_text, message_id) per task (§4.1)
@@ -964,6 +989,9 @@ class WorkerHubClient:
         reattached_task = res_meta.get(MetaKeys.REATTACHED_TASK)
         if isinstance(reattached_task, dict) and reattached_task.get("task_id"):
             self.current_task_id = str(reattached_task["task_id"])
+            branch = reattached_task.get("branch")
+            if isinstance(branch, str) and branch:
+                self._task_branches[self.current_task_id] = branch
         else:
             reattached_task = None
             self.current_task_id = None
@@ -1358,6 +1386,8 @@ class WorkerHubClient:
         branch = metadata.get(MetaKeys.BRANCH)
         if isinstance(branch, str) and branch:
             assignment["branch"] = branch
+            if assignment["task_id"]:
+                self._task_branches[assignment["task_id"]] = branch
         context = metadata.get(MetaKeys.CLOSEOUT_CONTEXT)
         if isinstance(context, dict):
             assignment["closeout_context"] = context
@@ -1510,6 +1540,93 @@ class WorkerHubClient:
 
         return {"reply": reply_text}
 
+    def _check_completed_result_workspace(self, task_id: str, result_dict: dict[str, Any]) -> None:
+        """Refuse a completed implementer/rebase result that disagrees with the workspace (#949).
+
+        Generic for any target repository. Skips a workspace that is not a git
+        checkout, and a result without SHAs (non-completed or another role).
+        """
+
+        if result_dict.get("outcome") != "completed":
+            return
+        try:
+            ImplementerResult.model_validate(result_dict)
+        except ValueError:
+            try:
+                RebaseResult.model_validate(result_dict)
+            except ValueError:
+                # Not a valid completed ImplementerResult/RebaseResult: the hub
+                # owns schema refusal; do not preempt its message.
+                return
+        head_sha = result_dict.get("head_sha")
+        if not isinstance(head_sha, str) or not SHA_HEX_40_RE.fullmatch(head_sha):
+            return
+        commits = result_dict.get("commits")
+        commit_entries = commits if isinstance(commits, list) else []
+
+        workspace = self.settings.workspace or self.settings.cwd or Path.cwd()
+        ok, inside = _git_probe(workspace, "rev-parse", "--is-inside-work-tree")
+        if not ok or inside != "true":
+            return
+
+        head = head_sha.lower()
+        ok, _ = _git_probe(workspace, "cat-file", "-e", f"{head}^{{commit}}")
+        if not ok:
+            raise ValueError(
+                f"head_sha {head_sha} is not a commit in this workspace "
+                f"(git cat-file -e {head_sha}^{{commit}} failed); push your commits and "
+                "report the full 40-character SHA from `git rev-parse HEAD`"
+            )
+        for index, commit in enumerate(commit_entries):
+            if not isinstance(commit, str):
+                continue
+            commit_sha = commit.lower()
+            ok, _ = _git_probe(workspace, "cat-file", "-e", f"{commit_sha}^{{commit}}")
+            if not ok:
+                raise ValueError(
+                    f"commits[{index}] {commit} is not a commit in this workspace "
+                    f"(git cat-file -e {commit}^{{commit}} failed); list only full commit SHAs "
+                    "from the pushed branch history"
+                )
+            ok, _ = _git_probe(workspace, "merge-base", "--is-ancestor", commit_sha, head)
+            if not ok:
+                raise ValueError(
+                    f"commits[{index}] {commit} is not an ancestor of head_sha {head_sha}; "
+                    "list only commits in the pushed branch history ending at head_sha"
+                )
+
+        ok, actual_head = _git_probe(workspace, "rev-parse", "HEAD")
+        if not ok or actual_head.lower() != head:
+            actual = actual_head if ok and actual_head else "no commit"
+            raise ValueError(
+                f"head_sha {head_sha} is not git rev-parse HEAD ({actual}); commit and push "
+                "the work, then report the full SHA from `git rev-parse HEAD`"
+            )
+
+        branch = self._task_branches.get(task_id)
+        if branch:
+            ref = f"refs/remotes/origin/{branch}"
+            ok, remote = _git_probe(workspace, "rev-parse", "--verify", ref)
+            if not ok or remote.lower() != head:
+                detail = f"{ref} is {remote}" if ok else f"{ref} does not exist"
+                raise ValueError(
+                    f"head_sha {head_sha} is not the pushed head of `{branch}` ({detail}); "
+                    f"push with `git push origin {branch}`, then report `git rev-parse HEAD`"
+                )
+
+        ok, status = _git_probe(workspace, "status", "--porcelain", "--untracked-files=no")
+        if not ok:
+            raise ValueError(
+                "could not check the workspace with `git status --porcelain "
+                "--untracked-files=no`; check the repository and retry"
+            )
+        if status:
+            raise ValueError(
+                "the workspace has uncommitted changes to tracked files "
+                "(`git status --porcelain --untracked-files=no` is not empty); commit and "
+                "push them, then report `git rev-parse HEAD`"
+            )
+
     async def submit_result(
         self,
         task_id: str,
@@ -1546,13 +1663,14 @@ class WorkerHubClient:
                 for art in artifacts:
                     if isinstance(art, dict) and "url" in art:
                         result_dict["pr_url"] = art["url"]
-                        result_dict["head_sha"] = "0" * 40
         else:
             raise TypeError(
                 "result must be ImplementerResult, ReviewerResult, RebaseResult, "
                 "CloseoutResult, dict, or str, "
                 f"got {type(result)}"
             )
+
+        self._check_completed_result_workspace(task_id, result_dict)
 
         outcome = result_dict.get("outcome")
         verdict = result_dict.get("verdict")

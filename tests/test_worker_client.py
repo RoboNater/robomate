@@ -657,8 +657,12 @@ async def test_report_progress_and_submit_result(
 
     res = await worker.submit_result(
         task.id,
-        "completed",
-        "Finished successfully",
+        ImplementerResult(
+            outcome=ImplementerOutcome.COMPLETED,
+            summary="Finished successfully",
+            pr_url="https://github.com/pr/1",
+            head_sha="0123456789abcdef0123456789abcdef01234567",
+        ),
         artifacts=[{"name": "pr", "url": "https://github.com/pr/1"}],
     )
     assert res["status"] == "completed"
@@ -2097,3 +2101,327 @@ def test_bridge_compatibility_checkout_revision(
 
     monkeypatch.setattr("agent_hub_common.compatibility.subprocess.run", run)
     assert compatibility.source_revision(tmp_path) == "a" * 40
+
+
+# -- #949: submit_result checks the workspace SHAs and pushed state ------
+
+_BRANCH = "robomate/testhub/bob/949"
+
+
+def _git_run(cwd: Path, *args: str) -> str:
+    return (
+        subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+
+
+def _git_commit(cwd: Path, message: str) -> str:
+    _git_run(
+        cwd,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+    return _git_run(cwd, "rev-parse", "HEAD")
+
+
+def _pushed_repo(tmp_path: Path, branch: str) -> tuple[Path, str]:
+    """A workspace whose current branch is pushed to its bare origin."""
+
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-q", str(origin)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _git_run(workspace, "init", "-q", "-b", "main")
+    _git_run(workspace, "remote", "add", "origin", str(origin))
+    (workspace / "README.md").write_text("base\n", encoding="utf-8")
+    _git_run(workspace, "add", "README.md")
+    _git_commit(workspace, "base")
+    _git_run(workspace, "push", "-q", "origin", "main")
+    _git_run(workspace, "checkout", "-q", "-b", branch)
+    (workspace / "work.txt").write_text("work\n", encoding="utf-8")
+    _git_run(workspace, "add", "work.txt")
+    head = _git_commit(workspace, "work")
+    _git_run(workspace, "push", "-q", "origin", branch)
+    return workspace, head
+
+
+async def _branch_assigned_task(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> tuple[WorkerHubClient, Any, Path, str]:
+    from agent_hub.database import database
+
+    workspace, head = _pushed_repo(tmp_path, _BRANCH)
+    hub_store.hub_name = "testhub"
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    with database(hub_store.path) as connection:
+        connection.execute(
+            "UPDATE workflow SET goal = ? WHERE id = ?",
+            ("Address issue `o/r#949`, merge it.", workflow_id),
+        )
+    worker = WorkerHubClient(replace(worker_settings, cwd=workspace), http_client=client)
+    await worker.join(worker.settings.agent_name, "worker")
+    task = hub_store.assign_task("bob", "implementer", "Fix #949", "Implement it")
+    assert task.branch == _BRANCH
+    assignment = await worker.await_assignment(timeout_s=LIVENESS_S)
+    assert assignment["task_id"] == task.id
+    assert assignment["branch"] == _BRANCH
+    return worker, task, workspace, head
+
+
+def _completed_result(head_sha: str, *, commits: list[str] | None = None) -> ImplementerResult:
+    return ImplementerResult(
+        outcome=ImplementerOutcome.COMPLETED,
+        summary="Done",
+        pr_url="https://github.com/RoboNater/robomate/pull/949",
+        head_sha=head_sha,
+        commits=commits or [],
+    )
+
+
+async def test_submit_result_refuses_unknown_head_sha(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, _workspace, _head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    unknown = "f" * 40
+
+    with pytest.raises(ValueError) as exc_info:
+        await worker.submit_result(task.id, _completed_result(unknown))
+
+    message = str(exc_info.value)
+    assert "head_sha" in message
+    assert unknown in message
+    assert "not a commit" in message
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.state is TaskState.WORKING
+
+
+async def test_submit_result_refuses_unknown_and_non_ancestor_commits(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, workspace, head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    unknown = "e" * 40
+
+    with pytest.raises(ValueError) as unknown_exc:
+        await worker.submit_result(task.id, _completed_result(head, commits=[unknown]))
+    unknown_message = str(unknown_exc.value)
+    assert "commits[0]" in unknown_message
+    assert unknown in unknown_message
+    assert "not a commit" in unknown_message
+
+    _git_run(workspace, "checkout", "-q", "main")
+    (workspace / "side.txt").write_text("side\n", encoding="utf-8")
+    _git_run(workspace, "add", "side.txt")
+    side = _git_commit(workspace, "side")
+    _git_run(workspace, "checkout", "-q", _BRANCH)
+
+    with pytest.raises(ValueError) as ancestor_exc:
+        await worker.submit_result(task.id, _completed_result(head, commits=[side]))
+    ancestor_message = str(ancestor_exc.value)
+    assert "commits[0]" in ancestor_message
+    assert side in ancestor_message
+    assert "not an ancestor of head_sha" in ancestor_message
+
+
+async def test_submit_result_refuses_head_sha_not_at_head(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, workspace, head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    (workspace / "work.txt").write_text("next\n", encoding="utf-8")
+    _git_run(workspace, "add", "work.txt")
+    actual_head = _git_commit(workspace, "next")
+
+    with pytest.raises(ValueError) as exc_info:
+        await worker.submit_result(task.id, _completed_result(head))
+
+    message = str(exc_info.value)
+    assert "head_sha" in message
+    assert head in message
+    assert actual_head in message
+    assert "git rev-parse HEAD" in message
+
+
+async def test_submit_result_refuses_unpushed_head_naming_branch(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, workspace, _head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    (workspace / "work.txt").write_text("unpushed\n", encoding="utf-8")
+    _git_run(workspace, "add", "work.txt")
+    unpushed = _git_commit(workspace, "unpushed")
+
+    with pytest.raises(ValueError) as exc_info:
+        await worker.submit_result(task.id, _completed_result(unpushed))
+    message = str(exc_info.value)
+    assert "head_sha" in message
+    assert _BRANCH in message
+    assert "not the pushed head" in message
+    assert f"git push origin {_BRANCH}" in message
+
+    _git_run(workspace, "push", "-q", "origin", _BRANCH)
+    res = await worker.submit_result(task.id, _completed_result(unpushed))
+    assert res["status"] == "completed"
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.result["head_sha"] == unpushed
+
+
+async def test_submit_result_refuses_dirty_tracked_tree_and_ignores_untracked(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, workspace, head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    (workspace / "work.txt").write_text("dirty tracked\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc_info:
+        await worker.submit_result(task.id, _completed_result(head))
+    message = str(exc_info.value)
+    assert "git status --porcelain --untracked-files=no" in message
+    assert "uncommitted changes" in message
+
+    (workspace / "work.txt").write_text("work\n", encoding="utf-8")
+    (workspace / "untracked.txt").write_text("not tracked\n", encoding="utf-8")
+    res = await worker.submit_result(task.id, _completed_result(head))
+    assert res["status"] == "completed"
+
+
+async def test_submit_result_accepts_pushed_head_and_commit_history(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    worker, task, workspace, _head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    head = _git_run(workspace, "rev-parse", "HEAD")
+    parent = _git_run(workspace, "rev-parse", "HEAD^")
+
+    res = await worker.submit_result(
+        task.id,
+        {
+            "outcome": "completed",
+            "summary": "Done",
+            "pr_url": "https://github.com/RoboNater/robomate/pull/949",
+            "head_sha": head,
+            "commits": [parent, head],
+        },
+    )
+
+    assert res["status"] == "completed"
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.state == TaskState.COMPLETED
+    assert stored.result["head_sha"] == head
+    assert stored.result["commits"] == [parent, head]
+
+
+async def test_legacy_string_result_leaves_head_sha_unset(
+    worker_settings: WorkerSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = WorkerHubClient(worker_settings)
+    worker.context_id = "context"
+    sent: list[dict[str, Any]] = []
+
+    async def fake_post_rpc(method: str, params: dict[str, Any], *, path: str = "/a2a") -> Any:
+        sent.append(params)
+        return {}
+
+    monkeypatch.setattr(worker, "_post_rpc", fake_post_rpc)
+    res = await worker.submit_result(
+        "task-1",
+        "completed",
+        "Done",
+        artifacts=[{"url": "https://github.com/RoboNater/robomate/pull/949"}],
+    )
+
+    assert res["status"] == "completed"
+    result = sent[0]["message"]["metadata"][MetaKeys.RESULT]
+    assert result["pr_url"] == "https://github.com/RoboNater/robomate/pull/949"
+    assert "head_sha" not in result
+
+
+async def test_takeover_recovers_branch_for_submit_result_checks(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    from agent_hub.database import database
+
+    workspace, _head = _pushed_repo(tmp_path, _BRANCH)
+    hub_store.hub_name = "testhub"
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    with database(hub_store.path) as connection:
+        connection.execute(
+            "UPDATE workflow SET goal = ? WHERE id = ?",
+            ("Address issue `o/r#949`, merge it.", workflow_id),
+        )
+    configured = replace(worker_settings, cwd=workspace)
+    first = WorkerHubClient(configured, http_client=client)
+    await first.join("bob", "implementer")
+    task = hub_store.assign_task("bob", "implementer", "Fix #949", "Implement it")
+    assignment = await first.await_assignment(timeout_s=LIVENESS_S)
+    assert assignment["task_id"] == task.id
+    assert assignment["branch"] == _BRANCH
+    (workspace / "work.txt").write_text("unpushed\n", encoding="utf-8")
+    _git_run(workspace, "add", "work.txt")
+    unpushed = _git_commit(workspace, "unpushed")
+
+    replacement = WorkerHubClient(configured, http_client=client)
+    joined = await replacement.join("bob", "implementer", takeover=True)
+    reattached = joined["reattached_task"]
+    assert reattached is not None
+    assert reattached["task_id"] == task.id
+    assert reattached["branch"] == _BRANCH
+
+    with pytest.raises(ValueError) as exc_info:
+        await replacement.submit_result(task.id, _completed_result(unpushed))
+    message = str(exc_info.value)
+    assert "head_sha" in message
+    assert _BRANCH in message
+    assert "not the pushed head" in message
+
+    _git_run(workspace, "push", "-q", "origin", _BRANCH)
+    res = await replacement.submit_result(task.id, _completed_result(unpushed))
+    assert res["status"] == "completed"
