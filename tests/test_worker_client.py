@@ -369,6 +369,54 @@ async def test_background_heartbeat_runs_without_llm_tool_calls(
     }
 
 
+# #1068: a released interactive worker (terminal still open) kept sending
+# heartbeats, logging ConnectErrors for hours after release/hub shutdown.
+@pytest.mark.real_clock
+async def test_released_worker_stops_heartbeating_until_it_rejoins(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+) -> None:
+    configured = replace(worker_settings, heartbeat_s=0.01)
+    heartbeat_task_name = f"worker-heartbeat-{configured.agent_name}"
+
+    async def stamp_advances_past(stamp: str) -> None:
+        async with asyncio.timeout(HEARTBEAT_WAIT_TIMEOUT_S):
+            while True:
+                row = hub_store.agent_by_name("bob")
+                assert row is not None
+                if row.last_heartbeat > stamp:
+                    break
+                await asyncio.sleep(0.01)
+
+    async with WorkerHubClient(configured, http_client=client) as worker:
+        await worker.join(worker.settings.agent_name, "worker")
+        joined = hub_store.agent_by_name("bob")
+        assert joined is not None
+        await stamp_advances_past(joined.last_heartbeat)
+
+        hub_store.release_agent("bob")
+        assert await worker.await_assignment(timeout_s=LIVENESS_S) == {"release": True}
+        # The timer stops at release, not merely between ticks: no task
+        # remains to send (or retry and log) another heartbeat.
+        assert heartbeat_task_name not in {running.get_name() for running in asyncio.all_tasks()}
+        released = hub_store.agent_by_name("bob")
+        assert released is not None
+        assert await worker.heartbeat() is False
+        after_release = hub_store.agent_by_name("bob")
+        assert after_release is not None
+        assert after_release.last_heartbeat == released.last_heartbeat
+
+        # A supported rejoin (fresh check-in, same name/role) resumes it.
+        await worker.join("bob", "worker")
+        rejoined = hub_store.agent_by_name("bob")
+        assert rejoined is not None
+        await stamp_advances_past(rejoined.last_heartbeat)
+        assert heartbeat_task_name in {running.get_name() for running in asyncio.all_tasks()}
+
+    assert heartbeat_task_name not in {running.get_name() for running in asyncio.all_tasks()}
+
+
 async def test_telemetry_records_the_hub_url_at_startup_and_on_each_heartbeat(
     client: httpx.AsyncClient,
     worker_settings: WorkerSettings,

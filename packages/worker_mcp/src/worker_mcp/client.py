@@ -212,6 +212,11 @@ class WorkerHubClient:
         self._task_branches: dict[str, str] = {}
         self._last_redelivered_task_id: str | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
+        # #1068: set when the hub releases this worker (await_assignment
+        # returns release). The timer stops then, even if this MCP process
+        # stays alive in an open terminal; a fresh join clears it and
+        # restarts the timer release stopped.
+        self._released: bool = False
         # Active pending question (question_text, message_id) per task (§4.1)
         self._pending_questions: dict[str, tuple[str, str]] = {}
         # Active pending result (result_dict, operation_id) per task (§4.1)
@@ -317,6 +322,14 @@ class WorkerHubClient:
 
         if self.context_id is None:
             raise RuntimeError("Worker has not joined yet; call join first")
+        if self._released and not detach:
+            # #1068: after release this instance sends no more (periodic)
+            # heartbeats — a fresh join clears the flag. Report the ignored
+            # ack a stale instance receives, without contacting the hub.
+            # The one-shot shutdown detach at close is exempt: it is this
+            # bridge's last word (#115), not a timer heartbeat, and the hub
+            # accounting replay counts it.
+            return False
         metadata: dict[str, Any] = {
             MetaKeys.KIND: "heartbeat",
             MetaKeys.AGENT: self.settings.agent_name,
@@ -1032,6 +1045,13 @@ class WorkerHubClient:
         self.context_id = context_id
         self.standing_role = standing_role
         self._joined = True
+        # #1068: a fresh check-in after release may heartbeat again, so
+        # restart the timer release stopped. A first join needs no restart:
+        # __aenter__ already started it when this bridge has one.
+        rejoining = self._released
+        self._released = False
+        if rejoining:
+            self.start_heartbeat()
         # #852: the durable record of the negotiated wait profile. It names all
         # four fields and records whether the status warning condition holds, so
         # a post-run review can find a degraded join; an explicit join without a
@@ -1401,6 +1421,12 @@ class WorkerHubClient:
                 "instructions": "".join(part.get("text", "") for part in result.get("parts", [])),
             }
         if metadata.get(MetaKeys.RELEASE) is True:
+            # #1068: stop the process-level timer now. An interactive
+            # terminal (and this MCP process) may stay open long after
+            # release; without this it heartbeats — and logs transport
+            # errors once the hub is gone — indefinitely.
+            self._released = True
+            await self.stop_heartbeat()
             return {"release": True}
         if metadata.get(MetaKeys.TIMEOUT) is True:
             return {"timeout": True}
