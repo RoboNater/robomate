@@ -2,6 +2,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from agent_hub_common import (
 from conftest import BASE_URL, TOKEN, reserve_port_block
 from delivery_support import finish_run
 from timing import LIVENESS_S, wait_until
+from worker_mcp import client as worker_client
 from worker_mcp.config import WorkerSettings
 
 script_path = Path(__file__).resolve().parents[1] / "dev/fakes" / "mock-worker.py"
@@ -32,7 +34,32 @@ mock_worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mock_worker)
 
 
-async def test_mock_worker_implements_task_end_to_end(tmp_path: Path) -> None:
+def _git_checkout(path: Path) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "caller checkout",
+        ],
+        check=True,
+    )
+    return path
+
+
+async def test_mock_worker_implements_task_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db_path = tmp_path / "hub_worker.db"
     initialize_database(db_path)
     guides_dir = tmp_path / "guides"
@@ -70,6 +97,7 @@ async def test_mock_worker_implements_task_end_to_end(tmp_path: Path) -> None:
         max_retries=2,
         backoff_factor_s=0.01,
     )
+    monkeypatch.chdir(_git_checkout(tmp_path / "caller-checkout"))
 
     async with (
         app.router.lifespan_context(app),
@@ -638,3 +666,113 @@ def test_join_via_mcp_against_live_hub(tmp_path: Path) -> None:
         assert "guide_sha256" in res
     finally:
         stop(root, env, hub)
+
+
+async def test_mock_worker_synthetic_fixture_is_explicit_non_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _git_checkout(tmp_path / "caller-checkout")
+    monkeypatch.chdir(checkout)
+    settings = WorkerSettings(
+        hub_url="http://hub.invalid",
+        token="token",
+        agent_name="bob",
+        profile=AgentProfile(harness="claude-code"),
+        environ={"HUB_WORKSPACE": str(checkout), "KEEP": "1"},
+    )
+
+    async with mock_worker._synthetic_worker(settings, None) as client:
+        cwd = client.settings.cwd
+        assert cwd is not None and cwd != checkout
+        assert client.settings.workspace is None
+        assert client.settings.environ == {"KEEP": "1"}
+        code, inside, _ = worker_client._git_probe(cwd, "rev-parse", "--is-inside-work-tree")
+        assert not (code == 0 and inside == "true")
+
+    assert not cwd.exists()
+
+
+async def test_mock_worker_manifest_mode_uses_non_git_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = _git_checkout(tmp_path / "caller-checkout")
+    monkeypatch.chdir(checkout)
+    manifest_path = tmp_path / "manifest.json"
+    manifest: dict[str, Any] = {
+        "manifest_version": 1,
+        "status": "seeded",
+        "pull_request": {"url": "https://github.com/RoboNater/robo-agents-sandbox/pull/2"},
+        "initial_head_sha": "a" * 40,
+        "injection_canary": "STEP5C-UNTRUSTED-test",
+        "actions": [],
+        "workers": {},
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    instances: list[Any] = []
+
+    class FakeClient:
+        def __init__(self, settings: WorkerSettings, http_client: Any | None = None) -> None:
+            self.settings = settings
+            self.http_client = http_client
+            self.workspace_path: Path | None = None
+            self.worker_instance_id = "fake-instance"
+            self.calls = 0
+            self.submitted: list[Any] = []
+            instances.append(self)
+
+        async def __aenter__(self) -> "FakeClient":
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def join(self, name: str, role: str) -> dict[str, Any]:
+            return {"context_id": "fake-context", "role": role}
+
+        async def await_assignment(self, timeout_s: float) -> dict[str, Any]:
+            self.calls += 1
+            if self.calls == 1:
+                return {
+                    "task_id": "task-1",
+                    "role": "implementer",
+                    "title": "IMPLEMENT for run",
+                    "instructions": "Implement",
+                }
+            return {"release": True}
+
+        async def get_role_guide(self, role: str) -> str:
+            return f"# {role}\n"
+
+        async def report_progress(self, task_id: str, note: str) -> dict[str, Any]:
+            return {"ok": True}
+
+        async def submit_result(self, task_id: str, result: ImplementerResult) -> dict[str, Any]:
+            self.submitted.append((task_id, result))
+            return {"status": "completed"}
+
+    monkeypatch.setattr(mock_worker, "WorkerHubClient", FakeClient)
+    profile = AgentProfile(harness="claude-code", capabilities=("python",))
+    await mock_worker._run_scenario_worker(
+        "bob",
+        profile,
+        manifest_path,
+        manifest,
+        hub_url="http://hub.invalid",
+        token="token",
+        crash=mock_worker.CrashInjector(None, manifest_path, manifest),
+        manifest_lock=asyncio.Lock(),
+        timeout_s=1.0,
+        runner=lambda args, input_text=None: "",
+    )
+
+    client = instances[0]
+    assert client.settings.cwd is not None
+    assert client.settings.cwd != checkout
+    assert client.workspace_path == client.settings.cwd
+    assert client.settings.workspace is None
+    code, inside, _ = worker_client._git_probe(
+        client.settings.cwd, "rev-parse", "--is-inside-work-tree"
+    )
+    assert not (code == 0 and inside == "true")
+    assert client.submitted
+    assert client.submitted[0][1].head_sha == "a" * 40

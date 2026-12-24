@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import subprocess
 from collections.abc import Mapping
@@ -83,8 +84,12 @@ HUB_OVERRIDE_MESSAGE = (
 _GIT_CHECK_TIMEOUT_S = 10.0
 
 
-def _git_probe(workspace: Path, *args: str) -> tuple[bool, str]:
-    """Run one read-only git command in the workspace; return (ok, decoded stdout)."""
+def _git_probe(workspace: Path, *args: str) -> tuple[int | None, str, str]:
+    """Run one read-only git command; return (returncode, stdout, stderr).
+
+    `returncode` is `None` when git could not be run at all (start error or
+    timeout), which the workspace guard must not mistake for a non-Git folder.
+    """
 
     try:
         proc = subprocess.run(
@@ -93,10 +98,17 @@ def _git_probe(workspace: Path, *args: str) -> tuple[bool, str]:
             capture_output=True,
             timeout=_GIT_CHECK_TIMEOUT_S,
             check=False,
+            env={**os.environ, "LC_ALL": "C"},
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return False, ""
-    return proc.returncode == 0, proc.stdout.decode("utf-8", errors="replace").strip()
+    except subprocess.TimeoutExpired:
+        return None, "", f"git timed out after {_GIT_CHECK_TIMEOUT_S:g} s"
+    except OSError as exc:
+        return None, "", str(exc)
+    return (
+        proc.returncode,
+        proc.stdout.decode("utf-8", errors="replace").strip(),
+        proc.stderr.decode("utf-8", errors="replace").strip(),
+    )
 
 
 class WorkerProtocolError(Exception):
@@ -150,6 +162,9 @@ class WorkerHubClient:
             },
         )
         self.current_task_id: str | None = None
+        # Resolved workspace from the join response (#949 r1-1): explicit
+        # HUB_WORKSPACE clones, hub worktrees and bridge cwd all land here.
+        self.workspace_path: Path | None = None
         # Assigned branch per held task (#949): carried by await_assignment and
         # the join reattached_task, and checked by submit_result.
         self._task_branches: dict[str, str] = {}
@@ -1051,6 +1066,7 @@ class WorkerHubClient:
             if isinstance(hub_workspace_path, str) and hub_workspace_path
             else str(resolved_workspace_path)
         )
+        self.workspace_path = Path(final_workspace_path)
         final_workspace_id = (
             str(hub_workspace_id)
             if isinstance(hub_workspace_id, str) and hub_workspace_id
@@ -1564,13 +1580,37 @@ class WorkerHubClient:
         commits = result_dict.get("commits")
         commit_entries = commits if isinstance(commits, list) else []
 
-        workspace = self.settings.workspace or self.settings.cwd or Path.cwd()
-        ok, inside = _git_probe(workspace, "rev-parse", "--is-inside-work-tree")
-        if not ok or inside != "true":
+        workspace = (
+            self.workspace_path or self.settings.workspace or self.settings.cwd or Path.cwd()
+        )
+
+        def git(*args: str) -> tuple[bool, str]:
+            code, out, error = _git_probe(workspace, *args)
+            if code is None:
+                raise ValueError(
+                    f"could not inspect the workspace with `git {' '.join(args)}`: {error}; "
+                    "check the repository and retry"
+                )
+            return code == 0, out
+
+        code, inside, detail = _git_probe(workspace, "rev-parse", "--is-inside-work-tree")
+        if code is None:
+            raise ValueError(
+                "could not inspect the workspace with `git rev-parse --is-inside-work-tree`: "
+                f"{detail}; check the repository and retry"
+            )
+        if code != 0:
+            if "not a git repository" in detail.lower():
+                return
+            raise ValueError(
+                "could not inspect the workspace with `git rev-parse --is-inside-work-tree`: "
+                f"{detail or f'exit {code}'}; check the repository and retry"
+            )
+        if inside != "true":
             return
 
         head = head_sha.lower()
-        ok, _ = _git_probe(workspace, "cat-file", "-e", f"{head}^{{commit}}")
+        ok, _ = git("cat-file", "-e", f"{head}^{{commit}}")
         if not ok:
             raise ValueError(
                 f"head_sha {head_sha} is not a commit in this workspace "
@@ -1581,21 +1621,21 @@ class WorkerHubClient:
             if not isinstance(commit, str):
                 continue
             commit_sha = commit.lower()
-            ok, _ = _git_probe(workspace, "cat-file", "-e", f"{commit_sha}^{{commit}}")
+            ok, _ = git("cat-file", "-e", f"{commit_sha}^{{commit}}")
             if not ok:
                 raise ValueError(
                     f"commits[{index}] {commit} is not a commit in this workspace "
                     f"(git cat-file -e {commit}^{{commit}} failed); list only full commit SHAs "
                     "from the pushed branch history"
                 )
-            ok, _ = _git_probe(workspace, "merge-base", "--is-ancestor", commit_sha, head)
+            ok, _ = git("merge-base", "--is-ancestor", commit_sha, head)
             if not ok:
                 raise ValueError(
                     f"commits[{index}] {commit} is not an ancestor of head_sha {head_sha}; "
                     "list only commits in the pushed branch history ending at head_sha"
                 )
 
-        ok, actual_head = _git_probe(workspace, "rev-parse", "HEAD")
+        ok, actual_head = git("rev-parse", "HEAD")
         if not ok or actual_head.lower() != head:
             actual = actual_head if ok and actual_head else "no commit"
             raise ValueError(
@@ -1606,7 +1646,7 @@ class WorkerHubClient:
         branch = self._task_branches.get(task_id)
         if branch:
             ref = f"refs/remotes/origin/{branch}"
-            ok, remote = _git_probe(workspace, "rev-parse", "--verify", ref)
+            ok, remote = git("rev-parse", "--verify", ref)
             if not ok or remote.lower() != head:
                 detail = f"{ref} is {remote}" if ok else f"{ref} does not exist"
                 raise ValueError(
@@ -1614,7 +1654,7 @@ class WorkerHubClient:
                     f"push with `git push origin {branch}`, then report `git rev-parse HEAD`"
                 )
 
-        ok, status = _git_probe(workspace, "status", "--porcelain", "--untracked-files=no")
+        ok, status = git("status", "--porcelain", "--untracked-files=no")
         if not ok:
             raise ValueError(
                 "could not check the workspace with `git status --porcelain "

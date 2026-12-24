@@ -2162,15 +2162,9 @@ def _pushed_repo(tmp_path: Path, branch: str) -> tuple[Path, str]:
     return workspace, head
 
 
-async def _branch_assigned_task(
-    client: httpx.AsyncClient,
-    worker_settings: WorkerSettings,
-    hub_store: HubStore,
-    tmp_path: Path,
-) -> tuple[WorkerHubClient, Any, Path, str]:
+def _configure_testhub_branch(hub_store: HubStore) -> None:
     from agent_hub.database import database
 
-    workspace, head = _pushed_repo(tmp_path, _BRANCH)
     hub_store.hub_name = "testhub"
     workflow_id = hub_store.get_state()["workflow"]["id"]
     with database(hub_store.path) as connection:
@@ -2178,6 +2172,16 @@ async def _branch_assigned_task(
             "UPDATE workflow SET goal = ? WHERE id = ?",
             ("Address issue `o/r#949`, merge it.", workflow_id),
         )
+
+
+async def _branch_assigned_task(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> tuple[WorkerHubClient, Any, Path, str]:
+    workspace, head = _pushed_repo(tmp_path, _BRANCH)
+    _configure_testhub_branch(hub_store)
     worker = WorkerHubClient(replace(worker_settings, cwd=workspace), http_client=client)
     await worker.join(worker.settings.agent_name, "worker")
     task = hub_store.assign_task("bob", "implementer", "Fix #949", "Implement it")
@@ -2303,6 +2307,112 @@ async def test_submit_result_refuses_unpushed_head_naming_branch(
     assert stored is not None
     assert stored.result is not None
     assert stored.result["head_sha"] == unpushed
+
+
+async def test_submit_result_checks_explicit_workspace_clone(
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    """r1-1: explicit HUB_WORKSPACE clone wins over a bridge cwd outside Git."""
+
+    from agent_hub_common.workspace import create_clone
+
+    source = tmp_path / "source"
+    source.mkdir()
+    _git_run(source, "init", "-q", "-b", "main")
+    (source / "README.md").write_text("base\n", encoding="utf-8")
+    _git_run(source, "add", "README.md")
+    _git_commit(source, "base")
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(source), str(origin)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    clone = tmp_path / "bob-clone"
+    create_clone(clone, str(origin), "bob")
+    _git_run(clone, "checkout", "-q", "-b", _BRANCH)
+    (clone / "work.txt").write_text("work\n", encoding="utf-8")
+    _git_run(clone, "add", "work.txt")
+    head = _git_commit(clone, "work")
+    _git_run(clone, "push", "-q", "origin", _BRANCH)
+
+    _configure_testhub_branch(hub_store)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    configured = replace(
+        worker_settings,
+        cwd=outside,
+        environ={"HUB_WORKSPACE": str(clone)},
+    )
+    worker = WorkerHubClient(configured, http_client=client)
+    joined = await worker.join("bob", "implementer")
+    assert Path(joined["workspace_path"]).resolve() == clone.resolve()
+    assert worker.workspace_path is not None
+    assert worker.workspace_path.resolve() == clone.resolve()
+    task = hub_store.assign_task("bob", "implementer", "Fix #949", "Implement it")
+    assignment = await worker.await_assignment(timeout_s=LIVENESS_S)
+    assert assignment["task_id"] == task.id
+    assert assignment["branch"] == _BRANCH
+
+    (clone / "work.txt").write_text("dirty tracked\n", encoding="utf-8")
+    with pytest.raises(ValueError) as exc_info:
+        await worker.submit_result(task.id, _completed_result(head))
+    message = str(exc_info.value)
+    assert "git status --porcelain --untracked-files=no" in message
+    assert "uncommitted changes" in message
+
+    (clone / "work.txt").write_text("work\n", encoding="utf-8")
+    res = await worker.submit_result(task.id, _completed_result(head))
+    assert res["status"] == "completed"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "nonzero"])
+async def test_submit_result_refuses_failed_workspace_inspection(
+    failure: str,
+    client: httpx.AsyncClient,
+    worker_settings: WorkerSettings,
+    hub_store: HubStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """r1-2: a timeout or failed git probe is refused, not mistaken for non-Git."""
+
+    worker, task, workspace, head = await _branch_assigned_task(
+        client, worker_settings, hub_store, tmp_path
+    )
+    (workspace / "work.txt").write_text("dirty tracked\n", encoding="utf-8")
+    real_run = subprocess.run
+
+    def failing_run(args: Any, *rest: Any, **kwargs: Any) -> Any:
+        if (
+            isinstance(args, list)
+            and len(args) >= 3
+            and args[:2] == ["git", "-C"]
+            and "--is-inside-work-tree" in args
+        ):
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(args, 10)
+            return subprocess.CompletedProcess(
+                args,
+                128,
+                stdout=b"",
+                stderr=b"fatal: detected dubious ownership in repository\n",
+            )
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr("worker_mcp.client.subprocess.run", failing_run)
+
+    with pytest.raises(ValueError) as exc_info:
+        await worker.submit_result(task.id, _completed_result(head))
+    message = str(exc_info.value)
+    assert "could not inspect the workspace" in message
+    assert "check the repository and retry" in message
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.state == TaskState.WORKING
 
 
 async def test_submit_result_refuses_dirty_tracked_tree_and_ignores_untracked(
