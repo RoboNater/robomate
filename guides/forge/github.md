@@ -64,12 +64,29 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   `git rev-parse HEAD` equals the assigned head SHA (the **Verify PR head
   SHA** read above) before relying on the checkout. Never retry the SSH
   fetch unsandboxed; the bypass is forbidden (#936).
+- **Fetch the default branch inside a sandbox** (implementer, reviewer,
+  orchestrator): initial pickup has no change-request ref to fetch, so when
+  SSH keys are hidden fetch the default branch over HTTPS instead (use the
+  `gh` credential-helper form above for a private repository):
+  ```sh
+  git fetch https://github.com/<owner>/<repo>.git <default-branch>
+  ```
+  `FETCH_HEAD` is then the refreshed starting ref: confirm it equals the
+  `.commit.sha` of the access-confirmed branch read below for
+  `<default-branch>`, then branch from it
+  (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
 - **Check whether a remote branch exists**:
   ```sh
   gh api repos/<owner>/<repo>/branches/<branch>
   ```
-  A response naming that branch means it exists; an HTTP 404 means it is
-  absent. Any other failure is unverified, not absent.
+  A response naming that branch means it exists. GitHub also returns 404
+  for an existing resource in a private repository when the credentials lack
+  access, so a 404 alone does not prove absence: first make the same branch
+  read, with the same credentials, for a branch known to exist (the default
+  branch). Only when that known-good read succeeds and this read returns the
+  branch-specific 404 (`"message": "Branch not found"`) is the branch
+  absent. Any other result — including a known-good read that fails or
+  returns 404 — is unverified, not absent.
 
 ## Follow-up issues
 

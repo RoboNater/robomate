@@ -56,21 +56,35 @@ def test_worker_and_reviewer_guides_document_the_sandbox_safe_forge_fetch() -> N
         "allowUnsandboxedCommands=false",
         "HTTPS",
         "forge appendix",
+        "known-good",
+        "FETCH_HEAD",
     )
     assert_fragments(read("guides/worker.md"), shared)
     assert_fragments(read("guides/reviewer.md"), shared)
+    # r1-2: initial pickup has no PR/MR ref to fetch; the implementer guide
+    # must route the SSH-failing fetch to the HTTPS default-branch fetch.
+    assert_fragments(
+        read("guides/implementer.md"),
+        ("HTTPS", "FETCH_HEAD", "forge appendix"),
+    )
     assert_fragments(
         read("guides/forge/github.md"),
         (
             "git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head",
+            "git fetch https://github.com/<owner>/<repo>.git <default-branch>",
             "gh api repos/<owner>/<repo>/branches/<branch>",
+            "known-good",
+            '"Branch not found"',
             "404",
         ),
     )
     assert_fragments(
         read("guides/forge/gitlab.md"),
         (
-            "projects/<group%2Fproject>/repository/branches/<branch>",
+            "git fetch https://<host>/<project>.git <default-branch>",
+            "projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>",
+            "feature%2Fexample-branch",
+            "known-good",
             "404",
         ),
     )

@@ -27,13 +27,16 @@ merge the change request, or rely on the implementer's summary as evidence.
    Use the forge appendix's sanctioned in-sandbox route instead: fetch the
    change-request head over HTTPS (on GitHub,
    `git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head`),
-   switch detached to it, and confirm its full SHA equals the assigned
-   `pr_head_sha` before reviewing; check a remote branch with the appendix's
-   API branch check (on GitHub,
-   `gh api repos/<owner>/<repo>/branches/<branch>`, where a 404 confirms
-   absence)
-   rather than with a fetch that needs SSH. If no in-sandbox route reaches
-   the forge, submit `blocked` naming the failed command.
+   switch detached to `FETCH_HEAD`, and confirm its full SHA equals the
+   assigned `pr_head_sha` before reviewing; check a remote branch with the
+   appendix's API branch check (on GitHub,
+   `gh api repos/<owner>/<repo>/branches/<branch>`) rather than with a fetch
+   that needs SSH. A branch API 404 proves absence only when a same-credentials
+   known-good branch read (for example the default branch) succeeds and the
+   target returns the branch-specific 404; GitHub also returns 404 for an
+   existing private branch the credentials cannot access, so any other
+   result is unverified, not absent. If no in-sandbox route reaches the
+   forge, submit `blocked` naming the failed command.
 2. If the forge's current change-request head does not equal the assignment's
    `pr_head_sha`, do not review or approve the stale head. Submit `blocked` with
    both SHAs so Alice can bind a new review task to the newest head.
