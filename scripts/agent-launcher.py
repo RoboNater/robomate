@@ -2274,6 +2274,9 @@ def supervision_args(args: argparse.Namespace, place: Place, **fields: Any) -> a
         "resume_series_reset_s",
         "warn_series_resets",
         "max_series_resets",
+        "fast_exit_max_s",
+        "warn_fast_exits",
+        "max_fast_exits",
         "read_retries",
         "read_retry_delay_s",
         "predecessor_wait_s",
@@ -5318,6 +5321,9 @@ def backoff_options(parser: argparse.ArgumentParser, *, worker_reads: bool = Tru
     )
     parser.add_argument("--warn-series-resets", type=int, default=common.DEFAULT_WARN_SERIES_RESETS)
     parser.add_argument("--max-series-resets", type=int, default=common.DEFAULT_MAX_SERIES_RESETS)
+    parser.add_argument("--fast-exit-max-s", type=float, default=common.DEFAULT_FAST_EXIT_MAX_S)
+    parser.add_argument("--warn-fast-exits", type=int, default=common.DEFAULT_WARN_FAST_EXITS)
+    parser.add_argument("--max-fast-exits", type=int, default=common.DEFAULT_MAX_FAST_EXITS)
     parser.add_argument("--read-retries", type=int)
     parser.add_argument(
         "--read-retry-delay-s", type=float, default=common.DEFAULT_READ_RETRY_DELAY_S
@@ -5561,6 +5567,9 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
             "resume_series_reset_s",
             "warn_series_resets",
             "max_series_resets",
+            "fast_exit_max_s",
+            "warn_fast_exits",
+            "max_fast_exits",
             "read_retry_delay_s",
             "predecessor_wait_s",
         ):
@@ -5573,6 +5582,15 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         ):
             raise Usage(
                 "--warn-series-resets must be less than --max-series-resets "
+                "(use 0 to disable the warning)"
+            )
+        if (
+            args.max_fast_exits > 0
+            and args.warn_fast_exits
+            and args.warn_fast_exits >= args.max_fast_exits
+        ):
+            raise Usage(
+                "--warn-fast-exits must be less than --max-fast-exits "
                 "(use 0 to disable the warning)"
             )
         if not args.predecessor_poll_s > 0:

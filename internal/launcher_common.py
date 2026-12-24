@@ -1,8 +1,9 @@
 """Shared headless launcher mechanics for Alice and workers (#165).
 
 Exact per-harness start/resume and conversation IDs,
-pinned hub reads, child supervision, session logs, #158 backoff and the #169
-warning/cap for a long-run failure loop.
+pinned hub reads, child supervision, session logs, #158 backoff, the #169
+warning/cap for a long-run failure loop and the #1043 warning/cap for a
+fast-exit loop with no hub-visible progress.
 """
 
 from __future__ import annotations
@@ -52,6 +53,14 @@ DEFAULT_RESUME_SERIES_RESET_S = 5 * 60.0
 #: run or a clean exit clears the count.
 DEFAULT_WARN_SERIES_RESETS = 3
 DEFAULT_MAX_SERIES_RESETS = 6
+#: A run that exits non-zero within ``DEFAULT_FAST_EXIT_MAX_S`` with no
+#: hub-visible progress is a fast exit (#1043). Warn after
+#: ``DEFAULT_WARN_FAST_EXITS`` in a row and stop after
+#: ``DEFAULT_MAX_FAST_EXITS``; a clean exit, a slower run, or hub-visible
+#: progress clears the count.
+DEFAULT_FAST_EXIT_MAX_S = 30.0
+DEFAULT_WARN_FAST_EXITS = 2
+DEFAULT_MAX_FAST_EXITS = 4
 DEFAULT_READ_RETRIES = 5
 #: ``workspace_setup``'s sentinel: prepare a uv project, do nothing elsewhere (#603).
 WORKSPACE_SETUP_AUTO = "auto"
@@ -81,6 +90,7 @@ EXIT_PAUSED = 5
 EXIT_NEVER_JOINED = 6
 EXIT_PROVIDER_ERROR = 7
 EXIT_SERIES_RESETS_SPENT = 8
+EXIT_FAST_EXITS_SPENT = 9
 EXIT_INTERRUPTED = 130
 
 HARNESSES = ("claude-code", "codex", "opencode", "antigravity", "devin")
@@ -570,6 +580,12 @@ class HubReader:
         self.url = url.rstrip("/")
         self.token_file = token_file
         self.last_agents: list[dict[str, Any]] = []
+        #: The workflow dict the last successful read returned, for the
+        #: #1043 progress fingerprint; None before any read and when the hub
+        #: names no workflow.
+        self.last_workflow: dict[str, Any] | None = None
+        #: The open tasks the last successful read named (#1043 fingerprint).
+        self.last_tasks: list[dict[str, Any]] = []
 
     def call(self, method: str) -> dict[str, Any]:
         token = self.token_file.read_text(encoding="utf-8").strip()
@@ -598,8 +614,13 @@ class HubReader:
         self.last_agents = (
             [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else []
         )
+        tasks = status.get("tasks")
+        self.last_tasks = (
+            [t for t in tasks if isinstance(t, dict)] if isinstance(tasks, list) else []
+        )
         workflow = status.get("workflow")
         if workflow is None:
+            self.last_workflow = None
             return hub_id, None
         if (
             not isinstance(workflow, dict)
@@ -616,6 +637,7 @@ class HubReader:
             found["latest_abandoned_run"] = abandoned
             if workflow["status"] == "abandoned":
                 found["on_done"] = abandoned.get("on_done", "release")
+        self.last_workflow = found
         return hub_id, found
 
 
@@ -779,6 +801,54 @@ class Launcher:
             if self.hub_id is None:
                 self.hub_id = fresh_hub
             self.workflow_id = fresh["id"]
+
+    def hub_progress_fingerprint(self) -> str:
+        """A fingerprint of the hub-visible state a harness run can advance (#1043).
+
+        Built only from the pinned reads the launcher already makes: the
+        workflow's id, status and run, the open tasks' ids, roles, assignees
+        and states, and this agent's held task and latest progress note.
+        Heartbeats, call timestamps and other volatile activity are excluded,
+        so merely joining or calling the hub again is not progress. Two
+        fingerprints taken just before a launch and just after its exit
+        differ exactly when the run changed something durable on the hub.
+        """
+
+        workflow = getattr(self.reader, "last_workflow", None)
+        flow = (
+            {}
+            if not isinstance(workflow, dict)
+            else {
+                "id": workflow.get("id"),
+                "status": workflow.get("status"),
+                "run_id": workflow.get("run_id"),
+            }
+        )
+        own: dict[str, Any] = {}
+        for entry in getattr(self.reader, "last_agents", ()) or ():
+            if isinstance(entry, dict) and entry.get("name") == self.agent:
+                own = {
+                    "current_task": entry.get("current_task"),
+                    "last_progress_at": entry.get("last_progress_at"),
+                    "latest_note": entry.get("latest_note"),
+                }
+                break
+        tasks = [
+            {
+                "id": task.get("id"),
+                "role": task.get("role"),
+                "assignee": task.get("assignee"),
+                "state": task.get("state"),
+                "workflow_id": task.get("workflow_id"),
+            }
+            for task in (getattr(self.reader, "last_tasks", ()) or ())
+            if isinstance(task, dict)
+        ]
+        return json.dumps(
+            {"workflow": flow, "agent": own, "tasks": tasks},
+            sort_keys=True,
+            default=str,
+        )
 
     def sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -1408,6 +1478,11 @@ class Launcher:
         # failed. A clean exit or a shorter run clears it, so a worker making
         # progress in long runs is never counted as a crash loop.
         consecutive_failed_resets = 0
+        # #1043: consecutive fast nonzero exits across which the hub-visible
+        # fingerprint did not change. A clean exit, a slower run, or progress
+        # clears it, so a harness that is advancing the run is never counted
+        # as a fast-exit loop.
+        consecutive_fast_exits = 0
         previous_error: ProviderSignature | None = None
         # The budget anchor: the first exit of the current series. Healthy
         # running time before it never spends the budget, and a series reset
@@ -1417,6 +1492,7 @@ class Launcher:
         while True:
             if not self.before_launch(resumes):
                 return EXIT_DONE
+            progress_before = self.hub_progress_fingerprint()
             run_start = time.monotonic()
             exit_code = self.run_child(launch, action, resumes)
             run_duration = time.monotonic() - run_start
@@ -1499,6 +1575,71 @@ class Launcher:
                         if self.args.max_series_resets
                         else ""
                     )
+                    + f" If it does not recover, run {self.resume_name()} after fixing "
+                    "the cause."
+                )
+            # #1043: a fast nonzero exit that left nothing durable changed on
+            # the hub is the crash loop #169 cannot see: each run is far
+            # shorter than the series-reset interval, so only the growing
+            # backoff marks time passing. Warn, then stop retrying with the
+            # manual-resume instructions instead of backing off silently
+            # until the resume time budget is spent.
+            fast_exit_max_s = float(getattr(self.args, "fast_exit_max_s", DEFAULT_FAST_EXIT_MAX_S))
+            warn_fast_exits = int(
+                getattr(self.args, "warn_fast_exits", DEFAULT_WARN_FAST_EXITS) or 0
+            )
+            max_fast_exits = int(getattr(self.args, "max_fast_exits", DEFAULT_MAX_FAST_EXITS) or 0)
+            if (
+                exit_code != 0
+                and fast_exit_max_s > 0
+                and run_duration < fast_exit_max_s
+                and self.hub_progress_fingerprint() == progress_before
+            ):
+                consecutive_fast_exits += 1
+            else:
+                consecutive_fast_exits = 0
+            if max_fast_exits and consecutive_fast_exits >= max_fast_exits:
+                self.log(
+                    "fast_exit_cap",
+                    resumes=resumes,
+                    exit_code=exit_code,
+                    consecutive_fast_exits=consecutive_fast_exits,
+                    run_duration_s=round(run_duration, 3),
+                    fast_exit_max_s=fast_exit_max_s,
+                )
+                raise Stop(
+                    EXIT_FAST_EXITS_SPENT,
+                    "fast_exits_spent",
+                    f"the harness exited (code {exit_code}) after under "
+                    f"{fast_exit_max_s:g} s for {consecutive_fast_exits} consecutive "
+                    "runs with no hub-visible progress, so automatic resumes are "
+                    "stuck in a fast-exit loop and have stopped instead of backing "
+                    f"off silently. Inspect the harness output, fix the cause, then "
+                    f"run {self.resume_name()} with no arguments to capture the "
+                    "snapshot and prepare recovery automatically; follow its "
+                    "prerequisite recommendations. "
+                    "(docs/development/agent-recovery.md).",
+                )
+            if (
+                warn_fast_exits
+                and consecutive_fast_exits
+                and consecutive_fast_exits % warn_fast_exits == 0
+            ):
+                self.log(
+                    "fast_exit_warning",
+                    resumes=resumes,
+                    exit_code=exit_code,
+                    consecutive_fast_exits=consecutive_fast_exits,
+                    max_fast_exits=max_fast_exits or None,
+                    run_duration_s=round(run_duration, 3),
+                    fast_exit_max_s=fast_exit_max_s,
+                )
+                say(
+                    f"WARNING: the harness exited (code {exit_code}) after under "
+                    f"{fast_exit_max_s:g} s {consecutive_fast_exits} times in a row "
+                    "with no hub-visible progress, so this may be a stuck fast-exit "
+                    "loop."
+                    + (f" Automatic resumes stop after {max_fast_exits}." if max_fast_exits else "")
                     + f" If it does not recover, run {self.resume_name()} after fixing "
                     "the cause."
                 )
