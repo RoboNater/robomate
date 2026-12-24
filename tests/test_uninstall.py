@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -505,6 +506,44 @@ def test_cli_validation_and_project_scope_requires_git(
         cli.main()
     assert exc3.value.code == 2
     assert "Git worktree" in capsys.readouterr().err
+
+
+def test_cline_4_nested_entry_is_removed(
+    home: Path, fake_bridge: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cline 4.x moves the launch fields under `transport` when it migrates (#663)."""
+    monkeypatch.setattr(install, "version_for", lambda _: (4, 1, 30))
+    path = home / ".cline/data/settings/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(path))
+    before = _seed_other_server("cline", path)
+    assert (
+        install.run_install("cline", scope="user", list_only=False, with_rules=False, asserted=None)
+        == 0
+    )
+    config = _parse_config(path)
+    entry = config["mcpServers"]["robomate"]
+    transport = {"type": "stdio", "command": entry.pop("command"), "args": entry.pop("args")}
+    entry["transport"] = transport
+
+    # Neither a nested working directory nor outer launch fields beside another
+    # nested command are ours to remove.
+    with_cwd = copy.deepcopy(config)
+    with_cwd["mcpServers"]["robomate"]["transport"]["cwd"] = str(home)
+    two_forms = copy.deepcopy(config)
+    two_forms["mcpServers"]["robomate"] |= {
+        "command": transport["command"],
+        "args": transport["args"],
+        "transport": {"type": "stdio", "command": "other-server", "args": []},
+    }
+    for foreign in (with_cwd, two_forms):
+        _write(path, json.dumps(foreign))
+        rc = uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False)
+        assert rc == 1
+        assert _parse_config(path) == foreign
+
+    _write(path, json.dumps(config))
+    assert uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False) == 0
+    assert _parse_config(path) == before
 
 
 def test_shared_skill_root_preserved_for_other_configured_harness(

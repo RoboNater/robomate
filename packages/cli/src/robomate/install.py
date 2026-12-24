@@ -28,6 +28,7 @@ from .mcp_discovery import (
     bridge_path_remedy,
     get_node,
     git_project,
+    harness_program,
     home_dir,
     locations,
     supported_scopes,
@@ -45,6 +46,11 @@ _ALWAYS_ON = ("---", "trigger: always_on", "---")
 _ALWAYS_ON_HARNESSES = frozenset({"antigravity", "devin"})
 _CODEX_STARTUP_S = 120
 _CLINE_TIMEOUT_S = 120
+# From this version Cline ignores `autoApprove` and asks its global MCP switch.
+_CLINE_GLOBAL_APPROVAL_MAJOR = 4
+_CLINE_LAUNCH_FIELDS = frozenset(
+    {"command", "args", "env", "cwd", "url", "headers", "type", "transportType"}
+)
 
 
 @dataclass(frozen=True)
@@ -190,6 +196,24 @@ def _policy_review_fix(
     return None
 
 
+def _flat_cline_entry(entry: Settings) -> Settings:
+    """Cline 4.x nests the launch fields under `transport`, and reads both forms.
+
+    An entry that has both forms, or another transport, keeps its `transport`, and
+    `_config_conflict` refuses it: Cline launches the nested server and ignores the
+    outer fields.
+    """
+    transport = entry.get("transport")
+    if (
+        not isinstance(transport, dict)
+        or transport.get("type") != "stdio"
+        or _CLINE_LAUNCH_FIELDS & entry.keys()
+    ):
+        return entry
+    outer = {key: value for key, value in entry.items() if key != "transport"}
+    return {key: value for key, value in transport.items() if key != "type"} | outer
+
+
 def _read(location: Location, harness: str) -> ConfigEntry:
     try:
         config = location.config()
@@ -201,6 +225,8 @@ def _read(location: Location, harness: str) -> ConfigEntry:
                 raise ValueError("both OpenCode 1.x and 2.x define robomate in this source")
             if old is not None:
                 return ConfigEntry(location, config, old, alternate)
+        if harness == "cline" and isinstance(entry, dict):
+            entry = _flat_cline_entry(entry)
         return ConfigEntry(location, config, entry)
     except (OSError, ValueError) as exc:
         return ConfigEntry(location, {}, None, error=str(exc))
@@ -338,6 +364,8 @@ def _positive_timeout(value: Any) -> bool:
 
 
 def _config_conflict(harness: str, entry: Settings) -> str | None:
+    if harness == "cline" and "transport" in entry:
+        return "existing server has a transport that is not a plain stdio launch"
     env = entry.get(_env_key(harness), {})
     if (
         any(key in entry for key in ("url", "serverUrl", "httpUrl", "cwd"))
@@ -438,7 +466,8 @@ def _server(
         elif harness == "cline":
             if not _positive_timeout(entry.get("timeout")):
                 entry["timeout"] = _CLINE_TIMEOUT_S
-            entry.setdefault("autoApprove", sorted(tools))
+            if major < _CLINE_GLOBAL_APPROVAL_MAJOR:
+                entry.setdefault("autoApprove", sorted(tools))
     return entry
 
 
@@ -463,7 +492,7 @@ def _exposure_limits(entry: Settings, tools: dict[str, Any]) -> bool:
     return False
 
 
-def _limits(harness: str, entry: Settings, tools: dict[str, Any]) -> list[str]:
+def _limits(harness: str, major: int, entry: Settings, tools: dict[str, Any]) -> list[str]:
     details = []
     if entry.get("enabled") is False or entry.get("disabled") is True:
         details.append("server disabled by client config")
@@ -474,9 +503,28 @@ def _limits(harness: str, entry: Settings, tools: dict[str, Any]) -> list[str]:
         missing = sum(approvals.get(name, {}).get("approval_mode") != "approve" for name in tools)
         if missing:
             details.append(f"{missing} tools lack explicit approval")
-    if harness == "cline" and _names(entry, "autoApprove") != tools.keys():
-        details.append("configured autoApprove differs from the tool catalog")
+    if harness == "cline":
+        approved = _names(entry, "autoApprove")
+        if major < _CLINE_GLOBAL_APPROVAL_MAJOR and approved != tools.keys():
+            details.append("configured autoApprove differs from the tool catalog")
     return details
+
+
+def _approval_check(harness: str, major: int) -> str | None:
+    if harness == "cline" and major >= _CLINE_GLOBAL_APPROVAL_MAJOR:
+        return "check in Cline: MCP approval follows its global auto-approve setting"
+    return None
+
+
+def _undetected(harness: str) -> tuple[str, str]:
+    """Why no client version was found, and what to do about it."""
+    if harness == "cline" and harness_program(harness)[0] is not None:
+        return (
+            "VS Code has no Cline extension",
+            "install the Cline extension in the VS Code profile you use",
+        )
+    command = HARNESSES[harness].command
+    return f"{command} is not on PATH", f"make {command} available on PATH"
 
 
 def _has_restrictions(harness: str, entry: Settings, tools: dict[str, Any]) -> bool:
@@ -845,7 +893,7 @@ def _audit_config(
     report.version = version
     if version is None:
         report.verdict = "NOT DETECTED"
-        report.cause = f"{HARNESSES[harness].command} is not on PATH"
+        report.cause, _ = _undetected(harness)
         return report
     scopes = supported_scopes(harness, version)
     if not scopes:
@@ -924,6 +972,8 @@ def _audit_config(
         )
         return report
     report.details.append(_timeout_report(harness, entry))
+    if check := _approval_check(harness, version[0]):
+        report.details.append(check)
     if selected.old_keys:
         _problem(
             report,
@@ -1008,7 +1058,7 @@ def _audit_config(
             fix=_install_fix(harness, effective),
         )
         return report
-    problems = _limits(harness, entry, catalog.schemas)
+    problems = _limits(harness, version[0], entry, catalog.schemas)
     mode = "print" if harness == "claude-code" else "headless"
     problems.extend(timeout_problems(harness, entry, mode))
     problems.extend(_timeout_setting_problems(harness, entry))
@@ -1308,7 +1358,8 @@ def run_install(
     assert harness is not None
     version = version_for(harness)
     if version is None:
-        raise ValueError(f"{_tier_status(harness, version)}; make the client available on PATH")
+        cause, remedy = _undetected(harness)
+        raise ValueError(f"{_tier_status(harness, version)}: {cause}; {remedy}")
     scopes = supported_scopes(harness, version)
     if scope not in scopes:
         raise ValueError(
@@ -1376,7 +1427,9 @@ def run_install(
     desired = _server(harness, version[0], before, catalog.schemas, preserve=migrating)
     updates = [_config_update(selected, snapshot, desired)]
     shareable = {snapshot.path} if scope == "project" else set()
-    notices = _limits(harness, desired, catalog.schemas)
+    notices = _limits(harness, version[0], desired, catalog.schemas)
+    if check := _approval_check(harness, version[0]):
+        notices.append(check)
     if legacy is not None:
         notices.insert(
             0,

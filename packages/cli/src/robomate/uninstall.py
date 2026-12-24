@@ -17,6 +17,7 @@ from .install import (
     _backup_root,
     _command,
     _config_conflict,
+    _flat_cline_entry,
     _legacy_source,
     _names,
     _pinned_executable,
@@ -228,6 +229,8 @@ def _uninstall_harness(
             if not isinstance(entry, dict):
                 left_alone.append((resolved, f"{'.'.join(keys)} is not an object"))
                 continue
+            if harness == "cline":
+                entry = _flat_cline_entry(entry)
             if conflict := _config_conflict(harness, entry):
                 left_alone.append((resolved, conflict))
                 continue
