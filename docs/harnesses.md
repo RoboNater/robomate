@@ -90,7 +90,24 @@ probe consumes that bounded record and otherwise falls back to `glab`. Chained
 commands return to the sandbox, and `denyRead` on the hub token directory stays
 in force for every sandboxed command. `robomate forge*` is the measured match
 on `2.1.337`; `robomate forge`, `robomate forge:*`, `robomate forge *` and
-`robomate` did not match. The joined-agent launcher adds this exclusion when
+`robomate` did not match. The measured behaviour is a plain string prefix, so
+it also matches top-level robomate subcommands whose names start with `forge`.
+The only one is the operator-only `robomate forget` (#1034): it now refuses to
+run with a launched agent's environment present (`ROBOMATE_HUB_ID`,
+`ROBOMATE_HUB_URL`, `ROBOMATE_TOKEN*`, `ROBOMATE_LAUNCH_HUB_CHECKOUT` or
+`AGENT_NAME`) before reading or writing the registry. Its audit: it reads
+machine `hubs.json` and `hub.json` files (never token contents) and modifies
+the registry, a stopped hub's `hub.json`, and its `up.lock`; it refuses live
+hubs and deletes no state, reports or tokens. A CLI hygiene test derives the
+top-level subcommand set from the CLI parser producers and fails on any new
+`forge`-prefixed overlap beyond this reviewed, guarded one. The live
+Claude Code `2.1.337` probe of whether `robomate forget` actually escapes the
+sandbox is tracked on
+[#1035](https://github.com/RoboNater/robomate/issues/1035) and is not required
+for this guard; narrower patterns such as `"robomate forge auth-check*"` have
+no measured evidence yet.
+
+The joined-agent launcher adds this exclusion when
 the origin host is not `github.com`. The utility is a stepping stone toward
 hub-brokered forge credentials
 ([#404](https://github.com/RoboNater/robomate/issues/404)).
