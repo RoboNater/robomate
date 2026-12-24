@@ -283,6 +283,23 @@ def clean_harness_line(line: str) -> str | None:
     return text
 
 
+#: Routine JSON lifecycle events that carry no harness reason (#1069 r1-2):
+#: a ``step_finish`` after OpenCode's cancelled-input line must not replace it.
+HARNESS_LIFECYCLE_EVENT_TYPES = frozenset(
+    {"step_start", "step_finish", "thread.started", "turn.started", "turn.completed"}
+)
+
+
+def is_harness_lifecycle_line(line: str) -> bool:
+    """Whether ``line`` is a routine harness lifecycle event, not a reason."""
+
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(event, dict) and event.get("type") in HARNESS_LIFECYCLE_EVENT_TYPES
+
+
 def provider_error(line: str, provider: str) -> tuple[str | None, ProviderSignature | None] | None:
     """Extract only the two known permanent OpenCode provider failures (1.x and 2.x)."""
     try:
@@ -1039,7 +1056,7 @@ class Launcher:
             if run_log is not None:
                 run_log.write(line)
             cleaned = clean_harness_line(line)
-            if cleaned is not None:
+            if cleaned is not None and not is_harness_lifecycle_line(line):
                 self.last_harness_output = cleaned
             if self.harness == "opencode":
                 provider = "unknown"
@@ -1198,7 +1215,11 @@ class Launcher:
         }
         if len(signatures) == 1:
             _provider, status, kind, detail, _retryable = next(iter(signatures))
-            return " ".join(part for part in (f"provider error {status} {kind}", detail) if part)
+            # The accepted HTTP 400 code is any string, so the structured
+            # reason gets the same one-line cleaning and bound (r1-1).
+            return clean_harness_line(
+                " ".join(part for part in (f"provider error {status} {kind}", detail) if part)
+            )
         return self.last_harness_output
 
     def terminal_harness_fields(self, exit_code: int | None = None) -> dict[str, object]:
