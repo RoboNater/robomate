@@ -948,6 +948,8 @@ if report:
             print(json.dumps({"type": "result", "result": report, "is_error": bool(code),
                               "permission_denials": denials}), flush=True)
             sys.exit(code)
+if output_line := os.environ.get("FAKE_OUTPUT_LINE"):
+    print(output_line, flush=True)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -2385,6 +2387,89 @@ def test_an_earlier_release_and_finished_run_do_not_stop_a_new_start(
     log = rows(area)
     assert log[0]["workflow_id"] is None  # the finished run was never pinned
     assert log[-1]["reason"] == "released" and log[-1]["run_id"] == RUN
+
+
+@pytest.mark.parametrize(
+    ("harness_code", "output_line", "expected_reason"),
+    [
+        (
+            1,
+            "Cancelled a request for input this run cannot answer: Web Search",
+            "Cancelled a request for input this run cannot answer: Web Search",
+        ),
+        (
+            1,
+            json.dumps(
+                {
+                    "type": "error",
+                    "sessionID": "ses_released401",
+                    "error": {
+                        "type": "provider.auth",
+                        "message": "API key expired",
+                        "status": 401,
+                        "response": {
+                            "body": json.dumps(
+                                {
+                                    "error": {
+                                        "type": "authentication_error",
+                                        "code": "api_key_expired",
+                                    }
+                                }
+                            )
+                        },
+                    },
+                }
+            ),
+            "provider error 401 authentication_error api_key_expired",
+        ),
+        (0, "Cancelled a request for input this run cannot answer: Web Search", None),
+    ],
+)
+def test_released_worker_distinguishes_harness_exit(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness_code: int,
+    output_line: str,
+    expected_reason: str | None,
+) -> None:
+    """#1069: a hub release ends the launcher 0 whatever the harness exited with.
+
+    The harness's own exit code stays on its exit row, is repeated as
+    ``harness_exit_code`` on the stop row, and a nonzero exit surfaces the
+    harness's reason when one is available; it never triggers a resume.
+    """
+
+    use_harness("opencode", monkeypatch)
+    monkeypatch.setenv("FAKE_OUTPUT_LINE", output_line)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps([f"exit:{harness_code}"]))
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released")]}
+    hub = FakeHub(after_launches(area, active, released))
+
+    code = invoke(
+        start_words(area, "bob", "implementer", "opencode"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 1
+    log = rows(area)
+    exits = [row for row in log if row["event"] == "exit"]
+    assert exits[-1]["exit_code"] == harness_code
+    stop = log[-1]
+    assert stop["event"] == "stop" and stop["reason"] == "released"
+    assert stop["harness_exit_code"] == harness_code
+    err = capsys.readouterr().err
+    assert "bob was released by the hub" in err
+    if expected_reason is None:
+        assert "harness_reason" not in stop
+        assert "harness exited" not in err
+    else:
+        assert stop["harness_reason"] == expected_reason
+        assert f"harness exited {harness_code} ({expected_reason})" in err
 
 
 def test_a_done_workflow_names_the_fresh_start_and_never_resumes(

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 
 from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.launch_env import harness_path
+from agent_hub_common.stdio import strip_terminal_sequences
 from opencode_headless import OpenCodeConfigError as OpenCodeConfigError
 
 if TYPE_CHECKING:
@@ -66,6 +67,8 @@ DEFAULT_READ_RETRY_DELAY_S = 2.0
 HUB_TIMEOUT_S = 10.0
 # How long, after the harness exits, its remaining output may take to arrive.
 RELAY_GRACE_S = 0.5
+#: How much of the harness's last output a terminal stop row may quote (#1069).
+HARNESS_REASON_MAX_CHARS = 300
 # How long a terminated harness child has to exit before it is killed.
 CHILD_KILL_AFTER_S = 10.0
 HARNESS_GROUP_ENV = "ROBOMATE_HARNESS_GROUP"
@@ -267,6 +270,17 @@ class Launch:
 
 
 ProviderSignature = tuple[str, int, str, str | None, bool]
+
+
+def clean_harness_line(line: str) -> str | None:
+    """One harness output line as a quoted reason: terminal-safe, one line, bounded (#1069)."""
+
+    text = re.sub(r"\s+", " ", strip_terminal_sequences(line)).strip()
+    if not text:
+        return None
+    if len(text) > HARNESS_REASON_MAX_CHARS:
+        text = text[: HARNESS_REASON_MAX_CHARS - 3] + "..."
+    return text
 
 
 def provider_error(line: str, provider: str) -> tuple[str | None, ProviderSignature | None] | None:
@@ -622,6 +636,8 @@ class Launcher:
         self.resumes = 0
         self.resume_deadline: float | None = None
         self.provider_observation: list[tuple[str | None, ProviderSignature | None]] | None = None
+        self.last_harness_output: str | None = None
+        """The last relayed harness output line, cleaned (#1069)."""
         self.stop_noted = False
 
     def resume_name(self) -> str:
@@ -869,6 +885,7 @@ class Launcher:
         # shell) cannot hold recovery up after the harness itself exits.
         observation: list[tuple[str | None, ProviderSignature | None]] = []
         self.provider_observation = None
+        self.last_harness_output = None
         child_exited = threading.Event()
         watcher: threading.Thread | None = None
         if devin_before is not None:
@@ -1021,6 +1038,9 @@ class Launcher:
             run_log = getattr(getattr(self, "args", None), "run_log", None)
             if run_log is not None:
                 run_log.write(line)
+            cleaned = clean_harness_line(line)
+            if cleaned is not None:
+                self.last_harness_output = cleaned
             if self.harness == "opencode":
                 provider = "unknown"
                 if "--model" in self.base[:-1]:
@@ -1163,6 +1183,51 @@ class Launcher:
             self.log_interrupted_exit(code)
             self.last_exit_code = None
 
+    def harness_reason(self, exit_code: int | None = None) -> str | None:
+        """The harness's own reason for a nonzero exit, when one is available (#1069).
+
+        A single structured provider signature wins; otherwise the harness's
+        last output line is quoted. A clean exit has no reason to surface.
+        """
+
+        code = exit_code if exit_code is not None else self.last_exit_code
+        if not code:
+            return None
+        signatures = {
+            signature for _, signature in (self.provider_observation or []) if signature is not None
+        }
+        if len(signatures) == 1:
+            _provider, status, kind, detail, _retryable = next(iter(signatures))
+            return " ".join(part for part in (f"provider error {status} {kind}", detail) if part)
+        return self.last_harness_output
+
+    def terminal_harness_fields(self, exit_code: int | None = None) -> dict[str, object]:
+        """Stop-row fields distinguishing the hub outcome from the harness exit (#1069)."""
+
+        code = exit_code if exit_code is not None else self.last_exit_code
+        if code is None:
+            return {}
+        fields: dict[str, object] = {"harness_exit_code": code}
+        reason = self.harness_reason(code)
+        if reason is not None:
+            fields["harness_reason"] = reason
+        return fields
+
+    def terminal_harness_note(
+        self, exit_code: int | None = None, harness_reason: str | None = None
+    ) -> str:
+        """The operator sentence for a nonzero harness exit at a terminal outcome (#1069)."""
+
+        code = exit_code if exit_code is not None else self.last_exit_code
+        if not code:
+            return ""
+        reason = harness_reason if harness_reason is not None else self.harness_reason(code)
+        detail = f" ({reason})" if reason else ""
+        return (
+            f" The harness exited {code}{detail}; that nonzero harness exit is preserved "
+            "separately and does not change the hub outcome above."
+        )
+
     def resumable(self, exit_code: int, resumes: int) -> str:
         """Read the pinned hub and return "done" or "resume"; stop for anything else."""
 
@@ -1177,9 +1242,20 @@ class Launcher:
             )
         status = workflow["status"]
         if terminal_for_launcher(workflow):
-            self.log("stop", reason=status, workflow_status=status, resumes=resumes)
+            self.log(
+                "stop",
+                reason=status,
+                workflow_status=status,
+                resumes=resumes,
+                **self.terminal_harness_fields(exit_code),
+            )
             say(f"workflow {status} after {resumes} automatic resume(s)")
-            self.announce_stop(status, workflow)
+            self.announce_stop(
+                status,
+                workflow,
+                harness_exit_code=exit_code,
+                harness_reason=self.harness_reason(exit_code),
+            )
             return "done"
         if self.conversation is None:
             raise Stop(
@@ -1212,7 +1288,14 @@ class Launcher:
         """Return False if a worker was released while waiting for its predecessor."""
         return True
 
-    def stopped_note(self, reason: str, workflow: dict[str, Any] | None) -> str | None:
+    def stopped_note(
+        self,
+        reason: str,
+        workflow: dict[str, Any] | None,
+        *,
+        harness_exit_code: int | None = None,
+        harness_reason: str | None = None,
+    ) -> str | None:
         """What the operator should do now that supervision has ended (per workflow)."""
         return None
 
@@ -1220,11 +1303,24 @@ class Launcher:
         """Whether a different live workflow means the pinned one ended (#660)."""
         return False
 
-    def announce_stop(self, reason: str, workflow: dict[str, Any] | None) -> None:
+    def announce_stop(
+        self,
+        reason: str,
+        workflow: dict[str, Any] | None,
+        *,
+        harness_exit_code: int | None = None,
+        harness_reason: str | None = None,
+    ) -> None:
         """Print the stop/relaunch guidance once for a terminal outcome."""
         if self.stop_noted:
             return
-        note = self.stopped_note(reason, workflow)
+        if harness_exit_code is None:
+            harness_exit_code = self.last_exit_code
+            if harness_exit_code is not None and harness_reason is None:
+                harness_reason = self.harness_reason(harness_exit_code)
+        note = self.stopped_note(
+            reason, workflow, harness_exit_code=harness_exit_code, harness_reason=harness_reason
+        )
         if note:
             self.stop_noted = True
             say(note)

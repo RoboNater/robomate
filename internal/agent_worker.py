@@ -55,7 +55,9 @@ class WorkerLauncher(common.Launcher):
     def released_locally(self) -> bool:
         raise NotImplementedError
 
-    def finished(self, workflow: dict[str, Any] | None, resumes: int) -> bool:
+    def finished(
+        self, workflow: dict[str, Any] | None, resumes: int, exit_code: int | None = None
+    ) -> bool:
         agent = workflow.get("agent") if workflow else None
         reason = None
         if self.released_locally() or (agent is not None and agent["status"] == "released"):
@@ -63,8 +65,11 @@ class WorkerLauncher(common.Launcher):
         elif workflow is not None and common.terminal_for_launcher(workflow):
             reason = workflow["status"]
         if reason:
-            self.log("stop", reason=reason, resumes=resumes)
-            self.announce_stop(reason, workflow)
+            code = exit_code if exit_code is not None else self.last_exit_code
+            self.log("stop", reason=reason, resumes=resumes, **self.terminal_harness_fields(code))
+            self.announce_stop(
+                reason, workflow, harness_exit_code=code, harness_reason=self.harness_reason(code)
+            )
             return True
         return False
 
@@ -77,10 +82,10 @@ class WorkerLauncher(common.Launcher):
     def resumable(self, exit_code: int, resumes: int) -> str:
         # A release in local telemetry remains decisive when the hub is unavailable.
         if self.released_locally():
-            self.finished(None, resumes)
+            self.finished(None, resumes, exit_code)
             return "done"
         workflow = self.read_hub()
-        if self.finished(workflow, resumes):
+        if self.finished(workflow, resumes, exit_code):
             return "done"
         if workflow is not None and workflow["status"] == "paused":
             raise common.Stop(
