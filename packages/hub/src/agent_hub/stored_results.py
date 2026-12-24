@@ -51,8 +51,9 @@ def task_history(connection: Connection, workflow_id: str) -> Iterator[Row]:
     # Completion event order, with a durable fallback for legacy results.
     return iter(
         connection.execute(
-            "SELECT task.rowid AS ordinal, task.id, task.role, task.state, task.assignee,"
-            " task.pr_head_sha, task.result_json, task.closeout_context_json FROM task "
+            "SELECT task.rowid AS ordinal, task.id, task.role, task.title, task.state,"
+            " task.assignee, task.pr_head_sha, task.result_json, task.closeout_context_json,"
+            " event.id AS event_id FROM task "
             "LEFT JOIN event ON event.kind IN ('task_completed', 'task_failed') "
             "AND json_extract(event.payload_json, '$.task_id') = task.id "
             "WHERE task.workflow_id = ? ORDER BY event.id, task.rowid",

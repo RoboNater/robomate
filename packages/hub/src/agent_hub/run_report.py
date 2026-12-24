@@ -49,6 +49,8 @@ class TaskEvidence:
     state: str
     assignee: str | None
     head_sha: str | None
+    title: str
+    event_id: int | None
     result: TaskResult | None
     context: CloseoutContext | None
 
@@ -65,13 +67,19 @@ class TaskEvidence:
             row["state"],
             row["assignee"],
             row["pr_head_sha"],
+            row["title"],
+            row["event_id"],
             read_result(row),
             context,
         )
 
 
 FindingState = Literal[
-    "unresolved", "resolved by implementer", "disputed, unresolved", "disposition recorded"
+    "unresolved",
+    "resolved by implementer",
+    "disputed, unresolved",
+    "disposition recorded",
+    "operator disposition recorded",
 ]
 
 
@@ -91,10 +99,38 @@ class FindingResponse:
     pr_url: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class OperatorDisposition:
+    question_id: int
+    question: str
+    answer: str
+    answered: str | None
+
+
 @dataclass(slots=True)
 class FindingHistory:
-    events: list[FindingObservation | FindingResponse | CloseoutItem] = field(default_factory=list)
+    events: list[FindingObservation | FindingResponse | CloseoutItem | OperatorDisposition] = field(
+        default_factory=list
+    )
     state: FindingState = "unresolved"
+
+
+_FOLLOW_UP_TITLE = re.compile(r"^\s*FOLLOW-UP\b", re.IGNORECASE)
+_FINDING_ID = re.compile(r"(?<![A-Za-z0-9_-])(r\d+-\d+)(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def _is_follow_up(title: str) -> bool:
+    return _FOLLOW_UP_TITLE.match(title) is not None
+
+
+def _finding_ids_in(text: str, known: set[str]) -> set[str]:
+    return {match.group(1).lower() for match in _FINDING_ID.finditer(text)} & known
+
+
+def _addressed_finding_ids(question: str, answer: str, known: set[str]) -> set[str]:
+    # The operator's answer selects the finding when it names IDs; otherwise
+    # the answered question's IDs identify what the disposition addresses.
+    return _finding_ids_in(answer, known) or _finding_ids_in(question, known)
 
 
 DeliveryState = Literal["pending", "merged", "pr_open", "not_recorded", "abandoned"]
@@ -111,6 +147,7 @@ class RunEvidence:
     headline: ReportHeadline
     policy: WorkflowPolicy | None
     reviews: list[TaskEvidence]
+    followups: list[TaskEvidence]
     findings: dict[str, FindingHistory]
     closeout_task: TaskEvidence | None
     closeout_result: CloseoutResult | None
@@ -135,13 +172,50 @@ def read_evidence(connection: Connection, workflow: Row) -> RunEvidence:
         ):
             closeout_task, closeout_result = task, task.result
 
+    operator_rows = connection.execute(
+        "SELECT q.id AS question_id, q.question, q.answer, q.answered, e.id AS event_id"
+        " FROM operator_question q LEFT JOIN event e ON e.kind = 'user_answered'"
+        " AND e.workflow_id = q.workflow_id"
+        " AND json_extract(e.payload_json, '$.question_id') = q.id"
+        " WHERE q.workflow_id = ? AND q.answer IS NOT NULL AND q.withdrawn IS NULL"
+        " ORDER BY q.id",
+        (workflow["id"],),
+    ).fetchall()
+    timeline: list[tuple[tuple[int, int], str, Any]] = []
+    for task in history:
+        order = (task.event_id, 0) if task.event_id is not None else (-1, task.ordinal)
+        timeline.append((order, "task", task))
+    for row in operator_rows:
+        question_id = int(row["question_id"])
+        order = (int(row["event_id"]), 1) if row["event_id"] is not None else (1 << 62, question_id)
+        timeline.append((order, "operator", row))
+    timeline.sort(key=lambda item: item[0])
+
     reviews = []
+    followups = []
     other_items = []
     findings: dict[str, FindingHistory] = {}
-    for task in history:
+    for _, kind, item in timeline:
+        if kind == "operator":
+            row = item
+            question_id = int(row["question_id"])
+            question = str(row["question"] or "")
+            answer = str(row["answer"] or "")
+            answered = row["answered"] if isinstance(row["answered"], str) else None
+            for finding_id in sorted(
+                _addressed_finding_ids(question, answer, set(findings.keys()))
+            ):
+                entry = findings[finding_id]
+                entry.events.append(OperatorDisposition(question_id, question, answer, answered))
+                entry.state = "operator disposition recorded"
+            continue
+        task = item
         result = task.result
         if task.role == TaskRole.REVIEWER:
-            reviews.append(task)
+            if _is_follow_up(task.title):
+                followups.append(task)
+            else:
+                reviews.append(task)
         if isinstance(result, ReviewerResult):
             for severity, group in (
                 ("blocking", result.blocking_findings),
@@ -211,6 +285,7 @@ def read_evidence(connection: Connection, workflow: Row) -> RunEvidence:
         },
         policy,
         sorted(reviews, key=lambda task: task.ordinal),
+        sorted(followups, key=lambda task: task.ordinal),
         findings,
         closeout_task,
         closeout_result,
@@ -1084,6 +1159,23 @@ def render(report: RunReport) -> str:
             out.value("Task state", task.state)
             out.section("Typed review result not recorded.")
 
+    if evidence.followups:
+        out.section("## Follow-up tasks")
+        for index, task in enumerate(evidence.followups, 1):
+            out.section(f"### Follow-up {index}")
+            out.field("Task type", "FOLLOW-UP")
+            out.value("Task ID", task.id)
+            out.value("Task title", task.title)
+            out.value("Reviewer", task.assignee)
+            out.value("Assigned head", task.head_sha)
+            out.value("Task state", task.state)
+            result = task.result
+            if isinstance(result, ReviewerResult):
+                out.value("Review URL", result.review_url)
+                out.value("PR/MR", result.pr_url)
+            elif result is not None:
+                out.section("Typed reviewer result not recorded.")
+
     out.section("## Findings")
     if not evidence.findings:
         out.section("No typed findings recorded.")
@@ -1114,6 +1206,11 @@ def render(report: RunReport) -> str:
                 out.value("Implementer task ID", event.task_id)
                 out.value("Response head SHA", event.head_sha)
                 out.value("Response PR/MR", event.pr_url)
+            elif isinstance(event, OperatorDisposition):
+                out.field("Operator disposition", f"question {event.question_id}")
+                out.value("Operator question", event.question)
+                out.value("Operator answer", event.answer)
+                out.value("Answered at", event.answered)
             else:
                 _render_disposition(out, event)
 
@@ -1195,13 +1292,16 @@ def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
     out.section("### Steps")
     expected, recorded = _closeout_steps(evidence)
     if not expected and not recorded:
-        out.section(
-            "Closeout steps were not run."
-            if report.abandonment
+        if (
+            report.abandonment
             and result is None
             and (evidence.policy is None or evidence.policy.closeout)
-            else "No closeout steps recorded."
-        )
+        ):
+            out.section("Closeout steps were not run.")
+        elif result is not None:
+            out.section("No structured closeout steps recorded.")
+        else:
+            out.section("No closeout steps recorded.")
     for index in sorted(expected.keys() | recorded.keys()):
         step = recorded.get(index)
         if step is None:
