@@ -84,13 +84,18 @@ HUB_OVERRIDE_MESSAGE = (
 _GIT_CHECK_TIMEOUT_S = 10.0
 
 
-def _git_probe(workspace: Path, *args: str) -> tuple[int | None, str, str]:
+def _git_probe(
+    workspace: Path, *args: str, env: Mapping[str, str] | None = None
+) -> tuple[int | None, str, str]:
     """Run one read-only git command; return (returncode, stdout, stderr).
 
     `returncode` is `None` when git could not be run at all (start error or
     timeout), which the workspace guard must not mistake for a non-Git folder.
+    `env` carries per-client Git overrides (for example a synthetic fixture's
+    `GIT_CEILING_DIRECTORIES`) without changing the process environment.
     """
 
+    process_env = {**os.environ, **(dict(env) if env else {}), "LC_ALL": "C"}
     try:
         proc = subprocess.run(
             ["git", "-C", str(workspace), *args],
@@ -98,7 +103,7 @@ def _git_probe(workspace: Path, *args: str) -> tuple[int | None, str, str]:
             capture_output=True,
             timeout=_GIT_CHECK_TIMEOUT_S,
             check=False,
-            env={**os.environ, "LC_ALL": "C"},
+            env=process_env,
         )
     except subprocess.TimeoutExpired:
         return None, "", f"git timed out after {_GIT_CHECK_TIMEOUT_S:g} s"
@@ -111,11 +116,19 @@ def _git_probe(workspace: Path, *args: str) -> tuple[int | None, str, str]:
     )
 
 
-def _workspace_has_git_metadata(workspace: Path) -> bool:
+def _git_environment(settings_environ: Mapping[str, str] | None) -> dict[str, str] | None:
+    """Per-client Git env overrides carried in WorkerSettings.environ."""
+
+    ceiling = (settings_environ or {}).get("GIT_CEILING_DIRECTORIES")
+    return {"GIT_CEILING_DIRECTORIES": ceiling} if ceiling is not None else None
+
+
+def _workspace_has_git_metadata(workspace: Path, env: Mapping[str, str] | None = None) -> bool:
     """Whether the workspace or an ancestor before GIT_CEILING_DIRECTORIES has `.git`."""
 
+    effective_env = {**os.environ, **(dict(env) if env else {})}
     ceilings: set[Path] = set()
-    for raw in os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
+    for raw in effective_env.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
         if raw:
             with suppress(OSError):
                 ceilings.add(Path(raw).resolve())
@@ -1612,9 +1625,10 @@ class WorkerHubClient:
         workspace = (
             self.workspace_path or self.settings.workspace or self.settings.cwd or Path.cwd()
         )
+        git_env = _git_environment(self.settings.environ)
 
         def git(*args: str) -> tuple[bool, str]:
-            code, out, error = _git_probe(workspace, *args)
+            code, out, error = _git_probe(workspace, *args, env=git_env)
             if code is None:
                 raise ValueError(
                     f"could not inspect the workspace with `git {' '.join(args)}`: {error}; "
@@ -1622,14 +1636,16 @@ class WorkerHubClient:
                 )
             return code == 0, out
 
-        code, inside, detail = _git_probe(workspace, "rev-parse", "--is-inside-work-tree")
+        code, inside, detail = _git_probe(
+            workspace, "rev-parse", "--is-inside-work-tree", env=git_env
+        )
         if code is None:
             raise ValueError(
                 "could not inspect the workspace with `git rev-parse --is-inside-work-tree`: "
                 f"{detail}; check the repository and retry"
             )
         if code != 0:
-            has_metadata = _workspace_has_git_metadata(workspace)
+            has_metadata = _workspace_has_git_metadata(workspace, env=git_env)
             if "not a git repository" in detail.lower() and not has_metadata:
                 return
             hint = (

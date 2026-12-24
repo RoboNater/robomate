@@ -698,11 +698,87 @@ async def test_mock_worker_synthetic_fixture_is_explicit_non_git(
         assert cwd is not None and cwd != checkout
         assert cwd.is_relative_to(checkout)
         assert client.settings.workspace is None
-        assert client.settings.environ == {"KEEP": "1"}
-        code, inside, _ = worker_client._git_probe(cwd, "rev-parse", "--is-inside-work-tree")
+        assert client.settings.environ is not None
+        assert client.settings.environ.get("KEEP") == "1"
+        assert "HUB_WORKSPACE" not in client.settings.environ
+        git_env = worker_client._git_environment(client.settings.environ)
+        assert git_env is not None
+        assert str(cwd.parent.resolve()) in git_env["GIT_CEILING_DIRECTORIES"].split(os.pathsep)
+        code, inside, _ = worker_client._git_probe(
+            cwd, "rev-parse", "--is-inside-work-tree", env=git_env
+        )
         assert not (code == 0 and inside == "true")
 
     assert not cwd.exists()
+
+
+@pytest.mark.parametrize("caller_ceiling", [None, "custom"], ids=["absent", "present"])
+async def test_mock_worker_concurrent_fixtures_isolate_git_and_restore_caller_env(
+    caller_ceiling: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkout = _git_checkout(tmp_path / "caller-checkout")
+    temp_root = checkout / "tmp-root"
+    temp_root.mkdir()
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(name, str(temp_root))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    monkeypatch.chdir(checkout)
+    if caller_ceiling is None:
+        monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+        expected_caller: str | None = None
+    else:
+        sentinel = tmp_path / "caller-ceiling"
+        sentinel.mkdir()
+        expected_caller = str(sentinel)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", expected_caller)
+    assert os.environ.get("GIT_CEILING_DIRECTORIES") == expected_caller
+
+    settings = WorkerSettings(
+        hub_url="http://hub.invalid",
+        token="token",
+        agent_name="bob",
+        profile=AgentProfile(harness="claude-code"),
+    )
+    result = {
+        "outcome": "completed",
+        "summary": "Done",
+        "pr_url": "https://github.com/RoboNater/robomate/pull/1",
+        "head_sha": "a" * 40,
+    }
+    first_cm = mock_worker._synthetic_worker(settings, None)
+    second_cm = mock_worker._synthetic_worker(settings, None)
+    first_client = await first_cm.__aenter__()
+    first_open = True
+    second_open = False
+    try:
+        second_client = await second_cm.__aenter__()
+        second_open = True
+        first_cwd = first_client.settings.cwd
+        second_cwd = second_client.settings.cwd
+        assert first_cwd is not None and second_cwd is not None
+        assert first_cwd != second_cwd
+        first_client._check_completed_result_workspace("task-1", result)
+        second_client._check_completed_result_workspace("task-1", result)
+        assert os.environ.get("GIT_CEILING_DIRECTORIES") == expected_caller
+
+        await first_cm.__aexit__(None, None, None)
+        first_open = False
+        assert not first_cwd.exists()
+        assert second_cwd.is_dir()
+        assert os.environ.get("GIT_CEILING_DIRECTORIES") == expected_caller
+        second_client._check_completed_result_workspace("task-1", result)
+
+        await second_cm.__aexit__(None, None, None)
+        second_open = False
+        assert not second_cwd.exists()
+        assert os.environ.get("GIT_CEILING_DIRECTORIES") == expected_caller
+    finally:
+        if first_open:
+            await first_cm.__aexit__(None, None, None)
+        if second_open:
+            await second_cm.__aexit__(None, None, None)
 
 
 async def test_mock_worker_manifest_mode_uses_non_git_fixture(
@@ -771,7 +847,10 @@ async def test_mock_worker_manifest_mode_uses_non_git_fixture(
             assert self.workspace_path == self.settings.cwd
             self.live_cwd_exists = self.settings.cwd.is_dir()
             code, inside, _ = worker_client._git_probe(
-                self.settings.cwd, "rev-parse", "--is-inside-work-tree"
+                self.settings.cwd,
+                "rev-parse",
+                "--is-inside-work-tree",
+                env=worker_client._git_environment(self.settings.environ),
             )
             self.live_probe = (code, inside)
             self.submitted.append((task_id, result))
