@@ -20,8 +20,13 @@ change request, or merge it.
    (for example after compaction).
 2. Confirm the repository, base branch, and current branch before editing. For
    initial implementation, fetch with `git fetch origin`, then create the
-   issue branch with `git switch --no-track -c <branch> origin/<default>`,
-   using the branch named by the assignment (`hub.branch`,
+   issue branch with `git switch --no-track -c <branch> origin/<default>`.
+   When a sandbox hides the host's SSH keys so the SSH fetch fails, fetch
+   the default branch over HTTPS instead (see the forge appendix) and
+   create the branch from the fetched `FETCH_HEAD` after confirming it
+   against the appendix's access-confirmed branch read; initial pickup has
+   no change-request ref to fetch yet. The branch created is the one named
+   by the assignment (`hub.branch`,
    `robomate/<hub>/<agent>/<label>`): the hub names it
    in the run's first implementer assignment, with `<label>` derived from the
    statement (issue number or a slug) and validated like a name, and later tasks

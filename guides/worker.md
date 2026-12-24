@@ -36,8 +36,17 @@ owns orchestration; you own only the task currently assigned to you.
    instructions and call `submit_closeout_report(run_id, report)` before the
    deadline, then await again. Before you write `outstanding_items`, or make
    any claim about the change request (that it is open, merged, or has checks
-   pending), re-read its current state from the forge with your forge
-   appendix's change-request state read; report what that read shows, with the
+   pending) or any other forge state — whether a remote branch exists, whether
+   a follow-up issue has been filed and at what URL, or what state any other
+   issue is in — verify that claim live at write time rather than inferring it
+   from a remembered guide rule or an earlier read: re-read its current state
+   from the forge with your forge appendix's change-request state read (for a
+   branch, the appendix's branch-existence read; for an issue, the appendix's
+   issue read), and record where the claim is made how you verified it (the
+   read, what it showed, and the time of the read; in a verified claim's
+   `evidence`, or in the outstanding item's summary or reason). If a
+   forge-state claim cannot be verified live, mark it unverified where you
+   make it and do not assert it as fact, and report what that read shows, with the
    time of the read. Include `summary`, `outstanding_items` (each
    needs summary and HTTPS issue/comment URL or reason, optional finding_id),
    `lessons`, and `claims` (text, verification verified/unverified, evidence
@@ -125,13 +134,35 @@ Start every task from fresh `origin/<default>` or the assigned SHA. Check
 `git status --porcelain --untracked-files=no` before changing anything; on
 uncommitted changes to tracked files, report `blocked`, never discard them.
 Untracked harness files are not uncommitted work. Fetch with `git fetch origin` before
-selecting the task's starting point. Initial implementation starts from the
-fresh default branch; later tasks of the same run reuse the assigned work
-branch and verify its current head from the forge. Reviewers and the
-orchestrator use `git switch --detach <assigned-sha>`.
+selecting the task's starting point; that refreshes `origin/<default>`. When
+the sandbox hides SSH keys (next paragraph), fetch the default branch over
+HTTPS instead (forge appendix) and treat the fetched `FETCH_HEAD` as the
+refreshed `origin/<default>` starting ref. Initial implementation starts
+from the fresh default branch; later tasks of the same run reuse the
+assigned work branch and verify its current head from the forge. Reviewers
+and the orchestrator use `git switch --detach <assigned-sha>`.
+
+A harness sandbox can hide the host's SSH keys, so an SSH forge fetch can
+fail with `Permission denied (publickey)` inside your own worktree. Never
+work around that by running the command unsandboxed (for Claude Code,
+`dangerouslyDisableSandbox`): the launcher's Claude Code profiles set
+`sandbox.allowUnsandboxedCommands=false`, which forbids the bypass — matching
+the ask and post-run profiles, which already set it — rather than offering
+it as a fallback.
+Fetch forge state over HTTPS inside the sandbox instead, using the forge
+appendix's HTTPS fetch and API branch-check commands (on GitHub, the
+`refs/pull/<number>/head` fetch over HTTPS for a change request, the
+default-branch fetch for initial pickup when no change request exists yet,
+and the `gh api` branch check). A branch API 404 proves absence only after
+a same-credentials known-good branch read succeeds and the target returns
+the branch-specific 404 (see the appendix); otherwise it is unverified.
+If no sanctioned in-sandbox route reaches the forge, report `blocked` with
+the failed command instead of bypassing the sandbox.
 
 Create the assigned implementation branch with
-`git switch --no-track -c <branch> origin/<default>` and push with
+`git switch --no-track -c <branch> origin/<default>` (or from the
+HTTPS-fetched `FETCH_HEAD` when the sandbox hid SSH keys, as above) and
+push with
 `git push origin <branch>` without `-u`. Never change git config, including
 upstream tracking settings. Never delete branches, local or remote; branch
 cleanup belongs to the operator. If git reports `cannot lock ref`, retry the

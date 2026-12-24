@@ -205,7 +205,7 @@ Read `get_state.workflow.policy` and apply these defaults for omitted values:
   "max_wall_minutes": 120,
   "max_task_lease_min": 120,
   "stall_after_min": 20,
-  "stall_action_after_min": 0,
+  "stall_action_after_min": 30,
   "closeout": true,
   "closeout_wait_s": 300,
   "on_done": "release"
@@ -408,12 +408,14 @@ Handle events as follows:
   `lease_expired` or `agent_lost` follows if it has really stopped. If the
   stall blocks the workflow, escalate with `ask_user`. One event arrives per
   stall episode.
-- `stall_action`: the optional second inactivity threshold opened an operator
-  question (`action: operator_question`), or the hub withdrew its own unanswered
-  question when the worker recovered (`action: question_withdrawn`). Loss,
+- `stall_action`: the second inactivity threshold (`stall_action_after_min`,
+  derived as `stall_after_min + 10` when omitted; an explicit `0` disables it)
+  opened an operator question (`action: operator_question`) for a worker or
+  for you as orchestrator, or the hub withdrew its own unanswered
+  question when the agent recovered (`action: question_withdrawn`). Loss,
   release, removal, replacement or workflow changes leave the question open
   for the operator; they do not confirm recovery. Read the
-  linked `question_id` and current worker/task state; inspect the latest PR
+  linked `question_id` and current agent/task state; inspect the latest PR
   comments and the manual recovery guidance (#223) before deciding the next
   step. Do not ask the same question again. A fresh bridge heartbeat does not
   prove agent progress. Neither event nor withdrawal authorizes stopping,
@@ -544,7 +546,10 @@ for the policy-selected reviewer with `role="reviewer"` and
 `pr_head_sha=<verified current head>` (the hub requires `pr_head_sha` on every
 `reviewer` and `rebase` assignment, including same-head correction and
 follow-up tasks). Include each named issue URL (or the
-statement of work when it names none), the PR URL, acceptance criteria, and:
+statement of work when it names none), the PR URL, acceptance criteria, and
+any unfiltered run over the changed files listed separately from filtered
+acceptance commands, without the filter, so the filter does not narrow it.
+Then:
 
 ```text
 Please review and comment on <PR URL> at <full head SHA>. Identify yourself in
@@ -568,8 +573,9 @@ read native forge review state.
 CI belongs to the merge gate, not the review round: the merge gate owns CI and
 requires the project's required CI checks green on the approved head. A
 REVIEW assignment carries no materiality statement in either direction, no
-hint at one ("normally material", "as before", or a parenthetical naming
-tests or subprocesses), and no instruction about waiting for CI. It asks the
+hint at one ("normally material", "as before", "treat this as material", or a
+parenthetical naming tests or subprocesses), and no instruction about waiting
+for CI ("wait for CI" or "do not wait for <platform> CI"). It asks the
 reviewer to judge materiality from the diff and to name the CI-evidence
 method it used; the neutral wording "Judge materiality from the diff and name
 the CI-evidence method you used." does not warn; test code counts when it
@@ -594,7 +600,15 @@ IDs/text. Tell the implementer to adjudicate each item, respond on the PR, push
 any fixes, and return the newest head. Do not tell it which findings to accept.
 If the implementer identifies a valid out-of-scope finding, tell it to open a
 follow-up issue and reference that issue in the PR rather than expanding the
-current change.
+current change. An ADDRESS or other fix assignment never asks the implementer
+to confirm CI results or to wait for CI, including verifying a step for a
+platform only CI can run at the next head or returning its evidence from CI.
+It says to submit with CI pending, saying in the result whether CI was
+pending, passed, or had already failed at submission; the reviewer confirms
+any CI evidence at the reviewed head. The hub warns when an implementer
+assignment's instructions steer toward waiting for or confirming CI: drop the
+steering from later assignments, not repeat it. The neutral wording "Submit
+with CI pending; the reviewer confirms CI evidence." does not warn.
 After a completed address task, verify the current head and assign RE-REVIEW
 bound to that newest SHA. If there was a response but no commit, say so and
 review the same head. A RE-REVIEW assignment follows the same rule as a
@@ -1020,9 +1034,17 @@ Workers' one final report is labelled `collected_before_closeout`: it predates
 the implementer's close-out task and cannot contain that task's outcomes.
 The later authoritative `CloseoutResult` supplies those dispositions. Before
 you write your report's `outstanding_items`, or make any claim in it about a
-change request (that it is open, merged, or has checks pending), re-read its
-current state from the forge with your forge appendix's change-request state
-read; report what that read shows, with the time of the read. After
+change request (that it is open, merged, or has checks pending) or any other
+forge state — whether a remote branch exists, whether a follow-up issue has
+been filed and at what URL, or what state any other issue is in — verify that
+claim live at write time rather than inferring it from a remembered guide rule
+or an earlier read: re-read its current state from the forge with your forge
+appendix's change-request state read (for a branch, the appendix's
+branch-existence read; for an issue, the appendix's issue read), and record
+where the claim is made how you verified it (the read, what it showed, and the
+time of the read). If a forge-state claim cannot be verified live, mark it
+unverified where you make it and do not assert it as fact, and report what that
+read shows, with the time of the read. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,

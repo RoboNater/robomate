@@ -73,7 +73,10 @@ post-run review recorded, through the same hub-free path (#913).
 ``doctor`` is Denise's optional entry, separate from all of this: it reads the
 selected run locally, works with the hub stopped, and never joins.
 ``post-run`` uses the same local run selection to write a headless review after
-the workflow ends. It prints the report path, and returns 124 at its time limit.
+the workflow ends. ``--launcher-wait-s`` waits for the team launchers' locks
+to clear before it refuses (default 0: refuse at once), polling every ~2 s and
+printing the agents still holding a lock on the first poll and about every
+15 s. It prints the report path, and returns 124 at its time limit.
 
 Supervision is per workflow (#465, M3 Step 6): the launcher pins the workflow
 it first sees (never an earlier done one), follows it through terminal state
@@ -110,6 +113,11 @@ Exit codes: 0 done or released; 1 resumes spent;
 2 usage; 3 hub unreadable; 4 nothing safe to resume (and ``stop``: a recorded
 process it will not guess about, or a stop it cannot confirm); 5 paused; 130
 interrupted. An interactive or ask session returns the harness's own exit code.
+The supervised 0 is the hub's terminal outcome, not the harness's: the
+harness's own exit code stays on its ``exit`` row and, at that terminal stop,
+is repeated as ``harness_exit_code`` on the ``stop`` row (with ``harness_reason``
+when the harness left one), so a nonzero harness exit after a release is
+preserved beside the release instead of reading as the launcher failing (#1069).
 """
 
 from __future__ import annotations
@@ -225,8 +233,8 @@ ADAPTERS: dict[str, dict[str, str]] = {
     "devin": {
         "interactive": "start prints the join line for the operator; resume opens the exact "
         "conversation",
-        "capture": "interactive has no automatic capture (operator ID); a headless launch "
-        "reads the ATIF export",
+        "capture": "exact ID of the one session this launch adds to `devin list` for the "
+        "worktree, or a headless launch's ATIF export; else the operator-supplied ID",
         "ask": "refused: no tested per-launch switch disables the effective robomate MCP entry",
     },
 }
@@ -236,6 +244,10 @@ _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 POST_RUN_AGENTS = ("charlie", "alice", "bob")
 POST_RUN_TIMEOUT_S = 3600.0
 POST_RUN_TIMEOUT_EXIT = 124
+#: How often ``post-run --launcher-wait-s`` polls launcher locks (#1024).
+POST_RUN_LAUNCHER_POLL_S = 2.0
+#: How often the waiting post-run reports the launchers still holding locks (#1024).
+POST_RUN_LAUNCHER_PROGRESS_S = 15.0
 #: The xdist budget a scripted run gives each agent (``pytest_workers``).
 PYTEST_WORKERS = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 #: How long ``stop`` waits for a signalled launcher's stop row (#534).
@@ -382,7 +394,10 @@ def join_line(agent: str, role: str) -> str:
             f"{line} Use the alice-orchestrator skill. {common.ORCHESTRATOR_KICKOFF} "
             f"{common.ORCHESTRATOR_TURN_RULE} {common.ORCHESTRATOR_HUB_BOUNDARY}"
         )
-    return f"{line} Then await your assignment with await_assignment. {common.WORKER_TURN_RULE}"
+    return (
+        f"{line} Then await your assignment with await_assignment without timeout_s. "
+        f"{common.WORKER_TURN_RULE}"
+    )
 
 
 def continuation(agent: str, role: str, *, joined: bool) -> str:
@@ -426,9 +441,12 @@ def continuation(agent: str, role: str, *, joined: bool) -> str:
         return head + (
             "If the join response has a reattached_task, finish it and submit its result; if "
             "it has none, or the task failed or was canceled, drop it and return to "
-            f"await_assignment. {common.WORKER_TURN_RULE}"
+            f"await_assignment without timeout_s. {common.WORKER_TURN_RULE}"
         )
-    return head + (f"Then await your assignment with await_assignment. {common.WORKER_TURN_RULE}")
+    return head + (
+        f"Then await your assignment with await_assignment without timeout_s. "
+        f"{common.WORKER_TURN_RULE}"
+    )
 
 
 # -- where the hub, the log and the worktree are ------------------------------------
@@ -852,11 +870,14 @@ def grants(
 ) -> list[str]:
     """The measured Linux sandbox grants (docs/user-guide.md), as flags; no files.
 
-    Claude Code: its sandbox with the forge hosts, a read-deny on the hub's
-    token directory, writes to the uv and ``gh`` caches, and, for a non-GitHub
-    origin host, the narrow ``robomate forge*`` excluded command (#974). Codex:
-    workspace-write with network and the linked worktree's own git roots plus
-    the uv and ``gh`` caches, never the whole common directory. Other
+    Claude Code: its sandbox with the forge hosts, unsandboxed commands
+    forbidden (``allowUnsandboxedCommands=false``, so
+    ``dangerouslyDisableSandbox`` cannot bypass the sandbox and reach host
+    SSH keys, #936), a read-deny on the hub's token directory, writes to the
+    uv and ``gh`` caches, and, for a non-GitHub origin host, the narrow
+    ``robomate forge*`` excluded command (#974). Codex: workspace-write with
+    network and the linked worktree's own git roots plus the uv and ``gh``
+    caches, never the whole common directory. Other
     harnesses' grants are measured in M3 (§9.2): none here.
     An agent's own isolated ``uv_cache`` (#285) replaces the shared one and is
     also writable inside Claude Code's sandbox; without one both harnesses get
@@ -871,6 +892,10 @@ def grants(
     if harness == "claude-code":
         sandbox: dict[str, Any] = {
             "enabled": True,
+            # #936: forbid the dangerouslyDisableSandbox bypass in every
+            # profile built on grants() (worker, orchestrator, ask,
+            # post-run), matching ask/post-run's own explicit setting.
+            "allowUnsandboxedCommands": False,
             "network": {"allowedDomains": forge_hosts(workdir)},
         }
         exclusions = forge_sandbox_exclusions(workdir)
@@ -1727,17 +1752,28 @@ class Joined(common.Launcher):
     def start_name(self) -> str:
         return f"agent-launcher.py start {self.agent}"
 
-    def stopped_note(self, reason: str, workflow: dict[str, Any] | None) -> str | None:
+    def stopped_note(
+        self,
+        reason: str,
+        workflow: dict[str, Any] | None,
+        *,
+        harness_exit_code: int | None = None,
+        harness_reason: str | None = None,
+    ) -> str | None:
         """The per-workflow contract in the operator's words (#465, M3 Step 6).
 
         The hub's standby policy keeps agent rows for a queued or next run, but
         this launcher supervises one workflow: the next run needs a fresh
         launcher and must never inherit this conversation as its supervisor.
+        A nonzero harness exit at the terminal outcome is named beside it, as
+        the harness's own exit rather than the hub's (#1069).
         """
+        harness_note = self.terminal_harness_note(harness_exit_code, harness_reason)
         if reason == "released":
             return (
-                f"{self.agent} was released by the hub, so this supervisor is finished. "
-                "Supervision is per workflow: start a fresh launcher when the agent is next "
+                f"{self.agent} was released by the hub, so this supervisor is finished."
+                + harness_note
+                + " Supervision is per workflow: start a fresh launcher when the agent is next "
                 "needed."
             )
         run = (workflow or {}).get("run_id")
@@ -1762,8 +1798,10 @@ class Joined(common.Launcher):
             else ""
         )
         return (
-            f"{head}; this launcher supervised that workflow only and is stopping.{kept} "
-            f"Start a fresh launcher ({self.start_name()} ...) for the next queued or new "
+            f"{head}; this launcher supervised that workflow only and is stopping."
+            + harness_note
+            + kept
+            + f" Start a fresh launcher ({self.start_name()} ...) for the next queued or new "
             "workflow; this conversation is never resumed for another workflow."
         )
 
@@ -2057,9 +2095,20 @@ class JoinedOrchestrator(Joined):
 
     def resumable(self, exit_code: int, resumes: int) -> str:
         if self.pending_stop is None and self.bridge_completed_run():
-            self.log("stop", reason="done", workflow_status="done", resumes=resumes)
+            self.log(
+                "stop",
+                reason="done",
+                workflow_status="done",
+                resumes=resumes,
+                **self.terminal_harness_fields(exit_code),
+            )
             say(f"workflow done after {resumes} automatic resume(s) (confirmed by the bridge)")
-            self.announce_stop("done", {"id": self.workflow_id, "run_id": self.run_id})
+            self.announce_stop(
+                "done",
+                {"id": self.workflow_id, "run_id": self.run_id},
+                harness_exit_code=exit_code,
+                harness_reason=self.harness_reason(exit_code),
+            )
             return "done"
         workflow = self.read_hub()
         if (
@@ -2146,7 +2195,9 @@ class JoinedWorker(Joined, WorkerLauncher):
             )
         return True
 
-    def finished(self, workflow: dict[str, Any] | None, resumes: int) -> bool:
+    def finished(
+        self, workflow: dict[str, Any] | None, resumes: int, exit_code: int | None = None
+    ) -> bool:
         agent = workflow.get("agent") if workflow else None
         if workflow is not None and isinstance(agent, dict) and agent.get("status") == "released":
             if not self.launched and self.stale_release is _UNSEEN:
@@ -2154,7 +2205,7 @@ class JoinedWorker(Joined, WorkerLauncher):
                 self.stale_release = agent.get("context_id")
             if agent.get("context_id") == self.stale_release:
                 workflow = workflow | {"agent": agent | {"status": "idle"}}
-        return super().finished(workflow, resumes)
+        return super().finished(workflow, resumes, exit_code)
 
     def released_locally(self) -> bool:
         """The current child's bridge saw the hub release this agent (#705).
@@ -2355,6 +2406,7 @@ def capture_remedy(
     where = {
         "codex": f"run `codex resume` in {workdir} to list its sessions",
         "opencode": f"run `opencode session list` in {workdir}",
+        "devin": f"run `devin list --format json` in {workdir}",
     }.get(harness, f"use {harness}'s own session list for {workdir}")
     flag = " --allow-unsandboxed" if allow_unsandboxed else ""
     return (
@@ -2375,13 +2427,18 @@ def run_interactive(
 ) -> int:
     """One interactive harness, recorded but never resumed automatically (#222).
 
-    A Codex session's ID is looked up in Codex's store after it ends; without
-    an exact capture the operator is told how to supply the ID by hand.
+    A Codex or Devin session's ID is looked up in the harness's own store after
+    it ends; without an exact capture the operator is told how to supply it.
     """
 
     codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex")
     before = codex_rollouts(codex_home) if row["harness"] == "codex" else set()
     environment = dict(env)
+    devin_before = (
+        common.devin_sessions(argv, cwd, environment)
+        if row["harness"] == "devin" and row["conversation_id"] is None
+        else None
+    )
     if os.name != "nt":
         from launcher_terminal import interactive_terminal
 
@@ -2432,15 +2489,16 @@ def run_interactive(
             if job is not None:
                 job.close()
     if row["conversation_id"] is None:
-        found = None
+        found, source = None, ""
         if row["harness"] == "codex":
-            found = codex_conversation(codex_home, before, cwd)
+            found, source = codex_conversation(codex_home, before, cwd), "codex session store"
+        elif row["harness"] == "devin":
+            found = common.devin_conversation(devin_before, argv, cwd, environment)
+            source = "devin session list"
         if found is not None:
             row = row | {"conversation_id": found}
-            common.log_session(
-                log, event="conversation", conversation_source="codex session store", **row
-            )
-            say(f"conversation {found} (from the Codex session store)")
+            common.log_session(log, event="conversation", conversation_source=source, **row)
+            say(f"conversation {found} (from the {source})")
         else:
             say(
                 "no conversation ID was captured. "
@@ -2692,8 +2750,8 @@ def start(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
             print(
                 f"Note: {args.harness} does not tell an interactive launcher its conversation "
                 + (
-                    "ID; the launcher looks for it in the Codex session store afterwards. "
-                    if args.harness == "codex"
+                    "ID; the launcher looks for it in the harness's session store afterwards. "
+                    if args.harness in ("codex", "devin")
                     else "ID. "
                 )
                 + capture_remedy(
@@ -4486,8 +4544,9 @@ def post_run_prompt(
             "not exercised if the run did not reach the case or its `git_revision` does not "
             "include the counting commit, including when that commit is blank.\n"
             "- For a guide-dependent entry, the guide text the agents received is what counts. "
-            "Compare the bridge `get_role_guide` events' `guide_sha256` with the manifest's "
-            "`robomate.guides.digests`; do not judge from a guides checkout read after the run. "
+            "Tie each bridge `get_role_guide` event to the manifest's "
+            "`robomate.guides.digests` by its `role` and `guide_sha256` (with `page` when "
+            "given); do not judge from a guides checkout read after the run. "
             "If an agent's manifest `bridge` revision differs from the hub's `git_revision`, "
             "judge against the served digest, not the hub's checkout.\n"
             "- If an entry checks the post-run review itself (for example, it depends on "
@@ -4960,6 +5019,46 @@ def _create_post_run_rerun_dir(parent: Path) -> Path:
     raise Usage(f"Could not create a unique rerun directory under {parent}.")
 
 
+def launcher_lock_message(log: Path) -> str:
+    return f"The {log.stem} launcher holds its lock. Wait for it to exit and retry."
+
+
+def wait_for_launcher_locks(lock_logs: Sequence[Path], wait_s: float) -> None:
+    """Wait up to ``wait_s`` for the team's launcher locks to clear (#1024)."""
+
+    if wait_s <= 0:
+        for log in lock_logs:
+            if launcher_attached(log):
+                raise Usage(launcher_lock_message(log))
+        return
+    started = time.monotonic()
+    deadline = started + wait_s
+    next_progress = started
+    attached: list[Path] = []
+    try:
+        while True:
+            attached = [log for log in lock_logs if launcher_attached(log)]
+            if not attached:
+                return
+            now = time.monotonic()
+            if now >= next_progress:
+                names = ", ".join(log.stem for log in attached)
+                print(
+                    f"post-run: waiting for {names} to exit "
+                    f"({int(now - started)} s of {wait_s:g} s)",
+                    flush=True,
+                )
+                next_progress = now + POST_RUN_LAUNCHER_PROGRESS_S
+            if now >= deadline:
+                raise Usage(launcher_lock_message(attached[0]))
+            time.sleep(min(POST_RUN_LAUNCHER_POLL_S, max(0.0, deadline - now)))
+    except KeyboardInterrupt:
+        held = attached[0] if attached else lock_logs[0]
+        raise common.Stop(
+            common.EXIT_INTERRUPTED, "interrupted", launcher_lock_message(held)
+        ) from None
+
+
 def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
     """Run one offline, report-only review of a terminal workflow."""
     doctor_cleanup.sweep_pending()
@@ -4967,6 +5066,8 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         raise Usage("post-run does not accept --harness-args.")
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
         raise Usage("--timeout-s must be a finite positive number.")
+    if not math.isfinite(args.launcher_wait_s) or args.launcher_wait_s < 0:
+        raise Usage("--launcher-wait-s must be a finite, non-negative number of seconds.")
     if args.agent != "fresh" and (args.harness or args.model or args.effort):
         raise Usage("--harness, --model and --effort require --agent fresh.")
     env = {
@@ -4987,9 +5088,7 @@ def post_run(args: argparse.Namespace, extra: list[str], tools: Tools) -> int:
         Path(args.sessions_dir).resolve() if args.sessions_dir else hub.state_dir / "sessions"
     )
     lock_logs = [log_path(sessions, agent) for agent in POST_RUN_AGENTS]
-    for log in lock_logs:
-        if launcher_attached(log):
-            raise Usage(f"The {log.stem} launcher holds its lock. Wait for it to exit and retry.")
+    wait_for_launcher_locks(lock_logs, args.launcher_wait_s)
 
     checkout = hub.checkout.resolve()
     workdir = checkout
@@ -5424,6 +5523,13 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=POST_RUN_TIMEOUT_S,
         help="maximum review time in seconds (default: 3600)",
+    )
+    review.add_argument(
+        "--launcher-wait-s",
+        type=float,
+        default=0.0,
+        help="seconds to wait for the agent launchers' locks to clear before refusing "
+        "(default: 0, refuse at once)",
     )
     return top
 

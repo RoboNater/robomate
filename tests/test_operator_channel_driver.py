@@ -350,3 +350,21 @@ def test_evidence_credits_the_script_in_its_first_line_and_every_row(tmp_path: P
     assert f"- Platform: `{record.platform}`" in text
     assert "--operator-ls" in text
     assert "Result: **FAILED**" in text  # the hub never started, so it never stopped
+
+
+def test_implementer_uses_joined_workspace_and_assigned_branch(tmp_path: Path) -> None:
+    workspace = tmp_path / "agent-worktree"
+    workspace.mkdir()
+    joined = {
+        "status": "registered",
+        "workspace_path": str(workspace),
+        "workspace_kind": "worktree",
+    }
+    assert driver.implementer_workspace(joined) == workspace.resolve()
+    with pytest.raises(driver.DriverError, match="workspace path"):
+        driver.implementer_workspace({"status": "registered"})
+
+    branch = "robomate/sandbox/script-bob/7"
+    assert driver.implementer_branch({"task_id": "task-1", "branch": branch}) == branch
+    with pytest.raises(driver.DriverError, match="branch"):
+        driver.implementer_branch({"task_id": "task-1"})

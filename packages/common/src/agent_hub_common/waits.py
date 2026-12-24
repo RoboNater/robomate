@@ -136,7 +136,7 @@ _ANTIGRAVITY = HarnessProfile(
     limits="Native Windows SSH support is unverified",
 )
 _DEVIN_CLI = HarnessProfile(
-    supported_client_range="Provisional; measured range pending",
+    supported_client_range="Provisional; holds measured on 3000.17.27 (Linux)",
     max_hold_s=FALLBACK_WAIT_S,
     user_config="~/.config/devin/mcp_config.json or %APPDATA%/devin/mcp_config.json",
     project_config=".devin/mcp_config.json",
@@ -145,7 +145,7 @@ _DEVIN_CLI = HarnessProfile(
     bridge_grants="Read its token and identity; connect to the hub",
     agent_grants="No per-launch token-directory deny in the dangerous launcher mode",
     continuation="Resume needs the recorded exact conversation ID",
-    limits="Long holds are unmeasured",
+    limits="Silent calls of up to 1800 s returned; native Windows holds are unmeasured",
 )
 HARNESS_PROFILES: Mapping[tuple[str, str], HarnessProfile] = {
     ("claude-code", "interactive"): _CLAUDE_INTERACTIVE,
@@ -164,23 +164,23 @@ HARNESS_PROFILES: Mapping[tuple[str, str], HarnessProfile] = {
     ("devin", "cli"): _DEVIN_CLI,
     ("devin", "local"): replace(
         _DEVIN_CLI,
-        supported_client_range="Attempt planned; measured range pending",
+        supported_client_range="Provisional; attempted on Desktop 3.18.2 (native Windows)",
         project_config=None,
         agent_grants="Effective sandbox and read boundary need verification",
         continuation="Unverified",
-        limits="User entry only for the Desktop attempt",
+        limits="User entry only; holds over 100 s are unmeasured",
     ),
     ("cline", "ide"): HarnessProfile(
-        supported_client_range="Attempt planned; measured range pending",
+        supported_client_range="Provisional; attempted on 4.1.30 (native Windows)",
         max_hold_s=FALLBACK_WAIT_S,
         user_config="cline_mcp_settings.json on the extension host",
         project_config=None,
         timeout=None,
-        approval_controls="Per-tool autoApprove where supported",
+        approval_controls="Per-tool autoApprove on 3.x; one global MCP switch on 4.x",
         bridge_grants="Read its token and identity; connect to the hub",
         agent_grants="Effective sandbox and read boundary need verification",
         continuation="Unverified",
-        limits="Per-server timeout depends on the build; project loader and long holds unverified",
+        limits="Ends the turn at the fifth identical call in a row; long holds unverified",
     ),
 }
 _DEFAULT_MODES = {

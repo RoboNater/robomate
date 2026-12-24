@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -162,8 +163,8 @@ def test_roundtrip_user_and_project_with_rules_and_idempotence(
     for root in install_skills.skill_roots(harness, project, project)["user"]:
         for name in install_skills.ALL_SKILLS:
             assert not install_skills._present(root / name)
-    rule = uninstall._rule_target(harness, "user", None, [user_cfg])
-    assert rule is not None and not rule.exists()
+    rules = uninstall._rule_targets(harness, "user", None, [user_cfg])
+    assert rules and not any(rule.exists() for rule in rules)
     assert _uninstall_backups()
 
     # Second run reports nothing to remove and exits 0
@@ -215,8 +216,8 @@ def test_roundtrip_user_and_project_with_rules_and_idempotence(
     if harness in {"codex", "opencode"}:
         assert (project / "AGENTS.md").read_text(encoding="utf-8") == pre_agents
     else:
-        proj_rule = uninstall._rule_target(harness, "project", project, [proj_cfg])
-        assert proj_rule is not None and not proj_rule.exists()
+        proj_rules = uninstall._rule_targets(harness, "project", project, [proj_cfg])
+        assert proj_rules and not any(rule.exists() for rule in proj_rules)
 
     if harness == "claude-code":
         local_settings = json.loads(
@@ -507,6 +508,44 @@ def test_cli_validation_and_project_scope_requires_git(
     assert "Git worktree" in capsys.readouterr().err
 
 
+def test_cline_4_nested_entry_is_removed(
+    home: Path, fake_bridge: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cline 4.x moves the launch fields under `transport` when it migrates (#663)."""
+    monkeypatch.setattr(install, "version_for", lambda _: (4, 1, 30))
+    path = home / ".cline/data/settings/cline_mcp_settings.json"
+    monkeypatch.setenv("CLINE_MCP_SETTINGS_PATH", str(path))
+    before = _seed_other_server("cline", path)
+    assert (
+        install.run_install("cline", scope="user", list_only=False, with_rules=False, asserted=None)
+        == 0
+    )
+    config = _parse_config(path)
+    entry = config["mcpServers"]["robomate"]
+    transport = {"type": "stdio", "command": entry.pop("command"), "args": entry.pop("args")}
+    entry["transport"] = transport
+
+    # Neither a nested working directory nor outer launch fields beside another
+    # nested command are ours to remove.
+    with_cwd = copy.deepcopy(config)
+    with_cwd["mcpServers"]["robomate"]["transport"]["cwd"] = str(home)
+    two_forms = copy.deepcopy(config)
+    two_forms["mcpServers"]["robomate"] |= {
+        "command": transport["command"],
+        "args": transport["args"],
+        "transport": {"type": "stdio", "command": "other-server", "args": []},
+    }
+    for foreign in (with_cwd, two_forms):
+        _write(path, json.dumps(foreign))
+        rc = uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False)
+        assert rc == 1
+        assert _parse_config(path) == foreign
+
+    _write(path, json.dumps(config))
+    assert uninstall.run_uninstall("cline", all_harnesses=False, scope="user", dry_run=False) == 0
+    assert _parse_config(path) == before
+
+
 def test_shared_skill_root_preserved_for_other_configured_harness(
     home: Path,
     fake_bridge: Catalog,
@@ -660,3 +699,23 @@ def test_partial_apply_with_error_reports_removed_with_errors(
     assert rc == 2
     assert "opencode (user): removed with errors" in out
     assert _parse_config(good) == {}
+
+
+def test_uninstall_removes_devin_user_rule_from_both_paths(
+    fake_bridge: Catalog, home: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install, "version_for", lambda _: (3000, 18, 2))
+    folder = _config_file("devin", "user", home, None).parent
+    own = "# My rules\n"
+    agents = _write(folder / "AGENTS.md", own)
+    old = _write(
+        folder / "rules/robomate.md",
+        f"{install._RULE_START}\n{install._RULE}\n{install._RULE_END}\n",
+    )
+    options: dict[str, Any] = {"list_only": False, "with_rules": True, "asserted": None}
+    assert install.run_install("devin", scope="user", **options) == 0
+    assert install._RULE in agents.read_text(encoding="utf-8")
+
+    assert uninstall.run_uninstall("devin", all_harnesses=False, scope="user", dry_run=False) == 0
+    assert agents.read_text(encoding="utf-8") == own
+    assert not old.exists()

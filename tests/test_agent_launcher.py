@@ -815,6 +815,15 @@ if argv[:1] == ["models"]:
         raw = model.split("#", 1)[0] if isinstance(model, str) else ""
     print(raw)
     sys.exit(0)
+if argv == ["list", "--format", "json"]:
+    # Devin's own session list; FAKE_DEVIN_STORE holds the rows.
+    store = os.environ.get("FAKE_DEVIN_STORE")
+    if store and os.path.exists(store):
+        with open(store, encoding="utf-8") as stream:
+            print(stream.read())
+    else:
+        print("[]")
+    sys.exit(int(os.environ.get("FAKE_DEVIN_LIST_EXIT", "0")))
 if "mcp" in argv and "list" in argv and "--json" in argv:
     entries = json.loads(os.environ.get("FAKE_MCP_SERVERS", "[]"))
     if any("enabled=false" in word for word in argv) and not os.environ.get("FAKE_IGNORE_MCP_OFF"):
@@ -872,6 +881,17 @@ if bridge_join and telemetry:
                      "error": "this robomate bridge has no hub: unbound"})
     with open(telemetry, "a", encoding="utf-8") as stream:
         stream.write("".join(json.dumps(row) + "\\n" for row in rows))
+if created := json.loads(os.environ.get("FAKE_DEVIN_CREATES", "[]")):
+    store, listed = os.environ["FAKE_DEVIN_STORE"], []
+    if os.path.exists(store):
+        with open(store, encoding="utf-8") as stream:
+            listed = json.load(stream)
+    known = {row["id"] for row in listed}
+    listed += [{"id": row["id"], "working_directory": row.get("cwd", os.getcwd())}
+               for row in created if row["id"] not in known]
+    with open(store + ".new", "w", encoding="utf-8") as stream:
+        json.dump(listed, stream)
+    os.replace(store + ".new", store)
 export = os.environ.get("FAKE_EXPORT_ID")
 if export and "--export" in argv:
     with open(argv[argv.index("--export") + 1], "w", encoding="utf-8") as stream:
@@ -928,6 +948,9 @@ if report:
             print(json.dumps({"type": "result", "result": report, "is_error": bool(code),
                               "permission_denials": denials}), flush=True)
             sys.exit(code)
+if output_line := os.environ.get("FAKE_OUTPUT_LINE"):
+    for output in output_line.splitlines():
+        print(output, flush=True)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -1218,7 +1241,14 @@ def test_worker_first_prompt_and_continuations_share_turn_rule(role: str) -> Non
         assert "If you wait for CI or other work, wait in the foreground" in text
         assert "Wait for CI" + " and other work in the foreground" not in text
         assert "Do not end your turn until await_assignment returns release: true" in text
-    assert "Then await your assignment with await_assignment" in first
+        assert "await_assignment without timeout_s" in text
+    assert "Then await your assignment with await_assignment without timeout_s" in first
+    assert "return to await_assignment without timeout_s" in CLI.continuation(
+        "bob", role, joined=True
+    )
+    assert "Then await your assignment with await_assignment without timeout_s" in CLI.continuation(
+        "bob", role, joined=False
+    )
     assert "\n" not in first
 
 
@@ -1446,6 +1476,8 @@ def test_grants_are_flags_for_the_measured_harnesses(
     sandbox = json.loads(settings[1])["sandbox"]
     assert settings[0] == "--settings"
     assert sandbox["failIfUnavailable"] is True
+    # #936: the worker/orchestrator profile forbids the unsandboxed bypass.
+    assert sandbox["allowUnsandboxedCommands"] is False
     assert sandbox["filesystem"]["denyRead"] == [str(area["state"])]
     assert sandbox["filesystem"]["allowWrite"] == [str(shared_cache), str(gh_cache)]
     assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
@@ -1455,6 +1487,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
     ]
     assert not windows.get("failIfUnavailable", False)
     assert windows["enabled"] is True
+    assert windows["allowUnsandboxedCommands"] is False
     assert windows["filesystem"] == sandbox["filesystem"]
     assert windows["network"] == sandbox["network"]
     assert CLI.grants("opencode", linked, None) == []
@@ -1492,12 +1525,15 @@ def test_forge_exclusion_is_narrow_and_only_for_a_non_github_origin(
 
     token = tmp_path / "token" / "token"
     github = json.loads(CLI.grants("claude-code", repos["github"], token)[1])["sandbox"]
+    assert github["allowUnsandboxedCommands"] is False
     assert "excludedCommands" not in github
     assert github["network"]["allowedDomains"] == ["github.com", "api.github.com"]
 
     for name in ("gitlab-https", "gitlab-ssh"):
         sandbox = json.loads(CLI.grants("claude-code", repos[name], token)[1])["sandbox"]
         assert sandbox["excludedCommands"] == ["robomate forge*"]
+        # #936: the narrow forge exclusion is not an unsandboxed bypass.
+        assert sandbox["allowUnsandboxedCommands"] is False
         assert sandbox["network"]["allowedDomains"] == ["gitlab-box.local"]
         # The exclusion is command-scoped: the token-directory read deny and
         # every other sandboxed command stay in force.
@@ -2352,6 +2388,174 @@ def test_an_earlier_release_and_finished_run_do_not_stop_a_new_start(
     log = rows(area)
     assert log[0]["workflow_id"] is None  # the finished run was never pinned
     assert log[-1]["reason"] == "released" and log[-1]["run_id"] == RUN
+
+
+@pytest.mark.parametrize(
+    ("harness_code", "output_line", "expected_reason"),
+    [
+        (
+            # r1-3: a distinct nonzero code, so normalizing the code to a
+            # boolean fails here. r1-2: the routine step_finish lifecycle
+            # event after the cancellation line must not replace it.
+            23,
+            "Cancelled a request for input this run cannot answer: Web Search\n"
+            + json.dumps({"type": "step_finish", "sessionID": "ses_7Fa9b2C"}),
+            "Cancelled a request for input this run cannot answer: Web Search",
+        ),
+        (
+            1,
+            json.dumps(
+                {
+                    "type": "error",
+                    "sessionID": "ses_released401",
+                    "error": {
+                        "type": "provider.auth",
+                        "message": "API key expired",
+                        "status": 401,
+                        "response": {
+                            "body": json.dumps(
+                                {
+                                    "error": {
+                                        "type": "authentication_error",
+                                        "code": "api_key_expired",
+                                    }
+                                }
+                            )
+                        },
+                    },
+                }
+            ),
+            "provider error 401 authentication_error api_key_expired",
+        ),
+        (
+            # r1-1: an HTTP 400 code is any string; whitespace inside it is
+            # cleaned to the one-line stop-row/note form like any other reason.
+            1,
+            json.dumps(
+                {
+                    "type": "error",
+                    "sessionID": "ses_released400",
+                    "error": {
+                        "type": "provider.request",
+                        "status": 400,
+                        "response": {
+                            "body": json.dumps(
+                                {
+                                    "error": {
+                                        "type": "invalid_request_error",
+                                        "code": "bad code\nsecond line\twith tab",
+                                    }
+                                }
+                            )
+                        },
+                    },
+                }
+            ),
+            "provider error 400 invalid_request_error bad code second line with tab",
+        ),
+        (
+            # r2-1: a non-string (unhashable) JSON type must not end the relay;
+            # the cancellation line after it is still relayed and used.
+            23,
+            json.dumps({"type": ["step_finish"], "sessionID": "ses_7Fa9b2C"})
+            + "\nCancelled a request for input this run cannot answer: Web Search",
+            "Cancelled a request for input this run cannot answer: Web Search",
+        ),
+        (0, "Cancelled a request for input this run cannot answer: Web Search", None),
+    ],
+)
+def test_released_worker_distinguishes_harness_exit(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness_code: int,
+    output_line: str,
+    expected_reason: str | None,
+) -> None:
+    """#1069: a hub release ends the launcher 0 whatever the harness exited with.
+
+    The harness's own exit code stays on its exit row, is repeated as
+    ``harness_exit_code`` on the stop row, and a nonzero exit surfaces the
+    harness's reason when one is available; it never triggers a resume.
+    """
+
+    use_harness("opencode", monkeypatch)
+    monkeypatch.setenv("FAKE_OUTPUT_LINE", output_line)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps([f"exit:{harness_code}"]))
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released")]}
+    hub = FakeHub(after_launches(area, active, released))
+
+    code = invoke(
+        start_words(area, "bob", "implementer", "opencode"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 1
+    log = rows(area)
+    exits = [row for row in log if row["event"] == "exit"]
+    assert exits[-1]["exit_code"] == harness_code
+    stop = log[-1]
+    assert stop["event"] == "stop" and stop["reason"] == "released"
+    assert stop["harness_exit_code"] == harness_code
+    captured = capsys.readouterr()
+    err = captured.err
+    assert "output relay ended unexpectedly" not in err
+    assert "bob was released by the hub" in err
+    if expected_reason is None:
+        assert "harness_reason" not in stop
+        assert "harness exited" not in err
+    else:
+        assert stop["harness_reason"] == expected_reason
+        assert f"harness exited {harness_code} ({expected_reason})" in err
+        if expected_reason.startswith("Cancelled"):
+            assert expected_reason in captured.out
+
+
+def test_provider_reason_is_cleaned_and_bounded(tmp_path: Path) -> None:
+    """r1-1: the structured reason gets the same one-line bound as relayed output."""
+
+    def unavailable(_method: str) -> dict[str, Any]:
+        raise ConnectionRefusedError("hub shut down")
+
+    args = argparse.Namespace(
+        agent="bob",
+        role="worker",
+        harness="opencode",
+        command=[sys.executable],
+        sessions=tmp_path / "bob.jsonl",
+        read_retries=1,
+        telemetry=None,
+        hub_url="http://127.0.0.1:9",
+        token_file=tmp_path / "token",
+    )
+    launcher = CLI.JoinedWorker(args, FakeHub(unavailable))
+    launcher.provider_observation = [
+        (None, ("unknown", 400, "invalid_request_error", "bad\ncode " + "x" * 400, False))
+    ]
+    launcher.last_exit_code = 23
+
+    raw = "provider error 400 invalid_request_error bad code " + "x" * 400
+    expected = raw[:297] + "..."
+    assert len(expected) == 300
+    assert launcher.harness_reason() == expected
+    assert launcher.terminal_harness_fields()["harness_reason"] == expected
+    assert "\n" not in expected
+
+
+def test_harness_lifecycle_line_rejects_non_string_types() -> None:
+    """r2-1: only a string type can be a lifecycle event; other JSON shapes are output."""
+
+    assert LAUNCHER.is_harness_lifecycle_line('{"type": "step_finish"}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": ["step_finish"]}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": {"name": "step_finish"}}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": 3}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": null}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": "text"}')
+    assert not LAUNCHER.is_harness_lifecycle_line("not json")
 
 
 def test_a_done_workflow_names_the_fresh_start_and_never_resumes(
@@ -4707,6 +4911,96 @@ def test_interactive_codex_start_captures_its_conversation_for_resume_and_ask(
     assert launches(area)[2]["argv"][-1] == conversation
 
 
+@pytest.mark.parametrize("interactive", [True, False])
+def test_devin_records_its_session_when_the_turn_never_wrote_an_export(
+    area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interactive: bool
+) -> None:
+    """Devin exports only at turn end, so a crashed turn is found in its list (#663)."""
+
+    store = tmp_path / "devin sessions.json"
+    earlier = {"id": "older-crab", "working_directory": str(area["worktree"].resolve())}
+    store.write_text(json.dumps([earlier]), encoding="utf-8")
+    monkeypatch.setenv("FAKE_DEVIN_STORE", str(store))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_DEVIN_CREATES", json.dumps([{"id": "flowery-crab"}]))
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:0"]))
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, active, active, released))
+    words = start_words(area, "bob", "implementer", "devin", *(["--interactive"] * interactive))
+
+    code = invoke(words, programs=programs(area), reader=hub, workspace=workspace_of(area))
+
+    recorded = [row for row in rows(area) if row["event"] == "conversation"]
+    assert [row["conversation_id"] for row in recorded] == ["flowery-crab"]
+    if interactive:
+        assert code == 1
+        assert recorded[0]["conversation_source"] == "devin session list"
+        resume = ["resume", "bob", "--hub", str(area["checkout"]), "--read-retry-delay-s", "0"]
+        assert invoke(resume, programs=programs(area), reader=snapshotting(hub)) == 0
+    else:
+        # The supervisor resumed the crashed turn by itself.
+        assert code == 0
+    argv = launches(area)[1]["argv"]
+    assert argv[argv.index("--resume") + 1] == "flowery-crab"
+
+
+@pytest.mark.parametrize("case", ["earlier", "foreign", "two", "unreadable"])
+def test_devin_never_takes_a_session_it_cannot_attribute(
+    area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    store = tmp_path / "devin sessions.json"
+    monkeypatch.setenv("FAKE_DEVIN_STORE", str(store))
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1"]))
+    created: list[dict[str, str]] = {
+        "earlier": [],
+        "foreign": [{"id": "other-crab", "cwd": str(tmp_path)}],
+        "two": [{"id": "first-crab"}, {"id": "second-crab"}],
+        "unreadable": [{"id": "flowery-crab"}],
+    }[case]
+    if case == "earlier":
+        row = {"id": "older-crab", "working_directory": str(area["worktree"].resolve())}
+        store.write_text(json.dumps([row]), encoding="utf-8")
+    if case == "unreadable":
+        monkeypatch.setenv("FAKE_DEVIN_LIST_EXIT", "1")
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_DEVIN_CREATES", json.dumps(created))
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": [agent_row()]}))
+    words = start_words(area, "bob", "implementer", "devin")
+
+    assert invoke(words, programs=programs(area), reader=hub, workspace=workspace_of(area)) == 4
+
+    assert len(launches(area)) == 1
+    assert all(row.get("conversation_id") is None for row in rows(area))
+
+
+def test_devin_session_is_recorded_while_its_first_turn_still_runs(
+    area: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ID must be on disk before the turn ends: a killed launcher records nothing later."""
+
+    monkeypatch.setattr(LAUNCHER, "DEVIN_CAPTURE_POLL_S", 0.01)
+    monkeypatch.setenv("FAKE_DEVIN_STORE", str(tmp_path / "devin sessions.json"))
+    monkeypatch.setenv("FAKE_DEVIN_CREATES", json.dumps([{"id": "flowery-crab"}]))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["hang"]))
+    seen: list[str] = []
+    record = LAUNCHER.Launcher.record_conversation
+
+    def recorded_mid_turn(self: Any, found: str) -> None:
+        record(self, found)
+        seen.append("exited" if self.child.poll() is not None else "running")
+        self.child.kill()
+
+    monkeypatch.setattr(LAUNCHER.Launcher, "record_conversation", recorded_mid_turn)
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    hub = FakeHub(after_launches(area, {"workflow": workflow(), "agents": [agent_row()]}, released))
+    words = start_words(area, "bob", "implementer", "devin")
+
+    assert invoke(words, programs=programs(area), reader=hub, workspace=workspace_of(area)) == 0
+    assert seen == ["running"]
+
+
 @pytest.mark.parametrize("case", ["earlier", "appended", "none", "foreign"])
 def test_interactive_codex_never_takes_a_session_it_did_not_create(
     area: dict[str, Path],
@@ -6417,6 +6711,211 @@ def test_post_run_guards_leave_no_review(
     assert not (run_dir / "post-run").exists()
     assert launches(area) == []
     assert remedy in capsys.readouterr().err
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.sleeps: list[float] = []
+        self.on_sleep: Callable[[float], None] | None = None
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(seconds)
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_waits_for_a_launcher_lock_and_proceeds(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    post_run_transcript(area, monkeypatch)
+    now = datetime.now(UTC)
+    saved_log(area, POST_RUN_CONVERSATION, now, now, "charlie", run_id=RUN)
+    monkeypatch.chdir(run_dir)
+    monkeypatch.setenv("FAKE_POST_RUN_REPORT", "Waited then reviewed.")
+    held = threading.Event()
+    release = threading.Event()
+    released = threading.Event()
+    lock = area["sessions"] / "charlie.jsonl"
+
+    def fake_launcher() -> None:
+        with CLI.agent_lock(lock):
+            held.set()
+            release.wait(LIVENESS_S)
+        released.set()
+
+    thread = threading.Thread(target=fake_launcher, daemon=True)
+    thread.start()
+    clock = _FakeClock()
+    try:
+        assert held.wait(LIVENESS_S)
+
+        def release_after_a_second(_: float) -> None:
+            if clock.now - 100.0 >= 1.0 and not release.is_set():
+                release.set()
+                assert released.wait(LIVENESS_S)
+
+        clock.on_sleep = release_after_a_second
+        monkeypatch.setattr(CLI, "time", clock)
+        code = invoke(
+            ["post-run", "--launcher-wait-s", "30"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+    finally:
+        release.set()
+        thread.join(timeout=LIVENESS_S)
+
+    assert code == 0
+    assert released.is_set()
+    assert clock.sleeps == [CLI.POST_RUN_LAUNCHER_POLL_S]
+    captured = capsys.readouterr()
+    assert "post-run: waiting for charlie to exit (0 s of 30 s)" in captured.out
+    assert "launcher holds its lock" not in captured.err
+    assert (run_dir / "post-run" / "report.md").read_text(encoding="utf-8") == (
+        "Waited then reviewed.\n"
+    )
+    assert len(launches(area)) == 1
+
+
+def _fake_launcher_clock(monkeypatch: pytest.MonkeyPatch, held: set[str]) -> _FakeClock:
+    clock = _FakeClock()
+    monkeypatch.setattr(CLI, "launcher_attached", lambda log: log.stem in held)
+    monkeypatch.setattr(CLI, "time", clock)
+    return clock
+
+
+def test_post_run_launcher_wait_prints_progress_and_refuses_at_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = _fake_launcher_clock(monkeypatch, {"charlie", "alice"})
+    logs = [Path("/sessions") / f"{agent}.jsonl" for agent in CLI.POST_RUN_AGENTS]
+
+    with pytest.raises(CLI.Usage, match="The charlie launcher holds its lock"):
+        CLI.wait_for_launcher_locks(logs, 30.0)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "post-run: waiting for charlie, alice to exit (0 s of 30 s)",
+        "post-run: waiting for charlie, alice to exit (16 s of 30 s)",
+    ]
+    assert clock.sleeps == [CLI.POST_RUN_LAUNCHER_POLL_S] * 15
+
+
+def test_post_run_launcher_wait_never_releases_and_stops_at_a_short_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    clock = _fake_launcher_clock(monkeypatch, {"charlie"})
+    logs = [Path("/sessions") / f"{agent}.jsonl" for agent in CLI.POST_RUN_AGENTS]
+
+    with pytest.raises(CLI.Usage, match="The charlie launcher holds its lock"):
+        CLI.wait_for_launcher_locks(logs, 3.0)
+
+    assert capsys.readouterr().out.splitlines() == [
+        "post-run: waiting for charlie to exit (0 s of 3 s)"
+    ]
+    assert clock.sleeps == [2.0, 1.0]
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_launcher_wait_zero_refuses_immediately(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+    clock.on_sleep = lambda _: pytest.fail("zero launcher wait slept")
+    monkeypatch.setattr(CLI, "time", clock)
+
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(
+            ["post-run", "--launcher-wait-s", "0"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert "waiting for" not in captured.out
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_omitted_launcher_wait_refuses_immediately(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+    monkeypatch.setattr(CLI, "time", clock)
+
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(["post-run"], programs=programs(area), reader=no_hub())
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert "waiting for" not in captured.out
+    assert clock.sleeps == []
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.usefixtures("strict_post_run_claude")
+def test_post_run_launcher_wait_ctrl_c_exits_cleanly_with_the_refusal_guidance(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_dir = _write_run_manifest(area, RUN)
+    monkeypatch.chdir(run_dir)
+    area["sessions"].mkdir(exist_ok=True)
+    clock = _FakeClock()
+
+    def interrupt(_: float) -> None:
+        raise KeyboardInterrupt
+
+    clock.on_sleep = interrupt
+    monkeypatch.setattr(CLI, "time", clock)
+    with CLI.agent_lock(area["sessions"] / "charlie.jsonl"):
+        code = invoke(
+            ["post-run", "--launcher-wait-s", "30"],
+            programs=programs(area),
+            reader=no_hub(),
+        )
+
+    assert code == CLI.common.EXIT_INTERRUPTED
+    captured = capsys.readouterr()
+    assert "post-run: waiting for charlie to exit (0 s of 30 s)" in captured.out
+    assert "The charlie launcher holds its lock. Wait for it to exit and retry." in captured.err
+    assert launches(area) == []
+    assert not (run_dir / "post-run").exists()
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+def test_post_run_refuses_invalid_launcher_wait(
+    area: dict[str, Path], capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    assert CLI.main(["post-run", "--launcher-wait-s", value], programs=programs(area)) == 2
+    assert "--launcher-wait-s must be a finite, non-negative number of seconds." in (
+        capsys.readouterr().err
+    )
 
 
 @pytest.mark.usefixtures("strict_post_run_claude")

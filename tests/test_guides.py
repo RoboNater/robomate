@@ -320,6 +320,7 @@ def test_skills_name_unchanged_guide_replies() -> None:
 
     root = CHECKED_IN_GUIDES.parent
     worker_skill = " ".join((root / "skills/worker/SKILL.md").read_text(encoding="utf-8").split())
+    assert "call `await_assignment` without timeout_s" in worker_skill
     assert "`unchanged (<sha256>)` reply satisfies that fresh fetch" in worker_skill
     assert "`force=True`" in worker_skill
     alice_skill = " ".join(
@@ -430,6 +431,7 @@ def test_linux_grants_and_spec_common_directory_clarification() -> None:
         "Claude Code 2.1.337",
         "Codex 0.174.0",
         '"allowedDomains": ["github.com", "api.github.com"]',
+        '"allowUnsandboxedCommands": false',
         '"denyRead": ["<root>/<hub>/token"]',
         '"allowWrite": ["<uv-cache>", "<gh-cache>"]',
         "network_access = true",
@@ -1299,10 +1301,14 @@ def test_served_reviewer_guide_requires_ci_only_platform_evidence(forge: str) ->
         "test code counts when it launches a subprocess or exercises paths, locks or encoding",
         "CI failure after approval takes the existing CI-REPAIR route and a "
         "re-review of the new head",
-        "When a finding asks the implementer to confirm something in CI",
+        "A finding never asks the implementer to confirm something in CI at the next head",
+        "including verifying a step or job for a platform only CI can run",
         "name the job or test",
+        "say the implementer submits with CI pending at submission",
         "confirm that evidence yourself at the reviewed head",
         "rather than requiring the implementer to wait for it",
+        "a CI line explicitly labelled `at submit_result`",
+        "valid submission-time snapshot",
         "State the materiality judgement and its reasoning in the review comment",
         "a test counts when it launches a subprocess or uses paths, locks or encodings",
     ):
@@ -1339,9 +1345,10 @@ def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> No
     for fragment in (
         "A REVIEW assignment carries no materiality statement in either direction",
         "no hint at one",
-        'no hint at one ("normally material", "as before", or a parenthetical naming '
-        "tests or subprocesses)",
+        'no hint at one ("normally material", "as before", "treat this as material", or a '
+        "parenthetical naming tests or subprocesses)",
         "and no instruction about waiting for CI",
+        '("wait for CI" or "do not wait for <platform> CI")',
         "It asks the reviewer to judge materiality from the diff",
         "name the CI-evidence method it used",
         "the neutral wording "
@@ -1361,6 +1368,46 @@ def test_served_orchestrator_guide_forbids_steering_the_review(forge: str) -> No
         "even when an earlier round or the implementer's summary framed it that way",
     ):
         assert fragment in rereview, f"RE-REVIEW paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_forbids_asking_the_implementer_to_confirm_ci(
+    forge: str,
+) -> None:
+    """#1041: ADDRESS/fix assignments submit with CI pending; the reviewer confirms."""
+
+    text = " ".join(
+        bytes(guide_response(CHECKED_IN_GUIDES, "orchestrator", forge=forge).body)
+        .decode("utf-8")
+        .split()
+    )
+    address = served_section(
+        text,
+        "For `changes_requested`, assign the implementer an ADDRESS task",
+        "After a completed address task",
+    )
+    for fragment in (
+        "An ADDRESS or other fix assignment never asks the implementer",
+        "never asks the implementer to confirm CI results or to wait for CI",
+        "including verifying a step for a platform only CI can run "
+        "at the next head or returning its evidence from CI",
+        "It says to submit with CI pending",
+        "saying in the result whether CI was pending, passed, or had already failed at submission",
+        "the reviewer confirms any CI evidence at the reviewed head",
+        "The hub warns when an implementer assignment's instructions steer toward "
+        "waiting for or confirming CI",
+        "drop the steering from later assignments, not repeat it",
+        'The neutral wording "Submit with CI pending; the reviewer confirms CI '
+        'evidence." does not warn',
+    ):
+        assert fragment in address, f"ADDRESS paragraph missing {fragment!r}"
+
+    for fragment in (
+        "any unfiltered run over the changed files listed separately from filtered "
+        "acceptance commands, without the filter",
+        "so the filter does not narrow it",
+    ):
+        assert fragment in text, f"orchestrator guide missing {fragment!r}"
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
@@ -2027,6 +2074,103 @@ def test_served_orchestrator_guide_reports_triage_removed_checks_outstanding(
         "Never report it as `none`",
     ):
         assert fragment in wrap_up, f"orchestrator/{forge} WRAP-UP missing {fragment!r}"
+
+
+_FORGE_STATE_FRAGMENTS = (
+    "any other forge state",
+    "whether a remote branch exists",
+    "whether a follow-up issue has been filed and at what URL",
+    "verify that claim live at write time rather than inferring it from a remembered guide rule",
+    "branch-existence read",
+    "appendix's issue read",
+    "record where the claim is made how you verified it",
+    "cannot be verified live, mark it unverified",
+)
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_worker_guide_verifies_every_forge_state_claim_live(forge: str) -> None:
+    """#1037: the worker live-check rule covers branches and follow-up issues, not only PR state."""
+
+    guide = served_guide("worker", forge)
+    section = guide.split(
+        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        1,
+    )[1].split("3. When assigned", 1)[0]
+    for fragment in _FORGE_STATE_FRAGMENTS:
+        assert fragment in section, f"worker/{forge} closeout paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_verifies_every_forge_state_claim_live(forge: str) -> None:
+    """#1037: Alice's own report carries the same all-forge-state live-check rule."""
+
+    guide = served_guide("orchestrator", forge)
+    section = guide.split(
+        "Workers' one final report is labelled `collected_before_closeout`",
+        1,
+    )[1].split("Ordinary runs require no roadmap decision", 1)[0]
+    for fragment in _FORGE_STATE_FRAGMENTS:
+        assert fragment in section, f"orchestrator/{forge} report paragraph missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_closeout_guide_verifies_every_forge_state_claim_live(forge: str) -> None:
+    """#1037: every CloseoutResult field's forge-state claims are verified live at write time."""
+
+    guide = served_guide("closeout", forge)
+    section = guide.split("Do not silently mark unfinished work done", 1)[1].split(
+        "Submit a `CloseoutResult`", 1
+    )[0]
+    for fragment in (
+        "any other forge state",
+        "whether a remote branch exists",
+        "whether a follow-up issue has been filed and at what URL",
+        "verify that claim live at write time rather than inferring it from a remembered "
+        "guide rule",
+        "branch-existence read",
+        "appendix's issue read",
+        "record in that field how you verified it",
+        "cannot be verified live, say so in that field",
+    ):
+        assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command"),
+    [
+        ("github.md", "gh issue view <number> --json state,url,title"),
+        (
+            "gitlab.md",
+            "glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>",
+        ),
+    ],
+)
+def test_forge_appendices_name_the_issue_state_read(appendix: str, command: str) -> None:
+    """#1037: each worker appendix names the read that verifies a follow-up issue claim."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    assert "Read an issue's current state" in raw, f"{appendix} missing the issue-state read"
+    assert command in raw, f"{appendix} missing {command!r}"
+    assert "follow-up issue has been filed" in raw
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command"),
+    [
+        ("orchestrator-github.md", "gh issue view <number> --json state,url,title"),
+        (
+            "orchestrator-gitlab.md",
+            "glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>",
+        ),
+    ],
+)
+def test_orchestrator_appendices_name_the_issue_state_read(appendix: str, command: str) -> None:
+    """#1037: Alice's appendices name the same follow-up issue read for her report."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    assert command in raw, f"{appendix} missing {command!r}"
+    assert "follow-up issue has been filed" in raw
 
 
 @pytest.mark.parametrize("role", ["orchestrator", "implementer", "reviewer"])

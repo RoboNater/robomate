@@ -134,9 +134,12 @@ async def run_worker_lifecycle(client: WorkerHubClient, *, ask: bool = False) ->
         await client.report_progress(task_id, "Working...")
     await client.submit_result(
         task_id,
-        "completed",
-        "Work done",
-        artifacts=[{"name": "pr", "url": "https://github.com/repo/pull/1"}],
+        {
+            "outcome": "completed",
+            "summary": "Work done",
+            "pr_url": "https://github.com/repo/pull/1",
+            "head_sha": "0123456789abcdef0123456789abcdef01234567",
+        },
     )
     while True:
         released = await client.await_assignment(timeout_s=LIVENESS_S)

@@ -98,15 +98,15 @@ licenses.
 ## Inventory (generated)
 
 <!-- generated-inventory -->
-Lock SHA256: `46cb485eab99202f3d9b49b027b3ed6c27d29485b741cc29673f00df144e8a33`. Artifact and notice digests, metadata,
+Lock SHA256: `cc6a5006a1b6efbaffa8c4722df0e4053783ee99277b9d5168a1af3b8552e686`. Artifact and notice digests, metadata,
 markers, and every runtime/dev graph path are in
 [dependency-license-facts.json](dependency-license-facts.json).
 
 | Package | Version | Reachability | Inspected / locked artifacts | State |
 |---|---|---|---|---|
 | a2a-sdk | 0.3.26 | runtime | 2 / 2 | permissive |
-| agent-hub-common | 0.3.0 | runtime | 1 / 1 | permissive |
-| agent-hub | 0.3.0 | runtime | 1 / 1 | permissive |
+| agent-hub-common | 0.4.0 | runtime | 1 / 1 | permissive |
+| agent-hub | 0.4.0 | runtime | 1 / 1 | permissive |
 | annotated-doc | 0.0.5 | runtime | 2 / 2 | permissive |
 | annotated-types | 0.8.0 | runtime | 2 / 2 | permissive |
 | anyio | 4.15.0 | dev, runtime | 2 / 2 | permissive |
@@ -157,9 +157,9 @@ markers, and every runtime/dev graph path are in
 | python-multipart | 0.0.32 | runtime | 2 / 2 | permissive |
 | referencing | 0.37.0 | runtime | 2 / 2 | permissive |
 | requests | 2.34.2 | runtime | 2 / 2 | permissive |
-| robomate-cli | 0.3.0 | runtime | 1 / 1 | permissive |
-| robomate-win32-compat | 0.3.0 | runtime | 1 / 1 | permissive |
-| robomate | 0.3.0 | runtime | 1 / 1 | permissive |
+| robomate-cli | 0.4.0 | runtime | 1 / 1 | permissive |
+| robomate-win32-compat | 0.4.0 | runtime | 1 / 1 | permissive |
+| robomate | 0.4.0 | runtime | 1 / 1 | permissive |
 | rpds-py | 2026.6.3 | runtime | 19 / 89 | permissive |
 | ruff | 0.16.5 | dev | 4 / 18 | permissive |
 | sse-starlette | 3.4.8 | runtime | 2 / 2 | permissive |
@@ -170,7 +170,7 @@ markers, and every runtime/dev graph path are in
 | typing-inspection | 0.4.4 | runtime | 2 / 2 | permissive |
 | urllib3 | 2.8.0 | runtime | 2 / 2 | permissive |
 | uvicorn | 0.52.4 | runtime | 2 / 2 | permissive |
-| worker-mcp | 0.3.0 | runtime | 1 / 1 | permissive |
+| worker-mcp | 0.4.0 | runtime | 1 / 1 | permissive |
 <!-- /generated-inventory -->
 
 ## Notice evidence (generated)

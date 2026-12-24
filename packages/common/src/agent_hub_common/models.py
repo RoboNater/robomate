@@ -56,7 +56,8 @@ class WorkflowPolicy(BaseModel):
     max_task_lease_min: PositiveNumber = 120
     # Minutes without agent activity before the hub reports a stall (#144).
     stall_after_min: PositiveNumber = 20
-    # Absolute eligible inactivity before asking the operator (#272); 0 disables it.
+    # Absolute eligible inactivity before asking the operator (#272). Omitted
+    # derives stall_after_min + 10 (#924); an explicit 0 disables it.
     stall_action_after_min: Annotated[int | float, Field(ge=0, allow_inf_nan=False)] = 0
     # Bounded pre-release closeout collection window (#386): omitted
     # `request_closeout_reports` timeout uses this run policy value.
@@ -68,6 +69,14 @@ class WorkflowPolicy(BaseModel):
 
     @model_validator(mode="after")
     def ordered_stall_thresholds(self) -> Self:
+        if "stall_action_after_min" not in self.model_fields_set:
+            # #924: omitted derives stall_after_min + 10. Bypass __setattr__
+            # so the derived value stays out of model_fields_set: omitted
+            # must remain distinguishable from an explicit 0/value when a
+            # later merge (submit overrides) changes stall_after_min alone
+            # and derivation runs again. Persisting a new run's derived
+            # value is the store's job (_validated_workflow_policy).
+            self.__dict__["stall_action_after_min"] = self.stall_after_min + 10
         if self.stall_action_after_min and self.stall_action_after_min <= self.stall_after_min:
             raise ValueError("stall_action_after_min must be 0 or greater than stall_after_min")
         return self

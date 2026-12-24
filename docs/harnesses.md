@@ -18,11 +18,15 @@ listed below. Scripted fixture runs exercise the certifier itself.
 | OpenCode | 2.4.2 | Native Windows | Headless standalone | Filesystem tool token-directory deny, shell boundary guide-only | MVP | Unverified | [Native Windows measurement](https://github.com/RoboNater/robomate/issues/711) |
 | AntiGravity CLI | 1.2.7 | See investigation | CLI | Early bridge observation. Current launcher token boundary is guide-only. | MVP | Unverified | [Early investigation](harness-investigation-opencode-antigravity.md) |
 | AntiGravity CLI | 1.5.25 | Linux | Headless | `antigravity-linux-skip-permissions-v1`: skip-permissions, guide-only token read boundary | MVP | **Certified** (3/3, 2026-12-07) | [gitlab-box evidence](evidence/m3-certify-antigravity-1.5.25.md) |
-| Devin CLI | 3000.11.3 | Native Windows | CLI | Dangerous mode, guide-only token read boundary | MVP if certified | Unverified | [Devin CLI investigation](harness-investigation-devin-cli.md) |
-| Devin Local | Unverified | Unverified | Desktop | Unverified; shared CLI install | MVP if certified | Unverified | [Devin Local investigation](harness-investigation-devin-cli.md) |
-| Cline | Unverified | Unverified | IDE | Unverified | MVP if certified | Unverified | [M3 certification plan](development/implementation-plan-mvp-m3.md#certification-and-tiers) |
+| Devin CLI | 3000.18.2 | Linux | CLI | `devin-linux-dangerous-v1`: dangerous mode, guide-only token read boundary | MVP if certified | Unverified (1 of 3 attempts passed, 2026-12-22) | [Devin evidence](evidence/m3-certify-devin-3000.18.2.md) |
+| Devin CLI | 3000.11.3 | Native Windows | CLI | Dangerous mode, guide-only token read boundary | MVP if certified | Unverified (join and stop checks only) | [Devin evidence](evidence/m3-certify-devin-3000.18.2.md) |
+| Devin Local | Desktop 3.18.2 | Native Windows | Desktop | `devin-local-windows-v1`: default permission mode with robomate MCP allowed for the session, guide-only token read boundary; shared CLI install | MVP if certified | Unverified (1 attempt, 2026-12-23: all checks passed, then recorded as failed on scratch cleanup) | [Devin Local evidence](evidence/m3-certify-devin-local-3.18.2.md) |
+| Cline | 4.1.30 | Native Windows | IDE | `cline-windows-autoapprove-v1`: auto-approve for workspace reads and edits, commands and MCP, guide-only token read boundary | MVP if certified | Unverified (1 live attempt, 2026-12-23: failed when Cline's loop guard ended the turn) | [Cline evidence](evidence/m3-certify-cline-4.1.30.md) |
 | Devin Cloud | Unverified | Cloud | Cloud | Unverified | Post-MVP | Unverified | [MVP tiers](mvp-spec.md#94-tiers) |
 | RooMote | Unverified | Cloud | Cloud | Unverified | Post-MVP | Unverified | [MVP tiers](mvp-spec.md#94-tiers) |
+
+A [real run with an OpenCode orchestrator](evidence/m3-non-claude-20261223_ab5c6fd0.md)
+completed on the joined path. It isn't a certification attempt.
 
 ## Run a certification attempt
 
@@ -45,7 +49,12 @@ uses a synthetic file. Apply the same selected rule to it as to the hub token
 directory, keeping the bridge's token read and telemetry write available.
 Use `--gitlab-host` for a configured host other than `gitlab.com`.
 For Devin Local, use `--mode desktop --frontend-version <version>` and start
-Devin Local with the shared install.
+Devin Local with the shared install, from an environment that has the printed
+variables. Close its window within 30 seconds of the release, or the scratch
+cleanup fails the attempt.
+Cline gives its MCP servers only a few environment variables. After the install
+audit, put the printed variables in the robomate entry's `env` and the scratch
+worktree in its `cwd`, and restore the entry after the attempt.
 
 The command prints the scratch worktree and environment for the MCP server.
 Start the selected harness in that worktree, apply the exact grant profile

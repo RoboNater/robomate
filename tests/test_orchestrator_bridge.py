@@ -1,6 +1,7 @@
 """The bridge preserves tool schemas and survives an orchestrator restart."""
 
 import asyncio
+import hashlib
 import json
 import os
 import sqlite3
@@ -1184,3 +1185,64 @@ async def test_orchestrator_bridge_pages_make_one_guide_download(
             assert guide_gets[2][3] == guide_gets[0][3]
         finally:
             await bridge.close()
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_orchestrator_bridge_guide_telemetry_names_role_and_page(
+    app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#927: orchestrator page fetches and failures name the role and page."""
+
+    from agent_hub.guides import guide_response
+
+    guides = Path(__file__).resolve().parents[1] / "guides"
+    telemetry_path = tmp_path / "alice-bridge.jsonl"
+    monkeypatch.setenv("HUB_TELEMETRY_LOG", str(telemetry_path))
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        bridge = OrchestratorBridge(cwd=tmp_path, http_client=http)
+        server = create_orchestrator_mcp(bridge)
+        try:
+            await _call(server, "join", name="alice", role="orchestrator")
+            pages = 0
+            while True:
+                pages += 1
+                result = await _call(server, "get_role_guide", role="orchestrator", page=pages)
+                header = result["result"].split("\n", 1)[0]
+                if pages >= int(header.split("/")[1]):
+                    break
+            with pytest.raises(ToolError, match=r'get_role_guide\(role="orchestrator", page=1\)'):
+                await _call(server, "get_role_guide", role="implementer", page=1)
+        finally:
+            await bridge.close()
+
+    rows = [
+        json.loads(line)
+        for line in telemetry_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    guide_calls = [
+        row
+        for row in rows
+        if row.get("event") == "tool_call" and row.get("tool") == "get_role_guide"
+    ]
+    successes = [row for row in guide_calls if row.get("phase") == "success"]
+    expected = hashlib.sha256(
+        bytes(guide_response(guides, "orchestrator", forge="github").body)
+    ).hexdigest()
+    assert [row.get("role") for row in successes] == ["orchestrator"] * pages
+    assert [row.get("page") for row in successes] == list(range(1, pages + 1))
+    assert {row.get("guide_sha256") for row in successes} == {expected}
+    error = next(row for row in guide_calls if row.get("phase") == "error")
+    assert error.get("role") == "implementer" and error.get("page") == 1
+    assert all(
+        "role" not in row and "page" not in row
+        for row in rows
+        if row.get("event") == "tool_call" and row.get("tool") != "get_role_guide"
+    )

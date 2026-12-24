@@ -144,6 +144,10 @@ trusted. Claude Code uses a named project approval and honors existing denies.
 `--with-rules` adds a scoped instruction to use the MCP join tool when asked.
 For the Cline IDE, open Configure MCP Servers and set
 `CLINE_MCP_SETTINGS_PATH` to the absolute path of the file the IDE opens.
+Cline 4.x uses `~/.cline/data/settings/cline_mcp_settings.json` by default.
+It ignores the entry's `autoApprove` list, so turn on MCP in Cline's own
+auto-approve settings. If several VS Code profiles have Cline, keep them on one
+version, or the installer refuses.
 Run the installer on that extension host.
 
 An entry written before the uv tool install can still launch robomate through a
@@ -358,8 +362,7 @@ Set workflow policy in the user, repository or hub configuration layer, or pass 
 Before starting, run `robomate install <harness>` for each team harness.
 The joined launcher checks the user-level entry for presence and checks
 the client timeout and bridge budget for headless long-hold profiles. Denise
-runs with MCP servers disabled. The launcher's Devin check reports a warning
-and continues.
+runs with MCP servers disabled.
 
 
 `scripts/start-run.py` (#268) starts the hub of a fresh checkout, the three agents' worktrees, the submitted work and Alice, Bob and
@@ -415,6 +418,8 @@ workspace_setup = "auto"
 post_run_mode = "off"
 # Charlie is the default; use "fresh" if Charlie uses Codex.
 post_run_agent = "charlie"
+# Seconds post-run waits for the team launchers to exit before refusing (0: no wait).
+post_run_launcher_wait_s = 120
 
 [policy]
 merge_method = "squash"
@@ -437,10 +442,26 @@ existing clone is reused only if its origin is `repository`; a live hub of
 that clone is reused and left running, and a hub with a live or queued run is
 refused. Each headless agent's launcher captures output in
 `<run_dir>/logs/<agent>.log` (view or follow it with
-`python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`). The
-interactive commands printed with `auto_start = false` append launcher
-diagnostics to that file while the harness output stays on the terminal. Both
-modes use `sessions/<agent>.jsonl` and `sessions/<agent>-bridge.jsonl` for
+`python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`). With
+`auto_start = false`, `start-run.py` writes one editable script per agent under
+`<run_dir>/launch/` (`alice`, `bob`, `charlie`) and prints one short line per
+script. Running a script starts the same interactive launcher from the checkout
+with start-run's environment (dropping `ROBOMATE_HUB_URL` and `ROBOMATE_TOKEN*`);
+the command is a list with one argument per line, so a line can be replaced,
+removed or commented out, and extra arguments to the script are appended to the
+command. The script returns the launcher's exit code. On Windows the default
+`launch_scripts = "powershell"` writes `<name>.ps1` plus a `<name>.cmd` wrapper
+(run the `.cmd` from cmd or PowerShell; it invokes
+`powershell -NoProfile -ExecutionPolicy Bypass -File` so the default execution
+policy allows it); `launch_scripts = "bash"` (`--launch-scripts bash`) writes
+`.sh` scripts for MSYS2/Git Bash, converting the Windows `PATH` to POSIX form
+(`cygpath -up` with a POSIX fallback) before launching the command. POSIX hosts
+always write `.sh`.
+`launch/README.txt` has one line per generated script. A later start-run
+regenerates the scripts, keeping an edited file as `<file>.bak` and saying so.
+Interactive commands also append launcher diagnostics to the agent log while
+harness output stays on the terminal. Both modes use
+`sessions/<agent>.jsonl` and `sessions/<agent>-bridge.jsonl` for
 [session and bridge evidence](development/agent-recovery.md#starting-under-the-launcher).
 The hub launcher's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
 appends its whole-line output to the same agent log, using the log directory
@@ -490,13 +511,43 @@ hyphenated names such as `--post-run-agent fresh`. The settings belong to
 | `post_run_prompt_file` | Optional UTF-8 template path, relative to the config file in TOML or the current directory on the command line. |
 | `post_run_lessons_issue`, `post_run_nits_issue`, `post_run_live_validation_issue` | Optional issue references. Empty values omit those checks. |
 | `post_run_timeout_s` | Review limit in seconds. The default `0` uses the launcher's one-hour limit. |
+| `post_run_launcher_wait_s` | Maximum seconds post-run waits for the team launchers' locks to clear before refusing (default `120`). `0` refuses immediately. |
 
 Auto mode runs the review after the launchers exit and the hub started by
-`start-run.py` stops. Interactive mode runs the same review and then opens
-`ask post-run` in the same terminal; Ctrl-C at that prompt leaves the saved
-report and prints the command to reopen it. Ctrl-C during the run skips the
-review. A failed or refused review leaves the run's exit code intact and
-prints the retry command; interactive mode does not open the follow-up.
+`start-run.py` stops. `start-run.py` passes `post_run_launcher_wait_s` to
+post-run and includes it in the generated
+`<run_dir>/launch/post-run` script (`.ps1` + `.cmd` on Windows, `.sh` on POSIX
+or `launch_scripts = "bash"`); the short retry line prints that script's path.
+The script reproduces start-run's own post-run call: the same argv (including
+the configured `--launcher-wait-s`), `cwd = <checkout>`, and start-run's
+environment without `ROBOMATE_HUB_URL` or `ROBOMATE_TOKEN*`. When the wait is
+non-zero, the log says how long post-run will wait. With `auto_start = false`,
+`start-run.py` did not start the launchers, so post-run waits up to that limit
+for their locks to clear and prints which agents still hold them. Every
+post-run failure or skip writes the retry script and prints its path. Interactive
+mode runs the same review and then opens `ask post-run` in the same terminal;
+Ctrl-C at that prompt leaves the saved report and writes/prints the
+`<run_dir>/launch/follow-up` script that reproduces the follow-up call. Ctrl-C
+during the run skips the review. A failed or refused review leaves the run's
+exit code intact and prints the post-run script path; interactive mode does not
+open the follow-up. The full command stays in the script and in
+`logs/start-run.log` for reference; `launch/README.txt` lists one line per
+script.
+
+`start-run.py` also skips the automatic review — in both `auto` and
+`interactive` mode — when it reused a hub it did not start, because it does
+not stop hubs it did not start and a review needs a terminal workflow whose
+team launchers have exited. The same skip (with its own message) applies to a
+restarted operator-owned hub, an escalated workflow, and another workflow
+pending at shutdown. To retry by hand after a reused hub: wait until that hub
+has shut down (`robomate down` in its owning checkout, or it stops itself)
+and the selected workflow is `done` or `abandoned` with the team launchers
+exited, then run the retry command `start-run.py` printed — it carries the
+same `post_run_*` settings and `--launcher-wait-s` — or the canonical manual
+command given in [the review's own section](development/agent-recovery.md#post-run-review).
+The hub may be stopped for this; a manual run refuses at once while a team
+launcher still holds its lock unless you pass `--launcher-wait-s SECONDS`
+(#1024).
 
 ### Asking an agent after the run
 
@@ -525,6 +576,45 @@ so you can ask it to file the issues it proposed. If the record is missing or
 has no conversation ID, the command refuses and names the next step (rerun
 `post-run`, or `ask <agent> <ID>`); see
 [Following up with a review](development/agent-recovery.md#following-up-with-a-review).
+
+#### Post-run review sessions: where they live and cleaning up
+
+Since PR #930 (#913), a post-run review's harness session is persisted on disk —
+a fresh Claude Code review takes the launcher's exact session ID without
+`--no-session-persistence`, a saved Claude Code review resumes with
+`--fork-session`, Codex `exec` runs without `--ephemeral`, and an OpenCode
+review is a normal persisted session — which is what lets `ask post-run`
+reopen it. `post-run/record.json` records the conversation ID and its
+`conversation_source` (`saved`, `launcher` or `harness`; `null` with a
+`conversation_note` when the harness printed no ID, so there is nothing to
+reopen until a rerun records one).
+
+The session lives in the harness's own store, **not** with the review's
+report: `<state>/runs/<run_id>/post-run/` holds only `report.md`, `prompt.md`
+and `record.json` (each rerun in a `rerun-*` subdirectory), and
+`<state>/sessions/<agent>.jsonl` is robomate's launcher evidence for the team
+agents, not the reviewer's transcript. By harness:
+
+| Harness | Where the persisted session lives |
+| --- | --- |
+| Claude Code | `$CLAUDE_CONFIG_DIR/projects/*/<conversation_id>.jsonl` (default `~/.claude/projects/...`) |
+| Codex | a rollout under `$CODEX_HOME/sessions` (default `~/.codex/sessions`); find the thread with `codex resume` in the workdir |
+| OpenCode | the store `opencode session list` reads in the workdir (by default under `$XDG_DATA_HOME/opencode`, default `~/.local/share/opencode`) |
+
+No robomate command deletes these sessions: `robomate clean` (see
+[Clean up](#clean-up)) removes the hub's agent worktrees, local agent branches
+and recorded temp areas and keeps durable hub state and run reports, and it
+does not reach a harness profile. To clean up after a review: finish any
+follow-up first, then delete that one conversation from the harness's own
+store — the transcript or rollout for the ID in `record.json`, identified
+through the harness's session list, never a whole profile — and, when the
+report itself is no longer wanted, the run's `post-run/` directory (deleting
+`record.json` makes `ask post-run` refuse with its no-record next step). Check
+`conversation_source` before deleting: a `saved` review resumed a team agent's
+own conversation (Claude Code forks it), so that transcript may still be the
+one `ask <agent>` or resume needs. Until cleaned up, these transcripts
+persist in your user profile and grow with each review; there is no automatic
+purge.
 
 Hub tools are switched off for the conversation, so ask Bob to read the
 closeout reports from `<state>/runs/<run_id>/closeout/` (the report prints the
@@ -693,7 +783,8 @@ Key run options
 | `allow_closed_issue` | Default `false`. An issue run reads the issue from the forge before anything starts, prints its number and title, and refuses a closed issue or an open one a merged change request already closes. Warnings also name a run directory or hub name with a different `i<N>`. Set `true` (`--allow-closed-issue`) to start anyway; an unreadable forge only warns. |
 | `alice_*`, `bob_*`, `charlie_*` harness, model, effort | Passed to `agent-launcher.py start`. The run TOML's `<agent>_model` and `<agent>_effort` hold only the starting model and effort; mid-run switches use `agent-launcher.py resume <agent> --model <id> [--effort <level>]` (after stopping any running supervisor), which updates both harness flags and `HUB_MODEL`/`HUB_EFFORT`/`HUB_PROVIDER` and records the new values in the session log for later plain resumes. Names and roles stay fixed: Alice orchestrator, Bob implementer, Charlie reviewer. |
 | `denise_settings_from`, `denise_*` | Defaults to Bob's settings. Choose Alice, Bob, Charlie or `none`; `none` requires an explicit `denise_harness`. Model and effort inherit only when the harness matches. Empty overrides select the harness defaults when changing harnesses. Effective settings and the log directory are saved to `runs/<run_id>/denise/settings.json`; the doctor command is printed once the team joins and again in the final report. `denise_clean_login = true` (`--denise-clean-login`) requests a separate login for Claude Code, Codex, or OpenCode 2.x. `denise_no_warning_on_shared_credentials = true` (`--denise-no-warning-on-shared-credentials`) skips the OpenCode 2.x sharing prompt. AntiGravity can reuse the OS keyring. See [Consulting Denise](#consulting-denise-about-a-run). |
-| `auto_start` | `false` prints each agent's `agent-launcher.py start ... --interactive` command, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
+| `auto_start` | `false` writes editable interactive launch scripts under `<run_dir>/launch/` and prints one short line per agent, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
+| `launch_scripts` | Windows script flavour for generated launch and retry scripts: `powershell` (default; `.ps1` plus a `.cmd` wrapper) or `bash` (`.sh` for MSYS2/Git Bash; `--launch-scripts bash`). POSIX hosts always write `.sh`. |
 | `allow_unsandboxed` | Linux only, default `[]` (repeatable CLI `--allow-unsandboxed AGENT`). Names the agent(s) (`alice`, `bob`, `charlie`) allowed to continue if sandbox preflight fails; other agents keep the refusal. Still runs the verifier, prints a loud warning at startup and in the final report, records the override in the session log, and includes `--allow-unsandboxed` in printed resume hints only for the named agent(s). See [Ubuntu 24.04 host setup](#ubuntu-2404-host-setup). |
 | `pytest_workers` | Sets the agents' `PYTEST_XDIST_AUTO_NUM_WORKERS`; 0 clears an inherited value. |
 | `workspace_setup` | Shell command run in each agent worktree before launch, with its isolated cache and temporary directory. `"auto"` (the default, also used when the key is absent or empty) runs `uv sync --locked --all-packages --dev --compile-bytecode` when the worktree has a `uv.lock` at its root and does nothing otherwise, so targets that are not uv projects start untouched. `"none"` (compared case-insensitively, ignoring surrounding whitespace) disables setup; any other string is run as given. On manual resume it runs again if `.venv` is missing, keeping the setting the start recorded (an explicit `"none"` stays off). A failure stops that agent’s launcher and prints the output; during `start-run` startup, a launcher failure aborts the team and stops the hub, as with other preflight failures. Setup time counts against `join_window_s` (120 seconds by default); a cold sync on a slow link is best given a larger window. Setup output appears on failure. |
@@ -797,6 +888,7 @@ hub token directory) to the harness settings used for the session:
 {
   "sandbox": {
     "enabled": true,
+    "allowUnsandboxedCommands": false,
     "failIfUnavailable": true,
     "network": {
       "allowedDomains": ["github.com", "api.github.com"]
@@ -808,6 +900,10 @@ hub token directory) to the harness settings used for the session:
   }
 }
 ```
+
+`allowUnsandboxedCommands: false` forbids `dangerouslyDisableSandbox`, so a
+sandboxed agent cannot reach the host's SSH keys by bypassing the sandbox
+(#936); fetch forge state over HTTPS inside the sandbox instead.
 
 No filesystem write grant is needed for a linked worktree: Claude Code makes
 the common directory writable and protects `config` and `hooks/` itself.
@@ -1365,4 +1461,7 @@ prints every path it removes.
 Clean never removes the current directory, a worktree holding hub state or
 credentials, another hub's worktree, a worktree locked for another reason, or a
 remote branch. It keeps durable hub state and run reports.
-Workspaces, cleanup and hub lifecycle commands are operator actions.
+Workspaces, cleanup and hub lifecycle commands are operator actions. Clean
+also does not remove a post-run review's persisted harness session, which
+lives in that harness's own store rather than in hub state; see
+[Post-run review sessions: where they live and cleaning up](#post-run-review-sessions-where-they-live-and-cleaning-up).

@@ -89,6 +89,15 @@ pause, by design. The first sweep after a store is created has no baseline,
 so it never records one. To lose a silent worker after an earlier sweep,
 advance in steps shorter than `lost_after_s` and sweep after each.
 
+A served hub, one whose app lifespan runs, also sweeps in the background every
+`sweep_interval_s` of real time, and with `frozen_clock` installed it judges
+liveness in frozen time. A background pass can then land between an `advance`
+and the heartbeat that covers it, and lose a worker the test meant to keep.
+Park the loop (`sweep_interval_s=3600.0`, as the `settings` fixture does) and
+sweep explicitly where the test checks liveness. Also keep the longest advance
+since a worker's last heartbeat, counting the advance before its next one,
+shorter than `lost_after_s` (#1115).
+
 ### Holds use real time
 
 `HubStore._wait_for`, which times `await_assignment`, `ask_orchestrator` and
@@ -242,6 +251,15 @@ its bound: `LIVENESS_S`, never a fixed budget (#372).
   reproduction without a soak loop, and the companion `assert` fails loudly if a
   constant change ever makes the pinned base stop exercising the rounding edge
   (#397 / PR #405).
+- **Scope fake `asyncio.sleep` hooks to the caller, not the delay value (#1048).**
+  A test that drives `WorkerHubClient._heartbeat_loop` by patching
+  `worker_client.asyncio.sleep` must intercept only calls made directly by
+  `_heartbeat_loop`, never by matching `delay == heartbeat_s`. Any HTTP retry
+  backoff in `_request_with_retry` (including during shutdown `detach()` or a
+  heartbeat's own retry inside `worker-heartbeat-<agent>`) also calls
+  `worker_client.asyncio.sleep`, so a delay-equality hook deadlocks whenever a
+  retry delay equals `heartbeat_s`. Use `HeartbeatTimer` in
+  [`tests/timing.py`](../../tests/timing.py).
 
 ## In CI and review
 

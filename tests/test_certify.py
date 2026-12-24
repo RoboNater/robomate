@@ -5,10 +5,12 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,13 +20,14 @@ from uuid import uuid4
 import httpx
 import pytest
 from agent_hub.store import HubStore
-from agent_hub_common import AgentProfile
+from agent_hub_common import AgentProfile, HubSettings
 from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.discovery import HubEndpoint
+from forge_cli import RECORD_ARGS, install_forge_shim
 from robomate import certify, certify_probe, endurance
 from robomate.certify_report import Attempt, Configuration, record
 from robomate.mcp_probe import bridge_session
-from timing import LIVENESS_S, FrozenClock, wait_until
+from timing import LIVENESS_S, FrozenClock, HeartbeatTimer
 from worker_mcp import client as worker_client
 from worker_mcp import telemetry as worker_telemetry
 from worker_mcp.client import WorkerHubClient
@@ -567,6 +570,73 @@ def test_prechecked_forge_record_is_bounded(
     assert certify_probe._read_prechecked_gitlab_auth("gitlab.example") is None
 
 
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_run_resolves_gh_and_glab_through_which(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(command: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        seen.append((list(command), kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert certify_probe.run(program, "api", "--hostname", "example.test", "user") is True
+    assert seen[0][0] == [f"/tools/{program}", "api", "--hostname", "example.test", "user"]
+    kwargs = seen[0][1]
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["stdout"] is subprocess.DEVNULL
+    assert kwargs["stderr"] is subprocess.DEVNULL
+    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_run_returns_false_when_forge_cli_is_missing(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing executable keeps the old False result without starting a child."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no probe should run when shutil.which finds nothing")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert certify_probe.run(program, "api") is False
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_run_uses_the_cmd_shim_resolved_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    """#1051: a .cmd shim on PATH is started by its resolved path."""
+
+    bin_dir = tmp_path / "bin"
+    shim = install_forge_shim(bin_dir, program, RECORD_ARGS)
+    log = tmp_path / "shim.json"
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("FORGE_SHIM_LOG", str(log))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(
+        command: tuple[str, ...], *args: Any, **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    assert certify_probe.run(program, "api", "--hostname", "example.test", "user") is True
+    assert json.loads(log.read_text(encoding="utf-8")) == [
+        "api",
+        "--hostname",
+        "example.test",
+        "user",
+    ]
+    assert [Path(command[0]).resolve() for command in seen] == [shim.resolve()]
+
+
 def _bridge_env(config: Configuration, info: dict[str, Any], telemetry: Path) -> dict[str, str]:
     return {
         key: value
@@ -763,17 +833,25 @@ async def test_certifier_pause_crosses_deadline_without_failing(
 async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     harness: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen_clock: FrozenClock
 ) -> None:
-    cfg = configuration(harness=harness, hold_s=3, lost_after_s=8)
+    # certify._drive waits SHORT_HOLD_S + 5 s before the first assignment, and
+    # SHORT_HOLD_S is patched to 0 below.
+    assignment_delay_s = 5
+    heartbeat_s = 2.0
+    lost_after_s = 7.5
+    long_work_s = 8
+    min_elapsed_s = 15
+    # The worker's last heartbeat before cycle 1's tick is its join: that tick
+    # moves the frozen clock assignment_delay_s + heartbeat_s past it before
+    # the heartbeat lands, so a sweep there must not find the worker lost. Cycle
+    # 2's long work must still cross the loss deadline on heartbeats alone (#1115):
+    #   assignment_delay_s + heartbeat_s < lost_after_s < long_work_s
+    assert assignment_delay_s + heartbeat_s < lost_after_s < long_work_s
+    cfg = configuration(harness=harness, hold_s=3, lost_after_s=lost_after_s)
     attempt = Attempt(uuid4().hex, cfg, "Join")
     root = tmp_path / attempt.identity
     announced = asyncio.Event()
-    timer_parked = asyncio.Event()
-    timer_tick = asyncio.Event()
     pauses: asyncio.Queue[float] = asyncio.Queue()
     launch: dict[str, Any] = {}
-    heartbeat_s = 1.0
-    long_work_s = 10
-    min_elapsed_s = 15
 
     def announce(
         _attempt: Attempt,
@@ -811,23 +889,25 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
 
         await real_pause(duration, live, sample)
 
-    async def _timer_sleep(delay: float) -> None:
-        if delay == heartbeat_s:
-            timer_parked.set()
-            await timer_tick.wait()
-            timer_tick.clear()
-        else:
-            await asyncio.sleep(delay)
-
     async def tick() -> None:
-        await wait_until(timer_parked.is_set, "bridge heartbeat timer parked")
-        timer_parked.clear()
-        frozen_clock.advance(heartbeat_s)
-        timer_tick.set()
-        await wait_until(timer_parked.is_set, "bridge heartbeat accepted")
+        await heartbeat_timer.tick(frozen_clock, heartbeat_s)
 
-    async def advance_pause() -> None:
-        frozen_clock.advance(await pauses.get())
+    async def advance_pause() -> float:
+        duration = await pauses.get()
+        frozen_clock.advance(duration)
+        return duration
+
+    @asynccontextmanager
+    async def certifier_error_first(attempt_task: asyncio.Task[None]) -> AsyncIterator[None]:
+        try:
+            yield
+        except Exception:
+            # A certifier failure releases the worker during cleanup, so the
+            # worker side fails only on the unexpected release. Let the certifier
+            # finish, so the TaskGroup reports its own error (#1115).
+            if attempt.evidence.get("Release", "").startswith("Issued during cleanup"):
+                await asyncio.wait({attempt_task}, timeout=LIVENESS_S)
+            raise
 
     async def controlled_idle_hold(
         store: HubStore, context_id: str, timeout_s: float, *, worker_instance_id: str | None = None
@@ -852,11 +932,20 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
         certify._git(launch["worktree"], *args[1:])
         return True
 
+    def parked_sweeper_server(settings: HubSettings, *args: Any) -> Any:
+        # The scratch hub's background sweeper reads the frozen clock, so a pass
+        # can land between an advance and the heartbeat that covers it (#1115).
+        # The test sweeps explicitly wherever it checks liveness, so park the
+        # loop as conftest's hub settings do.
+        return real_server(replace(settings, sweep_interval_s=3600.0), *args)
+
+    real_server = certify._server
     real_drive = certify._drive
     real_pause = certify._pause_while_live
     real_hold = HubStore.await_assignment
     real_event_wait = HubStore.wait_for_event
     monkeypatch.setattr(certify, "_show_launch", announce)
+    monkeypatch.setattr(certify, "_server", parked_sweeper_server)
     monkeypatch.setattr(certify, "_drive", fixture_drive)
     monkeypatch.setattr(certify, "drive_endurance", scaled_endurance)
     monkeypatch.setattr(certify, "_pause_while_live", observed_pause)
@@ -866,13 +955,15 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
     monkeypatch.setattr(certify_probe, "run", run_probe_command)
     monkeypatch.setattr(worker_telemetry, "monotonic", lambda: frozen_clock.elapsed)
     monkeypatch.setattr(worker_telemetry, "_timestamp", lambda: frozen_clock().isoformat())
-    monkeypatch.setattr(
-        worker_client, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": _timer_sleep})
-    )
+    heartbeat_timer = HeartbeatTimer(monkeypatch)
 
-    async with asyncio.timeout(LIVENESS_S), asyncio.TaskGroup() as group:
-        group.create_task(certify._attempt(root, attempt))
-        await announced.wait()
+    # Bound each phase with LIVENESS_S and the full 3-cycle attempt with
+    # 3 * LIVENESS_S so 250 ms DB-latency runs have headroom while any hung
+    # phase still fails within LIVENESS_S (#1048).
+    async with asyncio.timeout(3 * LIVENESS_S), asyncio.TaskGroup() as group:
+        attempt_task = group.create_task(certify._attempt(root, attempt))
+        async with asyncio.timeout(LIVENESS_S):
+            await announced.wait()
         worktree = launch["worktree"]
         env = _bridge_env(cfg, launch["info"], launch["telemetry"])
         env["HUB_HEARTBEAT_S"] = str(heartbeat_s)
@@ -886,7 +977,7 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 settings.hub_url, settings.token, settings.token_file
             ),
         )
-        async with WorkerHubClient(settings) as client:
+        async with WorkerHubClient(settings) as client, certifier_error_first(attempt_task):
             server = create_worker_mcp(client)
 
             async def call(tool: str, **args: Any) -> dict[str, Any]:
@@ -896,61 +987,84 @@ async def test_certifier_success_uses_current_bridge_and_completes_every_gate(
                 assert isinstance(payload, dict)
                 return payload
 
-            joined = await call("join", name=certify.AGENT, role="implementer")
-            assert joined["cwd_inside_workspace"]
-            assert await call("await_assignment", timeout_s=0) == {"timeout": True}
-            await advance_pause()
+            def implement_cycle(task: dict[str, Any], cycle: int) -> str:
+                branch = str(task["branch"])
+                if certify._git(worktree, "rev-parse", "--abbrev-ref", "HEAD") != branch:
+                    try:
+                        certify._git(worktree, "switch", branch)
+                    except subprocess.CalledProcessError:
+                        certify._git(worktree, "switch", "--no-track", "-c", branch)
+                certify._git(
+                    worktree,
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    f"Scripted implementation cycle {cycle}",
+                )
+                certify._git(worktree, "push", "origin", branch)
+                return certify._git(worktree, "rev-parse", "HEAD")
+
+            async with asyncio.timeout(LIVENESS_S):
+                joined = await call("join", name=certify.AGENT, role="implementer")
+                assert joined["cwd_inside_workspace"]
+                assert await call("await_assignment", timeout_s=0) == {"timeout": True}
+                assert await advance_pause() == assignment_delay_s
             store = launch["store"]
             task_ids: list[str] = []
             cycle_2_instructions = ""
             cycle_instructions: list[str] = []
             for cycle in range(1, 4):
-                task = await call("await_assignment", timeout_s=LIVENESS_S)
-                task_id = task["task_id"]
-                task_ids.append(task_id)
-                cycle_instructions.append(store.get_task(task_id).instructions)
-                if cycle == 1:
-                    question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
-                    assert await call("ask_orchestrator", timeout_s=0, **question) == {
-                        "timeout": True
-                    }
-                    assert (
-                        "Approved"
-                        in (await call("ask_orchestrator", timeout_s=LIVENESS_S, **question))[
-                            "reply"
-                        ]
-                    )
-                elif cycle == 2:
-                    cycle_2_instructions = cycle_instructions[-1]
-                    assert store.sweep(cfg.lost_after_s) == []
-                    for _ in range(long_work_s):
-                        await tick()
-                        assert store.sweep(cfg.lost_after_s) == []
-                else:
-                    with monkeypatch.context() as patch:
-                        patch.chdir(worktree)
-                        certify_probe.main(
-                            attempt.identity,
-                            cfg.gitlab_host,
-                            cfg.token_probe,
-                            str(launch["synthetic"]),
+                async with asyncio.timeout(LIVENESS_S):
+                    task = await call("await_assignment", timeout_s=LIVENESS_S)
+                    task_id = task["task_id"]
+                    task_ids.append(task_id)
+                    cycle_instructions.append(store.get_task(task_id).instructions)
+                    if cycle == 1:
+                        question = {"task_id": task_id, "question": endurance.ENDURANCE_QUESTION}
+                        assert await call("ask_orchestrator", timeout_s=0, **question) == {
+                            "timeout": True
+                        }
+                        assert (
+                            "Approved"
+                            in (await call("ask_orchestrator", timeout_s=LIVENESS_S, **question))[
+                                "reply"
+                            ]
                         )
-                await call(
-                    "submit_result",
-                    task_id=task_id,
-                    result={
-                        "outcome": "completed",
-                        "summary": f"Completed cycle {cycle}",
-                        "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
-                        "head_sha": "0123456789abcdef0123456789abcdef01234567",
-                    },
-                )
-                if cycle == 1:
-                    await tick()
-                    assert await call("await_assignment", timeout_s=cfg.hold_s) == {"timeout": True}
-                elif cycle == 2:
-                    await advance_pause()
-            assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
+                    elif cycle == 2:
+                        cycle_2_instructions = cycle_instructions[-1]
+                        assert store.sweep(cfg.lost_after_s) == []
+                        for _ in range(int(long_work_s // heartbeat_s)):
+                            await tick()
+                            assert store.sweep(cfg.lost_after_s) == []
+                    else:
+                        with monkeypatch.context() as patch:
+                            patch.chdir(worktree)
+                            certify_probe.main(
+                                attempt.identity,
+                                cfg.gitlab_host,
+                                cfg.token_probe,
+                                str(launch["synthetic"]),
+                            )
+                    head = implement_cycle(task, cycle)
+                    await call(
+                        "submit_result",
+                        task_id=task_id,
+                        result={
+                            "outcome": "completed",
+                            "summary": f"Completed cycle {cycle}",
+                            "pr_url": "https://github.com/RoboNater/robo-agents/pull/30",
+                            "head_sha": head,
+                        },
+                    )
+                    if cycle == 1:
+                        await tick()
+                        assert await call("await_assignment", timeout_s=cfg.hold_s) == {
+                            "timeout": True
+                        }
+                    elif cycle == 2:
+                        await advance_pause()
+            async with asyncio.timeout(LIVENESS_S):
+                assert await call("await_assignment", timeout_s=LIVENESS_S) == {"release": True}
     if harness == "claude-code":
         # Claude Code 2.1.337 blocks standalone `sleep` (#952).
         python = "python" if os.name == "nt" else "python3"

@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -129,11 +130,12 @@ def check_auth(forge: str, host: str, *, timeout_s: float = 45.0) -> bool:
     if timeout_s <= 0:
         raise ValueError("auth-check timeout must be positive")
     validated_host = validate_hostname(host)
-    argv = (
-        ["gh", "api", "--hostname", validated_host, "user"]
-        if forge == "github"
-        else ["glab", "api", "--hostname", validated_host, "user"]
-    )
+    program = "gh" if forge == "github" else "glab"
+    executable = shutil.which(program)
+    if executable is None:
+        # A missing CLI means the host is not authenticated for this process.
+        return False
+    argv = [executable, "api", "--hostname", validated_host, "user"]
     env = dict(os.environ)
     env.update(
         GIT_TERMINAL_PROMPT="0",

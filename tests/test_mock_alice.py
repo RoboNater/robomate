@@ -21,8 +21,7 @@ from agent_hub_common.discovery import DiscoveryError, local_hub
 from conftest import BASE_URL, TOKEN, closed_port_url, record_local_hub
 from mcp import ClientSession
 from robomate import endurance
-from timing import LIVENESS_S, FrozenClock, wait_until
-from worker_mcp import client as worker_client
+from timing import LIVENESS_S, FrozenClock, HeartbeatTimer
 from worker_mcp.client import WorkerHubClient
 from worker_mcp.config import WorkerSettings
 
@@ -362,9 +361,12 @@ async def test_mock_alice_drives_worker_through_full_task(
             # 5. Submit result
             res = await worker.submit_result(
                 task_id,
-                "completed",
-                "Feature implemented and tested",
-                artifacts=[{"name": "pr", "url": "https://github.com/repo/pull/1"}],
+                {
+                    "outcome": "completed",
+                    "summary": "Feature implemented and tested",
+                    "pr_url": "https://github.com/repo/pull/1",
+                    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+                },
             )
             assert res["status"] == "completed"
 
@@ -398,7 +400,11 @@ async def test_mock_alice_drives_worker_through_full_task(
 
         assert alice_res["task_id"] is not None
         assert store.get_state()["workflow"]["status"] == WorkflowStatus.ACTIVE.value
-        assert store.get_state()["workflow"]["policy"] == {"max_task_lease_min": 45}
+        # #924: a new run also persists the derived stall_action_after_min.
+        assert store.get_state()["workflow"]["policy"] == {
+            "max_task_lease_min": 45,
+            "stall_action_after_min": 30,
+        }
         with database(store.path) as connection:
             decisions = connection.execute("SELECT * FROM decision ORDER BY id").fetchall()
             assert any("Assigned task" in d["summary"] for d in decisions)
@@ -444,28 +450,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
     store: HubStore = app.state.store
     frozen_clock.install(store)
 
-    heartbeat_waiting = asyncio.Event()
-    heartbeat_tick = asyncio.Event()
-
-    async def heartbeat_sleep(delay: float) -> None:
-        # Patch only the worker module's asyncio reference. The hub's sweeper
-        # and hold timeouts keep their ordinary event-loop scheduling.
-        # The hook recognises the heartbeat only by its delay. Safe because no
-        # retry backoff in worker_mcp.client can equal ENDURANCE_HEARTBEAT_S
-        # with this test's backoff_factor_s and max_retries. If those settings
-        # change so that one could, that retry sleep would park waiting for a
-        # heartbeat tick and the test would hang until LIVENESS_S — never a
-        # false pass.
-        if delay != ENDURANCE_HEARTBEAT_S:
-            await asyncio.sleep(delay)
-            return
-        heartbeat_waiting.set()
-        await heartbeat_tick.wait()
-        heartbeat_tick.clear()
-
-    monkeypatch.setattr(
-        worker_client, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": heartbeat_sleep})
-    )
+    heartbeat_timer = HeartbeatTimer(monkeypatch)
     worker_settings = WorkerSettings(
         hub_url=BASE_URL,
         token=TOKEN,
@@ -543,15 +528,7 @@ async def test_mock_alice_drives_scaled_endurance_scenario(
                         assert store.sweep(ENDURANCE_LOST_AFTER_S) == []
                         until = frozen_clock.elapsed + ENDURANCE_LONG_WORK_S
                         while frozen_clock.elapsed < until:
-                            await wait_until(heartbeat_waiting.is_set, "heartbeat timer is parked")
-                            heartbeat_waiting.clear()
-                            frozen_clock.advance(ENDURANCE_HEARTBEAT_S)
-                            heartbeat_tick.set()
-                            # The next sleep starts only after the heartbeat
-                            # request has finished, even on a loaded host.
-                            await wait_until(
-                                heartbeat_waiting.is_set, "heartbeat tick has finished"
-                            )
+                            await heartbeat_timer.tick(frozen_clock, ENDURANCE_HEARTBEAT_S)
                             assert store.sweep(ENDURANCE_LOST_AFTER_S) == []
 
                     await worker.submit_result(

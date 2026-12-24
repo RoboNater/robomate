@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import ctypes
 import io
+import itertools
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 
 from agent_hub_common.agent_dirs import agent_dir_mode
 from agent_hub_common.launch_env import harness_path
+from agent_hub_common.stdio import strip_terminal_sequences
 from opencode_headless import OpenCodeConfigError as OpenCodeConfigError
 
 if TYPE_CHECKING:
@@ -65,6 +67,8 @@ DEFAULT_READ_RETRY_DELAY_S = 2.0
 HUB_TIMEOUT_S = 10.0
 # How long, after the harness exits, its remaining output may take to arrive.
 RELAY_GRACE_S = 0.5
+#: How much of the harness's last output a terminal stop row may quote (#1069).
+HARNESS_REASON_MAX_CHARS = 300
 # How long a terminated harness child has to exit before it is killed.
 CHILD_KILL_AFTER_S = 10.0
 HARNESS_GROUP_ENV = "ROBOMATE_HARNESS_GROUP"
@@ -240,10 +244,14 @@ _OPENCODE_ID = re.compile(r'"sessionI[Dd]"\s*:\s*"(ses_[A-Za-z0-9]+)"')
 _AGY_ID = re.compile(
     r'"(?:conversation_?[iI][dD]|conversationID|session_?[iI][dD]|sessionID)"\s*:\s*"([^"\s]{6,128})"'
 )
-# Unverified until a live run (#224): Devin's print output has no documented
-# format, and a hub tool result relayed there can carry robomate's own
-# session_id, so only the top level of its ATIF export is trusted.
+# Devin's print output is the reply text alone, and a hub tool result relayed
+# there can carry robomate's own session_id, so only the top level of its ATIF
+# export and its own session list are trusted (#663, measured on 3000.18.2).
 _DEVIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,127}")
+#: One ``devin list`` read, and how often and how many times a launch repeats it.
+DEVIN_LIST_TIMEOUT_S = 10.0
+DEVIN_CAPTURE_POLL_S = 2.0
+DEVIN_CAPTURE_POLLS = 30
 
 
 class Stop(Exception):
@@ -262,6 +270,37 @@ class Launch:
 
 
 ProviderSignature = tuple[str, int, str, str | None, bool]
+
+
+def clean_harness_line(line: str) -> str | None:
+    """One harness output line as a quoted reason: terminal-safe, one line, bounded (#1069)."""
+
+    text = re.sub(r"\s+", " ", strip_terminal_sequences(line)).strip()
+    if not text:
+        return None
+    if len(text) > HARNESS_REASON_MAX_CHARS:
+        text = text[: HARNESS_REASON_MAX_CHARS - 3] + "..."
+    return text
+
+
+#: Routine JSON lifecycle events that carry no harness reason (#1069 r1-2):
+#: a ``step_finish`` after OpenCode's cancelled-input line must not replace it.
+HARNESS_LIFECYCLE_EVENT_TYPES = frozenset(
+    {"step_start", "step_finish", "thread.started", "turn.started", "turn.completed"}
+)
+
+
+def is_harness_lifecycle_line(line: str) -> bool:
+    """Whether ``line`` is a routine harness lifecycle event, not a reason."""
+
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return False
+    kind = event.get("type") if isinstance(event, dict) else None
+    # Only a string type can match; an unhashable JSON value (r2-1) is output,
+    # and testing it against the frozenset would raise and end the relay.
+    return isinstance(kind, str) and kind in HARNESS_LIFECYCLE_EVENT_TYPES
 
 
 def provider_error(line: str, provider: str) -> tuple[str | None, ProviderSignature | None] | None:
@@ -411,6 +450,55 @@ def exported_conversation(base: list[str]) -> str | None:
         return None
     found = export.get("session_id") if isinstance(export, dict) else None
     return found if isinstance(found, str) and _DEVIN_ID.fullmatch(found) else None
+
+
+def devin_sessions(
+    argv: list[str], cwd: str | Path, environment: Mapping[str, str]
+) -> set[str] | None:
+    """The sessions Devin itself lists for ``cwd``, or ``None`` when it cannot say (#663).
+
+    ``argv`` is a Devin launch; the words before its first flag are the program.
+    """
+
+    program = list(itertools.takewhile(lambda word: not word.startswith("-"), argv))
+    try:
+        listed = subprocess.run(
+            [*program, "list", "--format", "json"],
+            cwd=cwd,
+            env=dict(environment),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=DEVIN_LIST_TIMEOUT_S,
+            check=True,
+        )
+        rows = json.loads(listed.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    here = Path(cwd).resolve()
+    return {
+        row["id"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and _DEVIN_ID.fullmatch(row["id"])
+        and isinstance(row.get("working_directory"), str)
+        and Path(row["working_directory"]).resolve() == here
+    }
+
+
+def devin_conversation(
+    before: set[str] | None, argv: list[str], cwd: str | Path, environment: Mapping[str, str]
+) -> str | None:
+    """The one session created in ``cwd`` since ``before``; anything else is no capture."""
+
+    if before is None:
+        return None
+    created = (devin_sessions(argv, cwd, environment) or set()) - before
+    return created.pop() if len(created) == 1 else None
 
 
 def log_session(path: Path, **fields: object) -> None:
@@ -568,6 +656,8 @@ class Launcher:
         self.resumes = 0
         self.resume_deadline: float | None = None
         self.provider_observation: list[tuple[str | None, ProviderSignature | None]] | None = None
+        self.last_harness_output: str | None = None
+        """The last relayed harness output line, cleaned (#1069)."""
         self.stop_noted = False
 
     def resume_name(self) -> str:
@@ -770,6 +860,8 @@ class Launcher:
                 trace = PermissionTrace(trace_path, launch_id)
             except OSError:
                 say("permission trace creation failed; local permission observation unavailable")
+        devin_capture = self.harness == "devin" and self.conversation is None
+        devin_before = devin_sessions(argv, cwd, environment) if devin_capture else None
         if os.name != "nt":
             environment[HARNESS_GROUP_ENV] = launch_id
         self.stopped_tree = {}
@@ -813,6 +905,16 @@ class Launcher:
         # shell) cannot hold recovery up after the harness itself exits.
         observation: list[tuple[str | None, ProviderSignature | None]] = []
         self.provider_observation = None
+        self.last_harness_output = None
+        child_exited = threading.Event()
+        watcher: threading.Thread | None = None
+        if devin_before is not None:
+            watcher = threading.Thread(
+                target=self.watch_devin_sessions,
+                args=(devin_before, argv, cwd, environment, child_exited),
+                daemon=True,
+            )
+            watcher.start()
         relay = threading.Thread(
             target=self.relay, args=(self.child.stdout, observation), daemon=True
         )
@@ -882,13 +984,46 @@ class Launcher:
         relay.join(RELAY_GRACE_S)
         if not relay.is_alive():
             self.provider_observation = list(observation)
+        child_exited.set()
+        if watcher is not None:
+            watcher.join(DEVIN_LIST_TIMEOUT_S)
         if self.conversation is None and self.harness == "devin":
-            found = exported_conversation(self.base)
+            # Devin writes its export only when a turn ends, so a stopped or
+            # crashed turn is found in its session list instead (#663).
+            found = exported_conversation(self.base) or devin_conversation(
+                devin_before, argv, cwd, environment
+            )
             if found is not None:
-                self.conversation = found
-                self.log("conversation")
-                say(f"conversation {found}")
+                self.record_conversation(found)
         return code
+
+    def record_conversation(self, found: str) -> None:
+        self.conversation = found
+        self.log("conversation")
+        with contextlib.suppress(OSError, UnicodeError):
+            say(f"conversation {found}")
+
+    def watch_devin_sessions(
+        self,
+        before: set[str],
+        argv: list[str],
+        cwd: Path,
+        environment: Mapping[str, str],
+        child_exited: threading.Event,
+    ) -> None:
+        """Record a new Devin session while its first turn runs (#663).
+
+        The turn of a joined agent lasts the whole run, and the ID must
+        outlive a launcher that is killed with it.
+        """
+
+        for _ in range(DEVIN_CAPTURE_POLLS):
+            if child_exited.wait(DEVIN_CAPTURE_POLL_S):
+                return
+            found = devin_conversation(before, argv, cwd, environment)
+            if found is not None:
+                self.record_conversation(found)
+                return
 
     def relay(
         self,
@@ -923,6 +1058,9 @@ class Launcher:
             run_log = getattr(getattr(self, "args", None), "run_log", None)
             if run_log is not None:
                 run_log.write(line)
+            cleaned = clean_harness_line(line)
+            if cleaned is not None and not is_harness_lifecycle_line(line):
+                self.last_harness_output = cleaned
             if self.harness == "opencode":
                 provider = "unknown"
                 if "--model" in self.base[:-1]:
@@ -935,10 +1073,7 @@ class Launcher:
             if self.conversation is None:
                 found = conversation_in(self.harness, line)
                 if found is not None:
-                    self.conversation = found
-                    self.log("conversation")
-                    with contextlib.suppress(OSError, UnicodeError):
-                        say(f"conversation {found}")
+                    self.record_conversation(found)
 
     def stop_child(self, *, wait: bool) -> None:
         """Terminate this launcher's own harness child, killing it after 10 s.
@@ -1068,6 +1203,55 @@ class Launcher:
             self.log_interrupted_exit(code)
             self.last_exit_code = None
 
+    def harness_reason(self, exit_code: int | None = None) -> str | None:
+        """The harness's own reason for a nonzero exit, when one is available (#1069).
+
+        A single structured provider signature wins; otherwise the harness's
+        last output line is quoted. A clean exit has no reason to surface.
+        """
+
+        code = exit_code if exit_code is not None else self.last_exit_code
+        if not code:
+            return None
+        signatures = {
+            signature for _, signature in (self.provider_observation or []) if signature is not None
+        }
+        if len(signatures) == 1:
+            _provider, status, kind, detail, _retryable = next(iter(signatures))
+            # The accepted HTTP 400 code is any string, so the structured
+            # reason gets the same one-line cleaning and bound (r1-1).
+            return clean_harness_line(
+                " ".join(part for part in (f"provider error {status} {kind}", detail) if part)
+            )
+        return self.last_harness_output
+
+    def terminal_harness_fields(self, exit_code: int | None = None) -> dict[str, object]:
+        """Stop-row fields distinguishing the hub outcome from the harness exit (#1069)."""
+
+        code = exit_code if exit_code is not None else self.last_exit_code
+        if code is None:
+            return {}
+        fields: dict[str, object] = {"harness_exit_code": code}
+        reason = self.harness_reason(code)
+        if reason is not None:
+            fields["harness_reason"] = reason
+        return fields
+
+    def terminal_harness_note(
+        self, exit_code: int | None = None, harness_reason: str | None = None
+    ) -> str:
+        """The operator sentence for a nonzero harness exit at a terminal outcome (#1069)."""
+
+        code = exit_code if exit_code is not None else self.last_exit_code
+        if not code:
+            return ""
+        reason = harness_reason if harness_reason is not None else self.harness_reason(code)
+        detail = f" ({reason})" if reason else ""
+        return (
+            f" The harness exited {code}{detail}; that nonzero harness exit is preserved "
+            "separately and does not change the hub outcome above."
+        )
+
     def resumable(self, exit_code: int, resumes: int) -> str:
         """Read the pinned hub and return "done" or "resume"; stop for anything else."""
 
@@ -1082,9 +1266,20 @@ class Launcher:
             )
         status = workflow["status"]
         if terminal_for_launcher(workflow):
-            self.log("stop", reason=status, workflow_status=status, resumes=resumes)
+            self.log(
+                "stop",
+                reason=status,
+                workflow_status=status,
+                resumes=resumes,
+                **self.terminal_harness_fields(exit_code),
+            )
             say(f"workflow {status} after {resumes} automatic resume(s)")
-            self.announce_stop(status, workflow)
+            self.announce_stop(
+                status,
+                workflow,
+                harness_exit_code=exit_code,
+                harness_reason=self.harness_reason(exit_code),
+            )
             return "done"
         if self.conversation is None:
             raise Stop(
@@ -1117,7 +1312,14 @@ class Launcher:
         """Return False if a worker was released while waiting for its predecessor."""
         return True
 
-    def stopped_note(self, reason: str, workflow: dict[str, Any] | None) -> str | None:
+    def stopped_note(
+        self,
+        reason: str,
+        workflow: dict[str, Any] | None,
+        *,
+        harness_exit_code: int | None = None,
+        harness_reason: str | None = None,
+    ) -> str | None:
         """What the operator should do now that supervision has ended (per workflow)."""
         return None
 
@@ -1125,11 +1327,24 @@ class Launcher:
         """Whether a different live workflow means the pinned one ended (#660)."""
         return False
 
-    def announce_stop(self, reason: str, workflow: dict[str, Any] | None) -> None:
+    def announce_stop(
+        self,
+        reason: str,
+        workflow: dict[str, Any] | None,
+        *,
+        harness_exit_code: int | None = None,
+        harness_reason: str | None = None,
+    ) -> None:
         """Print the stop/relaunch guidance once for a terminal outcome."""
         if self.stop_noted:
             return
-        note = self.stopped_note(reason, workflow)
+        if harness_exit_code is None:
+            harness_exit_code = self.last_exit_code
+            if harness_exit_code is not None and harness_reason is None:
+                harness_reason = self.harness_reason(harness_exit_code)
+        note = self.stopped_note(
+            reason, workflow, harness_exit_code=harness_exit_code, harness_reason=harness_reason
+        )
         if note:
             self.stop_noted = True
             say(note)

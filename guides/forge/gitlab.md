@@ -48,7 +48,13 @@ both POSIX shells and PowerShell.
   ```
   Read `.state`, `.merged_at`, `.sha` and the head pipeline status. Use this
   read before a report states whether the change request is open or merged, or
-  what its checks show, and give the time of the read.
+  what its checks show, and give the time of the read. The same
+  live-verification rule covers every other forge-state claim a closeout
+  report or disposition makes: before stating whether a remote branch exists,
+  use the branch-existence read below; before stating whether a follow-up
+  issue has been filed, its state, or its URL, use the issue-state read below.
+  Verify at write time, never infer from a remembered guide rule, and record
+  the read and the time of the read where the claim is made.
 - **Create merge request** (implementer; `glab mr create --help` on the
   minimum 1.36.0 has no description-from-file flag, which was added in
   1.131.0, so create through the REST API with the same `@file` form the
@@ -69,6 +75,59 @@ both POSIX shells and PowerShell.
   SHA from GitLab before submitting results. That read can lag a push by a few
   seconds, like the GitHub read: if it does not match the SHA you pushed,
   re-read it before reporting.
+- **Fetch a merge-request head inside a sandbox** (reviewer, implementer):
+  a sandbox can hide the host's SSH keys, so fetch the source branch over
+  HTTPS, which needs no SSH key:
+  ```sh
+  git fetch https://<host>/<project>.git <source_branch>
+  ```
+  Then `git switch --detach FETCH_HEAD` and confirm `git rev-parse HEAD`
+  equals the `.sha` from the **Verify MR head SHA** read above before
+  relying on the checkout. Never retry the SSH fetch unsandboxed; the
+  bypass is forbidden (#936).
+- **Fetch the default branch inside a sandbox** (implementer, reviewer,
+  orchestrator): initial pickup has no merge-request ref to fetch, so when
+  SSH keys are hidden fetch the default branch over HTTPS instead:
+  ```sh
+  git fetch https://<host>/<project>.git <default-branch>
+  ```
+  `FETCH_HEAD` is then the refreshed starting ref: confirm it equals the
+  `.commit.id` of the access-confirmed branch read below for
+  `<default-branch>`, then branch from it
+  (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
+- **Check whether a remote branch exists**:
+  ```sh
+  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>
+  ```
+  Use this branch-existence read before a closeout report or disposition
+  states whether a remote branch exists; record the read, what it showed, and
+  the time of the read where the claim is made.
+  URL-encode `/` as `%2F` in the branch parameter too: robomate's generated
+  branch names contain slashes, so branch `feature/example-branch` is read
+  as `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`.
+  A response naming that branch means it exists. A 404-like result does not
+  by itself prove absence (it can reflect missing access): first make the
+  same branch read, with the same credentials, for a branch known to exist
+  (the default branch). Only when that known-good read succeeds and this
+  read reports the branch not found is the branch absent. Remember the
+  version caveat above: a 404 may appear in the response body even when
+  `glab api` exits 0, so check the body before treating the read as a
+  success or as absent. Any other result is unverified, not absent.
+
+## Follow-up issues
+
+- **Read an issue's current state** (closeout report):
+  ```sh
+  glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>
+  ```
+  Read `.state` and `.web_url` from the response (checking the response body
+  as well as the exit status, per the version caveat above). Use this issue
+  read before a closeout report or disposition states whether a follow-up
+  issue has been filed or is still open, what state it is in, or its URL;
+  record the read, what it showed, and the time of the read where the claim is
+  made. A claim that a follow-up issue has not been filed is a forge-state
+  claim too: verify it with this read rather than inferring it from an earlier
+  pass that had not filed it yet.
 
 ## Discussions and reviews
 

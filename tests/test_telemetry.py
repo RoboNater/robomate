@@ -177,6 +177,67 @@ def test_a_served_guide_result_carries_the_full_text_digest(tmp_path: Path) -> N
     assert second["guide_sha256"] == expected
 
 
+def test_guide_tool_call_carries_validated_role_and_page(tmp_path: Path) -> None:
+    """#927: finish_tool records validated role and page for get_role_guide only."""
+
+    path = tmp_path / "worker.jsonl"
+    telemetry = TelemetryLog(path, agent="bob", worker_instance_id="worker-1")
+
+    call_id, started = telemetry.start_tool("get_role_guide")
+    telemetry.finish_tool(
+        "get_role_guide",
+        call_id,
+        started,
+        result=guide_text("# Implementer\n"),
+        arguments={"role": "  implementer  ", "page": 2, "force": False},
+    )
+    call_id, started = telemetry.start_tool("get_role_guide")
+    telemetry.finish_tool(
+        "get_role_guide",
+        call_id,
+        started,
+        result=guide_text("# Implementer\n"),
+        arguments={"role": "implementer", "page": None},
+    )
+    call_id, started = telemetry.start_tool("get_role_guide")
+    telemetry.finish_tool(
+        "get_role_guide",
+        call_id,
+        started,
+        error=FileNotFoundError("missing guide"),
+        arguments={"role": "denise", "page": 1},
+    )
+    call_id, started = telemetry.start_tool("get_role_guide")
+    telemetry.finish_tool(
+        "get_role_guide",
+        call_id,
+        started,
+        error=ValueError("invalid role"),
+        arguments={"role": "Not A Slug", "page": True},
+    )
+    call_id, started = telemetry.start_tool("assign_task")
+    telemetry.finish_tool(
+        "assign_task",
+        call_id,
+        started,
+        result={"ok": True},
+        arguments={"role": "implementer", "page": 1},
+    )
+
+    finishes = [
+        record
+        for record in _records(path)
+        if record.get("event") == "tool_call" and record.get("phase") in {"success", "error"}
+    ]
+    paged, unpaged, failed, invalid, other = finishes
+    assert paged.get("role") == "implementer" and paged.get("page") == 2
+    assert unpaged.get("role") == "implementer" and "page" not in unpaged
+    assert failed.get("phase") == "error"
+    assert failed.get("role") == "denise" and failed.get("page") == 1
+    assert "role" not in invalid and "page" not in invalid
+    assert "role" not in other and "page" not in other
+
+
 async def test_exchanges_are_charged_only_to_the_call_in_progress() -> None:
     attempts = 0
 

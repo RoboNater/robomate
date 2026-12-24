@@ -6,7 +6,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import subprocess
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict, replace
@@ -18,6 +20,7 @@ import httpx
 from agent_hub_common import (
     AGENT_HEADER,
     SCHEMA_VERSION,
+    SHA_HEX_40_RE,
     UNKNOWN,
     AgentProfile,
     CloseoutResult,
@@ -51,11 +54,16 @@ from .config import WorkerSettings
 from .guide_pages import unchanged_guide_text
 from .install_probe import source_identity
 from .orchestrator import OrchestratorBridge
-from .telemetry import GuideText, TelemetryLog, count_http_exchange, count_http_retry
+from .telemetry import (
+    ROLE_SLUG_RE,
+    GuideText,
+    TelemetryLog,
+    count_http_exchange,
+    count_http_retry,
+)
 
 logger = logging.getLogger(__name__)
 
-ROLE_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
 #: #511: an unbound bridge must fail closed, not enumerate the machine's hubs
@@ -70,6 +78,79 @@ HUB_OVERRIDE_MESSAGE = (
     "join(hub={hub}) names a different hub from the one this bridge's launcher "
     "selected; do not override it — report blocked"
 )
+
+# Local git probes answer at once; a hung child must fail fast rather than hold
+# submit_result (same bound and stdin rule as discovery's git helper, #65/#301).
+_GIT_CHECK_TIMEOUT_S = 10.0
+
+
+def _git_probe(
+    workspace: Path, *args: str, env: Mapping[str, str] | None = None
+) -> tuple[int | None, str, str]:
+    """Run one read-only git command; return (returncode, stdout, stderr).
+
+    `returncode` is `None` when git could not be run at all (start error or
+    timeout), which the workspace guard must not mistake for a non-Git folder.
+    `env` carries per-client Git overrides (for example a synthetic fixture's
+    `GIT_CEILING_DIRECTORIES`) without changing the process environment.
+    """
+
+    process_env = {**os.environ, **(dict(env) if env else {}), "LC_ALL": "C"}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(workspace), *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=_GIT_CHECK_TIMEOUT_S,
+            check=False,
+            env=process_env,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", f"git timed out after {_GIT_CHECK_TIMEOUT_S:g} s"
+    except OSError as exc:
+        return None, "", str(exc)
+    return (
+        proc.returncode,
+        proc.stdout.decode("utf-8", errors="replace").strip(),
+        proc.stderr.decode("utf-8", errors="replace").strip(),
+    )
+
+
+def _git_environment(settings_environ: Mapping[str, str] | None) -> dict[str, str] | None:
+    """Per-client Git env overrides carried in WorkerSettings.environ."""
+
+    ceiling = (settings_environ or {}).get("GIT_CEILING_DIRECTORIES")
+    return {"GIT_CEILING_DIRECTORIES": ceiling} if ceiling is not None else None
+
+
+def _workspace_has_git_metadata(workspace: Path, env: Mapping[str, str] | None = None) -> bool:
+    """Whether the workspace or an ancestor before GIT_CEILING_DIRECTORIES has `.git`."""
+
+    effective_env = {**os.environ, **(dict(env) if env else {})}
+    ceilings: set[Path] = set()
+    for raw in effective_env.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep):
+        if raw:
+            with suppress(OSError):
+                ceilings.add(Path(raw).resolve())
+    try:
+        current = workspace.resolve()
+    except OSError:
+        return True
+    for index, directory in enumerate((current, *current.parents)):
+        try:
+            resolved = directory.resolve()
+        except OSError:
+            return True
+        if index > 0 and resolved in ceilings:
+            return False
+        try:
+            os.lstat(directory / ".git")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return False
 
 
 class WorkerProtocolError(Exception):
@@ -123,8 +204,19 @@ class WorkerHubClient:
             },
         )
         self.current_task_id: str | None = None
+        # Resolved workspace from the join response (#949 r1-1): explicit
+        # HUB_WORKSPACE clones, hub worktrees and bridge cwd all land here.
+        self.workspace_path: Path | None = None
+        # Assigned branch per held task (#949): carried by await_assignment and
+        # the join reattached_task, and checked by submit_result.
+        self._task_branches: dict[str, str] = {}
         self._last_redelivered_task_id: str | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
+        # #1068: set when the hub releases this worker (await_assignment
+        # returns release). The timer stops then, even if this MCP process
+        # stays alive in an open terminal; a fresh join clears it and
+        # restarts the timer release stopped.
+        self._released: bool = False
         # Active pending question (question_text, message_id) per task (§4.1)
         self._pending_questions: dict[str, tuple[str, str]] = {}
         # Active pending result (result_dict, operation_id) per task (§ 4.1)
@@ -236,6 +328,14 @@ class WorkerHubClient:
 
         if self.context_id is None:
             raise RuntimeError("Worker has not joined yet; call join first")
+        if self._released and not detach:
+            # #1068: after release this instance sends no more (periodic)
+            # heartbeats — a fresh join clears the flag. Report the ignored
+            # ack a stale instance receives, without contacting the hub.
+            # The one-shot shutdown detach at close is exempt: it is this
+            # bridge's last word (#115), not a timer heartbeat, and the hub
+            # accounting replay counts it.
+            return False
         metadata: dict[str, Any] = {
             MetaKeys.KIND: "heartbeat",
             MetaKeys.AGENT: self.settings.agent_name,
@@ -951,6 +1051,13 @@ class WorkerHubClient:
         self.context_id = context_id
         self.standing_role = standing_role
         self._joined = True
+        # #1068: a fresh check-in after release may heartbeat again, so
+        # restart the timer release stopped. A first join needs no restart:
+        # __aenter__ already started it when this bridge has one.
+        rejoining = self._released
+        self._released = False
+        if rejoining:
+            self.start_heartbeat()
         # #852: the durable record of the negotiated wait profile. It names all
         # four fields and records whether the status warning condition holds, so
         # a post-run review can find a degraded join; an explicit join without a
@@ -965,6 +1072,9 @@ class WorkerHubClient:
         reattached_task = res_meta.get(MetaKeys.REATTACHED_TASK)
         if isinstance(reattached_task, dict) and reattached_task.get("task_id"):
             self.current_task_id = str(reattached_task["task_id"])
+            branch = reattached_task.get("branch")
+            if isinstance(branch, str) and branch:
+                self._task_branches[self.current_task_id] = branch
         else:
             reattached_task = None
             self.current_task_id = None
@@ -1024,6 +1134,7 @@ class WorkerHubClient:
             if isinstance(hub_workspace_path, str) and hub_workspace_path
             else str(resolved_workspace_path)
         )
+        self.workspace_path = Path(final_workspace_path)
         final_workspace_id = (
             str(hub_workspace_id)
             if isinstance(hub_workspace_id, str) and hub_workspace_id
@@ -1054,10 +1165,10 @@ class WorkerHubClient:
             "next_call": "await_assignment",
             "turn_instruction": (
                 # Kept in sync with the standard-library launcher by test_worker_tools.
-                "Call await_assignment next. Every reply must contain a tool call until "
-                "await_assignment returns release: true. If you wait for CI or other work, "
-                "wait in the foreground. Do not end your turn until await_assignment returns "
-                "release: true."
+                "Call await_assignment without timeout_s next. Every reply must contain "
+                "a tool call until await_assignment returns release: true. If you wait for CI "
+                "or other work, wait in the foreground. Do not end your turn until "
+                "await_assignment returns release: true."
             ),
             "agent": clean_name,
             "role": standing_role.value,
@@ -1316,6 +1427,12 @@ class WorkerHubClient:
                 "instructions": "".join(part.get("text", "") for part in result.get("parts", [])),
             }
         if metadata.get(MetaKeys.RELEASE) is True:
+            # #1068: stop the process-level timer now. An interactive
+            # terminal (and this MCP process) may stay open long after
+            # release; without this it heartbeats — and logs transport
+            # errors once the hub is gone — indefinitely.
+            self._released = True
+            await self.stop_heartbeat()
             return {"release": True}
         if metadata.get(MetaKeys.TIMEOUT) is True:
             return {"timeout": True}
@@ -1359,6 +1476,8 @@ class WorkerHubClient:
         branch = metadata.get(MetaKeys.BRANCH)
         if isinstance(branch, str) and branch:
             assignment["branch"] = branch
+            if assignment["task_id"]:
+                self._task_branches[assignment["task_id"]] = branch
         context = metadata.get(MetaKeys.CLOSEOUT_CONTEXT)
         if isinstance(context, dict):
             assignment["closeout_context"] = context
@@ -1511,6 +1630,126 @@ class WorkerHubClient:
 
         return {"reply": reply_text}
 
+    def _check_completed_result_workspace(self, task_id: str, result_dict: dict[str, Any]) -> None:
+        """Refuse a completed implementer/rebase result that disagrees with the workspace (#949).
+
+        Generic for any target repository. Skips a workspace that is not a git
+        checkout, and a result without SHAs (non-completed or another role).
+        """
+
+        if result_dict.get("outcome") != "completed":
+            return
+        try:
+            ImplementerResult.model_validate(result_dict)
+        except ValueError:
+            try:
+                RebaseResult.model_validate(result_dict)
+            except ValueError:
+                # Not a valid completed ImplementerResult/RebaseResult: the hub
+                # owns schema refusal; do not preempt its message.
+                return
+        head_sha = result_dict.get("head_sha")
+        if not isinstance(head_sha, str) or not SHA_HEX_40_RE.fullmatch(head_sha):
+            return
+        commits = result_dict.get("commits")
+        commit_entries = commits if isinstance(commits, list) else []
+
+        workspace = (
+            self.workspace_path or self.settings.workspace or self.settings.cwd or Path.cwd()
+        )
+        git_env = _git_environment(self.settings.environ)
+
+        def git(*args: str) -> tuple[bool, str]:
+            code, out, error = _git_probe(workspace, *args, env=git_env)
+            if code is None:
+                raise ValueError(
+                    f"could not inspect the workspace with `git {' '.join(args)}`: {error}; "
+                    "check the repository and retry"
+                )
+            return code == 0, out
+
+        code, inside, detail = _git_probe(
+            workspace, "rev-parse", "--is-inside-work-tree", env=git_env
+        )
+        if code is None:
+            raise ValueError(
+                "could not inspect the workspace with `git rev-parse --is-inside-work-tree`: "
+                f"{detail}; check the repository and retry"
+            )
+        if code != 0:
+            has_metadata = _workspace_has_git_metadata(workspace, env=git_env)
+            if "not a git repository" in detail.lower() and not has_metadata:
+                return
+            hint = (
+                " Git metadata is present; check the repository and retry."
+                if has_metadata
+                else " Check the repository and retry."
+            )
+            raise ValueError(
+                "could not inspect the workspace with `git rev-parse --is-inside-work-tree`: "
+                f"{detail or f'exit {code}'};{hint}"
+            )
+        if inside != "true":
+            return
+
+        head = head_sha.lower()
+        ok, _ = git("cat-file", "-e", f"{head}^{{commit}}")
+        if not ok:
+            raise ValueError(
+                f"head_sha {head_sha} is not a commit in this workspace "
+                f"(git cat-file -e {head_sha}^{{commit}} failed); push your commits and "
+                "report the full 40-character SHA from `git rev-parse HEAD`"
+            )
+        for index, commit in enumerate(commit_entries):
+            if not isinstance(commit, str):
+                continue
+            commit_sha = commit.lower()
+            ok, _ = git("cat-file", "-e", f"{commit_sha}^{{commit}}")
+            if not ok:
+                raise ValueError(
+                    f"commits[{index}] {commit} is not a commit in this workspace "
+                    f"(git cat-file -e {commit}^{{commit}} failed); list only full commit SHAs "
+                    "from the pushed branch history"
+                )
+            ok, _ = git("merge-base", "--is-ancestor", commit_sha, head)
+            if not ok:
+                raise ValueError(
+                    f"commits[{index}] {commit} is not an ancestor of head_sha {head_sha}; "
+                    "list only commits in the pushed branch history ending at head_sha"
+                )
+
+        ok, actual_head = git("rev-parse", "HEAD")
+        if not ok or actual_head.lower() != head:
+            actual = actual_head if ok and actual_head else "no commit"
+            raise ValueError(
+                f"head_sha {head_sha} is not git rev-parse HEAD ({actual}); commit and push "
+                "the work, then report the full SHA from `git rev-parse HEAD`"
+            )
+
+        branch = self._task_branches.get(task_id)
+        if branch:
+            ref = f"refs/remotes/origin/{branch}"
+            ok, remote = git("rev-parse", "--verify", ref)
+            if not ok or remote.lower() != head:
+                detail = f"{ref} is {remote}" if ok else f"{ref} does not exist"
+                raise ValueError(
+                    f"head_sha {head_sha} is not the pushed head of `{branch}` ({detail}); "
+                    f"push with `git push origin {branch}`, then report `git rev-parse HEAD`"
+                )
+
+        ok, status = git("status", "--porcelain", "--untracked-files=no")
+        if not ok:
+            raise ValueError(
+                "could not check the workspace with `git status --porcelain "
+                "--untracked-files=no`; check the repository and retry"
+            )
+        if status:
+            raise ValueError(
+                "the workspace has uncommitted changes to tracked files "
+                "(`git status --porcelain --untracked-files=no` is not empty); commit and "
+                "push them, then report `git rev-parse HEAD`"
+            )
+
     async def submit_result(
         self,
         task_id: str,
@@ -1547,13 +1786,14 @@ class WorkerHubClient:
                 for art in artifacts:
                     if isinstance(art, dict) and "url" in art:
                         result_dict["pr_url"] = art["url"]
-                        result_dict["head_sha"] = "0" * 40
         else:
             raise TypeError(
                 "result must be ImplementerResult, ReviewerResult, RebaseResult, "
                 "CloseoutResult, dict, or str, "
                 f"got {type(result)}"
             )
+
+        self._check_completed_result_workspace(task_id, result_dict)
 
         outcome = result_dict.get("outcome")
         verdict = result_dict.get("verdict")

@@ -50,6 +50,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -198,15 +199,30 @@ class ReplayGate:
         )
 
 
-def _free_port() -> int:
-    """A five-digit loopback port so the URL length is fixed across runs."""
+_FIVE_DIGIT_PORT_MIN = 10000
+_FIVE_DIGIT_PORT_MAX = 65535
+_PORT_PROBE_ATTEMPTS = 100
 
-    for _ in range(100):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = int(probe.getsockname()[1])
-        if 10000 <= port <= 65535:
-            return port
+
+def _free_port() -> int:
+    """A five-digit loopback port so the URL length is fixed across runs.
+
+    Draws explicit random ports in 10000-65535 (via ``SystemRandom``) and
+    probe-binds each instead of calling ``bind(0)``: on Windows hosts whose
+    dynamic port range starts below 10000, ``bind(0)`` hands out sequential
+    four-digit ports until the allocator wraps (#1106). Any ``OSError`` from an
+    in-use or Windows-excluded port rejects that candidate and tries another.
+    """
+
+    draw = random.SystemRandom()
+    for _ in range(_PORT_PROBE_ATTEMPTS):
+        port = draw.randint(_FIVE_DIGIT_PORT_MIN, _FIVE_DIGIT_PORT_MAX)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
     raise RuntimeError("could not allocate a five-digit loopback port")
 
 

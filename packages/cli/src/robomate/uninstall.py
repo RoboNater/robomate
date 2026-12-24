@@ -10,11 +10,14 @@ from typing import Any
 from worker_mcp.install_probe import source_identity
 
 from .install import (
+    _ALWAYS_ON,
+    _ALWAYS_ON_HARNESSES,
     _RULE_END,
     _RULE_START,
     _backup_root,
     _command,
     _config_conflict,
+    _flat_cline_entry,
     _legacy_source,
     _names,
     _pinned_executable,
@@ -109,14 +112,19 @@ def _claude_approval_paths(scope: str, project: Path | None) -> list[Path]:
     return [project / ".claude/settings.local.json", project / ".claude/settings.json"]
 
 
-def _rule_target(
+def _rule_targets(
     harness: str, scope: str, project: Path | None, config_paths: list[Path]
-) -> Path | None:
+) -> list[Path]:
     if harness == "cline":
-        return _rule_path(harness, Path.home(), project, scope) if scope == "user" else None
-    if not config_paths:
-        return None
-    return _rule_path(harness, config_paths[0], project, scope)
+        base = Path.home() if scope == "user" else None
+    else:
+        base = config_paths[0] if config_paths else None
+    path = _rule_path(harness, base, project, scope) if base else None
+    targets = [path] if path else []
+    if path and harness == "devin" and scope == "user":
+        # Earlier installs wrote the rule here, where Devin doesn't read it.
+        targets.append(path.parent / "rules/robomate.md")
+    return targets
 
 
 def _remove_rule_block(text: str, harness: str, filename: str) -> str | None:
@@ -141,10 +149,9 @@ def _remove_rule_block(text: str, harness: str, filename: str) -> str | None:
             after = after[1:]
         combined = before + after
     stripped = combined.strip()
-    if filename == "robomate.md" and harness == "antigravity":
-        normalized = stripped.replace("\r\n", "\n")
-        if normalized == "---\ntrigger: always_on\n---":
-            return None
+    own_file = filename == "robomate.md" and harness in _ALWAYS_ON_HARNESSES
+    if own_file and stripped.replace("\r\n", "\n") == "\n".join(_ALWAYS_ON):
+        return None
     if not stripped:
         return None
     return combined
@@ -222,6 +229,8 @@ def _uninstall_harness(
             if not isinstance(entry, dict):
                 left_alone.append((resolved, f"{'.'.join(keys)} is not an object"))
                 continue
+            if harness == "cline":
+                entry = _flat_cline_entry(entry)
             if conflict := _config_conflict(harness, entry):
                 left_alone.append((resolved, conflict))
                 continue
@@ -268,8 +277,7 @@ def _uninstall_harness(
                 removed.append(f"approval: {resolved}")
 
     # 3. Join rule (--with-rules)
-    rule_path = _rule_target(harness, scope, project, config_paths)
-    if rule_path is not None and _present(rule_path):
+    for rule_path in filter(_present, _rule_targets(harness, scope, project, config_paths)):
         try:
             resolved = _project_file(rule_path, project, scope)
             snapshot = Snapshot.read(resolved)

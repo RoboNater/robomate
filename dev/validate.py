@@ -22,6 +22,9 @@ import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from uuid import uuid4
+
+from agent_hub_common.agent_dirs import agent_dir_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 TAIL_LINES = 80
@@ -145,7 +148,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     selected = [step for step in STEPS if not args.only or step[0] in args.only]
     selected = [step for step in selected if step[0] not in (args.skip or ())]
-    directory = Path(tempfile.mkdtemp(prefix="robomate-validate-"))
+    if not selected:
+        print(
+            "error: no validation steps selected (the --only/--skip filters "
+            "cancelled out); nothing to run",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
+    directory = Path(tempfile.gettempdir()) / f"robomate-validate-{uuid4().hex}"
+    directory.mkdir(mode=agent_dir_mode())
     print(f"logs {directory}", flush=True)
     for name, commands in selected:
         log_path = directory / f"{name}.log"

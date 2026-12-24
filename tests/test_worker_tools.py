@@ -1,6 +1,7 @@
 import ast
 import hashlib
 import json
+import subprocess
 from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
@@ -486,7 +487,7 @@ async def test_worker_mcp_tool_boundary_writes_telemetry(tmp_path: Path) -> None
 async def test_worker_get_role_guide_telemetry_carries_the_guide_digest(
     tmp_path: Path,
 ) -> None:
-    """#814: a worker's guide fetch names the text the bridge received."""
+    """#814/#927: a worker's guide fetch names its role, page and received text."""
 
     telemetry_path = tmp_path / "worker.jsonl"
     settings = WorkerSettings(
@@ -499,17 +500,104 @@ async def test_worker_get_role_guide_telemetry_carries_the_guide_digest(
     client._joined = True
     guide = guide_text("# Implementer\n")
     client.get_role_guide = AsyncMock(return_value=guide)  # type: ignore[method-assign]
+    client.get_role_guide_full = AsyncMock(return_value=guide)  # type: ignore[method-assign]
     server = create_worker_mcp(client)
 
     result = await server.call_tool("get_role_guide", {"role": "implementer"})
+    paged = await server.call_tool("get_role_guide", {"role": " implementer ", "page": 1})
 
     assert isinstance(result, tuple) and result[1] == {"result": "# Implementer\n"}
-    success = next(
+    assert isinstance(paged, tuple) and paged[1]["result"].startswith("Page 1/1\n")
+    successes = [
         record
         for record in _bridge_rows(telemetry_path)
         if record.get("tool") == "get_role_guide" and record.get("phase") == "success"
+    ]
+    expected = hashlib.sha256(guide.encode("utf-8")).hexdigest()
+    assert len(successes) == 2
+    unpaged_record, paged_record = successes
+    assert unpaged_record.get("guide_sha256") == expected
+    assert unpaged_record.get("role") == "implementer"
+    assert "page" not in unpaged_record
+    assert paged_record.get("guide_sha256") == expected
+    assert paged_record.get("role") == "implementer"
+    assert paged_record.get("page") == 1
+
+
+async def test_worker_get_role_guide_page_render_failure_is_error_telemetry(
+    tmp_path: Path,
+) -> None:
+    """#927 r1-1: an out-of-range page is an observed error, not a success."""
+
+    telemetry_path = tmp_path / "worker.jsonl"
+    settings = WorkerSettings(
+        hub_url="http://hub.example",
+        token="tok",
+        agent_name="bob",
+        telemetry_log=telemetry_path,
     )
-    assert success["guide_sha256"] == hashlib.sha256(guide.encode("utf-8")).hexdigest()
+    client = WorkerHubClient(settings)
+    client._joined = True
+    client.get_role_guide_full = AsyncMock(  # type: ignore[method-assign]
+        return_value=guide_text("# One page\n")
+    )
+    server = create_worker_mcp(client)
+
+    with pytest.raises(ToolError, match="page exceeds guide page count"):
+        await server.call_tool("get_role_guide", {"role": "implementer", "page": 2})
+
+    finishes = [
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("event") == "tool_call"
+        and record.get("tool") == "get_role_guide"
+        and record.get("phase") in {"success", "error"}
+    ]
+    assert len(finishes) == 1
+    error = finishes[0]
+    assert error.get("phase") == "error"
+    assert error.get("role") == "implementer"
+    assert error.get("page") == 2
+    assert error.get("error_type") == "ValueError"
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_worker_get_role_guide_error_telemetry_carries_role(
+    app: FastAPI, tmp_path: Path
+) -> None:
+    """#927: a failed worker guide fetch names the validated role it requested."""
+
+    telemetry_path = tmp_path / "worker.jsonl"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as http,
+    ):
+        bob = WorkerHubClient(
+            WorkerSettings.unjoined(
+                cwd=tmp_path, environ={"HUB_TELEMETRY_LOG": str(telemetry_path)}
+            ),
+            http,
+        )
+        server = create_worker_mcp(bob)
+        try:
+            joined = await server.call_tool("join", {"name": "bob", "role": "implementer"})
+            assert isinstance(joined, tuple)
+            with pytest.raises(ToolError, match="not found"):
+                await server.call_tool("get_role_guide", {"role": " denise "})
+        finally:
+            await bob.close()
+
+    error = next(
+        record
+        for record in _bridge_rows(telemetry_path)
+        if record.get("tool") == "get_role_guide" and record.get("phase") == "error"
+    )
+    assert error.get("role") == "denise"
+    assert "page" not in error
 
 
 @pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
@@ -540,20 +628,30 @@ async def test_orchestrator_get_role_guide_telemetry_digests_the_full_guide(
         try:
             joined = await server.call_tool("join", {"name": "alice", "role": "orchestrator"})
             assert isinstance(joined, tuple) and joined[1]["status"] == "registered"
-            result = await server.call_tool("get_role_guide", {"role": "orchestrator", "page": 1})
-            assert isinstance(result, tuple)
+            pages = 0
+            while True:
+                pages += 1
+                result = await server.call_tool(
+                    "get_role_guide", {"role": "orchestrator", "page": pages}
+                )
+                assert isinstance(result, tuple)
+                header = result[1]["result"].split("\n", 1)[0]
+                if pages >= int(header.split("/")[1]):
+                    break
         finally:
             await alice.close()
 
     expected = hashlib.sha256(
         bytes(guide_response(guides, "orchestrator", forge="github").body)
     ).hexdigest()
-    success = next(
+    successes = [
         record
         for record in _bridge_rows(telemetry_path)
         if record.get("tool") == "get_role_guide" and record.get("phase") == "success"
-    )
-    assert success["guide_sha256"] == expected
+    ]
+    assert [record.get("role") for record in successes] == ["orchestrator"] * pages
+    assert [record.get("page") for record in successes] == list(range(1, pages + 1))
+    assert all(record.get("guide_sha256") == expected for record in successes)
 
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -773,7 +871,7 @@ async def test_orchestrator_can_refetch_complete_guide_in_pages(
                 if page == int(header.split("/")[1]):
                     break
             assert "".join(parts) == original
-            assert len(parts) <= 4
+            assert len(parts) <= 5
             assert "# GitHub Orchestrator Appendix" in original
             # #22 Step 4: pages 1..N made one full HTTP download, not N. The
             # direct fetch of `original` above is cleared from the count.
@@ -872,7 +970,10 @@ async def test_join_guide_can_be_retrieved_separately(
                         for target in node.targets
                     )
                 )
-                assert joined[1]["turn_instruction"] == "Call await_assignment next. " + rule
+                assert joined[1]["turn_instruction"] == (
+                    "Call await_assignment without timeout_s next. " + rule
+                )
+                assert "Call await_assignment without timeout_s" in joined[1]["turn_instruction"]
                 assert "Every reply must contain a tool call" in rule
                 assert "release: true" in rule
                 assert "If you wait for CI or other work, wait in the foreground" in rule
@@ -910,3 +1011,111 @@ def test_guide_pages_bound_json_escaped_unicode() -> None:
         guide_page(guide, 0)
     with pytest.raises(ValueError, match="exceeds"):
         guide_page(guide, 100)
+
+
+def _tool_git_run(cwd: Path, *args: str) -> str:
+    return (
+        subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+
+
+def _tool_commit(cwd: Path, message: str) -> str:
+    _tool_git_run(
+        cwd,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-q",
+        "-m",
+        message,
+    )
+    return _tool_git_run(cwd, "rev-parse", "HEAD")
+
+
+@pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
+async def test_mcp_submit_result_refuses_unpushed_head(
+    client: httpx.AsyncClient,
+    hub_store: HubStore,
+    tmp_path: Path,
+) -> None:
+    """#949: the MCP tool passes the dict payload through the client's git refusal."""
+
+    from agent_hub.database import database
+    from agent_hub_common import AgentProfile
+
+    branch = "robomate/testhub/bob/949"
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "-q", str(origin)],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _tool_git_run(workspace, "init", "-q", "-b", branch)
+    _tool_git_run(workspace, "remote", "add", "origin", str(origin))
+    (workspace / "work.txt").write_text("one\n", encoding="utf-8")
+    _tool_git_run(workspace, "add", "work.txt")
+    pushed = _tool_commit(workspace, "one")
+    _tool_git_run(workspace, "push", "-q", "origin", branch)
+    (workspace / "work.txt").write_text("two\n", encoding="utf-8")
+    _tool_git_run(workspace, "add", "work.txt")
+    unpushed = _tool_commit(workspace, "two")
+
+    hub_store.hub_name = "testhub"
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    with database(hub_store.path) as connection:
+        connection.execute(
+            "UPDATE workflow SET goal = ? WHERE id = ?",
+            ("Address issue `o/r#949`, merge it.", workflow_id),
+        )
+    configured = WorkerSettings(
+        hub_url=BASE_URL,
+        token=TOKEN,
+        agent_name="bob",
+        profile=AgentProfile(harness="claude-code"),
+        cwd=workspace,
+        default_wait_s=0.2,
+        max_retries=2,
+        backoff_factor_s=0.01,
+    )
+    worker = WorkerHubClient(configured, http_client=client)
+    server = create_worker_mcp(worker)
+    joined = await server.call_tool("join", {"name": "bob", "role": "worker"})
+    assert isinstance(joined, tuple)
+    task = hub_store.assign_task("bob", "implementer", "Fix #949", "Implement it")
+    assignment = await server.call_tool("await_assignment", {"timeout_s": LIVENESS_S})
+    assert isinstance(assignment, tuple)
+    assert assignment[1]["task_id"] == task.id
+    assert assignment[1]["branch"] == branch
+
+    payload = {
+        "outcome": "completed",
+        "summary": "Done",
+        "pr_url": "https://github.com/RoboNater/robomate/pull/949",
+        "head_sha": unpushed,
+        "commits": [pushed],
+    }
+    with pytest.raises(ToolError) as exc_info:
+        await server.call_tool("submit_result", {"task_id": task.id, "result": payload})
+    message = str(exc_info.value)
+    assert "head_sha" in message
+    assert branch in message
+    assert "not the pushed head" in message
+    stored = hub_store.get_task(task.id)
+    assert stored is not None and stored.state is TaskState.WORKING
+
+    _tool_git_run(workspace, "push", "-q", "origin", branch)
+    result = await server.call_tool("submit_result", {"task_id": task.id, "result": payload})
+    assert isinstance(result, tuple)
+    assert result[1]["status"] == "completed"

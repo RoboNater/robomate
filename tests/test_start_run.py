@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 from conftest import reserve_port_block
+from forge_cli import RECORD_ARGS, install_forge_shim
 from start_run_diagnostics import failure_details
 from timing import LIVENESS_S, wait_until_sync
 
@@ -149,15 +150,18 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
     default_values = tomllib.loads(defaults.read_text(encoding="utf-8"))
     assert default_values["post_run_mode"] == "off"
     assert default_values["post_run_allow_unsandboxed"] is False
+    assert default_values["post_run_launcher_wait_s"] == 120
     config = write(
         tmp_path / "run.toml",
         'post_run_mode = "auto"\npost_run_agent = "fresh"\n'
         'post_run_harness = "opencode"\npost_run_allow_unsandboxed = true\n'
-        'post_run_prompt_file = "review prompt.md"\npost_run_timeout_s = 30\n',
+        'post_run_prompt_file = "review prompt.md"\npost_run_timeout_s = 30\n'
+        "post_run_launcher_wait_s = 30\n",
     )
     generated = tmp_path / "generated.toml"
     assert START.main([
         "--config", str(config), "--post-run-timeout-s", "42.5",
+        "--post-run-launcher-wait-s", "12.5",
         "--post-run-model", "review-model", "--generate-config", str(generated),
     ]) == 0  # fmt: skip
     values, _ = settings("--config", str(generated))
@@ -166,6 +170,7 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
     assert values["post_run_agent"] == "fresh"
     assert values["post_run_model"] == "review-model"
     assert values["post_run_timeout_s"] == 42.5
+    assert values["post_run_launcher_wait_s"] == 12.5
     assert values["post_run_allow_unsandboxed"] is True
     overridden, _ = settings(
         "--config",
@@ -173,9 +178,12 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
         "--post-run-mode",
         "off",
         "--no-post-run-allow-unsandboxed",
+        "--post-run-launcher-wait-s",
+        "0",
     )
     assert overridden["post_run_mode"] == "off"
     assert overridden["post_run_allow_unsandboxed"] is False
+    assert overridden["post_run_launcher_wait_s"] == 0
 
 
 @pytest.mark.parametrize(
@@ -188,6 +196,9 @@ def test_post_run_settings_survive_config_generation_and_cli_overrides(tmp_path:
         ("post_run_timeout_s = -1", "finite, non-negative"),
         ("post_run_timeout_s = inf", "finite, non-negative"),
         ("post_run_timeout_s = true", "number of seconds"),
+        ("post_run_launcher_wait_s = -1", "finite, non-negative"),
+        ("post_run_launcher_wait_s = inf", "finite, non-negative"),
+        ("post_run_launcher_wait_s = true", "number of seconds"),
     ],
 )
 def test_post_run_invalid_config(tmp_path: Path, config_text: str, message: str) -> None:
@@ -933,6 +944,366 @@ def test_a_printed_interactive_command_keeps_workspace_setup_one_word(tmp_path: 
     assert any(word.strip("'\"") == "--workspace-setup=none" for word in line.split())
 
 
+# -- generated launch scripts (#1025) ---------------------------------------------------
+
+
+def launch_run(tmp_path: Path, *, launch_scripts: str = "powershell") -> Any:
+    values, policy = settings(
+        "--run-dir", str(tmp_path / "run"), "--account", "bot", "--issue", "7",
+        "--repository", "unused", "--launch-scripts", launch_scripts,
+    )  # fmt: skip
+    run_dir = Path(values["run_dir"])
+    checkout = run_dir / "checkout"
+    checkout.mkdir(parents=True, exist_ok=True)
+    run = START.Run(values, policy, run_dir, checkout, "checkout")
+    run.run_id = "20261202_12345678"
+    run.versions = {"claude-code": "2.1.999", "codex": "0.999.0"}
+    return run
+
+
+def powershell_array_words(text: str) -> list[str]:
+    body = text.split("$command = @(\n", 1)[1].split("\n)\n", 1)[0]
+    words: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        assert stripped.startswith("'") and stripped.endswith("'"), line
+        words.append(stripped[1:-1].replace("''", "'"))
+    return words
+
+
+def bash_array_words(text: str) -> list[str]:
+    body = text.split("command=(\n", 1)[1].split("\n)\n", 1)[0]
+    words: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parsed = shlex.split(stripped, posix=True)
+        assert len(parsed) == 1, line
+        words.append(parsed[0])
+    return words
+
+
+def write_probe_child(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return write(
+        path,
+        "import json, os, sys\n"
+        "record = {\n"
+        "    'argv': sys.argv[1:],\n"
+        "    'cwd': os.getcwd(),\n"
+        "    'pwd': os.environ.get('PWD'),\n"
+        "    'path': os.environ.get('PATH'),\n"
+        "    'hub': os.environ.get('ROBOMATE_HUB_URL'),\n"
+        "    'tokens': sorted(k for k in os.environ if k.startswith('ROBOMATE_TOKEN')),\n"
+        "    'venv': os.environ.get('VIRTUAL_ENV'),\n"
+        "    'depth': os.environ.get('UV_RUN_RECURSION_DEPTH'),\n"
+        "}\n"
+        "print(json.dumps(record), flush=True)\n",
+    )
+
+
+def git_bash_for_script() -> str:
+    """A real Git Bash/MSYS bash on Windows, never System32's WSL launcher."""
+
+    if os.name != "nt":
+        return "bash"
+    git = shutil.which("git")
+    if git:
+        for parent in Path(git).parents[:3]:
+            for relative in ("usr/bin/bash.exe", "bin/bash.exe"):
+                candidate = parent / relative
+                if candidate.is_file():
+                    return str(candidate)
+    found = shutil.which("bash")
+    if found and not {"system32", "syswow64", "sysnative"}.intersection(
+        part.casefold() for part in Path(found).parts
+    ):
+        return found
+    pytest.skip("Git Bash is unavailable")
+
+
+def normalized_path_entries(value: str) -> list[str]:
+    return [os.path.normcase(os.path.normpath(entry)) for entry in value.split(os.pathsep) if entry]
+
+
+def run_generated_script(
+    script: Path, extra: Sequence[str], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    if script.suffix == ".ps1":
+        wrapper = script.with_suffix(".cmd")
+        if os.name == "nt":
+            command = subprocess.list2cmdline([str(wrapper), *extra])
+            return subprocess.run(
+                command,
+                shell=True,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=LIVENESS_S,
+                check=False,
+            )
+    target = script.as_posix() if os.name == "nt" else str(script)
+    return subprocess.run(
+        [git_bash_for_script(), target, *extra],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=LIVENESS_S,
+        check=False,
+    )
+
+
+def test_launch_scripts_config_and_flavour_selection(tmp_path: Path) -> None:
+    defaults = tmp_path / "defaults.toml"
+    assert START.main(["--generate-default-config", str(defaults)]) == 0
+    assert 'launch_scripts = "powershell"' in defaults.read_text(encoding="utf-8")
+    assert settings()[0]["launch_scripts"] == "powershell"
+    config = write(tmp_path / "run.toml", 'launch_scripts = "bash"\n')
+    assert settings("--config", str(config))[0]["launch_scripts"] == "bash"
+    assert settings("--launch-scripts", "bash")[0]["launch_scripts"] == "bash"
+    with pytest.raises(ValueError, match="launch_scripts must be powershell or bash"):
+        settings("--launch-scripts", "fish")
+
+    assert (
+        START.launch_script_flavour({"launch_scripts": "powershell"}, windows=True) == "powershell"
+    )
+    assert START.launch_script_flavour({"launch_scripts": "bash"}, windows=True) == "bash"
+    assert START.launch_script_flavour({}, windows=True) == "powershell"
+    # POSIX always writes .sh, whatever the configured Windows flavour.
+    assert START.launch_script_flavour({"launch_scripts": "powershell"}, windows=False) == "bash"
+
+
+def test_generated_bash_script_round_trips_argv_and_handles_windows_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(START, "host_is_windows", lambda: False)
+    run = launch_run(tmp_path, launch_scripts="bash")
+    words = [
+        "C:\\Program Files\\Python\\python.exe",
+        "C:\\work dir\\it's.py",
+        "--model",
+        "a b's value",
+        "--prompt-file=C:\\prompt dir\\p.md",
+        "--plain=a\\b",
+    ]
+    path = START.write_launch_script(run, "alice", words, "start alice (orchestrator)")
+    assert path.name == "alice.sh"
+    content = path.read_text(encoding="utf-8")
+    expected = [
+        "C:\\Program Files\\Python\\python.exe",
+        "C:\\work dir\\it's.py",
+        "--model",
+        "a b's value",
+        "--prompt-file=C:\\prompt dir\\p.md",
+        "--plain=a\\b",
+    ]
+    assert bash_array_words(content) == expected
+    assert content.rstrip().endswith('exec "${command[@]}" "$@"')
+
+    # On Windows the bash flavour uses forward-slash paths Git Bash accepts.
+    monkeypatch.setattr(START, "host_is_windows", lambda: True)
+    run_win = launch_run(tmp_path / "win", launch_scripts="bash")
+    win_path = START.write_launch_script(run_win, "alice", words, "start alice")
+    assert win_path.name == "alice.sh"
+    assert not (run_win.launch_dir / "alice.ps1").exists()
+    win_content = win_path.read_text(encoding="utf-8")
+    assert "'C:/Program Files/Python/python.exe'" in win_content
+    assert "'C:/work dir/it'\\''s.py'" in win_content
+    assert "'--prompt-file=C:/prompt dir/p.md'" in win_content
+    assert "'--plain=a\\b'" in win_content
+    assert 'cygpath -up "$__robomate_path"' in win_content
+    assert 'export PATH="$__robomate_posix_path"' in win_content
+    win_path_value = START.operator_environment(run_win.checkout)["PATH"]
+    assert "export PATH=" + START.bash_quote(win_path_value) not in win_content
+    assert (
+        "__robomate_posix_path=" + START.bash_quote(START.windows_path_to_posix(win_path_value))
+        in win_content
+    )
+    assert (
+        START.windows_path_to_posix('C:\\Users\\a b;"D:\\Tools";\\\\server\\share\\x;/usr/bin')
+        == "/c/Users/a b:/d/Tools://server/share/x:/usr/bin"
+    )
+    assert START.launch_script_invocation(run_win, "alice") == f"bash '{win_path.as_posix()}'"
+    assert (run_win.launch_dir / "README.txt").read_text(encoding="utf-8") == (
+        "alice.sh - start alice\n"
+    )
+
+
+def test_windows_powershell_script_is_editable_ps1_with_cmd_wrapper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(START, "host_is_windows", lambda: True)
+    run = launch_run(tmp_path, launch_scripts="powershell")
+    words = [
+        "C:\\Program Files\\Python\\python.exe",
+        "C:\\work dir\\it's.py",
+        "--model",
+        "a b's value",
+        "--interactive",
+    ]
+    path = START.write_launch_script(run, "bob", words, "start bob (implementer)")
+    assert path.name == "bob.ps1"
+    text = path.read_text(encoding="utf-8-sig")
+    assert powershell_array_words(text) == words
+    assert "$__robomate_args += $args" in text
+    assert "& $__robomate_exe @__robomate_args" in text
+    assert "exit $__robomate_code" in text
+    wrapper = run.launch_dir / "bob.cmd"
+    assert wrapper.read_bytes() == START.cmd_wrapper_script("bob.ps1")
+    cmd = wrapper.read_text(encoding="ascii")
+    assert cmd.splitlines() == [
+        "@echo off",
+        'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0bob.ps1" %*',
+        "exit /b %ERRORLEVEL%",
+    ]
+    assert START.launch_script_invocation(run, "bob") == f"& '{wrapper}'"
+    assert (run.launch_dir / "README.txt").read_text(encoding="utf-8") == (
+        "bob.ps1 (or bob.cmd) - start bob (implementer)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "launch_scripts",
+    ["powershell", "bash"] if os.name == "nt" else ["powershell"],
+)
+def test_generated_script_sets_start_run_cwd_environment_and_passes_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch_scripts: str
+) -> None:
+    run = launch_run(tmp_path, launch_scripts=launch_scripts)
+    child = write_probe_child(tmp_path / "arg dir ' quoted" / "probe child.py")
+    tool_bin = tmp_path / "tool bin with spaces"
+    tool_bin.mkdir()
+    monkeypatch.setenv("PATH", str(tool_bin) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("ROBOMATE_HUB_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("ROBOMATE_TOKEN_LEAK", "secret-token-value")
+    monkeypatch.setenv("ROBOMATE_TOKEN_FILE", "/secret/token-file")
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "fake-venv"))
+    monkeypatch.setenv("UV_RUN_RECURSION_DEPTH", "1")
+    monkeypatch.setenv("UNRELATED_SECRET", "very-secret-value")
+    expected = START.operator_environment(run.checkout)
+
+    path = START.write_launch_script(
+        run,
+        "probe",
+        [sys.executable, str(child), "arg with spaces", "it's"],
+        "probe cwd and env",
+    )
+    for generated in run.launch_dir.iterdir():
+        data = generated.read_bytes()
+        for secret in (b"secret-token-value", b"/secret/token-file", b"very-secret-value"):
+            assert secret not in data, generated
+    launch_log = (run.logs_dir / "start-run.log").read_text(encoding="utf-8")
+    assert path.name in launch_log and "probe child.py" in launch_log
+    assert "arg with spaces" in launch_log
+    assert "secret-token-value" not in launch_log and "very-secret-value" not in launch_log
+
+    env = dict(os.environ) | {
+        "ROBOMATE_HUB_URL": "http://127.0.0.1:10",
+        "ROBOMATE_TOKEN_OTHER": "leaked-token",
+        "ROBOMATE_TOKEN_LEAK": "leaked-token-2",
+        "VIRTUAL_ENV": "/other-venv",
+        "UV_RUN_RECURSION_DEPTH": "2",
+    }
+    done = run_generated_script(path, ["extra one", "two words"], env)
+    assert done.returncode == 0, done.stderr
+    record = json.loads(done.stdout)
+    assert record["argv"] == ["arg with spaces", "it's", "extra one", "two words"]
+    assert Path(record["cwd"]).resolve() == run.checkout.resolve()
+    assert record["pwd"] == expected["PWD"]
+    actual_path = normalized_path_entries(record["path"])
+    expected_path = normalized_path_entries(expected["PATH"])
+    if os.name == "nt":
+        assert len(actual_path) == len(expected_path)
+        missing = set(expected_path) - set(actual_path)
+        extra = set(actual_path) - set(expected_path)
+        # MSYS2 canonicalizes Git for Windows' /bin to /usr/bin.
+        assert all(path.endswith(os.path.join("program files", "git", "bin")) for path in missing)
+        assert all(
+            path.endswith(os.path.join("program files", "git", "usr", "bin")) for path in extra
+        )
+    else:
+        assert actual_path == expected_path
+    assert os.path.normcase(os.path.normpath(str(tool_bin))) in actual_path
+    assert record["hub"] is None
+    assert record["tokens"] == []
+    assert record["venv"] is None and record["depth"] is None
+
+    # The generated script returns the command's exit code.
+    failing = START.write_launch_script(
+        run, "exit-code", [sys.executable, "-c", "import sys; sys.exit(7)"], "exit code probe"
+    )
+    result = run_generated_script(failing, [], env)
+    assert result.returncode == 7
+
+
+@pytest.mark.parametrize(
+    "launch_scripts",
+    ["powershell", "bash"] if os.name == "nt" else ["powershell"],
+)
+def test_edited_script_line_takes_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch_scripts: str
+) -> None:
+    run = launch_run(tmp_path, launch_scripts=launch_scripts)
+    child = write_probe_child(tmp_path / "probe.py")
+    path = START.write_launch_script(
+        run,
+        "edited",
+        [
+            sys.executable,
+            str(child),
+            "--keep",
+            "--remove-me",
+            "--replace",
+            "old value",
+        ],
+        "edit test",
+    )
+    encoding = "utf-8-sig" if path.suffix == ".ps1" else "utf-8"
+    text = path.read_text(encoding=encoding)
+    text = text.replace("    '--remove-me'\n", "    # '--remove-me'\n")
+    text = text.replace("    'old value'\n", "    'new value'\n")
+    path.write_bytes(text.encode(encoding))
+    assert run.launch_dir.joinpath("README.txt").is_file()
+    done = run_generated_script(path, ["--extra"], dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["argv"] == ["--keep", "--replace", "new value", "--extra"]
+
+
+def test_regenerating_an_edited_script_keeps_a_backup_and_updates_readme(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = launch_run(tmp_path)
+    path = START.write_launch_script(run, "alice", ["python", "--one"], "start alice")
+    START.write_launch_script(run, "bob", ["python", "--two"], "start bob")
+    edited = path.read_bytes() + b"# operator edit\n"
+    path.write_bytes(edited)
+    capsys.readouterr()
+
+    START.write_launch_script(run, "alice", ["python", "--one"], "start alice")
+    out = capsys.readouterr().out
+    backup = path.with_name(path.name + ".bak")
+    assert backup.is_file() and backup.read_bytes() == edited
+    assert path.read_bytes() != edited
+    assert f"kept edited {path.name} as {backup.name}" in out
+    readme = (run.launch_dir / "README.txt").read_text(encoding="utf-8").splitlines()
+    assert len(readme) == 2
+    assert any(
+        line.startswith(f"{path.name} ") and line.endswith("- start alice") for line in readme
+    )
+    assert any(line.startswith("bob.") and line.endswith("- start bob") for line in readme)
+
+    # Regenerating unchanged content is silent and leaves the backup alone.
+    first_backup = backup.read_bytes()
+    START.write_launch_script(run, "alice", ["python", "--one"], "start alice")
+    assert backup.read_bytes() == first_backup
+    assert "kept edited" not in capsys.readouterr().out
+
+
 # -- the issue preflight ---------------------------------------------------------------
 
 
@@ -1222,16 +1593,72 @@ def test_forge_json_decodes_one_document_or_paginated_pages(
     """#903: `glab api --paginate` prints one array per page, back to back."""
 
     outputs = iter(['{"issue": 1}', '[{"iid": 1}][{"iid": 2}]', ""])
+    seen: list[list[str]] = []
 
     def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
         return subprocess.CompletedProcess(command, 0, next(outputs), "")
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(START.subprocess, "run", fake_run)
 
     assert START.forge_json(["glab", "api", "one"]) == {"issue": 1}
     assert START.forge_json(["glab", "api", "two"]) == [{"iid": 1}, {"iid": 2}]
     with pytest.raises(START.IssueReadError, match="returned no JSON"):
         START.forge_json(["glab", "api", "three"])
+    assert seen[0][0] == "/tools/glab"
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_forge_json_resolves_command_with_shutil_which(
+    program: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(command: Sequence[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        return subprocess.CompletedProcess(command, 0, "{}", "")
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+    assert START.forge_json([program, "api", "user"]) == {}
+    assert seen == [[f"/tools/{program}", "api", "user"]]
+
+
+def test_forge_json_reports_missing_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing executable keeps the old IssueReadError without starting a child."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("no forge query should run when shutil.which finds nothing")
+
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(START.subprocess, "run", fail)
+    with pytest.raises(START.IssueReadError, match="could not run gh"):
+        START.forge_json(["gh", "api", "graphql"])
+
+
+@pytest.mark.parametrize("program", ["gh", "glab"])
+def test_forge_json_uses_the_cmd_shim_resolved_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    """#1051: a .cmd shim on PATH is started by its resolved path."""
+
+    bin_dir = tmp_path / "bin"
+    shim = install_forge_shim(bin_dir, program, RECORD_ARGS + "print('{\"ok\": true}')\n")
+    log = tmp_path / "shim.json"
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("FORGE_SHIM_LOG", str(log))
+    real_run = subprocess.run
+    seen: list[list[str]] = []
+
+    def spy(command: Sequence[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(list(command))
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(START.subprocess, "run", spy)
+    assert START.forge_json([program, "api", "user"]) == {"ok": True}
+    assert json.loads(log.read_text(encoding="utf-8")) == ["api", "user"]
+    assert [Path(command[0]).resolve() for command in seen] == [shim.resolve()]
 
 
 def test_a_read_failure_warns_and_continues(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1265,6 +1692,7 @@ def test_a_failed_forge_command_warns_with_its_stderr(
     def failed(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args[0], 1, "", "HTTP 401: Bad credentials")
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(START.subprocess, "run", failed)
 
     START.preflight_issue(issue_values())
@@ -1356,6 +1784,7 @@ def test_the_gitlab_read_decodes_every_paginated_closing_merge_request_page(
         body = closing if "closed_by" in command[2] else issued
         return subprocess.CompletedProcess(command, 0, body, "")
 
+    monkeypatch.setattr(shutil, "which", lambda name: f"/tools/{name}")
     monkeypatch.setattr(START.subprocess, "run", fake_run)
 
     with pytest.raises(ValueError, match="merged change request #45"):
@@ -2071,9 +2500,20 @@ def test_without_auto_start_it_prints_the_starts_and_sigterm_stops_its_hub(
             process.wait()
     printed = output.read_text(encoding="utf-8")
     assert code == 130, printed
+    launch_dir = root / "runs" / "scripted" / "launch"
     for agent, role in START.AGENTS.items():
-        line = next(text for text in printed.splitlines() if f"start {agent} --role" in text)
-        assert f"--role {role}" in line and line.endswith("--interactive")
+        script = launch_dir / f"{agent}.sh"
+        assert script.is_file()
+        assert f"bash '{script}'" in printed
+        content = script.read_text(encoding="utf-8")
+        assert f"\n    '{agent}'\n" in content
+        assert f"\n    '--role'\n    '{role}'\n" in content
+        assert content.rstrip().endswith('exec "${command[@]}" "$@"')
+        assert "'--interactive'" in content
+    readme = (launch_dir / "README.txt").read_text(encoding="utf-8")
+    assert len(readme.splitlines()) == 3
+    for agent in START.AGENTS:
+        assert f"{agent}.sh - start {agent} ({START.AGENTS[agent]})" in readme
     assert "hub scripted stopped" in printed
     # Nothing was launched, and the hub this command started is down.
     assert not (root / "harness.jsonl").exists()
@@ -2432,8 +2872,27 @@ def test_user_level_mcp_presence(
 
 
 def test_uncheckable_harness_warns(capsys: pytest.CaptureFixture[str]) -> None:
-    START.check_mcp_entry("devin")
+    START.check_mcp_entry("cline")
     assert "warning" in capsys.readouterr().err
+
+
+def test_devin_mcp_entry_is_checked_like_the_other_harnesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Devin loads the user entry robomate installs, so its absence refuses (#663)."""
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("APPDATA", str(tmp_path / ".config"))
+    with pytest.raises(ValueError, match="robomate install devin"):
+        START.check_mcp_entry("devin", mode="cli")
+    config = tmp_path / ".config" / "devin" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"mcpServers": {"robomate": {"command": sys.executable, "args": []}}}),
+        encoding="utf-8",
+    )
+    START.check_mcp_entry("devin", mode="cli")
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize(
@@ -2800,7 +3259,7 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         'post_run_model = "test-model"\npost_run_effort = "high"\n'
         'post_run_prompt_file = "prompt with spaces.md"\npost_run_lessons_issue = "#3"\n'
         'post_run_nits_issue = "#4"\npost_run_live_validation_issue = "#805"\n'
-        "post_run_timeout_s = 42.5\n",
+        "post_run_timeout_s = 42.5\npost_run_launcher_wait_s = 1.999999\n",
     )
     values, policy = settings(
         "--config", str(config), "--repository", "unused", "--run-dir", str(run_dir),
@@ -2859,6 +3318,7 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
     if skip:
         assert not marker.exists()
         assert skip in out
+        assert "post-run will wait" not in out
     else:
         record = json.loads(marker.read_text(encoding="utf-8"))
         assert record == {
@@ -2867,12 +3327,14 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
                 "--agent=fresh", "--harness=opencode", "--model=test-model", "--effort=high",
                 f"--prompt-file={tmp_path / 'prompt with spaces.md'}", "--lessons-issue=#3",
                 "--nits-issue=#4", "--live-validation-issue=#805", "--timeout-s=42.5",
+                "--launcher-wait-s=1.999999",
             ],
             "cwd": str(checkout),
             "pwd": str(checkout),
             "selection": None,
             "shutdown": "hub stopped",
         }  # fmt: skip
+        assert "post-run will wait up to 1.999999 s for the agent launchers to exit" in out
         if review_exit == 2:
             assert "launcher holds its lock" in err
         else:
@@ -2893,15 +3355,60 @@ def test_post_run_follows_shutdown_and_preserves_run_exit(
         }
         assert "opening the post-run review follow-up" in out
         assert "Follow-up opened" in out
+        primary_suffix = ".ps1" if os.name == "nt" else ".sh"
+        followup_script = run_dir / "launch" / f"follow-up{primary_suffix}"
+        assert followup_script.is_file()
+        content = followup_script.read_text(encoding="utf-8-sig")
+        assert "'ask'" in content and "'post-run'" in content and f"'{checkout}'" in content
+        assert f"'{run_id}'" in content
     else:
         assert not followup.exists()
     if skip or review_exit:
         assert "retry post-run with " in out
-        assert str(review) in out
-        assert run_id in out
-        assert "--timeout-s=42.5" in out
+        primary_suffix = ".ps1" if os.name == "nt" else ".sh"
+        post_script = run_dir / "launch" / f"post-run{primary_suffix}"
+        assert post_script.is_file()
+        printed_script = post_script.with_suffix(".cmd") if os.name == "nt" else post_script
+        assert "retry post-run with " in out and str(printed_script) in out
+        content = post_script.read_text(encoding="utf-8-sig")
+        assert "'--timeout-s=42.5'" in content
+        assert "'--launcher-wait-s=1.999999'" in content
+        assert "'--allow-unsandboxed'" in content
+        assert f"'{checkout}'" in content
+        assert run_id in content
     else:
         assert "retry post-run" not in out
+
+
+def test_post_run_launcher_wait_zero_is_passed_without_a_wait_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_dir = tmp_path / "scripted run"
+    checkout = run_dir / "scripted"
+    run_id = "20261202_12345678"
+    values, policy = settings(
+        "--post-run-mode", "auto", "--post-run-launcher-wait-s", "0",
+        "--repository", "unused", "--run-dir", str(run_dir),
+        "--hub-name", "scripted", "--account", "test", "--issue", "1024",
+    )  # fmt: skip
+    run = START.Run(values, policy, run_dir, checkout, "scripted")
+    run.run_id = run_id
+    run.hub = object()
+    run.status = {"workflow": {"run_id": run_id, "status": "done"}}
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(START.subprocess, "run", fake_run)
+    START.review_after_shutdown(run)
+
+    assert len(calls) == 1
+    assert calls[0][-1] == "--launcher-wait-s=0.0"
+    out = capsys.readouterr().out
+    assert "starting post-run review" in out
+    assert "post-run will wait" not in out
 
 
 def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
@@ -2941,7 +3448,14 @@ def test_interactive_post_run_ctrl_c_at_the_follow_up_prints_the_command(
     out = capsys.readouterr().out
     assert "follow-up interrupted" in out
     assert "reopen the follow-up with " in out
-    assert "ask" in out and "post-run" in out and "--hub" in out and run_id in out
+    primary_suffix = ".ps1" if os.name == "nt" else ".sh"
+    followup_script = run_dir / "launch" / f"follow-up{primary_suffix}"
+    assert followup_script.is_file()
+    printed_script = followup_script.with_suffix(".cmd") if os.name == "nt" else followup_script
+    assert "reopen the follow-up with " in out and str(printed_script) in out
+    content = followup_script.read_text(encoding="utf-8-sig")
+    assert "'ask'" in content and "'post-run'" in content
+    assert f"'{checkout}'" in content and f"'{run_id}'" in content
 
 
 def test_wait_for_done_ends_when_a_reused_hub_stays_unreadable(

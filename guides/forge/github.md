@@ -35,7 +35,13 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   gh pr view <number> --json state,mergedAt,statusCheckRollup
   ```
   Use this read before a report states whether the change request is open or
-  merged, or what its checks show, and give the time of the read.
+  merged, or what its checks show, and give the time of the read. The same
+  live-verification rule covers every other forge-state claim a closeout
+  report or disposition makes: before stating whether a remote branch exists,
+  use the branch-existence read below; before stating whether a follow-up
+  issue has been filed, its state, or its URL, use the issue-state read below.
+  Verify at write time, never infer from a remembered guide rule, and record
+  the read and the time of the read where the claim is made.
 - **Create pull request** (implementer):
   ```sh
   gh pr create --head <branch> --base <base_branch> --title "..." --body-file <file>
@@ -49,9 +55,60 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   current branch, which fails on a detached checkout. That read can lag a push
   by a few seconds: if it does not match the SHA you pushed, re-read it before
   reporting.
+- **Fetch a change-request head inside a sandbox** (reviewer, implementer):
+  a sandbox can hide the host's SSH keys, so fetch over HTTPS, which needs
+  no SSH key:
+  ```sh
+  git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head
+  ```
+  For a private repository whose plain HTTPS fetch asks for credentials, use
+  the `gh` credential helper form instead:
+  ```sh
+  git -c credential.helper='!gh auth git-credential' fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head
+  ```
+  Then `git switch --detach FETCH_HEAD` and confirm
+  `git rev-parse HEAD` equals the assigned head SHA (the **Verify PR head
+  SHA** read above) before relying on the checkout. Never retry the SSH
+  fetch unsandboxed; the bypass is forbidden (#936).
+- **Fetch the default branch inside a sandbox** (implementer, reviewer,
+  orchestrator): initial pickup has no change-request ref to fetch, so when
+  SSH keys are hidden fetch the default branch over HTTPS instead (use the
+  `gh` credential-helper form above for a private repository):
+  ```sh
+  git fetch https://github.com/<owner>/<repo>.git <default-branch>
+  ```
+  `FETCH_HEAD` is then the refreshed starting ref: confirm it equals the
+  `.commit.sha` of the access-confirmed branch read below for
+  `<default-branch>`, then branch from it
+  (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
+- **Check whether a remote branch exists**:
+  ```sh
+  gh api repos/<owner>/<repo>/branches/<branch>
+  ```
+  Use this branch-existence read before a closeout report or disposition
+  states whether a remote branch exists; record the read, what it showed, and
+  the time of the read where the claim is made.
+  A response naming that branch means it exists. GitHub also returns 404
+  for an existing resource in a private repository when the credentials lack
+  access, so a 404 alone does not prove absence: first make the same branch
+  read, with the same credentials, for a branch known to exist (the default
+  branch). Only when that known-good read succeeds and this read returns the
+  branch-specific 404 (`"message": "Branch not found"`) is the branch
+  absent. Any other result — including a known-good read that fails or
+  returns 404 — is unverified, not absent.
 
 ## Follow-up issues
 
+- **Read an issue's current state** (closeout report):
+  ```sh
+  gh issue view <number> --json state,url,title
+  ```
+  Use this issue read before a closeout report or disposition states whether
+  a follow-up issue has been filed or is still open, what state it is in, or
+  its URL; record the read, what it showed, and the time of the read where the
+  claim is made. A claim that a follow-up issue has not been filed is a
+  forge-state claim too: verify it with this read rather than inferring it
+  from an earlier pass that had not filed it yet.
 - **Create a follow-up issue** (implementer, reviewer; FOLLOW-UP tasks):
   ```sh
   gh issue create --title "..." --body-file <file>

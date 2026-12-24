@@ -131,6 +131,30 @@ async def test_isolated_collection_scenario(
             delivery = await pending
             assert delivery["closeout_requested"] is True and delivery["run_id"] == run_id
             assert "submit_closeout_report" in delivery["instructions"]
+            assert "re-read its current state from the forge" in delivery["instructions"]
+            assert "with the time of the read" in delivery["instructions"]
+            # #1037: the live-check rule covers every forge-state claim, not only PR state.
+            for fragment in (
+                "any other forge state",
+                "whether a remote branch exists",
+                "whether a follow-up issue has been filed and at what URL",
+                "verify that claim live at write time rather than inferring it from a "
+                "remembered guide rule",
+                "branch-existence read",
+                "appendix's issue read",
+                "record where the claim is made how you verified it",
+                "cannot be verified live, mark it unverified",
+            ):
+                assert fragment in delivery["instructions"], fragment
+            assert (
+                "each item needs summary, optional finding_id, and a url or a reason"
+                in delivery["instructions"]
+            )
+            assert (
+                "a url must be an absolute HTTPS issue or comment reference"
+                in delivery["instructions"]
+            )
+            assert "lessons (a list of strings)" in delivery["instructions"]
             assert "CloseoutResult" in delivery["instructions"]
             assert requested["deadline"] == delivery["deadline"]
             # Open work wins even while a report request is outstanding.
@@ -806,9 +830,10 @@ def test_closeout_default_uses_policy_300_and_explicit_overrides(
         run_id = str(hub_store.get_state()["workflow"]["run_id"])
         return hub_store, run_id
 
-    # Stored policy without the key reads as the 300 s default.
+    # Stored policy without closeout_wait_s reads as the 300 s default; its
+    # only key is #924's derived stall_action_after_min.
     default_store, default_run = fresh(None)
-    assert default_store.get_state()["workflow"]["policy"] == {}
+    assert default_store.get_state()["workflow"]["policy"] == {"stall_action_after_min": 30}
     default_store.request_closeout_reports(default_run, "alice", "alice-session")
     assert _deadline_delta_s(default_store, default_run) == pytest.approx(300, abs=1)
 

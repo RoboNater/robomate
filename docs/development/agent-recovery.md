@@ -376,7 +376,7 @@ resume. For AntiGravity and Devin the launcher prints the line for you to type.
 | Codex | Join or continuation is the first prompt; resume opens the exact ID | This launch's new rollout under `CODEX_HOME/sessions`; otherwise the operator's exact ID | Supported: `-c mcp_servers.robomate.enabled=false` |
 | OpenCode | Join or continuation is the first prompt; resume opens the exact session | No automatic capture; supply the ID from `opencode session list` | Supported: the robomate server is disabled in `OPENCODE_CONFIG_CONTENT` (2.x proof; 1.x `mcp.robomate` off). **OpenCode 1.x is deprecated:** kept in the code but not tested, not fixed, and not covered by acceptance runs; use 2.x — see [OpenCode version support](../user-guide.md#opencode-version-support), [#518](https://github.com/RoboNater/robomate/issues/518). |
 | AntiGravity | Start prints the join line; resume opens `--conversation ID` | No automatic capture; supply the ID from the harness's session list | **Refused:** no tested per-launch switch disables the effective robomate MCP entry. Reopen the conversation by hand with that server absent from a separate profile/home. |
-| Devin CLI | Start prints the join line; resume opens `--resume ID` | Interactive has no automatic capture; a headless launch reads its ATIF export (`--export`) | **Refused:** same limit and separate-profile remedy as AntiGravity. |
+| Devin CLI | Start prints the join line; resume opens `--resume ID` | The one session this launch adds to `devin list` for the worktree, recorded while a headless turn runs and after an interactive session ends; a headless launch also reads its ATIF export (`--export`), which Devin writes only when a turn ends. Otherwise the operator's exact ID | **Refused:** same limit and separate-profile remedy as AntiGravity. |
 | Cline, Devin Local | No launcher adapter: hand-start in the worktree and paste the join or continuation | Use the original IDE conversation | No launcher adapter |
 
 Without automatic capture, `resume <agent> --resume-session ID` records the
@@ -446,11 +446,23 @@ The default is `off`. `post_run_mode = "interactive"` runs the same headless
 review and then opens `ask post-run` for the reviewer follow-up in the same
 terminal; Ctrl-C at that prompt leaves the saved report and prints the command
 to reopen the follow-up later. The review runs in the foreground after the
-team launchers exit and `start-run.py` stops the hub it started. Ctrl-C during
-the review skips it. A reused hub is left running, and an escalated workflow
-or another pending workflow at shutdown also skips the review. In these cases
-`start-run.py` prints the manual command to use after the hub stops and the
-selected workflow is done or abandoned.
+team launchers exit and `start-run.py` stops the hub it started. With
+`auto_start = false`, `start-run.py` did not start the launchers, so post-run
+waits up to `post_run_launcher_wait_s` seconds (default `120`) for their
+launcher locks to clear before starting the review; `0` refuses at once.
+`start-run.py` logs when that wait is in use and writes the same
+`--launcher-wait-s` into the editable retry script. Ctrl-C during the review
+skips it. A reused hub is left running, and an escalated workflow or another
+pending workflow at shutdown also skips the review. Every post-run failure or
+skip writes `<run_dir>/launch/post-run.ps1` plus its `.cmd` wrapper (or
+`post-run.sh` on POSIX / `launch_scripts = "bash"`) and prints the short command
+to run it after the hub stops and the selected workflow is done or abandoned.
+The script reproduces `start-run.py`'s own post-run call with the same argv,
+`cwd = <checkout>`, and environment without `ROBOMATE_HUB_URL` or
+`ROBOMATE_TOKEN*`; edit one argument per line to change it, and extra script
+arguments are appended. `launch/README.txt` lists one line per script; a later
+start-run keeps an edited script as `<file>.bak` and says so. The full command
+is also recorded in `logs/start-run.log`.
 
 For a manual review, run this after the workflow is done or abandoned and the team launchers
 have exited. The hub can be stopped. Use the hub checkout or the selected run
@@ -460,6 +472,14 @@ directory, with the same `--hub` and `--run` selection as `doctor`.
 uv run --locked --project /path/to/robomate python /path/to/robomate/scripts/agent-launcher.py \
     post-run --hub /path/to/hub-checkout --run RUN_ID
 ```
+
+When run by hand, post-run refuses at once if a team launcher still holds its
+lock. Pass `--launcher-wait-s SECONDS` to wait up to that long instead: it
+polls the locks every ~2 s, prints the agents still holding a lock on the first
+poll and about every 15 s (for example `post-run: waiting for charlie, alice
+to exit (12 s of 120 s)`), and starts the review as soon as every lock clears.
+At the deadline it refuses with the same lock message and exit code 2.
+Ctrl-C during the wait exits 130 with the same retry guidance.
 
 The default uses Charlie's recorded conversation for this run. Use
 `--agent alice` or `--agent bob` to choose another saved conversation. Use
@@ -580,11 +600,15 @@ report, 2 means the launcher refused the request, and 130 means it was
 interrupted. An automatic review preserves the original `start-run.py`
 exit code. In `interactive` mode a successful review then opens the
 `ask post-run` follow-up in the same terminal; Ctrl-C at that prompt leaves
-the report in place and prints the command to reopen it. The launcher output
-remains visible, including the report path when available and refusals such
-as a standby launcher still holding its lock. For a failed, refused or
-timed-out review, `start-run.py` prints the manual retry command with the same
-review settings and does not open the follow-up.
+the report in place and writes/prints the `launch/follow-up` script (`.ps1` +
+`.cmd` on Windows, `.sh` on POSIX or `launch_scripts = "bash"`) that
+reproduces the follow-up call. The launcher output remains visible, including
+the report path when available and refusals such as a standby launcher still
+holding its lock. For a failed, refused or timed-out review, `start-run.py`
+writes and prints the path of the `launch/post-run` script with the same review
+settings and does not open the follow-up. The full command stays in each
+script and in `logs/start-run.log`; `launch/README.txt` lists one line per
+generated script.
 
 ### Limits
 
@@ -653,17 +677,19 @@ Set `stall_after_min` in the run TOML's `[policy]`, in the configuration
 layers, or for one submission with
 `robomate submit statement.md --policy stall_after_min=30`.
 
-An optional `stall_action_after_min` threshold defaults to `0` (disabled).
-Enable it with a finite number greater than `stall_after_min` in the same
-configuration or with `--policy stall_action_after_min=60`. Each reason
+An omitted `stall_action_after_min` derives `stall_after_min + 10` for new
+runs (#924); set it explicitly to a finite number greater than
+`stall_after_min` in the same configuration (or `--policy
+stall_action_after_min=60`), or to `0` to disable it. Each reason
 must independently reach the second threshold.
 
-The second threshold opens one durable operator question per worker episode,
-escalates the workflow, and sends Alice a `stall_action` event with the question,
-worker instance, task, reasons and ages. Alice checks PR comments, worker state
-and the manual recovery guidance. This never stops or restarts a process,
-changes task ownership, shortens a lease or grants authority. When the worker
-recovers (`cleared_reason: recovered`), the hub withdraws its own unanswered
+The second threshold opens one durable operator question per worker or
+orchestrator episode, escalates the workflow, and sends Alice a `stall_action`
+event with the question, agent instance, task, reasons and ages. Alice checks
+PR comments, agent state and the manual recovery guidance. This never stops
+or restarts a process, changes task ownership, shortens a lease or grants
+authority. When the agent recovers (`cleared_reason: recovered`), the hub
+withdraws its own unanswered
 question and notifies Alice again; it preserves operator answers and unrelated
 questions. Loss, release, removal, replacement and workflow changes leave the
 question open for the operator because they do not confirm recovery. Withdrawal grants no
