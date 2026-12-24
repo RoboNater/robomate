@@ -113,6 +113,11 @@ Exit codes: 0 done or released; 1 resumes spent;
 2 usage; 3 hub unreadable; 4 nothing safe to resume (and ``stop``: a recorded
 process it will not guess about, or a stop it cannot confirm); 5 paused; 130
 interrupted. An interactive or ask session returns the harness's own exit code.
+The supervised 0 is the hub's terminal outcome, not the harness's: the
+harness's own exit code stays on its ``exit`` row and, at that terminal stop,
+is repeated as ``harness_exit_code`` on the ``stop`` row (with ``harness_reason``
+when the harness left one), so a nonzero harness exit after a release is
+preserved beside the release instead of reading as the launcher failing (#1069).
 """
 
 from __future__ import annotations
@@ -1747,17 +1752,28 @@ class Joined(common.Launcher):
     def start_name(self) -> str:
         return f"agent-launcher.py start {self.agent}"
 
-    def stopped_note(self, reason: str, workflow: dict[str, Any] | None) -> str | None:
+    def stopped_note(
+        self,
+        reason: str,
+        workflow: dict[str, Any] | None,
+        *,
+        harness_exit_code: int | None = None,
+        harness_reason: str | None = None,
+    ) -> str | None:
         """The per-workflow contract in the operator's words (#465, M3 Step 6).
 
         The hub's standby policy keeps agent rows for a queued or next run, but
         this launcher supervises one workflow: the next run needs a fresh
         launcher and must never inherit this conversation as its supervisor.
+        A nonzero harness exit at the terminal outcome is named beside it, as
+        the harness's own exit rather than the hub's (#1069).
         """
+        harness_note = self.terminal_harness_note(harness_exit_code, harness_reason)
         if reason == "released":
             return (
-                f"{self.agent} was released by the hub, so this supervisor is finished. "
-                "Supervision is per workflow: start a fresh launcher when the agent is next "
+                f"{self.agent} was released by the hub, so this supervisor is finished."
+                + harness_note
+                + " Supervision is per workflow: start a fresh launcher when the agent is next "
                 "needed."
             )
         run = (workflow or {}).get("run_id")
@@ -1782,8 +1798,10 @@ class Joined(common.Launcher):
             else ""
         )
         return (
-            f"{head}; this launcher supervised that workflow only and is stopping.{kept} "
-            f"Start a fresh launcher ({self.start_name()} ...) for the next queued or new "
+            f"{head}; this launcher supervised that workflow only and is stopping."
+            + harness_note
+            + kept
+            + f" Start a fresh launcher ({self.start_name()} ...) for the next queued or new "
             "workflow; this conversation is never resumed for another workflow."
         )
 
@@ -2077,9 +2095,20 @@ class JoinedOrchestrator(Joined):
 
     def resumable(self, exit_code: int, resumes: int) -> str:
         if self.pending_stop is None and self.bridge_completed_run():
-            self.log("stop", reason="done", workflow_status="done", resumes=resumes)
+            self.log(
+                "stop",
+                reason="done",
+                workflow_status="done",
+                resumes=resumes,
+                **self.terminal_harness_fields(exit_code),
+            )
             say(f"workflow done after {resumes} automatic resume(s) (confirmed by the bridge)")
-            self.announce_stop("done", {"id": self.workflow_id, "run_id": self.run_id})
+            self.announce_stop(
+                "done",
+                {"id": self.workflow_id, "run_id": self.run_id},
+                harness_exit_code=exit_code,
+                harness_reason=self.harness_reason(exit_code),
+            )
             return "done"
         workflow = self.read_hub()
         if (
@@ -2166,7 +2195,9 @@ class JoinedWorker(Joined, WorkerLauncher):
             )
         return True
 
-    def finished(self, workflow: dict[str, Any] | None, resumes: int) -> bool:
+    def finished(
+        self, workflow: dict[str, Any] | None, resumes: int, exit_code: int | None = None
+    ) -> bool:
         agent = workflow.get("agent") if workflow else None
         if workflow is not None and isinstance(agent, dict) and agent.get("status") == "released":
             if not self.launched and self.stale_release is _UNSEEN:
@@ -2174,7 +2205,7 @@ class JoinedWorker(Joined, WorkerLauncher):
                 self.stale_release = agent.get("context_id")
             if agent.get("context_id") == self.stale_release:
                 workflow = workflow | {"agent": agent | {"status": "idle"}}
-        return super().finished(workflow, resumes)
+        return super().finished(workflow, resumes, exit_code)
 
     def released_locally(self) -> bool:
         """The current child's bridge saw the hub release this agent (#705).

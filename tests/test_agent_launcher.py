@@ -948,6 +948,9 @@ if report:
             print(json.dumps({"type": "result", "result": report, "is_error": bool(code),
                               "permission_denials": denials}), flush=True)
             sys.exit(code)
+if output_line := os.environ.get("FAKE_OUTPUT_LINE"):
+    for output in output_line.splitlines():
+        print(output, flush=True)
 plan = json.loads(os.environ.get("FAKE_PLAN", "[]"))
 step = plan[count] if count < len(plan) else "exit:0"
 if step == "hang":
@@ -2385,6 +2388,174 @@ def test_an_earlier_release_and_finished_run_do_not_stop_a_new_start(
     log = rows(area)
     assert log[0]["workflow_id"] is None  # the finished run was never pinned
     assert log[-1]["reason"] == "released" and log[-1]["run_id"] == RUN
+
+
+@pytest.mark.parametrize(
+    ("harness_code", "output_line", "expected_reason"),
+    [
+        (
+            # r1-3: a distinct nonzero code, so normalizing the code to a
+            # boolean fails here. r1-2: the routine step_finish lifecycle
+            # event after the cancellation line must not replace it.
+            23,
+            "Cancelled a request for input this run cannot answer: Web Search\n"
+            + json.dumps({"type": "step_finish", "sessionID": "ses_7Fa9b2C"}),
+            "Cancelled a request for input this run cannot answer: Web Search",
+        ),
+        (
+            1,
+            json.dumps(
+                {
+                    "type": "error",
+                    "sessionID": "ses_released401",
+                    "error": {
+                        "type": "provider.auth",
+                        "message": "API key expired",
+                        "status": 401,
+                        "response": {
+                            "body": json.dumps(
+                                {
+                                    "error": {
+                                        "type": "authentication_error",
+                                        "code": "api_key_expired",
+                                    }
+                                }
+                            )
+                        },
+                    },
+                }
+            ),
+            "provider error 401 authentication_error api_key_expired",
+        ),
+        (
+            # r1-1: an HTTP 400 code is any string; whitespace inside it is
+            # cleaned to the one-line stop-row/note form like any other reason.
+            1,
+            json.dumps(
+                {
+                    "type": "error",
+                    "sessionID": "ses_released400",
+                    "error": {
+                        "type": "provider.request",
+                        "status": 400,
+                        "response": {
+                            "body": json.dumps(
+                                {
+                                    "error": {
+                                        "type": "invalid_request_error",
+                                        "code": "bad code\nsecond line\twith tab",
+                                    }
+                                }
+                            )
+                        },
+                    },
+                }
+            ),
+            "provider error 400 invalid_request_error bad code second line with tab",
+        ),
+        (
+            # r2-1: a non-string (unhashable) JSON type must not end the relay;
+            # the cancellation line after it is still relayed and used.
+            23,
+            json.dumps({"type": ["step_finish"], "sessionID": "ses_7Fa9b2C"})
+            + "\nCancelled a request for input this run cannot answer: Web Search",
+            "Cancelled a request for input this run cannot answer: Web Search",
+        ),
+        (0, "Cancelled a request for input this run cannot answer: Web Search", None),
+    ],
+)
+def test_released_worker_distinguishes_harness_exit(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    harness_code: int,
+    output_line: str,
+    expected_reason: str | None,
+) -> None:
+    """#1069: a hub release ends the launcher 0 whatever the harness exited with.
+
+    The harness's own exit code stays on its exit row, is repeated as
+    ``harness_exit_code`` on the stop row, and a nonzero exit surfaces the
+    harness's reason when one is available; it never triggers a resume.
+    """
+
+    use_harness("opencode", monkeypatch)
+    monkeypatch.setenv("FAKE_OUTPUT_LINE", output_line)
+    monkeypatch.setenv("FAKE_PLAN", json.dumps([f"exit:{harness_code}"]))
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released")]}
+    hub = FakeHub(after_launches(area, active, released))
+
+    code = invoke(
+        start_words(area, "bob", "implementer", "opencode"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 1
+    log = rows(area)
+    exits = [row for row in log if row["event"] == "exit"]
+    assert exits[-1]["exit_code"] == harness_code
+    stop = log[-1]
+    assert stop["event"] == "stop" and stop["reason"] == "released"
+    assert stop["harness_exit_code"] == harness_code
+    captured = capsys.readouterr()
+    err = captured.err
+    assert "output relay ended unexpectedly" not in err
+    assert "bob was released by the hub" in err
+    if expected_reason is None:
+        assert "harness_reason" not in stop
+        assert "harness exited" not in err
+    else:
+        assert stop["harness_reason"] == expected_reason
+        assert f"harness exited {harness_code} ({expected_reason})" in err
+        if expected_reason.startswith("Cancelled"):
+            assert expected_reason in captured.out
+
+
+def test_provider_reason_is_cleaned_and_bounded(tmp_path: Path) -> None:
+    """r1-1: the structured reason gets the same one-line bound as relayed output."""
+
+    def unavailable(_method: str) -> dict[str, Any]:
+        raise ConnectionRefusedError("hub shut down")
+
+    args = argparse.Namespace(
+        agent="bob",
+        role="worker",
+        harness="opencode",
+        command=[sys.executable],
+        sessions=tmp_path / "bob.jsonl",
+        read_retries=1,
+        telemetry=None,
+        hub_url="http://127.0.0.1:9",
+        token_file=tmp_path / "token",
+    )
+    launcher = CLI.JoinedWorker(args, FakeHub(unavailable))
+    launcher.provider_observation = [
+        (None, ("unknown", 400, "invalid_request_error", "bad\ncode " + "x" * 400, False))
+    ]
+    launcher.last_exit_code = 23
+
+    raw = "provider error 400 invalid_request_error bad code " + "x" * 400
+    expected = raw[:297] + "..."
+    assert len(expected) == 300
+    assert launcher.harness_reason() == expected
+    assert launcher.terminal_harness_fields()["harness_reason"] == expected
+    assert "\n" not in expected
+
+
+def test_harness_lifecycle_line_rejects_non_string_types() -> None:
+    """r2-1: only a string type can be a lifecycle event; other JSON shapes are output."""
+
+    assert LAUNCHER.is_harness_lifecycle_line('{"type": "step_finish"}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": ["step_finish"]}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": {"name": "step_finish"}}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": 3}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": null}')
+    assert not LAUNCHER.is_harness_lifecycle_line('{"type": "text"}')
+    assert not LAUNCHER.is_harness_lifecycle_line("not json")
 
 
 def test_a_done_workflow_names_the_fresh_start_and_never_resumes(
