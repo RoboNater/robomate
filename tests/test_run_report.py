@@ -20,6 +20,7 @@ from agent_hub_common import (
     ReviewerResult,
     ReviewerVerdict,
     TaskState,
+    WorkflowStatus,
 )
 from delivery_support import HEAD, MERGED, PR, finish_run
 from fastapi import FastAPI
@@ -197,6 +198,250 @@ def test_typed_snapshot_keeps_every_finding_and_step(
     for text in (HOSTILE, issue_url, "Out of scope", "Closeout body stays private"):
         assert text not in json.dumps(status)
     assert "Private instructions" not in final
+
+
+def test_review_rounds_exclude_follow_up_tasks(store: HubStore) -> None:
+    """#1067: only REVIEW and RE-REVIEW tasks are rounds; FOLLOW-UP is labelled separately."""
+
+    store.register_worker("bob")
+    store.register_worker("charlie")
+    first = store.assign_task(
+        "charlie",
+        "reviewer",
+        "REVIEW for initial @ aaaaaaa",
+        "Review it",
+        pr_head_sha=EARLY_HEAD,
+    )
+    store.submit_result(
+        first.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=EARLY_HEAD,
+            review_url=REVIEW_ONE,
+            blocking_findings=[Finding(id="r1-1", text="Fix the defect")],
+            summary="Changes requested",
+        ),
+    )
+    work = store.assign_task("bob", "implementer", f"ADDRESS for {first.id}", "Fix it")
+    store.submit_result(
+        work.id,
+        "bob",
+        ImplementerResult(
+            outcome=ImplementerOutcome.COMPLETED,
+            pr_url=PR,
+            head_sha=HEAD,
+            summary="Fixed",
+            resolved_finding_ids=["r1-1"],
+        ),
+    )
+    second = store.assign_task(
+        "charlie",
+        "reviewer",
+        f"RE-REVIEW for {work.id} @ {HEAD[:7]}",
+        "Re-review it",
+        pr_head_sha=HEAD,
+    )
+    store.submit_result(
+        second.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.APPROVED,
+            pr_url=PR,
+            reviewed_head_sha=HEAD,
+            review_url=REVIEW_TWO,
+            summary="Approved",
+        ),
+    )
+    follow_up_url = "https://github.com/octo/sandbox/issues/20"
+    follow_up = store.assign_task(
+        "charlie",
+        "reviewer",
+        f"FOLLOW-UP for {second.id}",
+        "File the follow-up",
+        pr_head_sha=HEAD,
+    )
+    store.submit_result(
+        follow_up.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.APPROVED,
+            pr_url=PR,
+            reviewed_head_sha=HEAD,
+            review_url=follow_up_url,
+            summary="Filed follow-up",
+        ),
+    )
+    close = store.assign_task("bob", "closeout", "Close out", "")
+    store.submit_result(
+        close.id,
+        "bob",
+        {"outcome": "completed", "summary": "Closed", "items": [], "steps": []},
+    )
+    finish_run(store, "Done", actor="alice", session=None)
+
+    report = store.read_run_report()
+    assert "## Follow-up tasks" in report
+    review_section = report.split("## Review rounds", 1)[1].split("## Follow-up tasks", 1)[0]
+    follow_up_section = report.split("## Follow-up tasks", 1)[1].split("## Findings", 1)[0]
+    assert "### Review 1" in review_section and "### Review 2" in review_section
+    assert "### Review 3" not in report
+    assert fenced(first.id) in review_section
+    assert fenced(second.id) in review_section
+    assert fenced(follow_up.id) not in review_section
+    assert "### Follow-up 1" in follow_up_section
+    assert "Task type · FOLLOW-UP" in follow_up_section
+    assert fenced(follow_up.id) in follow_up_section
+    assert fenced(f"FOLLOW-UP for {second.id}") in follow_up_section
+    assert fenced(follow_up_url) in follow_up_section
+    assert "Verdict" not in follow_up_section
+
+
+def test_only_specific_fix_or_operator_disposition_clears_finding(store: HubStore) -> None:
+    """#1067: later approval leaves unaddressed findings open; each addressed ID clears."""
+
+    store.register_worker("bob")
+    store.register_worker("charlie")
+    review = store.assign_task("charlie", "reviewer", "Review", "", pr_head_sha=EARLY_HEAD)
+    store.submit_result(
+        review.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=EARLY_HEAD,
+            review_url=REVIEW_ONE,
+            blocking_findings=[
+                Finding(id="r1-1", text="Fixed finding"),
+                Finding(id="r1-2", text="Still open despite later approval"),
+                Finding(id="r1-3", text="Dispositioned by the operator"),
+            ],
+            summary="Changes requested",
+        ),
+    )
+    work = store.assign_task("bob", "implementer", "ADDRESS", "")
+    store.submit_result(
+        work.id,
+        "bob",
+        ImplementerResult(
+            outcome=ImplementerOutcome.COMPLETED,
+            pr_url=PR,
+            head_sha=HEAD,
+            summary="Fixed r1-1 only",
+            resolved_finding_ids=["r1-1"],
+        ),
+    )
+    question_id = store.ask_user(
+        "Should r1-3 be accepted as a follow-up while r1-2 stays open?",
+        ["Accept r1-3", "Fix r1-3"],
+        actor="alice",
+        session="alice-session",
+    )
+    store.answer_operator_question(question_id, "Accept r1-3; defer it to #20.")
+    store.set_workflow_status(
+        WorkflowStatus.ACTIVE,
+        "Continue after operator answer",
+        actor="alice",
+        session="alice-session",
+    )
+    second = store.assign_task("charlie", "reviewer", "Re-review", "", pr_head_sha=HEAD)
+    store.submit_result(
+        second.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.APPROVED,
+            pr_url=PR,
+            reviewed_head_sha=HEAD,
+            review_url=REVIEW_TWO,
+            summary="Approved",
+        ),
+    )
+    close = store.assign_task("bob", "closeout", "Close out", "")
+    store.submit_result(
+        close.id,
+        "bob",
+        {"outcome": "completed", "summary": "Closed", "items": [], "steps": []},
+    )
+    finish_run(store, "Done", actor="alice", session=None)
+
+    report = store.read_run_report()
+    fixed = finding_section(report, "r1-1")
+    open_finding = finding_section(report, "r1-2")
+    operator_finding = finding_section(report, "r1-3")
+    assert "Finding status · resolved by implementer" in fixed
+    assert "Finding status · unresolved" in open_finding
+    assert "Finding status · operator disposition recorded" in operator_finding
+    assert (
+        fenced("Should r1-3 be accepted as a follow-up while r1-2 stays open?") in operator_finding
+    )
+    assert fenced("Accept r1-3; defer it to #20.") in operator_finding
+    assert "Operator disposition · question" in operator_finding
+    assert "Unresolved findings · 1" in report
+    assert store.status_summary()["run"]["unresolved_findings"] == 1
+
+
+def test_later_review_reopens_operator_dispositioned_finding(store: HubStore) -> None:
+    """#1067: a later review raising the same finding leaves it unresolved again."""
+
+    store.register_worker("bob")
+    store.register_worker("charlie")
+    first = store.assign_task("charlie", "reviewer", "Review", "", pr_head_sha=EARLY_HEAD)
+    store.submit_result(
+        first.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=EARLY_HEAD,
+            review_url=REVIEW_ONE,
+            blocking_findings=[Finding(id="r1-1", text="Needs a decision")],
+            summary="Changes requested",
+        ),
+    )
+    question_id = store.ask_user(
+        "Disposition for r1-1?", ["Defer", "Fix"], actor="alice", session="alice-session"
+    )
+    store.answer_operator_question(question_id, "Defer r1-1.")
+    store.set_workflow_status(
+        WorkflowStatus.ACTIVE,
+        "Continue after operator answer",
+        actor="alice",
+        session="alice-session",
+    )
+    second = store.assign_task("charlie", "reviewer", "Re-review", "", pr_head_sha=HEAD)
+    store.submit_result(
+        second.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=HEAD,
+            review_url=REVIEW_TWO,
+            blocking_findings=[Finding(id="r1-1", text="Still unresolved after deferral")],
+            summary="Changes requested again",
+        ),
+    )
+    report = store.read_run_report()
+    reopened = finding_section(report, "r1-1")
+    assert "Finding status · unresolved" in reopened
+    assert "Unresolved findings · 1" in report
+    assert store.status_summary()["run"]["unresolved_findings"] == 1
+
+
+def test_completed_closeout_without_steps_uses_structured_label(store: HubStore) -> None:
+    """#1067/#4: a completed closeout with no step rows is labelled structured, not skipped."""
+
+    store.register_worker("bob")
+    close = store.assign_task("bob", "closeout", "Close out", "")
+    store.submit_result(
+        close.id,
+        "bob",
+        {"outcome": "completed", "summary": "Closed out", "items": [], "steps": []},
+    )
+    report = store.read_run_report()
+    assert "No structured closeout steps recorded." in report
+    assert "No closeout steps recorded." not in report
 
 
 def test_merge_record_comment_and_run_report_read_the_same_delivery_facts(

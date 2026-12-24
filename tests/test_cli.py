@@ -63,7 +63,7 @@ from agent_hub_common.registry import (
 )
 from agent_hub_common.startup import PREFIX as STAGE_PREFIX
 from conftest import reserve_port_block
-from delivery_support import finish_run, seed_delivery
+from delivery_support import HEAD, PR, finish_run, seed_delivery
 from robomate.cli import _bind
 from timing import LIVENESS_S, FrozenClock, wait_until_sync
 
@@ -5390,6 +5390,73 @@ def test_inbox_and_brief_status_show_worker_return(
     assert f"[{question}] {notice}" in capsys.readouterr().out
     cli._inbox(False, None)
     assert f"    {notice}\n" in capsys.readouterr().out
+
+
+def test_status_findings_count_clears_only_specific_fixes_and_dispositions(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#1067: status counts specific fixes and operator dispositions, not blanket approval."""
+
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    hub_store.register_worker("bob")
+    hub_store.register_worker("charlie")
+    review = hub_store.assign_task("charlie", "reviewer", "Review", "", pr_head_sha="a" * 40)
+    hub_store.submit_result(
+        review.id,
+        "charlie",
+        {
+            "verdict": "changes_requested",
+            "pr_url": PR,
+            "reviewed_head_sha": "a" * 40,
+            "blocking_findings": [
+                {"id": "r1-1", "text": "Fix this"},
+                {"id": "r1-2", "text": "Leave this open unless dispositioned"},
+            ],
+            "summary": "Changes requested",
+        },
+    )
+    work = hub_store.assign_task("bob", "implementer", "ADDRESS", "")
+    hub_store.submit_result(
+        work.id,
+        "bob",
+        {
+            "outcome": "completed",
+            "pr_url": PR,
+            "head_sha": HEAD,
+            "resolved_finding_ids": ["r1-1"],
+            "summary": "Fixed r1-1",
+        },
+    )
+    second = hub_store.assign_task("charlie", "reviewer", "Re-review", "", pr_head_sha=HEAD)
+    hub_store.submit_result(
+        second.id,
+        "charlie",
+        {
+            "verdict": "approved",
+            "pr_url": PR,
+            "reviewed_head_sha": HEAD,
+            "summary": "Approved",
+        },
+    )
+    _patch_status_hub(tmp_path, monkeypatch, hub_store)
+    cli._status(False, None, brief=True)
+    out = capsys.readouterr().out
+    assert re.search(r"^Findings: +1 unresolved$", out, re.MULTILINE), out
+
+    question_id = hub_store.ask_user(
+        "Disposition for r1-2 while r1-1 stays fixed?",
+        ["Accept r1-2", "Fix r1-2"],
+        actor="alice",
+        session=None,
+    )
+    hub_store.answer_operator_question(question_id, "Accept r1-2.")
+    hub_store.set_workflow_status(WorkflowStatus.ACTIVE, "Continue", actor="alice", session=None)
+    cli._status(False, None, brief=True)
+    out = capsys.readouterr().out
+    assert re.search(r"^Findings: +0 unresolved$", out, re.MULTILINE), out
 
 
 def test_status_step_pr_and_stored_gate_describe_the_run(
