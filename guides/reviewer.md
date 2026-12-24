@@ -84,7 +84,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    that calls itself historical while an open issue still treats it as the
    live procedure. In the same pass, check that the description's Validation
    lines name the final result of each check, with no `running` or `pending`
-   wording for a check that has finished.
+   wording for a check that has finished — except a CI line explicitly
+   labelled `at submit_result`, which is a valid submission-time snapshot
+   when it states whether CI was pending, passed, or had already failed at
+   submission.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
    repository validation, and touched entry points. Submit the verdict from
    these own checks: do not wait for the project's required CI checks by
@@ -99,8 +102,11 @@ merge the change request, or rely on the implementer's summary as evidence.
    relevant tests ran rather than skipped using the project's documented method.
    The reviewer judges materiality from the diff; an assignment never states or
    hints at a judgement in either direction, and test code counts when it
-   launches a subprocess or exercises paths, locks or encoding. When a finding
-   asks the implementer to confirm something in CI, name the job or test, and
+   launches a subprocess or exercises paths, locks or encoding. A finding never
+   asks the implementer to confirm something in CI at the next head — including
+   verifying a step or job for a platform only CI can run, or returning that
+   step's evidence from CI. When a finding needs CI evidence, name the job or
+   test, say the implementer submits with CI pending at submission, and
    confirm that evidence yourself at the reviewed head rather than requiring
    the implementer to wait for it. Run the full
    suite locally, as the project's agent instructions define it, only when CI
