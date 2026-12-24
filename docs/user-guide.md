@@ -438,10 +438,26 @@ existing clone is reused only if its origin is `repository`; a live hub of
 that clone is reused and left running, and a hub with a live or queued run is
 refused. Each headless agent's launcher captures output in
 `<run_dir>/logs/<agent>.log` (view or follow it with
-`python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`). The
-interactive commands printed with `auto_start = false` append launcher
-diagnostics to that file while the harness output stays on the terminal. Both
-modes use `sessions/<agent>.jsonl` and `sessions/<agent>-bridge.jsonl` for
+`python3 scripts/view-agent-log.py --run-dir <run_dir> <agent> --follow`). With
+`auto_start = false`, `start-run.py` writes one editable script per agent under
+`<run_dir>/launch/` (`alice`, `bob`, `charlie`) and prints one short line per
+script. Running a script starts the same interactive launcher from the checkout
+with start-run's environment (dropping `ROBOMATE_HUB_URL` and `ROBOMATE_TOKEN*`);
+the command is a list with one argument per line, so a line can be replaced,
+removed or commented out, and extra arguments to the script are appended to the
+command. The script returns the launcher's exit code. On Windows the default
+`launch_scripts = "powershell"` writes `<name>.ps1` plus a `<name>.cmd` wrapper
+(run the `.cmd` from cmd or PowerShell; it invokes
+`powershell -NoProfile -ExecutionPolicy Bypass -File` so the default execution
+policy allows it); `launch_scripts = "bash"` (`--launch-scripts bash`) writes
+`.sh` scripts for MSYS2/Git Bash, converting the Windows `PATH` to POSIX form
+(`cygpath -up` with a POSIX fallback) before launching the command. POSIX hosts
+always write `.sh`.
+`launch/README.txt` has one line per generated script. A later start-run
+regenerates the scripts, keeping an edited file as `<file>.bak` and saying so.
+Interactive commands also append launcher diagnostics to the agent log while
+harness output stays on the terminal. Both modes use
+`sessions/<agent>.jsonl` and `sessions/<agent>-bridge.jsonl` for
 [session and bridge evidence](development/agent-recovery.md#starting-under-the-launcher).
 The hub launcher's log is `logs/hub.log`. A headless `agent-launcher.py resume <agent>`
 appends its whole-line output to the same agent log, using the log directory
@@ -495,15 +511,24 @@ hyphenated names such as `--post-run-agent fresh`. The settings belong to
 
 Auto mode runs the review after the launchers exit and the hub started by
 `start-run.py` stops. `start-run.py` passes `post_run_launcher_wait_s` to
-post-run and includes it in the printed retry command; when the wait is
-non-zero, its log says how long post-run will wait. With `auto_start = false`,
+post-run and includes it in the generated
+`<run_dir>/launch/post-run` script (`.ps1` + `.cmd` on Windows, `.sh` on POSIX
+or `launch_scripts = "bash"`); the short retry line prints that script's path.
+The script reproduces start-run's own post-run call: the same argv (including
+the configured `--launcher-wait-s`), `cwd = <checkout>`, and start-run's
+environment without `ROBOMATE_HUB_URL` or `ROBOMATE_TOKEN*`. When the wait is
+non-zero, the log says how long post-run will wait. With `auto_start = false`,
 `start-run.py` did not start the launchers, so post-run waits up to that limit
-for their locks to clear and prints which agents still hold them. Interactive
-mode runs the same review and then opens
-`ask post-run` in the same terminal; Ctrl-C at that prompt leaves the saved
-report and prints the command to reopen it. Ctrl-C during the run skips the
-review. A failed or refused review leaves the run's exit code intact and
-prints the retry command; interactive mode does not open the follow-up.
+for their locks to clear and prints which agents still hold them. Every
+post-run failure or skip writes the retry script and prints its path. Interactive
+mode runs the same review and then opens `ask post-run` in the same terminal;
+Ctrl-C at that prompt leaves the saved report and writes/prints the
+`<run_dir>/launch/follow-up` script that reproduces the follow-up call. Ctrl-C
+during the run skips the review. A failed or refused review leaves the run's
+exit code intact and prints the post-run script path; interactive mode does not
+open the follow-up. The full command stays in the script and in
+`logs/start-run.log` for reference; `launch/README.txt` lists one line per
+script.
 
 `start-run.py` also skips the automatic review — in both `auto` and
 `interactive` mode — when it reused a hub it did not start, because it does
@@ -754,7 +779,8 @@ Key run options
 | `allow_closed_issue` | Default `false`. An issue run reads the issue from the forge before anything starts, prints its number and title, and refuses a closed issue or an open one a merged change request already closes. Warnings also name a run directory or hub name with a different `i<N>`. Set `true` (`--allow-closed-issue`) to start anyway; an unreadable forge only warns. |
 | `alice_*`, `bob_*`, `charlie_*` harness, model, effort | Passed to `agent-launcher.py start`. The run TOML's `<agent>_model` and `<agent>_effort` hold only the starting model and effort; mid-run switches use `agent-launcher.py resume <agent> --model <id> [--effort <level>]` (after stopping any running supervisor), which updates both harness flags and `HUB_MODEL`/`HUB_EFFORT`/`HUB_PROVIDER` and records the new values in the session log for later plain resumes. Names and roles stay fixed: Alice orchestrator, Bob implementer, Charlie reviewer. |
 | `denise_settings_from`, `denise_*` | Defaults to Bob's settings. Choose Alice, Bob, Charlie or `none`; `none` requires an explicit `denise_harness`. Model and effort inherit only when the harness matches. Empty overrides select the harness defaults when changing harnesses. Effective settings and the log directory are saved to `runs/<run_id>/denise/settings.json`; the doctor command is printed once the team joins and again in the final report. `denise_clean_login = true` (`--denise-clean-login`) requests a separate login for Claude Code, Codex, or OpenCode 2.x. `denise_no_warning_on_shared_credentials = true` (`--denise-no-warning-on-shared-credentials`) skips the OpenCode 2.x sharing prompt. AntiGravity can reuse the OS keyring. See [Consulting Denise](#consulting-denise-about-a-run). |
-| `auto_start` | `false` prints each agent's `agent-launcher.py start ... --interactive` command, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
+| `auto_start` | `false` writes editable interactive launch scripts under `<run_dir>/launch/` and prints one short line per agent, then keeps the hub up until the run is done, its agents are released, or Ctrl-C. |
+| `launch_scripts` | Windows script flavour for generated launch and retry scripts: `powershell` (default; `.ps1` plus a `.cmd` wrapper) or `bash` (`.sh` for MSYS2/Git Bash; `--launch-scripts bash`). POSIX hosts always write `.sh`. |
 | `allow_unsandboxed` | Linux only, default `[]` (repeatable CLI `--allow-unsandboxed AGENT`). Names the agent(s) (`alice`, `bob`, `charlie`) allowed to continue if sandbox preflight fails; other agents keep the refusal. Still runs the verifier, prints a loud warning at startup and in the final report, records the override in the session log, and includes `--allow-unsandboxed` in printed resume hints only for the named agent(s). See [Ubuntu 24.04 host setup](#ubuntu-2404-host-setup). |
 | `pytest_workers` | Sets the agents' `PYTEST_XDIST_AUTO_NUM_WORKERS`; 0 clears an inherited value. |
 | `workspace_setup` | Shell command run in each agent worktree before launch, with its isolated cache and temporary directory. `"auto"` (the default, also used when the key is absent or empty) runs `uv sync --locked --all-packages --dev --compile-bytecode` when the worktree has a `uv.lock` at its root and does nothing otherwise, so targets that are not uv projects start untouched. `"none"` (compared case-insensitively, ignoring surrounding whitespace) disables setup; any other string is run as given. On manual resume it runs again if `.venv` is missing, keeping the setting the start recorded (an explicit `"none"` stays off). A failure stops that agent’s launcher and prints the output; during `start-run` startup, a launcher failure aborts the team and stops the hub, as with other preflight failures. Setup time counts against `join_window_s` (120 seconds by default); a cold sync on a slow link is best given a larger window. Setup output appears on failure. |
