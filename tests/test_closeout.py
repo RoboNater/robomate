@@ -133,6 +133,19 @@ async def test_isolated_collection_scenario(
             assert "submit_closeout_report" in delivery["instructions"]
             assert "re-read its current state from the forge" in delivery["instructions"]
             assert "with the time of the read" in delivery["instructions"]
+            # #1037: the live-check rule covers every forge-state claim, not only PR state.
+            for fragment in (
+                "any other forge state",
+                "whether a remote branch exists",
+                "whether a follow-up issue has been filed and at what URL",
+                "verify that claim live at write time rather than inferring it from a "
+                "remembered guide rule",
+                "branch-existence read",
+                "appendix's issue read",
+                "record where the claim is made how you verified it",
+                "cannot be verified live, mark it unverified",
+            ):
+                assert fragment in delivery["instructions"], fragment
             assert (
                 "each item needs summary, optional finding_id, and a url or a reason"
                 in delivery["instructions"]

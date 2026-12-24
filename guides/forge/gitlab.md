@@ -48,7 +48,13 @@ both POSIX shells and PowerShell.
   ```
   Read `.state`, `.merged_at`, `.sha` and the head pipeline status. Use this
   read before a report states whether the change request is open or merged, or
-  what its checks show, and give the time of the read.
+  what its checks show, and give the time of the read. The same
+  live-verification rule covers every other forge-state claim a closeout
+  report or disposition makes: before stating whether a remote branch exists,
+  use the branch-existence read below; before stating whether a follow-up
+  issue has been filed, its state, or its URL, use the issue-state read below.
+  Verify at write time, never infer from a remembered guide rule, and record
+  the read and the time of the read where the claim is made.
 - **Create merge request** (implementer; `glab mr create --help` on the
   minimum 1.36.0 has no description-from-file flag, which was added in
   1.131.0, so create through the REST API with the same `@file` form the
@@ -93,6 +99,9 @@ both POSIX shells and PowerShell.
   ```sh
   glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>
   ```
+  Use this branch-existence read before a closeout report or disposition
+  states whether a remote branch exists; record the read, what it showed, and
+  the time of the read where the claim is made.
   URL-encode `/` as `%2F` in the branch parameter too: robomate's generated
   branch names contain slashes, so branch `feature/example-branch` is read
   as `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`.
@@ -104,6 +113,21 @@ both POSIX shells and PowerShell.
   version caveat above: a 404 may appear in the response body even when
   `glab api` exits 0, so check the body before treating the read as a
   success or as absent. Any other result is unverified, not absent.
+
+## Follow-up issues
+
+- **Read an issue's current state** (closeout report):
+  ```sh
+  glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>
+  ```
+  Read `.state` and `.web_url` from the response (checking the response body
+  as well as the exit status, per the version caveat above). Use this issue
+  read before a closeout report or disposition states whether a follow-up
+  issue has been filed or is still open, what state it is in, or its URL;
+  record the read, what it showed, and the time of the read where the claim is
+  made. A claim that a follow-up issue has not been filed is a forge-state
+  claim too: verify it with this read rather than inferring it from an earlier
+  pass that had not filed it yet.
 
 ## Discussions and reviews
 

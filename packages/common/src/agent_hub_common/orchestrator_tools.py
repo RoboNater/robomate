@@ -96,6 +96,9 @@ class OrchestratorTools:
         """Submit your final retrospective: summary, outstanding_items, lessons, claims.
 
         Outstanding items need URL or reason; verified claims need evidence.
+        Forge-state claims (change-request state, remote-branch existence,
+        follow-up issue existence/URLs) are verified live at write time with
+        the method and time recorded where the claim is made.
         Omit credentials/transcripts. One immutable report per author, 32 KiB;
         identical retries return the receipt. Caller determines author.
         """

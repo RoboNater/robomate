@@ -260,6 +260,7 @@ class RunReport:
     evidence: RunEvidence
     abandonment: Abandonment | None
     agent_models: dict[str, list[ModelUsage]] = field(default_factory=dict)
+    branch: str | None = None
 
     def abandonment_manifest(self) -> dict[str, Any]:
         abandoned = self.abandonment
@@ -352,6 +353,7 @@ def snapshot(store: HubStore, connection: Connection, workflow: Row) -> RunRepor
         evidence,
         abandonment,
         agent_models,
+        branch=workflow["branch"],
     )
 
 
@@ -514,6 +516,478 @@ def _statement_link(store: HubStore, source: str | None, issue: str | None) -> s
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class CloseoutContradiction:
+    """One worker forge-state claim contradicted by a later or recorded claim (#1037)."""
+
+    subject: str
+    worker_author: str
+    worker_text: str
+    contrasting_claim: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ForgeClaim:
+    author: str
+    kind: str
+    label: str
+    text: str
+    match: str
+    urls: tuple[str, ...] = ()
+    finding_id: str | None = None
+    source: str | None = None
+    action: str | None = None
+
+    def describe(self) -> str:
+        return f"{self.author} ({self.kind} {self.label}): {self.text}"
+
+
+# Mechanical polarity patterns for forge-state claims (#1037). These only flag a
+# claim when another report, a typed disposition, or the hub's own recorded
+# delivery state asserts the opposite about the same subject; they never
+# certify any claim, and a claim with no identifiable subject is not flagged.
+_ISSUE_ABSENT = re.compile(
+    r"\b(?:still\s+)?unfiled\b"
+    r"|\bnot\s+(?:yet\s+)?(?:filed|created|submitted)\b"
+    r"|\bhas\s+not\s+been\s+(?:filed|created)\b"
+    r"|\bno\s+follow[- ]up(?:\s+issue)?\s+(?:has\s+been\s+|was\s+)?(?:filed|created)\b"
+    r"|\bstill\s+(?:needs\s+to\s+be|to\s+be)\s+(?:filed|created)\b"
+    r"|\bnever\s+(?:filed|created)\b"
+    r"|\bstill\s+unfiled\b"
+)
+_ISSUE_PRESENT = re.compile(r"\b(?:filed|created|exists?)\b")
+# An issue subject is (project, number): a full URL keeps its host/project, a
+# bare ``#960`` has project ``None`` and matches any project with that number,
+# but two different projects with the same number never match (r1-1).
+_ISSUE_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?issues/(\d+)")
+_ISSUE_PROJECT_REF = re.compile(r"\b([A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+)#(\d+)")
+_ISSUE_BARE_REF = re.compile(r"(?<![A-Za-z0-9_./-])#(\d+)")
+_BRANCH_PRESENT = re.compile(
+    r"\bremains?\s+on\s+origin\b|\bstill\s+(?:exists?|present|on\s+origin)\b"
+    r"|\bleft\s+in\s+place\b|\bexists?\s+on\s+origin\b"
+    r"|\bnot\s+(?:been\s+)?deleted\b|\bnever\s+deleted\b"
+)
+_BRANCH_DELETED_WORD = re.compile(r"\b(?:deleted|removed)\b")
+_BRANCH_ABSENT = re.compile(r"\bno\s+longer\s+exists?\b|\bverified\s+404\b")
+_BRANCH_TOKEN = re.compile(r"\b((?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)")
+_PR_OPEN = re.compile(
+    r"\bstill\s+open\b|\bremains?\s+open\b|\bis\s+open\b"
+    r"|\bnot\s+(?:yet\s+)?merged\b|\bhas\s+not\s+merged\b|\bunmerged\b"
+    r"|\bstate\s+(?:was|is)\s+(?:open|opened)\b|\bstate\"?\s*[:=]\s*\"?(?:open|opened)\b"
+)
+_PR_MERGED = re.compile(
+    r"\bis\s+merged\b|\bwas\s+merged\b|\bhas\s+merged\b|\bnow\s+merged\b"
+    r"|\bstate\s+(?:was|is)\s+merged\b|\bstate\"?\s*[:=]\s*\"?merged\b"
+)
+_PR_CONTEXT = re.compile(
+    r"\bchange\s+request\b|\bpull\s+request\b|\bmerge\s+request\b|\bPR\b|\bMR\b", re.IGNORECASE
+)
+_PR_URL_REF = re.compile(r"https?://([^\s\"'<>]+?)/(?:-/)?(pull|merge_requests)/(\d+)")
+_PR_BARE_REF = re.compile(
+    r"\b(?:change\s+request|pull\s+request|merge\s+request|PR|MR)\s*([#!]?)(\d+)\b", re.IGNORECASE
+)
+_SENTENCE_BOUNDARY = re.compile(r"[.!?;](?=\s)|\n")
+_BRANCH_UNCERTAIN = re.compile(
+    r"\b(?:could\s+not|cannot|can't|can\s+not|unable|did\s+not\s+(?:verify|confirm)"
+    r"|unverified|unknown|unsure|not\s+sure|whether)\b"
+)
+
+
+def _forge_host(pr_url: str | None) -> str | None:
+    found = re.match(r"https?://([^/]+)", pr_url or "")
+    return found.group(1).lower() if found else None
+
+
+def _issue_subjects(text: str, host: str | None = None) -> set[tuple[str | None, str]]:
+    subjects: set[tuple[str | None, str]] = set()
+    for project, number in _ISSUE_URL_REF.findall(text):
+        subjects.add((project.lower(), number))
+    for project, number in _ISSUE_PROJECT_REF.findall(text):
+        # ``octo/sandbox#960`` is the run forge's shorthand for the same issue
+        # a full URL names ``github.com/octo/sandbox#960`` (r2-1); qualify it
+        # with the run's forge host so the two forms are one subject, while
+        # different explicit projects still never match.
+        if "." in project.split("/", 1)[0] or host is None:
+            qualified = project.lower()
+        else:
+            qualified = f"{host}/{project}".lower()
+        subjects.add((qualified, number))
+    for number in _ISSUE_BARE_REF.findall(text):
+        subjects.add((None, number))
+    return subjects
+
+
+def _subjects_match(left: set[tuple[str | None, str]], right: set[tuple[str | None, str]]) -> bool:
+    return any(
+        left_number == right_number
+        and (left_project is None or right_project is None or left_project == right_project)
+        for left_project, left_number in left
+        for right_project, right_number in right
+    )
+
+
+def _uncertain_before(lower: str, position: int) -> bool:
+    """Whether the sentence segment before ``position`` explicitly leaves state unknown (r2-4).
+
+    A period only ends a sentence when followed by whitespace, so periods
+    inside a branch name (``release/v1.2``, r3-2) do not reset the segment.
+    """
+
+    start = 0
+    for boundary in _SENTENCE_BOUNDARY.finditer(lower, 0, position):
+        start = boundary.end()
+    return bool(_BRANCH_UNCERTAIN.search(lower[start:position]))
+
+
+def _branch_deleted(lower: str) -> bool:
+    """Whether ``lower`` affirmatively asserts deletion.
+
+    Negated mentions ("was not deleted", r1-2) and explicitly unknown ones
+    ("could not verify whether ... was deleted", r2-4) are not assertions.
+    """
+
+    for match in _BRANCH_ABSENT.finditer(lower):
+        if not _uncertain_before(lower, match.start()):
+            return True
+    for match in _BRANCH_DELETED_WORD.finditer(lower):
+        if _uncertain_before(lower, match.start()):
+            continue
+        prefix = lower[max(0, match.start() - 24) : match.start()]
+        if re.search(r"\b(?:not|never|n't)\s+(?:been\s+|be\s+)?$", prefix):
+            continue
+        return True
+    return False
+
+
+def _branch_present(lower: str) -> bool:
+    """Whether ``lower`` affirmatively asserts the branch remains, ignoring uncertainty (r2-4)."""
+
+    return any(
+        not _uncertain_before(lower, match.start()) for match in _BRANCH_PRESENT.finditer(lower)
+    )
+
+
+def _branch_tokens(text: str) -> set[str]:
+    tokens = set()
+    for token in _BRANCH_TOKEN.findall(text):
+        first = token.split("/", 1)[0]
+        # A dotted first segment is a host name (a URL path), not a branch.
+        if "." in first or token.startswith(("http", "www.")):
+            continue
+        if "/issues/" in token or "/pull/" in token or "/merge_requests/" in token:
+            continue
+        tokens.add(token)
+    return tokens
+
+
+def _collect_forge_claims(report: RunReport) -> list[_ForgeClaim]:
+    claims: list[_ForgeClaim] = []
+    for row in report.retrospective_rows:
+        if row["report_id"] is None:
+            continue
+        try:
+            body = json.loads(row["report_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(body, dict):
+            continue
+        author = str(row["author"])
+        kind = str(row["author_kind"])
+        summary = body.get("summary")
+        if isinstance(summary, str) and summary:
+            claims.append(_ForgeClaim(author, kind, "summary", summary, summary))
+        for item in body.get("outstanding_items") or []:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("summary")
+            if not isinstance(text, str) or not text:
+                continue
+            reason = item.get("reason") if isinstance(item.get("reason"), str) else ""
+            url = item.get("url") if isinstance(item.get("url"), str) else None
+            finding_id = item.get("finding_id") if isinstance(item.get("finding_id"), str) else None
+            claims.append(
+                _ForgeClaim(
+                    author,
+                    kind,
+                    "outstanding item",
+                    text,
+                    f"{text} {reason}".strip(),
+                    (url,) if url else (),
+                    finding_id,
+                )
+            )
+        for claim in body.get("claims") or []:
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            evidence = claim.get("evidence") if isinstance(claim.get("evidence"), str) else ""
+            claims.append(_ForgeClaim(author, kind, "claim", text, f"{text} {evidence}".strip()))
+    result = report.evidence.closeout_result
+    if result is not None:
+        task = report.evidence.closeout_task
+        author = task.assignee if task is not None and task.assignee else "closeout"
+        if result.summary:
+            claims.append(
+                _ForgeClaim(author, "closeout", "closeout summary", result.summary, result.summary)
+            )
+        for item in result.items:
+            match = item.summary if item.reason is None else f"{item.summary} {item.reason}"
+            claims.append(
+                _ForgeClaim(
+                    author,
+                    "closeout",
+                    "disposition",
+                    item.summary,
+                    match,
+                    (item.url,) if item.url else (),
+                    source=item.source,
+                    action=item.action,
+                )
+            )
+        for step in result.steps:
+            if step.note:
+                claims.append(
+                    _ForgeClaim(
+                        author,
+                        "closeout",
+                        "closeout step",
+                        step.note,
+                        step.note,
+                        (step.url,) if step.url else (),
+                    )
+                )
+            elif step.url:
+                claims.append(
+                    _ForgeClaim(
+                        author, "closeout", "closeout step", step.url, step.url, (step.url,)
+                    )
+                )
+    return claims
+
+
+def _issue_present(claim: _ForgeClaim) -> bool:
+    return bool(_ISSUE_PRESENT.search(claim.match.lower())) and not _ISSUE_ABSENT.search(
+        claim.match.lower()
+    )
+
+
+def _same_issue_subject(worker: _ForgeClaim, other: _ForgeClaim, host: str | None = None) -> bool:
+    if worker.finding_id and worker.finding_id in (other.finding_id, other.source):
+        return True
+    worker_subjects = _issue_subjects(worker.match, host) | _issue_subjects(
+        " ".join(worker.urls), host
+    )
+    other_subjects = _issue_subjects(other.match, host) | _issue_subjects(
+        " ".join(other.urls), host
+    )
+    return _subjects_match(worker_subjects, other_subjects)
+
+
+def _is_filing_evidence(claim: _ForgeClaim) -> bool:
+    """Whether a claim affirmatively records a filing, not merely links an issue (r1-1)."""
+
+    return claim.action in ("issue", "nit") or _issue_present(claim)
+
+
+def _branch_subject(worker: _ForgeClaim, other: _ForgeClaim, report: RunReport) -> str | None:
+    worker_tokens = _branch_tokens(worker.match)
+    other_tokens = _branch_tokens(other.match)
+    shared = worker_tokens & other_tokens
+    if shared:
+        return next(iter(sorted(shared)))
+    if worker_tokens and other_tokens:
+        # Both sides name a branch and it is not the same one.
+        return None
+    # One side names no branch; only a generic "branch" claim on both sides
+    # can then be about the same subject.
+    if re.search(r"\bbranch\b", worker.match, re.IGNORECASE) and re.search(
+        r"\bbranch\b", other.match, re.IGNORECASE
+    ):
+        return report.branch or "the remote branch"
+    return None
+
+
+def _pr_subjects(text: str) -> set[tuple[str | None, str | None, str]]:
+    """Explicit change-request subjects as ``(forge, project, number)`` (r3-1).
+
+    A URL's ``pull`` path is GitHub and ``merge_requests`` is GitLab; a bare
+    ``#n`` is the GitHub shorthand and ``!n`` the GitLab one, so a GitLab
+    ``!7`` never matches a delivered GitHub PR #7 (or the reverse).
+    """
+
+    subjects: set[tuple[str | None, str | None, str]] = set()
+    for project, kind, number in _PR_URL_REF.findall(text):
+        forge = "github" if kind == "pull" else "gitlab"
+        subjects.add((forge, project.lower(), number))
+    for sigil, number in _PR_BARE_REF.findall(text):
+        bare_forge: str | None = "gitlab" if sigil == "!" else "github" if sigil == "#" else None
+        subjects.add((bare_forge, None, number))
+    return subjects
+
+
+def _pr_subjects_match(
+    left: set[tuple[str | None, str | None, str]],
+    right: set[tuple[str | None, str | None, str]],
+) -> bool:
+    return any(
+        left_number == right_number
+        and (left_forge is None or right_forge is None or left_forge == right_forge)
+        and (left_project is None or right_project is None or left_project == right_project)
+        for left_forge, left_project, left_number in left
+        for right_forge, right_project, right_number in right
+    )
+
+
+def _pr_context_text(text: str, report: RunReport) -> bool:
+    """Whether ``text`` is about the run's change request (r1-3).
+
+    An explicit PR/MR identifier must match the run's request (same number,
+    and the same project when both are explicit); a claim naming a different
+    request is not about this run's. A claim with no explicit identifier but
+    generic change-request wording is about the run's request.
+    """
+
+    subjects = _pr_subjects(text)
+    if not subjects:
+        return _PR_CONTEXT.search(text) is not None
+    return _pr_subjects_match(subjects, _pr_subjects(report.pr_url or ""))
+
+
+def _pr_polarity(text: str, report: RunReport) -> tuple[bool, bool]:
+    """``(open, merged)`` asserted about the run's request within ``text`` (r2-2).
+
+    Polarity is read segment by segment (sentences and ``and``-clauses), and
+    a segment counts only when it is itself about the run's request, so
+    "Change request <URL> is merged. Follow-up issue #960 is open." asserts
+    merged for the request and says nothing about its state in the second
+    segment.
+    """
+
+    open_claim = False
+    merged_claim = False
+    for segment in re.split(r"(?<=[.!?;])\s+|\band\b|\n+", text):
+        if not _pr_context_text(segment, report):
+            continue
+        lower = segment.lower()
+        if _PR_OPEN.search(lower):
+            open_claim = True
+        elif _PR_MERGED.search(lower):
+            merged_claim = True
+    return open_claim, merged_claim and not open_claim
+
+
+def find_closeout_contradictions(report: RunReport) -> list[CloseoutContradiction]:
+    """Flag worker forge-state claims contradicted by the orchestrator or hub record (#1037).
+
+    The check is purely mechanical over already-recorded text: a worker
+    claim (retrospective or typed closeout disposition) asserting that a
+    follow-up issue is unfiled, that a remote branch remains, or that the
+    change request is still open is flagged when an orchestrator report, a
+    recorded follow-up URL, or the hub's recorded delivery state asserts the
+    opposite about the same subject. Nothing here queries a forge.
+    """
+
+    claims = _collect_forge_claims(report)
+    host = _forge_host(report.pr_url)
+    worker_claims = [c for c in claims if c.kind in ("worker", "closeout")]
+    orchestrator_claims = [c for c in claims if c.kind == "orchestrator"]
+    contradictions: list[CloseoutContradiction] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(subject: str, worker: _ForgeClaim, contrasting: str) -> None:
+        key = (subject, worker.text, contrasting)
+        if key not in seen:
+            seen.add(key)
+            contradictions.append(
+                CloseoutContradiction(subject, worker.author, worker.text, contrasting)
+            )
+
+    # Follow-up issue existence: worker absence/presence vs the opposite claim.
+    for worker in worker_claims:
+        lower = worker.match.lower()
+        absent = bool(_ISSUE_ABSENT.search(lower))
+        present = _issue_present(worker)
+        if not (absent or present):
+            continue
+        subjects = _issue_subjects(worker.match, host)
+        if subjects:
+            project, number = next(
+                iter(sorted(subjects, key=lambda s: (s[0] is None, s[0] or "", s[1])))
+            )
+            subject = (
+                f"follow-up issue {project}#{number}" if project else f"follow-up issue #{number}"
+            )
+        else:
+            subject = "follow-up issue"
+        for other in claims:
+            if other is worker or other.author == worker.author:
+                continue
+            if not _same_issue_subject(worker, other, host):
+                continue
+            other_lower = other.match.lower()
+            if (absent and _issue_present(other)) or (
+                present and other.kind == "orchestrator" and _ISSUE_ABSENT.search(other_lower)
+            ):
+                add(subject, worker, other.describe())
+        # A recorded follow-up URL for the same issue contradicts an "unfiled"
+        # claim only when its source affirmatively records a filing (a typed
+        # issue/nit disposition, or filing prose); a mere link is not (r1-1).
+        if absent:
+            for other in claims:
+                if (
+                    other is not worker
+                    and other.urls
+                    and _is_filing_evidence(other)
+                    and _same_issue_subject(worker, other, host)
+                ):
+                    add(subject, worker, f"recorded URL {other.urls[0]} ({other.describe()})")
+
+    # Remote branch existence: worker vs orchestrator, both directions.
+    for worker in worker_claims:
+        lower = worker.match.lower()
+        worker_present = _branch_present(lower)
+        worker_absent = _branch_deleted(lower)
+        if not (worker_present or worker_absent):
+            continue
+        for other in orchestrator_claims:
+            other_lower = other.match.lower()
+            subject_token = _branch_subject(worker, other, report)
+            if subject_token is None:
+                continue
+            subject = f"remote branch {subject_token}"
+            if (worker_present and _branch_deleted(other_lower)) or (
+                worker_absent
+                and not worker_present
+                and _branch_present(other_lower)
+                and not _branch_deleted(other_lower)
+            ):
+                add(subject, worker, other.describe())
+
+    # Change-request state: worker claims vs the hub's recorded delivery, and
+    # worker vs orchestrator polarity on the same change request.
+    delivery = report.evidence.headline["delivery_state"]
+    for worker in worker_claims:
+        open_claim, merged_claim = _pr_polarity(worker.match, report)
+        if not open_claim and not merged_claim:
+            continue
+        subject = f"change request {report.pr_url}" if report.pr_url else "change request"
+        if delivery == "merged" and open_claim:
+            add(
+                subject,
+                worker,
+                f"hub record: recorded delivery is merged (merged SHA {report.merged_sha})",
+            )
+        elif delivery == "pr_open" and merged_claim:
+            add(subject, worker, "hub record: recorded delivery is pr_open (not merged)")
+        for other in orchestrator_claims:
+            other_open, other_merged = _pr_polarity(other.match, report)
+            if (open_claim and other_merged) or (merged_claim and other_open):
+                add(subject, worker, other.describe())
+    return contradictions
+
+
 class ReportMarkdown:
     def __init__(self, title: str) -> None:
         self.lines = [title, "", HEADER, ""]
@@ -644,6 +1118,7 @@ def render(report: RunReport) -> str:
                 _render_disposition(out, event)
 
     _render_closeout(out, report)
+    _render_contradictions(out, report)
     _render_retrospectives(out, report)
     return out.text()
 
@@ -739,6 +1214,24 @@ def _render_closeout(out: ReportMarkdown, report: RunReport) -> None:
             out.value("Step URL", step.url)
         if step is not None and step.note is not None:
             out.value("Step note", step.note)
+
+
+def _render_contradictions(out: ReportMarkdown, report: RunReport) -> None:
+    contradictions = find_closeout_contradictions(report)
+    if not contradictions:
+        return
+    out.section("## Forge-state contradictions")
+    out.section(
+        "Warning: a worker closeout claim below contradicts the orchestrator's closeout "
+        "report, a recorded follow-up action, or the hub's recorded delivery state. "
+        "Treat the worker claim as stale until the forge state is re-read live; this "
+        "section flags the contradiction, it does not certify either claim."
+    )
+    for contradiction in contradictions:
+        out.value("Contradicted subject", contradiction.subject)
+        out.value("Worker claim author", contradiction.worker_author)
+        out.value("Worker claim", contradiction.worker_text)
+        out.value("Contrasting claim", contradiction.contrasting_claim)
 
 
 def _render_retrospectives(out: ReportMarkdown, report: RunReport) -> None:
