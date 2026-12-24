@@ -6191,138 +6191,153 @@ class HubStore:
                 (now_iso, clean_name, grant_id, "join_grant.redeem", f"refused:{code}"),
             )
 
+        refusal: JoinGrantError | None = None
+        result: dict[str, Any] | None = None
+
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT * FROM join_grant WHERE secret_hash = ?", (secret_hash,)
             ).fetchone()
             if row is None:
-                raise JoinGrantError(
+                refusal = JoinGrantError(
                     "unknown_grant",
                     404,
                     "join grant is not valid for this hub; check the code or ask the operator "
                     "to mint a new grant with robomate grant",
                 )
-            grant_id = str(row["id"])
-            if row["revoked_at"] is not None:
-                _audit_refusal(connection, grant_id, "grant_revoked")
-                raise JoinGrantError(
-                    "grant_revoked",
-                    403,
-                    "join grant has been revoked; ask the operator to mint a new grant "
-                    "with robomate grant",
-                )
-            if row["redeemed_at"] is not None:
-                _audit_refusal(connection, grant_id, "grant_reused")
-                raise JoinGrantError(
-                    "grant_reused",
-                    403,
-                    "join grant has already been redeemed; each grant is single-use — "
-                    "ask the operator to mint a new grant with robomate grant",
-                )
-            if _parse_timestamp(str(row["expires_at"])) <= now_moment:
-                _audit_refusal(connection, grant_id, "grant_expired")
-                raise JoinGrantError(
-                    "grant_expired",
-                    403,
-                    "join grant has expired; ask the operator to mint a new grant "
-                    "with robomate grant",
-                )
-            name_matches = str(row["agent_name"]) == clean_name
-            role_matches = str(row["standing_role"]) == role_obj.value
-            if not name_matches or not role_matches:
-                _audit_refusal(connection, grant_id, "grant_scope_mismatch")
-                if not name_matches and not role_matches:
-                    what = "agent name and standing role"
-                elif not name_matches:
-                    what = "agent name"
+            else:
+                grant_id = str(row["id"])
+                if row["revoked_at"] is not None:
+                    _audit_refusal(connection, grant_id, "grant_revoked")
+                    refusal = JoinGrantError(
+                        "grant_revoked",
+                        403,
+                        "join grant has been revoked; ask the operator to mint a new grant "
+                        "with robomate grant",
+                    )
+                elif row["redeemed_at"] is not None:
+                    _audit_refusal(connection, grant_id, "grant_reused")
+                    refusal = JoinGrantError(
+                        "grant_reused",
+                        403,
+                        "join grant has already been redeemed; each grant is single-use — "
+                        "ask the operator to mint a new grant with robomate grant",
+                    )
+                elif _parse_timestamp(str(row["expires_at"])) <= now_moment:
+                    _audit_refusal(connection, grant_id, "grant_expired")
+                    refusal = JoinGrantError(
+                        "grant_expired",
+                        403,
+                        "join grant has expired; ask the operator to mint a new grant "
+                        "with robomate grant",
+                    )
                 else:
-                    what = "standing role"
-                raise JoinGrantError(
-                    "grant_scope_mismatch",
-                    403,
-                    f"join grant does not match the requested {what}; pass the exact name and "
-                    "role the operator minted the grant for, or ask the operator for a new grant",
-                )
+                    name_matches = str(row["agent_name"]) == clean_name
+                    role_matches = str(row["standing_role"]) == role_obj.value
+                    if not name_matches or not role_matches:
+                        _audit_refusal(connection, grant_id, "grant_scope_mismatch")
+                        if not name_matches and not role_matches:
+                            what = "agent name and standing role"
+                        elif not name_matches:
+                            what = "agent name"
+                        else:
+                            what = "standing role"
+                        refusal = JoinGrantError(
+                            "grant_scope_mismatch",
+                            403,
+                            f"join grant does not match the requested {what}; pass the exact name "
+                            "and role the operator minted the grant for, or ask the operator for "
+                            "a new grant",
+                        )
 
-            existing = connection.execute(
-                "SELECT status, standing_role, worker_instance_id FROM agent WHERE name = ?",
-                (clean_name,),
-            ).fetchone()
-            if existing is not None:
-                existing_role = str(existing["standing_role"])
-                if (existing_role == StandingRole.ORCHESTRATOR.value) != (
-                    role_obj is StandingRole.ORCHESTRATOR
-                ):
-                    _audit_refusal(connection, grant_id, "role_conflict")
-                    raise JoinGrantError(
-                        "role_conflict",
-                        409,
-                        f"agent {clean_name} is already registered as {existing_role}; "
-                        "ask the operator to mint a grant for a different agent name",
+                if refusal is None:
+                    existing = connection.execute(
+                        "SELECT status, standing_role, worker_instance_id"
+                        " FROM agent WHERE name = ?",
+                        (clean_name,),
+                    ).fetchone()
+                    if existing is not None:
+                        existing_role = str(existing["standing_role"])
+                        if (existing_role == StandingRole.ORCHESTRATOR.value) != (
+                            role_obj is StandingRole.ORCHESTRATOR
+                        ):
+                            _audit_refusal(connection, grant_id, "role_conflict")
+                            refusal = JoinGrantError(
+                                "role_conflict",
+                                409,
+                                f"agent {clean_name} is already registered as {existing_role}; "
+                                "ask the operator to mint a grant for a different agent name",
+                            )
+                        else:
+                            is_live = existing["status"] in (
+                                AgentStatus.IDLE.value,
+                                AgentStatus.BUSY.value,
+                            ) and bool(existing["worker_instance_id"])
+                            if is_live and not takeover:
+                                _audit_refusal(connection, grant_id, "agent_already_live")
+                                refusal = JoinGrantError(
+                                    "agent_already_live",
+                                    409,
+                                    f"agent {clean_name} already has a live instance; confirm "
+                                    "with the operator before retrying with takeover=True, or "
+                                    "ask the operator to mint a grant for a different agent name",
+                                )
+
+                if refusal is None:
+                    live_wf = self._live_row(connection)
+                    workflow_id = str(live_wf["id"]) if live_wf is not None else None
+                    updated = connection.execute(
+                        "UPDATE join_grant SET redeemed_at = ?, redeemed_remote_addr = ?,"
+                        " workflow_id = COALESCE(workflow_id, ?)"
+                        " WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL",
+                        (now_iso, remote_addr, workflow_id, grant_id),
                     )
-                is_live = existing["status"] in (
-                    AgentStatus.IDLE.value,
-                    AgentStatus.BUSY.value,
-                ) and bool(existing["worker_instance_id"])
-                if is_live and not takeover:
-                    _audit_refusal(connection, grant_id, "agent_already_live")
-                    raise JoinGrantError(
-                        "agent_already_live",
-                        409,
-                        f"agent {clean_name} already has a live instance; confirm with the "
-                        "operator before retrying with takeover=True, or ask the operator to "
-                        "mint a grant for a different agent name",
-                    )
+                    if updated.rowcount != 1:  # pragma: no cover - guarded by BEGIN IMMEDIATE
+                        refusal = JoinGrantError(
+                            "grant_reused",
+                            403,
+                            "join grant has already been redeemed; each grant is single-use — "
+                            "ask the operator to mint a new grant with robomate grant",
+                        )
+                    else:
+                        session_token = generate_session_token()
+                        session_hash = hash_session_token(session_token)
+                        connection.execute(
+                            "INSERT INTO grant_session ("
+                            "token_hash, grant_id, agent_name, standing_role,"
+                            " adopt_workspace, start_from, allow_takeover, created_at"
+                            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                session_hash,
+                                grant_id,
+                                clean_name,
+                                role_obj.value,
+                                int(row["adopt_workspace"]),
+                                row["start_from"],
+                                int(row["allow_takeover"]),
+                                now_iso,
+                            ),
+                        )
+                        connection.execute(
+                            "INSERT INTO rpc_audit (ts, actor, session, method, outcome)"
+                            " VALUES (?, ?, ?, ?, ?)",
+                            (now_iso, clean_name, grant_id, "join_grant.redeem", "ok"),
+                        )
+                        result = {
+                            "session_token": session_token,
+                            "grant_id": grant_id,
+                            "agent_name": clean_name,
+                            "standing_role": role_obj.value,
+                            "adopt_workspace": bool(row["adopt_workspace"]),
+                            "start_from": row["start_from"],
+                            "allow_takeover": bool(row["allow_takeover"]),
+                        }
 
-            live_wf = self._live_row(connection)
-            workflow_id = str(live_wf["id"]) if live_wf is not None else None
-            updated = connection.execute(
-                "UPDATE join_grant SET redeemed_at = ?, redeemed_remote_addr = ?,"
-                " workflow_id = COALESCE(workflow_id, ?)"
-                " WHERE id = ? AND redeemed_at IS NULL AND revoked_at IS NULL",
-                (now_iso, remote_addr, workflow_id, grant_id),
-            )
-            if updated.rowcount != 1:  # pragma: no cover - guarded by BEGIN IMMEDIATE
-                raise JoinGrantError(
-                    "grant_reused",
-                    403,
-                    "join grant has already been redeemed; each grant is single-use — "
-                    "ask the operator to mint a new grant with robomate grant",
-                )
-            session_token = generate_session_token()
-            session_hash = hash_session_token(session_token)
-            connection.execute(
-                "INSERT INTO grant_session ("
-                "token_hash, grant_id, agent_name, standing_role,"
-                " adopt_workspace, start_from, allow_takeover, created_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    session_hash,
-                    grant_id,
-                    clean_name,
-                    role_obj.value,
-                    int(row["adopt_workspace"]),
-                    row["start_from"],
-                    int(row["allow_takeover"]),
-                    now_iso,
-                ),
-            )
-            connection.execute(
-                "INSERT INTO rpc_audit (ts, actor, session, method, outcome)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (now_iso, clean_name, grant_id, "join_grant.redeem", "ok"),
-            )
-
-        return {
-            "session_token": session_token,
-            "grant_id": grant_id,
-            "agent_name": clean_name,
-            "standing_role": role_obj.value,
-            "adopt_workspace": bool(row["adopt_workspace"]),
-            "start_from": row["start_from"],
-            "allow_takeover": bool(row["allow_takeover"]),
-        }
+        if refusal is not None:
+            raise refusal
+        assert result is not None
+        return result
 
     def verify_grant_session(self, token: str) -> GrantSessionRecord | None:
         """Look up an active in-memory session credential by its SHA-256 hash."""

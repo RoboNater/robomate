@@ -1237,13 +1237,20 @@ class WorkerHubClient:
             self.orchestrator.name = clean_name
             self.orchestrator.default_wait_s = self.settings.default_wait_s
             self.orchestrator.harness_mode = declared_harness_mode(self.settings.environ or {})
-            result = await self.orchestrator.register(
-                profile,
-                takeover=takeover,
-                workspace_path=reported_workspace_path,
-                workspace_explicit=workspace_explicit,
-                ad=self.settings.wait_advertisement,
-            )
+            try:
+                result = await self.orchestrator.register(
+                    profile,
+                    takeover=takeover,
+                    workspace_path=reported_workspace_path,
+                    workspace_explicit=workspace_explicit,
+                    ad=self.settings.wait_advertisement,
+                )
+            except Exception:
+                if grant_info is not None and not self.is_joined:
+                    self._joined_via_grant = False
+                    self._grant_hub_id = None
+                    self.settings = replace(self.settings, hub_url="", token="", token_file=None)
+                raise
             self.settings = replace(self.settings, agent_name=clean_name)
             # The records her later orchestrator calls leave carry her joined
             # name even when no AGENT_NAME pinned it before the join (#786 r1-1).

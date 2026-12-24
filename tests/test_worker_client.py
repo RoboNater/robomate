@@ -2877,6 +2877,19 @@ async def test_join_grant_refusals_revoked_scope_hub_and_pinned_bridge(
     assert "this robomate bridge has no hub" in str(exc_526.value)
     assert "alpha" not in str(exc_526.value)
 
+    # 6. Refused redemptions committed their rpc_audit trail (not rolled back on exception).
+    from agent_hub.database import database
+
+    with database(hub_store.path) as conn:
+        outcomes = {
+            (str(r["session"]), str(r["outcome"]))
+            for r in conn.execute(
+                "SELECT session, outcome FROM rpc_audit WHERE method = 'join_grant.redeem'"
+            ).fetchall()
+        }
+    assert (rev["grant_id"], "refused:grant_revoked") in outcomes
+    assert (scoped["grant_id"], "refused:grant_scope_mismatch") in outcomes
+
 
 async def test_join_grant_name_collision_and_takeover(
     client: httpx.AsyncClient,
