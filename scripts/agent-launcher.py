@@ -848,11 +848,16 @@ def forge_sandbox_exclusions(workdir: Path) -> list[str]:
     validates the host and keeps ``--output`` inside the working directory, so
     excluding the narrow ``robomate forge*`` prefix leaves ``denyRead`` on the
     token directory in force for every sandboxed command and returns chained
-    commands (``&&``, ``;``) to the sandbox. A GitHub origin (``github.com``)
-    keeps its ordinary network grant, so no exclusion is added for it. Any
-    other origin host may be self-hosted or co-located, so it gets the narrow
-    exclusion (#404). A local-path or missing origin gets no exclusion, so an
-    isolated smoke hub keeps its sandbox unchanged (#403).
+    commands (``&&``, ``;``) to the sandbox. The measured match is a string
+    prefix, so it also matches a top-level robomate subcommand whose name
+    starts with ``forge``; today that is only the operator-only
+    ``robomate forget``, which refuses to run with a launched agent's
+    environment (#1034), and a CLI hygiene test guards new collisions. A
+    GitHub origin (``github.com``) keeps its ordinary network grant, so no
+    exclusion is added for it. Any other origin host may be self-hosted or
+    co-located, so it gets the narrow exclusion (#404). A local-path or
+    missing origin gets no exclusion, so an isolated smoke hub keeps its
+    sandbox unchanged (#403).
     """
 
     hosts = forge_hosts(workdir)
