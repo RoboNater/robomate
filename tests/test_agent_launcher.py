@@ -1473,6 +1473,8 @@ def test_grants_are_flags_for_the_measured_harnesses(
     sandbox = json.loads(settings[1])["sandbox"]
     assert settings[0] == "--settings"
     assert sandbox["failIfUnavailable"] is True
+    # #936: the worker/orchestrator profile forbids the unsandboxed bypass.
+    assert sandbox["allowUnsandboxedCommands"] is False
     assert sandbox["filesystem"]["denyRead"] == [str(area["state"])]
     assert sandbox["filesystem"]["allowWrite"] == [str(shared_cache), str(gh_cache)]
     assert sandbox["network"]["allowedDomains"] == ["github.com", "api.github.com"]
@@ -1482,6 +1484,7 @@ def test_grants_are_flags_for_the_measured_harnesses(
     ]
     assert not windows.get("failIfUnavailable", False)
     assert windows["enabled"] is True
+    assert windows["allowUnsandboxedCommands"] is False
     assert windows["filesystem"] == sandbox["filesystem"]
     assert windows["network"] == sandbox["network"]
     assert CLI.grants("opencode", linked, None) == []
@@ -1519,12 +1522,15 @@ def test_forge_exclusion_is_narrow_and_only_for_a_non_github_origin(
 
     token = tmp_path / "token" / "token"
     github = json.loads(CLI.grants("claude-code", repos["github"], token)[1])["sandbox"]
+    assert github["allowUnsandboxedCommands"] is False
     assert "excludedCommands" not in github
     assert github["network"]["allowedDomains"] == ["github.com", "api.github.com"]
 
     for name in ("gitlab-https", "gitlab-ssh"):
         sandbox = json.loads(CLI.grants("claude-code", repos[name], token)[1])["sandbox"]
         assert sandbox["excludedCommands"] == ["robomate forge*"]
+        # #936: the narrow forge exclusion is not an unsandboxed bypass.
+        assert sandbox["allowUnsandboxedCommands"] is False
         assert sandbox["network"]["allowedDomains"] == ["gitlab-box.local"]
         # The exclusion is command-scoped: the token-directory read deny and
         # every other sandboxed command stay in force.

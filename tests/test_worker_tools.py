@@ -871,7 +871,7 @@ async def test_orchestrator_can_refetch_complete_guide_in_pages(
                 if page == int(header.split("/")[1]):
                     break
             assert "".join(parts) == original
-            assert len(parts) <= 4
+            assert len(parts) <= 5
             assert "# GitHub Orchestrator Appendix" in original
             # #22 Step 4: pages 1..N made one full HTTP download, not N. The
             # direct fetch of `original` above is cleared from the count.

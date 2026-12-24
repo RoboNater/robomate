@@ -69,6 +69,41 @@ both POSIX shells and PowerShell.
   SHA from GitLab before submitting results. That read can lag a push by a few
   seconds, like the GitHub read: if it does not match the SHA you pushed,
   re-read it before reporting.
+- **Fetch a merge-request head inside a sandbox** (reviewer, implementer):
+  a sandbox can hide the host's SSH keys, so fetch the source branch over
+  HTTPS, which needs no SSH key:
+  ```sh
+  git fetch https://<host>/<project>.git <source_branch>
+  ```
+  Then `git switch --detach FETCH_HEAD` and confirm `git rev-parse HEAD`
+  equals the `.sha` from the **Verify MR head SHA** read above before
+  relying on the checkout. Never retry the SSH fetch unsandboxed; the
+  bypass is forbidden (#936).
+- **Fetch the default branch inside a sandbox** (implementer, reviewer,
+  orchestrator): initial pickup has no merge-request ref to fetch, so when
+  SSH keys are hidden fetch the default branch over HTTPS instead:
+  ```sh
+  git fetch https://<host>/<project>.git <default-branch>
+  ```
+  `FETCH_HEAD` is then the refreshed starting ref: confirm it equals the
+  `.commit.id` of the access-confirmed branch read below for
+  `<default-branch>`, then branch from it
+  (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
+- **Check whether a remote branch exists**:
+  ```sh
+  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>
+  ```
+  URL-encode `/` as `%2F` in the branch parameter too: robomate's generated
+  branch names contain slashes, so branch `feature/example-branch` is read
+  as `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`.
+  A response naming that branch means it exists. A 404-like result does not
+  by itself prove absence (it can reflect missing access): first make the
+  same branch read, with the same credentials, for a branch known to exist
+  (the default branch). Only when that known-good read succeeds and this
+  read reports the branch not found is the branch absent. Remember the
+  version caveat above: a 404 may appear in the response body even when
+  `glab api` exits 0, so check the body before treating the read as a
+  success or as absent. Any other result is unverified, not absent.
 
 ## Discussions and reviews
 

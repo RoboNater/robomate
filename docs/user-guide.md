@@ -144,6 +144,10 @@ trusted. Claude Code uses a named project approval and honors existing denies.
 `--with-rules` adds a scoped instruction to use the MCP join tool when asked.
 For the Cline IDE, open Configure MCP Servers and set
 `CLINE_MCP_SETTINGS_PATH` to the absolute path of the file the IDE opens.
+Cline 4.x uses `~/.cline/data/settings/cline_mcp_settings.json` by default.
+It ignores the entry's `autoApprove` list, so turn on MCP in Cline's own
+auto-approve settings. If several VS Code profiles have Cline, keep them on one
+version, or the installer refuses.
 Run the installer on that extension host.
 
 An entry written before the uv tool install can still launch robomate through a
@@ -884,6 +888,7 @@ hub token directory) to the harness settings used for the session:
 {
   "sandbox": {
     "enabled": true,
+    "allowUnsandboxedCommands": false,
     "failIfUnavailable": true,
     "network": {
       "allowedDomains": ["github.com", "api.github.com"]
@@ -895,6 +900,10 @@ hub token directory) to the harness settings used for the session:
   }
 }
 ```
+
+`allowUnsandboxedCommands: false` forbids `dangerouslyDisableSandbox`, so a
+sandboxed agent cannot reach the host's SSH keys by bypassing the sandbox
+(#936); fetch forge state over HTTPS inside the sandbox instead.
 
 No filesystem write grant is needed for a linked worktree: Claude Code makes
 the common directory writable and protects `config` and `hooks/` itself.

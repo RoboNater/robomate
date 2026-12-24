@@ -19,7 +19,24 @@ merge the change request, or rely on the implementer's summary as evidence.
    for this assignment as the worker protocol requires; an
    `unchanged (<sha256>)` reply satisfies that fresh check, and `force=True`
    returns the full guide when the earlier copy is no longer in your context
-   (for example after compaction).
+   (for example after compaction). A sandbox that hides the host's SSH keys
+   makes an SSH fetch fail (`Permission denied (publickey)`); never retry it
+   unsandboxed — the launcher's Claude Code profiles set
+   `sandbox.allowUnsandboxedCommands=false`, forbidding
+   `dangerouslyDisableSandbox` — because the bypass would expose those keys.
+   Use the forge appendix's sanctioned in-sandbox route instead: fetch the
+   change-request head over HTTPS (on GitHub,
+   `git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head`),
+   switch detached to `FETCH_HEAD`, and confirm its full SHA equals the
+   assigned `pr_head_sha` before reviewing; check a remote branch with the
+   appendix's API branch check (on GitHub,
+   `gh api repos/<owner>/<repo>/branches/<branch>`) rather than with a fetch
+   that needs SSH. A branch API 404 proves absence only when a same-credentials
+   known-good branch read (for example the default branch) succeeds and the
+   target returns the branch-specific 404; GitHub also returns 404 for an
+   existing private branch the credentials cannot access, so any other
+   result is unverified, not absent. If no in-sandbox route reaches the
+   forge, submit `blocked` naming the failed command.
 2. If the forge's current change-request head does not equal the assignment's
    `pr_head_sha`, do not review or approve the stale head. Submit `blocked` with
    both SHAs so Alice can bind a new review task to the newest head.
@@ -67,7 +84,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    that calls itself historical while an open issue still treats it as the
    live procedure. In the same pass, check that the description's Validation
    lines name the final result of each check, with no `running` or `pending`
-   wording for a check that has finished.
+   wording for a check that has finished — except a CI line explicitly
+   labelled `at submit_result`, which is a valid submission-time snapshot
+   when it states whether CI was pending, passed, or had already failed at
+   submission.
 4. Run tests for the changed code, the issue's acceptance commands, relevant
    repository validation, and touched entry points. Submit the verdict from
    these own checks: do not wait for the project's required CI checks by
@@ -82,8 +102,11 @@ merge the change request, or rely on the implementer's summary as evidence.
    relevant tests ran rather than skipped using the project's documented method.
    The reviewer judges materiality from the diff; an assignment never states or
    hints at a judgement in either direction, and test code counts when it
-   launches a subprocess or exercises paths, locks or encoding. When a finding
-   asks the implementer to confirm something in CI, name the job or test, and
+   launches a subprocess or exercises paths, locks or encoding. A finding never
+   asks the implementer to confirm something in CI at the next head — including
+   verifying a step or job for a platform only CI can run, or returning that
+   step's evidence from CI. When a finding needs CI evidence, name the job or
+   test, say the implementer submits with CI pending at submission, and
    confirm that evidence yourself at the reviewed head rather than requiring
    the implementer to wait for it. Run the full
    suite locally, as the project's agent instructions define it, only when CI

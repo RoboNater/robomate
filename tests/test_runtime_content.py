@@ -47,6 +47,49 @@ def test_worker_guide_documents_runtime_neutral_etiquette() -> None:
     )
 
 
+def test_worker_and_reviewer_guides_document_the_sandbox_safe_forge_fetch() -> None:
+    """#936: a sandbox that hides SSH keys must not push agents to bypass it."""
+
+    shared = (
+        "Permission denied (publickey)",
+        "dangerouslyDisableSandbox",
+        "allowUnsandboxedCommands=false",
+        "HTTPS",
+        "forge appendix",
+        "known-good",
+        "FETCH_HEAD",
+    )
+    assert_fragments(read("guides/worker.md"), shared)
+    assert_fragments(read("guides/reviewer.md"), shared)
+    # r1-2: initial pickup has no PR/MR ref to fetch; the implementer guide
+    # must route the SSH-failing fetch to the HTTPS default-branch fetch.
+    assert_fragments(
+        read("guides/implementer.md"),
+        ("HTTPS", "FETCH_HEAD", "forge appendix"),
+    )
+    assert_fragments(
+        read("guides/forge/github.md"),
+        (
+            "git fetch https://github.com/<owner>/<repo>.git refs/pull/<number>/head",
+            "git fetch https://github.com/<owner>/<repo>.git <default-branch>",
+            "gh api repos/<owner>/<repo>/branches/<branch>",
+            "known-good",
+            '"Branch not found"',
+            "404",
+        ),
+    )
+    assert_fragments(
+        read("guides/forge/gitlab.md"),
+        (
+            "git fetch https://<host>/<project>.git <default-branch>",
+            "projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>",
+            "feature%2Fexample-branch",
+            "known-good",
+            "404",
+        ),
+    )
+
+
 def test_codex_hub_waits_start_with_a_yield_above_the_hold() -> None:
     """#558: Codex hands a hub wait back to the model at each short exec yield."""
 
@@ -1325,8 +1368,9 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         (
             *per_section,
             ci_repair,
-            "When a finding asks the implementer to confirm something in CI",
+            "A finding never asks the implementer to confirm something in CI at the next head",
             "name the job or test",
+            "say the implementer submits with CI pending at submission",
             "confirm that evidence yourself at the reviewed head",
             "rather than requiring the implementer to wait for it",
             "If a required check had already failed, name it",
@@ -1335,6 +1379,15 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "The reviewer judges materiality from the diff",
             "an assignment never states or hints at a judgement in either direction",
             "test code counts when it launches a subprocess or exercises paths, locks or encoding",
+        ),
+    )
+    step3 = section(reviewer, "3. Review the actual diff", "4. Run tests for the changed code")
+    assert_fragments(
+        step3,
+        (
+            "a CI line explicitly labelled `at submit_result`",
+            "valid submission-time snapshot",
+            "whether CI was pending, passed, or had already failed at submission",
         ),
     )
     assert_fragments(
@@ -1356,9 +1409,10 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
         initial_review,
         (
             "A REVIEW assignment carries no materiality statement in either direction",
-            'no hint at one ("normally material", "as before", or a parenthetical naming '
-            "tests or subprocesses)",
+            'no hint at one ("normally material", "as before", "treat this as material", or a '
+            "parenthetical naming tests or subprocesses)",
             "and no instruction about waiting for CI",
+            '("wait for CI" or "do not wait for <platform> CI")',
             "asks the reviewer to judge materiality from the diff",
             "name the CI-evidence method it used",
             "Judge materiality from the diff and name the CI-evidence method you used.",
@@ -1372,6 +1426,32 @@ def test_ci_overlap_rules_are_generic_across_guides() -> None:
             "no materiality statement in either direction",
             "no hint at one",
             "and no instruction about waiting for CI",
+        ),
+    )
+    address = section(
+        orchestrator,
+        "For `changes_requested`, assign the implementer an ADDRESS task",
+        "After a completed address task",
+    )
+    assert_fragments(
+        address,
+        (
+            "never asks the implementer to confirm CI results or to wait for CI",
+            "including verifying a step for a platform only CI can run "
+            "at the next head or returning its evidence from CI",
+            "It says to submit with CI pending",
+            "the reviewer confirms any CI evidence at the reviewed head",
+            "The hub warns when an implementer assignment's instructions steer toward "
+            "waiting for or confirming CI",
+            'The neutral wording "Submit with CI pending; the reviewer confirms CI '
+            'evidence." does not warn.',
+        ),
+    )
+    assert_fragments(
+        orchestrator,
+        (
+            "any unfiltered run over the changed files listed separately from filtered "
+            "acceptance commands, without the filter, so the filter does not narrow it",
         ),
     )
     assert_fragments(
