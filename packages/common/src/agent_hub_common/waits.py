@@ -164,14 +164,14 @@ HARNESS_PROFILES: Mapping[tuple[str, str], HarnessProfile] = {
     ("devin", "cli"): _DEVIN_CLI,
     ("devin", "local"): replace(
         _DEVIN_CLI,
-        supported_client_range="Attempt planned; measured range pending",
+        supported_client_range="Provisional; attempted on Desktop 3.18.2 (native Windows)",
         project_config=None,
         agent_grants="Effective sandbox and read boundary need verification",
         continuation="Unverified",
-        limits="User entry only for the Desktop attempt",
+        limits="User entry only; holds over 100 s are unmeasured",
     ),
     ("cline", "ide"): HarnessProfile(
-        supported_client_range="Attempt planned; measured range pending",
+        supported_client_range="Provisional; attempted on 4.1.30 (native Windows)",
         max_hold_s=FALLBACK_WAIT_S,
         user_config="cline_mcp_settings.json on the extension host",
         project_config=None,
@@ -180,7 +180,7 @@ HARNESS_PROFILES: Mapping[tuple[str, str], HarnessProfile] = {
         bridge_grants="Read its token and identity; connect to the hub",
         agent_grants="Effective sandbox and read boundary need verification",
         continuation="Unverified",
-        limits="Per-server timeout depends on the build; project loader and long holds unverified",
+        limits="Ends the turn at the fifth identical call in a row; long holds unverified",
     ),
 }
 _DEFAULT_MODES = {
