@@ -429,6 +429,126 @@ def test_later_review_reopens_operator_dispositioned_finding(store: HubStore) ->
     assert store.status_summary()["run"]["unresolved_findings"] == 1
 
 
+def test_fix_answer_keeps_finding_unresolved_until_implementer_resolves(store: HubStore) -> None:
+    """#1159: answering "Fix r1-1" does not clear the finding."""
+    store.register_worker("charlie")
+    review = store.assign_task("charlie", "reviewer", "Review", "", pr_head_sha=EARLY_HEAD)
+    store.submit_result(
+        review.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=EARLY_HEAD,
+            review_url=REVIEW_ONE,
+            blocking_findings=[Finding(id="r1-1", text="Needs a fix")],
+            summary="Changes requested",
+        ),
+    )
+    question_id = store.ask_user(
+        "Accept r1-1 as a follow-up?", ["Accept r1-1", "Fix r1-1"], actor="alice", session=None
+    )
+    store.answer_operator_question(question_id, "Fix r1-1")
+    store.set_workflow_status(WorkflowStatus.ACTIVE, "Continue", actor="alice", session=None)
+
+    report = store.read_run_report()
+    section = finding_section(report, "r1-1")
+    assert "Finding status · unresolved" in section
+    assert fenced("Fix r1-1") in section
+    assert "Operator answered · question" in section
+    assert "Unresolved findings · 1" in report
+    assert store.status_summary()["run"]["unresolved_findings"] == 1
+
+    store.register_worker("bob")
+    work = store.assign_task("bob", "implementer", "ADDRESS", "")
+    store.submit_result(
+        work.id,
+        "bob",
+        ImplementerResult(
+            outcome=ImplementerOutcome.COMPLETED,
+            pr_url=PR,
+            head_sha=HEAD,
+            summary="Fixed r1-1",
+            resolved_finding_ids=["r1-1"],
+        ),
+    )
+    report = store.read_run_report()
+    assert "Finding status · resolved by implementer" in finding_section(report, "r1-1")
+    assert store.status_summary()["run"]["unresolved_findings"] == 0
+
+
+def test_yes_answer_does_not_clear_findings_named_only_by_question(store: HubStore) -> None:
+    """#1159: a bare "Yes" clears neither finding named by the question."""
+    store.register_worker("charlie")
+    review = store.assign_task("charlie", "reviewer", "Review", "", pr_head_sha=EARLY_HEAD)
+    store.submit_result(
+        review.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=EARLY_HEAD,
+            review_url=REVIEW_ONE,
+            blocking_findings=[
+                Finding(id="r1-1", text="First finding"),
+                Finding(id="r1-2", text="Second finding"),
+            ],
+            summary="Changes requested",
+        ),
+    )
+    question_id = store.ask_user(
+        "Are r1-1 and r1-2 both acceptable?", ["Yes", "No"], actor="alice", session=None
+    )
+    store.answer_operator_question(question_id, "Yes")
+    store.set_workflow_status(WorkflowStatus.ACTIVE, "Continue", actor="alice", session=None)
+
+    report = store.read_run_report()
+    first = finding_section(report, "r1-1")
+    second = finding_section(report, "r1-2")
+    assert "Finding status · unresolved" in first
+    assert "Finding status · unresolved" in second
+    assert fenced("Yes") in first and fenced("Yes") in second
+    assert "Unresolved findings · 2" in report
+    assert store.status_summary()["run"]["unresolved_findings"] == 2
+
+
+def test_waiver_clears_only_the_findings_it_names(store: HubStore) -> None:
+    """#1159: an explicit waiver clears only the finding ID it names."""
+    store.register_worker("charlie")
+    review = store.assign_task("charlie", "reviewer", "Review", "", pr_head_sha=EARLY_HEAD)
+    store.submit_result(
+        review.id,
+        "charlie",
+        ReviewerResult(
+            verdict=ReviewerVerdict.CHANGES_REQUESTED,
+            pr_url=PR,
+            reviewed_head_sha=EARLY_HEAD,
+            review_url=REVIEW_ONE,
+            blocking_findings=[
+                Finding(id="r1-1", text="Stays open"),
+                Finding(id="r1-2", text="Waived"),
+            ],
+            summary="Changes requested",
+        ),
+    )
+    question_id = store.ask_user(
+        "Disposition for r1-1 and r1-2?",
+        ["Waive r1-2", "Fix r1-2"],
+        actor="alice",
+        session=None,
+    )
+    store.answer_operator_question(question_id, "Waive r1-2")
+    store.set_workflow_status(WorkflowStatus.ACTIVE, "Continue", actor="alice", session=None)
+
+    report = store.read_run_report()
+    assert "Finding status · unresolved" in finding_section(report, "r1-1")
+    waived = finding_section(report, "r1-2")
+    assert "Finding status · operator disposition recorded" in waived
+    assert "Operator disposition · question" in waived
+    assert "Unresolved findings · 1" in report
+    assert store.status_summary()["run"]["unresolved_findings"] == 1
+
+
 def test_completed_closeout_without_steps_uses_structured_label(store: HubStore) -> None:
     """#1067/#4: a completed closeout with no step rows is labelled structured, not skipped."""
 
