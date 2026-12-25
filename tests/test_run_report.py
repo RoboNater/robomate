@@ -1470,6 +1470,97 @@ def test_run_report_does_not_flag_branch_when_alternate_absence_is_unverified(
     assert "Forge-state contradictions" not in hub_store.read_run_report()
 
 
+@pytest.mark.parametrize(
+    "branch",
+    ["robomate/p2057-i1067/bob/1067", "robomate/j3059-i809/bob/809"],
+)
+@pytest.mark.parametrize(
+    "phrase",
+    ["no longer exists on origin", "does not exist on origin", "doesn't exist on origin"],
+)
+def test_run_report_does_not_flag_negated_branch_presence(
+    hub_store: HubStore, branch: str, phrase: str
+) -> None:
+    """#1155: 'no longer exists on origin' is an absent claim, not also a present one."""
+
+    sentence = f"Remote branch {branch} {phrase}."
+    _closeout_case(
+        hub_store,
+        bob=_retro(claims=[{"text": sentence, "verification": "unverified"}]),
+        charlie=_retro("Reviewed."),
+        alice=_retro(f"Remote branch {branch} {phrase}."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
+def test_run_report_flags_branch_absence_contradicting_orchestrator_presence(
+    hub_store: HubStore,
+) -> None:
+    """#1155 control: a real absence vs presence contradiction is still flagged."""
+
+    branch = "robomate/p2057-i1067/bob/1067"
+    sentence = f"Remote branch {branch} no longer exists on origin."
+    _closeout_case(
+        hub_store,
+        bob=_retro(claims=[{"text": sentence, "verification": "unverified"}]),
+        charlie=_retro("Reviewed."),
+        alice=_retro(f"Remote branch {branch} remains on origin for the operator."),
+    )
+    section = _contradiction_section(hub_store.read_run_report())
+    assert fenced(sentence) in section
+    assert "remains on origin" in section
+
+
+def test_run_report_flags_issue_absence_contradicting_recorded_issue(
+    hub_store: HubStore,
+) -> None:
+    """#1155: a negated issue existence claim is absent, not a present claim."""
+
+    issue_url = "https://github.com/octo/sandbox/issues/960"
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[{"text": "Follow-up #960 does not exist.", "verification": "unverified"}]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro(
+            claims=[
+                {
+                    "text": f"Filed follow-up #960 at {issue_url}.",
+                    "verification": "verified",
+                    "evidence": "gh issue view 960 showed OPEN",
+                }
+            ]
+        ),
+    )
+    section = _contradiction_section(hub_store.read_run_report())
+    assert fenced("Follow-up #960 does not exist.") in section
+    assert "Filed follow-up #960" in section
+
+
+def test_run_report_does_not_flag_negated_change_request_state(hub_store: HubStore) -> None:
+    """#1155: 'no longer remains open' and 'never was merged' are not open/merged claims."""
+
+    _closeout_case(
+        hub_store,
+        bob=_retro(
+            claims=[
+                {
+                    "text": f"Change request {PR} no longer remains open.",
+                    "verification": "unverified",
+                },
+                {
+                    "text": f"Change request {PR} never was merged.",
+                    "verification": "unverified",
+                },
+            ]
+        ),
+        charlie=_retro("Reviewed."),
+        alice=_retro("Orchestrated."),
+    )
+    assert "Forge-state contradictions" not in hub_store.read_run_report()
+
+
 def test_run_report_does_not_flag_when_worker_presence_claim_is_unverified(
     hub_store: HubStore,
 ) -> None:

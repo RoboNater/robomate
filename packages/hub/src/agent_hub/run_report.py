@@ -629,6 +629,7 @@ _ISSUE_ABSENT = re.compile(
     r"|\bstill\s+(?:needs\s+to\s+be|to\s+be)\s+(?:filed|created)\b"
     r"|\bnever\s+(?:filed|created)\b"
     r"|\bstill\s+unfiled\b"
+    r"|\b(?:does\s+not|doesn't|do\s+not|don't|no\s+longer)\s+exists?\b"
 )
 _ISSUE_PRESENT = re.compile(r"\b(?:filed|created|exists?)\b")
 # An issue subject is (project, number): a full URL keeps its host/project, a
@@ -665,6 +666,12 @@ _SENTENCE_BOUNDARY = re.compile(r"[.!?;](?=\s)|\n")
 _BRANCH_UNCERTAIN = re.compile(
     r"\b(?:could\s+not|cannot|can't|can\s+not|unable|did\s+not\s+(?:verify|confirm)"
     r"|unverified|unknown|unsure|not\s+sure|whether)\b"
+)
+_NEGATION_TAIL = re.compile(
+    r"\b(?:no\s+longer|not|never|isn't|is\s+not|aren't|are\s+not|wasn't|was\s+not"
+    r"|weren't|were\s+not|doesn't|does\s+not|don't|do\s+not|hasn't|has\s+not"
+    r"|haven't|have\s+not|didn't|did\s+not|won't|will\s+not|can't|cannot)\s+"
+    r"(?:(?:yet|still|actually|currently|really|anymore)\s+)*$"
 )
 
 
@@ -714,6 +721,15 @@ def _uncertain_before(lower: str, position: int) -> bool:
     return bool(_BRANCH_UNCERTAIN.search(lower[start:position]))
 
 
+def _negated_before(lower: str, position: int) -> bool:
+    """Whether a negation right before ``position`` flips the match that follows."""
+
+    start = 0
+    for boundary in _SENTENCE_BOUNDARY.finditer(lower, 0, position):
+        start = boundary.end()
+    return bool(_NEGATION_TAIL.search(lower[start:position]))
+
+
 def _branch_deleted(lower: str) -> bool:
     """Whether ``lower`` affirmatively asserts deletion.
 
@@ -738,7 +754,8 @@ def _branch_present(lower: str) -> bool:
     """Whether ``lower`` affirmatively asserts the branch remains, ignoring uncertainty (r2-4)."""
 
     return any(
-        not _uncertain_before(lower, match.start()) for match in _BRANCH_PRESENT.finditer(lower)
+        not _uncertain_before(lower, match.start()) and not _negated_before(lower, match.start())
+        for match in _BRANCH_PRESENT.finditer(lower)
     )
 
 
@@ -843,8 +860,9 @@ def _collect_forge_claims(report: RunReport) -> list[_ForgeClaim]:
 
 
 def _issue_present(claim: _ForgeClaim) -> bool:
-    return bool(_ISSUE_PRESENT.search(claim.match.lower())) and not _ISSUE_ABSENT.search(
-        claim.match.lower()
+    lower = claim.match.lower()
+    return not _ISSUE_ABSENT.search(lower) and any(
+        not _negated_before(lower, match.start()) for match in _ISSUE_PRESENT.finditer(lower)
     )
 
 
@@ -946,9 +964,9 @@ def _pr_polarity(text: str, report: RunReport) -> tuple[bool, bool]:
         if not _pr_context_text(segment, report):
             continue
         lower = segment.lower()
-        if _PR_OPEN.search(lower):
+        if any(not _negated_before(lower, match.start()) for match in _PR_OPEN.finditer(lower)):
             open_claim = True
-        elif _PR_MERGED.search(lower):
+        elif any(not _negated_before(lower, match.start()) for match in _PR_MERGED.finditer(lower)):
             merged_claim = True
     return open_claim, merged_claim and not open_claim
 
