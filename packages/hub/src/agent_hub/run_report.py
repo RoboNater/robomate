@@ -138,9 +138,7 @@ _DISPOSITION = re.compile(
     r"\b(?:accept(?:s|ed|ing)?|waiv(?:e[sd]?|ing|er[s]?)|defer(?:s|red|ring|ral[s]?)?)\b",
     re.IGNORECASE,
 )
-_NEGATED = re.compile(
-    r"\b(?:not|never|don't|dont|doesn't|no)\b(?:\s+\w+){0,2}\s*$", re.IGNORECASE
-)
+_NEGATED = re.compile(r"\b(?:not|never|don't|dont|doesn't|no)\b(?:\s+\w+){0,2}\s*$", re.IGNORECASE)
 
 
 def _is_explicit_disposition(answer: str) -> bool:
