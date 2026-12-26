@@ -7,12 +7,11 @@
 
 The same command works on POSIX and Windows:
 
-    uv run --no-project https://raw.githubusercontent.com/RoboNater/robomate/main/scripts/install-tool.py
+    uv run --no-project https://raw.githubusercontent.com/ghcaveman/robomate/main/scripts/install-tool.py
 
-Options:
-
-    --ref <sha|branch|tag>   Choose explicitly, including a downgrade.
-    --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
+ Options:
+     --ref <sha|branch|tag>   Revision to install (default: main).
+     --repository <url|path>  Git source (default: https://github.com/RoboNater/robomate).
 
 By default choose the highest final vX.Y.Z tag, falling back to main before
 the first release. Refuse possible downgrades unless --ref is explicit.

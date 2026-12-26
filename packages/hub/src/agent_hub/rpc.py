@@ -973,6 +973,57 @@ class RpcDispatcher:
                 return {"recorded": 0, "rejected": rejected, "disabled": True}
             recorded = sum(self.accounting.record(record) for record in records)
             return {"recorded": recorded, "rejected": rejected}
+        if method == "hub.record_tokens":
+            params = payload.get("params")
+            if not isinstance(params, dict):
+                raise RpcError(INVALID_PARAMS, "params must be an object")
+            from .accounting import TokenRecord
+
+            record = TokenRecord(
+                actor=params.get("actor") or (caller[0] if caller else "unknown"),
+                run_id=params.get("run_id"),
+                workflow_id=params.get("workflow_id"),
+                task_id=params.get("task_id"),
+                model=params.get("model"),
+                input_tokens=int(params.get("input_tokens") or 0),
+                output_tokens=int(params.get("output_tokens") or 0),
+                reasoning_tokens=int(params.get("reasoning_tokens") or 0),
+                cache_read_tokens=int(params.get("cache_read_tokens") or 0),
+                cache_write_tokens=int(params.get("cache_write_tokens") or 0),
+                consecutive_failures=int(params.get("consecutive_failures") or 0),
+                duration_ms=int(params.get("duration_ms") or 0),
+            )
+            recorded = self.accounting.record_tokens(record) if self.accounting else False
+            return {"recorded": recorded}
+        if method == "hub.token_summary":
+            params = payload.get("params", {})
+            run_id = params.get("run_id") if isinstance(params, dict) else None
+            summary = self.accounting.get_token_summary(run_id) if self.accounting else {}
+            return summary
+        if method == "hub.model_advisory":
+            from agent_hub_common.cost_accounting import evaluate_model_fit
+
+            params = payload.get("params", {})
+            role = params.get("role", "bob")
+            model = params.get("model")
+            task_size = params.get("task_size", "medium")
+            return evaluate_model_fit(role=role, model_name=model, task_size=task_size)
+        if method == "hub.token_switch":
+            from agent_hub_common.cost_accounting import TokenPoolManager
+
+            params = payload.get("params", {})
+            manager = TokenPoolManager()
+            target_pool = params.get("pool")
+            if target_pool:
+                prev, new_pool = manager.switch_pool(target_pool)
+                return {"previous_pool": prev, "active_pool": new_pool}
+            return {"active_pool": manager.get_active_pool()}
+        if method == "hub.model_leaderboard":
+            from agent_hub.analytics_export import get_model_leaderboard
+
+            params = payload.get("params", {})
+            role = params.get("role")
+            return {"leaderboard": get_model_leaderboard(role=role)}
         operation = self._operations.get(method)
         if operation is None:
             raise RpcError(
