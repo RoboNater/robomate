@@ -424,7 +424,29 @@ def test_inventory_via_fake_gh_subprocess(tmp_path: Path) -> None:
     assert ">" not in merged_query
 
 
+def test_invalid_since_calendar_date_reports_clean_error(tmp_path: Path) -> None:
+    empty = write_json_file(tmp_path / "empty.json", [])
+    result = run_script(
+        "inventory",
+        "--since",
+        "2026-13-40",
+        "--open-issues-json",
+        str(empty),
+        "--closed-issues-json",
+        str(empty),
+        "--open-prs-json",
+        str(empty),
+        "--merged-prs-json",
+        str(empty),
+    )
+
+    assert result.returncode == 1
+    assert "error: invalid --since timestamp '2026-13-40'" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_limit_truncation_fails_closed_for_gates_and_windowed_queries(tmp_path: Path) -> None:
+    one_open = [make_issue(101, "One", ["track-1-runs"])]
     two_open = [
         make_issue(101, "One", ["track-1-runs"]),
         make_issue(102, "Two", ["track-2-mvp"]),
@@ -433,44 +455,126 @@ def test_limit_truncation_fails_closed_for_gates_and_windowed_queries(tmp_path: 
         make_issue(11, "C1", ["track-1-runs"], state="CLOSED", closed_at="2026-12-21T00:00:00Z"),
         make_issue(23, "C2", ["track-2-mvp"], state="CLOSED", closed_at="2026-12-22T00:00:00Z"),
     ]
-    gh = FakeGh(
-        tmp_path,
+    two_open_prs = [
+        {
+            "number": 501,
+            "title": "PR 1",
+            "isDraft": False,
+            "updatedAt": "2026-12-21T00:00:00Z",
+            "headRefName": "feat/1",
+            "author": {"login": "octocat"},
+            "state": "OPEN",
+        },
+        {
+            "number": 502,
+            "title": "PR 2",
+            "isDraft": True,
+            "updatedAt": "2026-12-22T00:00:00Z",
+            "headRefName": "feat/2",
+            "author": {"login": "octocat"},
+            "state": "OPEN",
+        },
+    ]
+    two_merged_prs = [
+        {
+            "number": 601,
+            "title": "Merged 1",
+            "mergedAt": "2026-12-21T00:00:00Z",
+            "headRefName": "fix/1",
+            "author": {"login": "RoboNater"},
+            "state": "MERGED",
+        },
+        {
+            "number": 602,
+            "title": "Merged 2",
+            "mergedAt": "2026-12-22T00:00:00Z",
+            "headRefName": "fix/2",
+            "author": {"login": "RoboNater"},
+            "state": "MERGED",
+        },
+    ]
+
+    # Open-issue limit guard fails closed for check-labels, check-roadmap, and inventory.
+    open_gh = FakeGh(
+        tmp_path / "open-cap",
         {
             "open_issues": two_open,
-            "closed_issues": two_closed,
+            "closed_issues": [],
             "open_prs": [],
             "merged_prs": [],
             "api": {"repos/RoboNater/robomate/issues/2": {"body": SAMPLE_ROADMAP}},
         },
     )
-
-    labels_res = gh.run("check-labels", "--limit", "2")
+    labels_res = open_gh.run("check-labels", "--limit", "2")
     assert labels_res.returncode == 1
-    assert "reached --limit 2" in labels_res.stderr
+    assert "gh issue list (open) returned 2 items (reached --limit 2)" in labels_res.stderr
 
-    roadmap_res = gh.run("check-roadmap", "--limit", "2")
+    roadmap_res = open_gh.run("check-roadmap", "--limit", "2")
     assert roadmap_res.returncode == 1
-    assert "reached --limit 2" in roadmap_res.stderr
+    assert "gh issue list (open) returned 2 items (reached --limit 2)" in roadmap_res.stderr
 
-    windowed_res = gh.run("inventory", "--since", "2026-12-20", "--limit", "2", "--format", "json")
-    assert windowed_res.returncode == 1
-    assert "reached --limit 2" in windowed_res.stderr
-
-    # Without --since, open issues (2 < 3) pass while closed issues (2 == 2) warn rather than fail.
-    unfiltered_gh = FakeGh(
-        tmp_path / "unfiltered",
+    # Windowed closed-issue limit guard triggers on its own (open issues below limit).
+    closed_gh = FakeGh(
+        tmp_path / "closed-cap",
         {
-            "open_issues": [make_issue(101, "One", ["track-1-runs"])],
+            "open_issues": one_open,
             "closed_issues": two_closed,
             "open_prs": [],
             "merged_prs": [],
         },
     )
+    closed_res = closed_gh.run(
+        "inventory", "--since", "2026-12-20", "--limit", "2", "--format", "json"
+    )
+    assert closed_res.returncode == 1
+    assert "gh issue list (closed) returned 2 items (reached --limit 2)" in closed_res.stderr
+
+    # Open-PR limit guard triggers on its own.
+    open_pr_gh = FakeGh(
+        tmp_path / "open-pr-cap",
+        {
+            "open_issues": one_open,
+            "closed_issues": [],
+            "open_prs": two_open_prs,
+            "merged_prs": [],
+        },
+    )
+    open_pr_res = open_pr_gh.run("inventory", "--limit", "2", "--format", "json")
+    assert open_pr_res.returncode == 1
+    assert "gh pr list (open) returned 2 items (reached --limit 2)" in open_pr_res.stderr
+
+    # Windowed merged-PR limit guard triggers on its own.
+    merged_pr_gh = FakeGh(
+        tmp_path / "merged-pr-cap",
+        {
+            "open_issues": one_open,
+            "closed_issues": [],
+            "open_prs": [],
+            "merged_prs": two_merged_prs,
+        },
+    )
+    merged_pr_res = merged_pr_gh.run(
+        "inventory", "--since", "2026-12-20", "--limit", "2", "--format", "json"
+    )
+    assert merged_pr_res.returncode == 1
+    assert "gh pr list (merged) returned 2 items (reached --limit 2)" in merged_pr_res.stderr
+
+    # Without --since, closed issues and merged PRs reaching --limit warn and mark truncated.
+    unfiltered_gh = FakeGh(
+        tmp_path / "unfiltered",
+        {
+            "open_issues": one_open,
+            "closed_issues": two_closed,
+            "open_prs": [],
+            "merged_prs": two_merged_prs,
+        },
+    )
     unfiltered_res = unfiltered_gh.run("inventory", "--limit", "2", "--format", "json")
     assert unfiltered_res.returncode == 0, unfiltered_res.stderr
     assert "warning: gh issue list (closed) reached --limit 2" in unfiltered_res.stderr
+    assert "warning: gh pr list (merged) reached --limit 2" in unfiltered_res.stderr
     payload = json.loads(unfiltered_res.stdout)
-    assert payload["truncated"] == ["closed_issues"]
+    assert payload["truncated"] == ["closed_issues", "merged_prs"]
 
 
 def test_check_labels_passes_on_clean_fixture(tmp_path: Path) -> None:

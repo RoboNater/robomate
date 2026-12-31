@@ -84,8 +84,11 @@ def parse_timestamp(value: str, *, label: str) -> datetime:
     """Parse ``YYYY-MM-DD`` or an ISO-8601 timestamp into a UTC ``datetime``."""
     raw = value.strip()
     if DATE_ONLY_RE.match(raw):
-        return datetime.fromisoformat(f"{raw}T00:00:00+00:00")
-    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        normalized = f"{raw}T00:00:00+00:00"
+    elif raw.endswith("Z"):
+        normalized = raw[:-1] + "+00:00"
+    else:
+        normalized = raw
     try:
         parsed = datetime.fromisoformat(normalized)
     except ValueError as exc:
