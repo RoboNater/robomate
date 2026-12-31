@@ -123,7 +123,8 @@ keep each issue's acceptance separate.
 > durable loop, away from the closeout completion step. Put the rule where
 > the agent handles worker closeout completion, pin the served guidance,
 > and exercise the final worker-closeout event with an unattended fixture.
-> Sequence guide edits after #1093 and #1102 and before #1091. Bring any
+> Sequence guide edits after #1093 and #1102 and before #1091. Coordinate
+> overlapping orchestrator guide edits with #1036 and #1075. Bring any
 > proposed tool contract or event semantics change back to the owner.
 
 ### #1108 — Denise approval prompts · `track-3-operator`
@@ -290,7 +291,7 @@ roadmap or with a closed blocker.
 | #1160 | **Schedule update (2026-12-31):** Lane 2 near the front. Sequence shared launcher code before #1089 and coordinate the operator messages with #1158. |
 | #1161 | **Schedule update (2026-12-31):** Lane 2. Generate the Denise launch script using the existing command; serialize with #1108 if it changes that command. |
 | #1164 | **Schedule update (2026-12-31):** Lane 3 with the existing investigation hold. Settle operator authority and evidence boundaries with #1108 before authorizing implementation. |
-| #1165 | **Schedule update (2026-12-31):** Lane 4 for native Windows Codex sandbox reproduction and final proof. A bounded test-harness change can be dispatched separately once it reproduces. Coordinate live ACL evidence with #1092. |
+| #1165 | **Schedule update (2026-12-31):** Lane 4, add `operator-run` for native Windows Codex sandbox reproduction and final proof. A bounded test-harness change can be dispatched separately once it reproduces. Coordinate live ACL evidence with #1092. |
 | #1166 | **Schedule update (2026-12-31):** Lane 2. Read the job log to confirm the reported PowerShell timeout, then use Windows CI for the test fix. |
 | #1167 | **Schedule update (2026-12-31):** Lane 3 for unattended reproduction under parallelism and DB latency. Keep the launcher and disappearance failures distinct unless evidence identifies a shared cause. |
 | #1168 | **Schedule update (2026-12-31):** Lane 2. Pin the false-positive examples and keep the actual wait warning before moving to the broader closeout stall issue #1107. |
@@ -320,7 +321,7 @@ uv run --locked python dev/issue-triage.py check-roadmap --body-file <plan-dir>/
 ```
 
 `plan` accepted the unique replacement with **45 changed lines**, producing
-a **9,139-character** candidate. The candidate `check-roadmap` exited **0**,
+a **9,216-character** candidate. The candidate `check-roadmap` exited **0**,
 with **13 / 30 / 16 / 16** active items in Lanes 1–4 respectively and zero
 closed or duplicate lane entries. This run used the read-only planner.
 
@@ -388,7 +389,7 @@ Every open issue except the tracking issues (#2, #3, #4, #69, #409, and #800, th
 - **Track 4: faster development** ([`track-4-dev-speed`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-4-dev-speed)): Required checks are `test`, `windows`, `probe` and `probe-100`. Lane 1: #1118 (step-log fallback), #1040, #1073, #943, #1028 and #1038. Lane 2: #1113 (test registry isolation), #1095 (Windows call-log flake), #1096 (replay DB latency), #1166 (Windows ACL-test flake), #1050, #1071, #751, #992, #733, #757, #899 (after #757), #774 (sandboxed Claude Code on Linux) and #506 last. Lane 3: #1167 (intermittent tests). Lane 4: #1165 (native Windows Codex scratch ACL). #921 and #700 are post-MVP. #576 is investigation-needed and #895 is on hold.
 - **Track 5: everything else** ([`track-5-other`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-5-other)): #1086 (Git object-format investigation) is post-MVP; use Lane 3 when scheduled. #176 goes with recovery work. #389 is the owner's call (triage recommends post-MVP). #304, #404, #501 and #596 are post-MVP. #698, #336, #303 and #80 are unscheduled. Lane 4 evidence runs #359, #631 and #346 gate nothing; #182, #205 and #358 also ride along. #800 collects evidence during post-run reviews and gates nothing.
 - **Track 6: rbm-bench** ([`track-6-rbm-bench`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-6-rbm-bench)): #337, #338 and #538 (post-MVP). Not scheduled.
-- **Lanes**: Lanes 1–3 run unattended on Linux or WSL using small, medium, and strong models respectively, each with a large-model reviewer. Lane 4 takes native Windows, operator-driven runs, and special host setup. Finish the MVP alongside Lane 1–2 fixes that unblock runs or reduce stalls and noise. Use experimental harnesses cautiously until rbm-bench ranks candidates. Investigation-needed items keep their place but wait for the label to be removed. Waits across lanes: #1062 and #1063 (4) after #1059 (2) and #454 (4); #1158 (3) after #1044 (2). Sequence shared files: #1093 and #1102 (1) before #1107 and #1091 (3) in the orchestrator guide; #1160 (2) before #1089 (3) in launcher supervision. #1082 and #1100 (3) serialize with #1108 (3) where they touch launcher permissions; review #1108 alongside #1164 (3). Order on 1: #1099; #1118; #1093; #1102; #1070; #1036; #1040; #1073; #943; #944; #1074; #1028; #1038. On 2: #1059; #1113; #1160; #1168; #1095; #1096; #1141; #1151; #1161; #1166; #1050; #1071; #751; #992; #1045; #1044; #941; #1007; #745; #733; #757; #899; #774; #689; #684; #300; #1075; #1046; #981; #506. On 3: #1107; #1139; #1114; #1091; #1082; #1098; #1108; #1100; #1164; #1158; #1089; #1167; #1047; #1072; #1010; #851. On 4, the items that hold other work first: #454 (holds #1062, #1063); #1062; #1063; #1035; #1015; #1092; #1165; #1101; #1097; #1140; #1138; #1125; #783; #359; #631; #346. Out of the lanes: #22, #286, #465, #576, #802, #895, #911, #1086, #1159.
+- **Lanes**: Lanes 1–3 run unattended on Linux or WSL using small, medium, and strong models respectively, each with a large-model reviewer. Lane 4 takes native Windows, operator-driven runs, and special host setup. Finish the MVP alongside Lane 1–2 fixes that unblock runs or reduce stalls and noise. Use experimental harnesses cautiously until rbm-bench ranks candidates. Investigation-needed items keep their place but wait for the label to be removed. Waits across lanes: #1062 and #1063 (4) after #1059 (2) and #454 (4); #1158 (3) after #1044 (2). Sequence shared files: #1093 and #1102 (1) before #1107 and #1091 (3) in the orchestrator guide. #1036 (1) and #1075 (2) also edit that guide; the later PR rebases. Sequence #1160 (2) before #1089 (3) in launcher supervision. #1082 and #1100 (3) serialize with #1108 (3) where they touch launcher permissions; review #1108 alongside #1164 (3). Order on 1: #1099; #1118; #1093; #1102; #1070; #1036; #1040; #1073; #943; #944; #1074; #1028; #1038. On 2: #1059; #1160; #1113; #1168; #1095; #1096; #1141; #1151; #1161; #1166; #1050; #1071; #751; #992; #1045; #1044; #941; #1007; #745; #733; #757; #899; #774; #689; #684; #300; #1075; #1046; #981; #506. On 3: #1107; #1139; #1114; #1091; #1082; #1098; #1108; #1100; #1164; #1158; #1089; #1167; #1047; #1072; #1010; #851. On 4, the items that hold other work first: #454 (holds #1062, #1063); #1062; #1063; #1035; #1015; #1092; #1165; #1101; #1097; #1140; #1138; #1125; #783; #359; #631; #346. Out of the lanes: #22, #286, #465, #576, #802, #895, #911, #1086, #1159.
 ## Reservations
 Shared counters (DB schema version, wire `hub.schema_version`) are reserved in #409, now the source of truth after #408 / PR #410. Reserve a value there before code uses it; only counter-using runs close out their claims. Triage maintains this roadmap.
 
@@ -441,7 +442,8 @@ pickups. The anchored replacement has the full active queues.
 
 1. **Lane 1 (small + large reviewer)** — #1099, #1118, #1093, #1102.
    Sequence #1093 and #1102 before Lane 3 changes to the orchestrator guide.
-2. **Lane 2 (medium + large reviewer)** — #1059 first, then #1113 and #1160,
+   #1036 (Lane 1) and #1075 (Lane 2) also edit that guide. The later PR rebases.
+2. **Lane 2 (medium + large reviewer)** — #1059 first, then #1160 and #1113,
    followed by #1168, #1095, #1096 and #1141. #1059 holds both M6 acceptance runs.
    Finish #1160 before Lane 3 touches the launcher cleanup path for #1089.
    Take #1044 before Lane 3's #1158.
