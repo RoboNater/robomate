@@ -366,6 +366,15 @@ def main(argv: list[str] | None = None) -> None:
     else:
         score = score_refix(case, results, run_dir, args.pytest_workers, eval_root)
     (results / "score.json").write_text(json.dumps(score, indent=1), encoding="utf-8")
+
+    # Record quality score and efficiency index into machine analytics.db
+    try:
+        from agent_hub.analytics_export import record_benchmark_score
+
+        record_benchmark_score(results)
+    except Exception as exc:
+        print(f"Note: Could not record benchmark score to analytics.db: {exc}", file=sys.stderr)
+
     print(json.dumps({k: v for k, v in score.items() if k != "judge"}, indent=1))
 
 
