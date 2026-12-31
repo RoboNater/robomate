@@ -1,0 +1,93 @@
+name: Release Installer
+
+# Fork-only: builds the Windows installer for a pushed v* tag and attaches it
+# to that tag's GitHub release, creating the release if none exists yet.
+# build-installer.yml stays as upstream ships it (manual, test artifact only).
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve tag commit and version
+        id: release
+        shell: bash
+        run: |
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$sha:scripts/install-tool.py"
+          version=${GITHUB_REF_NAME#v}
+          [[ "$version" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]] || {
+            echo "::error::Tag $GITHUB_REF_NAME does not give a usable version label"
+            exit 1
+          }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building installer $version for robomate commit $sha"
+
+      - name: Build installer
+        working-directory: installer
+        shell: pwsh
+        env:
+          ROBOMATE_SHA: ${{ steps.release.outputs.sha }}
+          ROBOMATE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --version=3.12.0 -y --no-progress
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          & $makensis /WX "/DROBOMATE_REF=$env:ROBOMATE_SHA" "/DROBOMATE_VERSION=$env:ROBOMATE_VERSION" robomate-setup.nsi
+          $exe = "robomate-setup-$env:ROBOMATE_VERSION.exe"
+          if (-not (Test-Path $exe -PathType Leaf)) { throw "makensis did not produce $exe" }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: robomate-setup-${{ steps.release.outputs.version }}
+          path: installer/robomate-setup-${{ steps.release.outputs.version }}.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: robomate-setup-${{ needs.build.outputs.version }}
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          EXE: robomate-setup-${{ needs.build.outputs.version }}.exe
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+          fi
+          gh release upload "$TAG" "$EXE" --clobber
