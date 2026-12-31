@@ -414,10 +414,14 @@ def test_inventory_via_fake_gh_subprocess(tmp_path: Path) -> None:
     assert len(calls) == 4
     closed_call = next(c for c in calls if c[:2] == ["issue", "list"] and "closed" in c)
     assert "--search" in closed_call
-    assert closed_call[closed_call.index("--search") + 1] == "closed:>=2026-12-20"
+    closed_query = closed_call[closed_call.index("--search") + 1]
+    assert closed_query == "closed:2026-12-20..*"
+    assert ">" not in closed_query
     merged_call = next(c for c in calls if c[:2] == ["pr", "list"] and "merged" in c)
     assert "--search" in merged_call
-    assert merged_call[merged_call.index("--search") + 1] == "merged:>=2026-12-20"
+    merged_query = merged_call[merged_call.index("--search") + 1]
+    assert merged_query == "merged:2026-12-20..*"
+    assert ">" not in merged_query
 
 
 def test_limit_truncation_fails_closed_for_gates_and_windowed_queries(tmp_path: Path) -> None:

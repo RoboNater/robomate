@@ -237,7 +237,9 @@ def fetch_closed_issues(
     ]
     if since is not None:
         since_date = parse_timestamp(since, label="--since").strftime("%Y-%m-%d")
-        args.extend(["--search", f"closed:>={since_date}"])
+        # Use GitHub's inclusive range syntax (``DATE..*``) rather than ``>=DATE``
+        # so Windows ``.cmd`` shims do not treat an unquoted ``>`` as redirection.
+        args.extend(["--search", f"closed:{since_date}..*"])
     args.extend(["--json", "number,title,labels,createdAt,updatedAt,closedAt,state"])
     data = gh_json(args, label="gh issue list (closed)")
     if not isinstance(data, list):
@@ -284,7 +286,7 @@ def fetch_prs(
     ]
     if state == "merged" and since is not None:
         since_date = parse_timestamp(since, label="--since").strftime("%Y-%m-%d")
-        args.extend(["--search", f"merged:>={since_date}"])
+        args.extend(["--search", f"merged:{since_date}..*"])
     args.extend(["--json", fields])
     data = gh_json(args, label=f"gh pr list ({state})")
     if not isinstance(data, list):
