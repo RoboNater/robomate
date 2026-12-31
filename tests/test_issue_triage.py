@@ -80,8 +80,8 @@ class FakeGh:
         self.root = root
         self.bin = root / "bin"
         self.state_dir = root / "gh-state"
-        self.bin.mkdir()
-        self.state_dir.mkdir()
+        self.bin.mkdir(parents=True)
+        self.state_dir.mkdir(parents=True)
         (self.state_dir / "state.json").write_text(
             json.dumps(state, ensure_ascii=False), encoding="utf-8"
         )
@@ -128,6 +128,26 @@ class FakeGh:
             timeout=LIVENESS_S,
             check=False,
         )
+
+
+def run_script(
+    *args: str,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``dev/issue-triage.py`` with explicit UTF-8 child stdio."""
+    child_env = dict(os.environ) if env is None else dict(env)
+    child_env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args],
+        cwd=ROOT,
+        env=child_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=LIVENESS_S,
+        check=False,
+    )
 
 
 def make_issue(
@@ -180,16 +200,7 @@ def test_cli_help_exits_zero() -> None:
         ("check-labels", "--help"),
         ("check-roadmap", "--help"),
     ):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), *argv],
-            cwd=ROOT,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=LIVENESS_S,
-            check=False,
-        )
+        result = run_script(*argv)
         assert result.returncode == 0, result.stderr
         assert "usage:" in result.stdout.lower()
 
@@ -201,17 +212,7 @@ def test_missing_gh_returns_nonzero_with_clear_error(tmp_path: Path) -> None:
     env["PATH"] = str(empty_bin)
     env["PYTHONIOENCODING"] = "utf-8"
 
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "check-labels"],
-        cwd=ROOT,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
-    )
+    result = run_script("check-labels", env=env)
 
     assert result.returncode == 1
     assert "gh was not found on PATH" in result.stderr
@@ -336,16 +337,7 @@ def test_inventory_fixture_classification_and_since_filtering(tmp_path: Path) ->
         str(merged_prs_path),
     )
 
-    json_res = subprocess.run(
-        [sys.executable, str(SCRIPT), *common, "--format", "json"],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
-    )
+    json_res = run_script(*common, "--format", "json")
     assert json_res.returncode == 0, json_res.stderr
     payload = json.loads(json_res.stdout)
 
@@ -367,16 +359,7 @@ def test_inventory_fixture_classification_and_since_filtering(tmp_path: Path) ->
         "track-6-rbm-bench": 0,
     }
 
-    md_res = subprocess.run(
-        [sys.executable, str(SCRIPT), *common, "--format", "md"],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
-    )
+    md_res = run_script(*common, "--format", "md")
     assert md_res.returncode == 0, md_res.stderr
     assert "# Issue Triage Inventory — RoboNater/robomate" in md_res.stdout
     assert "## Untriaged open issues (2)" in md_res.stdout
@@ -396,9 +379,26 @@ def test_inventory_via_fake_gh_subprocess(tmp_path: Path) -> None:
                 make_issue(2, "Roadmap", []),
                 make_issue(200, "Fresh issue", [], updated_at="2026-12-22T00:00:00Z"),
             ],
-            "closed_issues": [],
+            "closed_issues": [
+                make_issue(
+                    23,
+                    "Old issue closed recently",
+                    ["track-2-mvp"],
+                    state="CLOSED",
+                    closed_at="2026-12-21T00:00:00Z",
+                ),
+            ],
             "open_prs": [],
-            "merged_prs": [],
+            "merged_prs": [
+                {
+                    "number": 510,
+                    "title": "Recent merge",
+                    "mergedAt": "2026-12-21T00:00:00Z",
+                    "headRefName": "feat/x",
+                    "author": {"login": "RoboNater"},
+                    "state": "MERGED",
+                }
+            ],
         },
     )
 
@@ -407,7 +407,66 @@ def test_inventory_via_fake_gh_subprocess(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert [i["number"] for i in payload["untriaged"]] == [200]
-    assert len(gh.calls()) == 4
+    assert [i["number"] for i in payload["closed_since"]] == [23]
+    assert [p["number"] for p in payload["merged_prs_since"]] == [510]
+    assert payload["truncated"] == []
+    calls = [call["argv"] for call in gh.calls()]
+    assert len(calls) == 4
+    closed_call = next(c for c in calls if c[:2] == ["issue", "list"] and "closed" in c)
+    assert "--search" in closed_call
+    assert closed_call[closed_call.index("--search") + 1] == "closed:>=2026-12-20"
+    merged_call = next(c for c in calls if c[:2] == ["pr", "list"] and "merged" in c)
+    assert "--search" in merged_call
+    assert merged_call[merged_call.index("--search") + 1] == "merged:>=2026-12-20"
+
+
+def test_limit_truncation_fails_closed_for_gates_and_windowed_queries(tmp_path: Path) -> None:
+    two_open = [
+        make_issue(101, "One", ["track-1-runs"]),
+        make_issue(102, "Two", ["track-2-mvp"]),
+    ]
+    two_closed = [
+        make_issue(11, "C1", ["track-1-runs"], state="CLOSED", closed_at="2026-12-21T00:00:00Z"),
+        make_issue(23, "C2", ["track-2-mvp"], state="CLOSED", closed_at="2026-12-22T00:00:00Z"),
+    ]
+    gh = FakeGh(
+        tmp_path,
+        {
+            "open_issues": two_open,
+            "closed_issues": two_closed,
+            "open_prs": [],
+            "merged_prs": [],
+            "api": {"repos/RoboNater/robomate/issues/2": {"body": SAMPLE_ROADMAP}},
+        },
+    )
+
+    labels_res = gh.run("check-labels", "--limit", "2")
+    assert labels_res.returncode == 1
+    assert "reached --limit 2" in labels_res.stderr
+
+    roadmap_res = gh.run("check-roadmap", "--limit", "2")
+    assert roadmap_res.returncode == 1
+    assert "reached --limit 2" in roadmap_res.stderr
+
+    windowed_res = gh.run("inventory", "--since", "2026-12-20", "--limit", "2", "--format", "json")
+    assert windowed_res.returncode == 1
+    assert "reached --limit 2" in windowed_res.stderr
+
+    # Without --since, open issues (2 < 3) pass while closed issues (2 == 2) warn rather than fail.
+    unfiltered_gh = FakeGh(
+        tmp_path / "unfiltered",
+        {
+            "open_issues": [make_issue(101, "One", ["track-1-runs"])],
+            "closed_issues": two_closed,
+            "open_prs": [],
+            "merged_prs": [],
+        },
+    )
+    unfiltered_res = unfiltered_gh.run("inventory", "--limit", "2", "--format", "json")
+    assert unfiltered_res.returncode == 0, unfiltered_res.stderr
+    assert "warning: gh issue list (closed) reached --limit 2" in unfiltered_res.stderr
+    payload = json.loads(unfiltered_res.stdout)
+    assert payload["truncated"] == ["closed_issues"]
 
 
 def test_check_labels_passes_on_clean_fixture(tmp_path: Path) -> None:
@@ -426,24 +485,7 @@ def test_check_labels_passes_on_clean_fixture(tmp_path: Path) -> None:
     ]
     fixture = write_json_file(tmp_path / "issues.json", issues)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "check-labels",
-            "--issues-json",
-            str(fixture),
-            "--format",
-            "json",
-        ],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
-    )
+    result = run_script("check-labels", "--issues-json", str(fixture), "--format", "json")
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
@@ -452,6 +494,57 @@ def test_check_labels_passes_on_clean_fixture(tmp_path: Path) -> None:
     assert payload["missing_track"] == []
     assert payload["multi_track"] == []
     assert payload["need_to_triage"] == []
+
+
+def test_check_labels_defer_allows_listed_bounded_batch_remainder(tmp_path: Path) -> None:
+    issues = [
+        make_issue(101, "Triaged", ["track-1-runs"]),
+        make_issue(102, "Deferred missing track", []),
+        make_issue(103, "Deferred need-to-triage", ["track-2-mvp", "need-to-triage"]),
+        make_issue(104, "Unlisted untriaged", []),
+    ]
+    fixture = write_json_file(tmp_path / "issues.json", issues)
+
+    # Deferring only 102 and 103 still fails on unlisted 104.
+    partial = run_script(
+        "check-labels",
+        "--issues-json",
+        str(fixture),
+        "--defer",
+        "102,103",
+        "--format",
+        "json",
+    )
+    assert partial.returncode == 1
+    partial_payload = json.loads(partial.stdout)
+    assert partial_payload["deferred_allowed"] == [102, 103]
+    assert [i["number"] for i in partial_payload["missing_track"]] == [104]
+
+    # Deferring all remaining untriaged issues passes.
+    all_deferred = run_script(
+        "check-labels",
+        "--issues-json",
+        str(fixture),
+        "--defer",
+        "102,103",
+        "--defer",
+        "#104",
+        "--format",
+        "json",
+    )
+    assert all_deferred.returncode == 0, all_deferred.stderr
+    payload = json.loads(all_deferred.stdout)
+    assert payload["passed"] is True
+    assert payload["deferred_allowed"] == [102, 103, 104]
+
+    # Multi-track on a deferred issue still fails.
+    bad_deferred = write_json_file(
+        tmp_path / "bad-defer.json",
+        [make_issue(102, "Deferred multi-track", ["track-1-runs", "track-2-mvp"])],
+    )
+    multi = run_script("check-labels", "--issues-json", str(bad_deferred), "--defer", "102")
+    assert multi.returncode == 1
+    assert "Multiple track-* labels" in multi.stdout
 
 
 @pytest.mark.parametrize(
@@ -465,6 +558,11 @@ def test_check_labels_passes_on_clean_fixture(tmp_path: Path) -> None:
         ),
         (
             make_issue(303, "Unknown track", ["track-9-future"]),
+            "unknown_track",
+            "Unknown track-* label",
+        ),
+        (
+            make_issue(305, "Valid plus unknown track", ["track-1-runs", "track-9-future"]),
             "unknown_track",
             "Unknown track-* label",
         ),
@@ -489,39 +587,17 @@ def test_check_labels_fails_on_invalid_issues(
     issues = [make_issue(101, "Valid", ["track-1-runs"]), bad_issue]
     fixture = write_json_file(tmp_path / "issues.json", issues)
 
-    json_res = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "check-labels",
-            "--issues-json",
-            str(fixture),
-            "--format",
-            "json",
-        ],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
-    )
+    json_res = run_script("check-labels", "--issues-json", str(fixture), "--format", "json")
     assert json_res.returncode == 1
     payload = json.loads(json_res.stdout)
     assert payload["passed"] is False
     assert [item["number"] for item in payload[expected_key]] == [bad_issue["number"]]
+    if bad_issue["number"] == 305:
+        assert payload["missing_track"] == []
+        assert payload["multi_track"] == []
+        assert payload["need_to_triage"] == []
 
-    text_res = subprocess.run(
-        [sys.executable, str(SCRIPT), "check-labels", "--issues-json", str(fixture)],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
-    )
+    text_res = run_script("check-labels", "--issues-json", str(fixture))
     assert text_res.returncode == 1
     assert "check-labels: FAIL" in text_res.stdout
     assert expected_text in text_res.stdout
@@ -565,25 +641,14 @@ def test_check_roadmap_passes_when_all_active_lane_issues_are_open(tmp_path: Pat
     ]
     fixture = write_json_file(tmp_path / "issues.json", issues)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "check-roadmap",
-            "--body-file",
-            str(body_path),
-            "--issues-json",
-            str(fixture),
-            "--format",
-            "json",
-        ],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
+    result = run_script(
+        "check-roadmap",
+        "--body-file",
+        str(body_path),
+        "--issues-json",
+        str(fixture),
+        "--format",
+        "json",
     )
 
     assert result.returncode == 0, result.stderr
@@ -619,23 +684,12 @@ def test_check_roadmap_fails_when_closed_issue_in_active_lane(
     ]
     fixture = write_json_file(tmp_path / "issues.json", issues)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "check-roadmap",
-            "--body-file",
-            str(body_path),
-            "--issues-json",
-            str(fixture),
-        ],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
+    result = run_script(
+        "check-roadmap",
+        "--body-file",
+        str(body_path),
+        "--issues-json",
+        str(fixture),
     )
 
     assert result.returncode == 1
@@ -655,25 +709,14 @@ def test_check_roadmap_fails_on_duplicate_issues(tmp_path: Path) -> None:
     ]
     fixture = write_json_file(tmp_path / "issues.json", issues)
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "check-roadmap",
-            "--body-file",
-            str(body_path),
-            "--issues-json",
-            str(fixture),
-            "--format",
-            "json",
-        ],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
+    result = run_script(
+        "check-roadmap",
+        "--body-file",
+        str(body_path),
+        "--issues-json",
+        str(fixture),
+        "--format",
+        "json",
     )
 
     assert result.returncode == 1
@@ -706,23 +749,12 @@ def test_check_roadmap_fails_on_malformed_roadmap(
     body_path.write_text(bad_body, encoding="utf-8")
     fixture = write_json_file(tmp_path / "issues.json", [])
 
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(SCRIPT),
-            "check-roadmap",
-            "--body-file",
-            str(body_path),
-            "--issues-json",
-            str(fixture),
-        ],
-        cwd=ROOT,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=LIVENESS_S,
-        check=False,
+    result = run_script(
+        "check-roadmap",
+        "--body-file",
+        str(body_path),
+        "--issues-json",
+        str(fixture),
     )
 
     assert result.returncode == 1
@@ -758,14 +790,29 @@ def test_check_roadmap_live_gh_via_fake_gh(tmp_path: Path) -> None:
 
 
 def test_cp1252_console_output_escapes_unicode(tmp_path: Path) -> None:
-    issues = [
-        make_issue(101, "Arrow \u2192 em-dash \u2014 macron \u0101", []),
-    ]
+    unicode_title = "Arrow \u2192 em-dash \u2014 macron \u0101 rocket \U0001f680"
+    issues = [make_issue(101, unicode_title, [])]
     fixture = write_json_file(tmp_path / "issues.json", issues)
+    empty = write_json_file(tmp_path / "empty.json", [])
+    roadmap_body = tmp_path / "roadmap.md"
+    roadmap_body.write_text(
+        "- **Lanes**: Order on 1: #101. On 2: #201. On 3: #301. On 4: #401.\n",
+        encoding="utf-8",
+    )
+    roadmap_issues = write_json_file(
+        tmp_path / "roadmap-issues.json",
+        [
+            make_issue(101, unicode_title, ["track-1-runs"], state="CLOSED"),
+            make_issue(201, "Open", ["track-2-mvp"]),
+            make_issue(301, "Open", ["track-3-operator"]),
+            make_issue(401, "Open", ["track-2-mvp"]),
+        ],
+    )
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "cp1252:strict"
 
-    result = subprocess.run(
+    # Text mode escapes unencodable characters without raising UnicodeEncodeError.
+    text_res = subprocess.run(
         [sys.executable, str(SCRIPT), "check-labels", "--issues-json", str(fixture)],
         cwd=ROOT,
         env=env,
@@ -774,9 +821,65 @@ def test_cp1252_console_output_escapes_unicode(tmp_path: Path) -> None:
         timeout=LIVENESS_S,
         check=False,
     )
-
-    assert result.returncode == 1
-    decoded = result.stdout.decode("cp1252")
+    assert text_res.returncode == 1
+    decoded = text_res.stdout.decode("cp1252")
     assert "check-labels: FAIL" in decoded
     assert "#101" in decoded
-    assert result.stderr == b""
+    assert text_res.stderr == b""
+
+    # JSON mode emits pure ASCII RFC 8259 escapes (valid UTF-8 and valid cp1252)
+    # across all three subcommands, round-tripping BMP and non-BMP characters.
+    cases: tuple[tuple[list[str], int, str], ...] = (
+        (
+            [
+                "inventory",
+                "--open-issues-json",
+                str(fixture),
+                "--closed-issues-json",
+                str(empty),
+                "--open-prs-json",
+                str(empty),
+                "--merged-prs-json",
+                str(empty),
+                "--format",
+                "json",
+            ],
+            0,
+            "untriaged",
+        ),
+        (
+            ["check-labels", "--issues-json", str(fixture), "--format", "json"],
+            1,
+            "missing_track",
+        ),
+        (
+            [
+                "check-roadmap",
+                "--body-file",
+                str(roadmap_body),
+                "--issues-json",
+                str(roadmap_issues),
+                "--format",
+                "json",
+            ],
+            1,
+            "closed_or_missing",
+        ),
+    )
+    for cmd, expected_rc, list_key in cases:
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT), *cmd],
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=LIVENESS_S,
+            check=False,
+        )
+        assert res.returncode == expected_rc, res.stderr.decode("cp1252", "replace")
+        assert res.stderr == b""
+        # Output must be pure UTF-8 ASCII JSON without raw cp1252 bytes or \U escapes.
+        text = res.stdout.decode("utf-8")
+        assert "\\U" not in text
+        parsed = json.loads(text)
+        assert parsed[list_key][0]["title"] == unicode_title

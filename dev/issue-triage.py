@@ -205,59 +205,103 @@ def fetch_open_issues(repo: str, limit: int, fixture: Path | None) -> list[dict[
     )
     if not isinstance(data, list):
         raise TriageError("gh issue list (open) did not return a JSON array")
+    if len(data) >= limit:
+        raise TriageError(
+            f"gh issue list (open) returned {len(data)} items (reached --limit {limit}); "
+            "results may be truncated — re-run with a higher --limit"
+        )
     return [item for item in data if isinstance(item, dict) and is_open_state(item)]
 
 
-def fetch_closed_issues(repo: str, limit: int, fixture: Path | None) -> list[dict[str, Any]]:
+def fetch_closed_issues(
+    repo: str,
+    limit: int,
+    fixture: Path | None,
+    *,
+    since: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     if fixture is not None:
         items = load_json_list(fixture, label="closed issues")
-        return [item for item in items if str(item.get("state", "CLOSED")).upper() == "CLOSED"]
-    data = gh_json(
-        [
-            "issue",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            "closed",
-            "--limit",
-            str(limit),
-            "--json",
-            "number,title,labels,createdAt,updatedAt,closedAt,state",
-        ],
-        label="gh issue list (closed)",
-    )
+        return [
+            item for item in items if str(item.get("state", "CLOSED")).upper() == "CLOSED"
+        ], False
+    args = [
+        "issue",
+        "list",
+        "-R",
+        repo,
+        "--state",
+        "closed",
+        "--limit",
+        str(limit),
+    ]
+    if since is not None:
+        since_date = parse_timestamp(since, label="--since").strftime("%Y-%m-%d")
+        args.extend(["--search", f"closed:>={since_date}"])
+    args.extend(["--json", "number,title,labels,createdAt,updatedAt,closedAt,state"])
+    data = gh_json(args, label="gh issue list (closed)")
     if not isinstance(data, list):
         raise TriageError("gh issue list (closed) did not return a JSON array")
-    return [item for item in data if isinstance(item, dict)]
+    truncated = len(data) >= limit
+    if truncated and since is not None:
+        raise TriageError(
+            f"gh issue list (closed) returned {len(data)} items (reached --limit {limit}); "
+            "results may be truncated — re-run with a higher --limit"
+        )
+    if truncated:
+        print(
+            f"warning: gh issue list (closed) reached --limit {limit}; "
+            "pass --since YYYY-MM-DD or a higher --limit for complete results",
+            file=sys.stderr,
+        )
+    return [item for item in data if isinstance(item, dict)], truncated
 
 
-def fetch_prs(repo: str, state: str, limit: int, fixture: Path | None) -> list[dict[str, Any]]:
+def fetch_prs(
+    repo: str,
+    state: str,
+    limit: int,
+    fixture: Path | None,
+    *,
+    since: str | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     if fixture is not None:
-        return load_json_list(fixture, label=f"{state} PRs")
+        return load_json_list(fixture, label=f"{state} PRs"), False
     fields = (
         "number,title,isDraft,updatedAt,headRefName,author,state"
         if state == "open"
         else "number,title,mergedAt,headRefName,author,state"
     )
-    data = gh_json(
-        [
-            "pr",
-            "list",
-            "-R",
-            repo,
-            "--state",
-            state,
-            "--limit",
-            str(limit),
-            "--json",
-            fields,
-        ],
-        label=f"gh pr list ({state})",
-    )
+    args = [
+        "pr",
+        "list",
+        "-R",
+        repo,
+        "--state",
+        state,
+        "--limit",
+        str(limit),
+    ]
+    if state == "merged" and since is not None:
+        since_date = parse_timestamp(since, label="--since").strftime("%Y-%m-%d")
+        args.extend(["--search", f"merged:>={since_date}"])
+    args.extend(["--json", fields])
+    data = gh_json(args, label=f"gh pr list ({state})")
     if not isinstance(data, list):
         raise TriageError(f"gh pr list ({state}) did not return a JSON array")
-    return [item for item in data if isinstance(item, dict)]
+    truncated = len(data) >= limit
+    if truncated and (state == "open" or since is not None):
+        raise TriageError(
+            f"gh pr list ({state}) returned {len(data)} items (reached --limit {limit}); "
+            "results may be truncated — re-run with a higher --limit"
+        )
+    if truncated:
+        print(
+            f"warning: gh pr list ({state}) reached --limit {limit}; "
+            "pass --since YYYY-MM-DD or a higher --limit for complete results",
+            file=sys.stderr,
+        )
+    return [item for item in data if isinstance(item, dict)], truncated
 
 
 def fetch_roadmap_body(repo: str, number: int, body_file: Path | None) -> str:
@@ -291,11 +335,21 @@ def fetch_single_issue_state(repo: str, number: int) -> tuple[str, str]:
     return state, title
 
 
-def classify_labels(open_issues: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Evaluate track-label and ``need-to-triage`` invariants over open issues."""
+def classify_labels(
+    open_issues: Sequence[dict[str, Any]],
+    *,
+    deferred: frozenset[int] = frozenset(),
+) -> dict[str, Any]:
+    """Evaluate track-label and ``need-to-triage`` invariants over open issues.
+
+    Issue numbers in ``deferred`` (from a bounded triage batch) are permitted
+    to remain without a ``track-*`` label or with ``need-to-triage``; multi-
+    and unknown-track errors still fail for every open non-tracking issue.
+    """
     sorted_issues = sorted(open_issues, key=lambda item: int(item["number"]))
     track_counts: dict[str, int] = {label: 0 for label in TRACK_LABELS}
     tracking_excluded: list[int] = []
+    deferred_allowed: list[int] = []
     missing_track: list[dict[str, Any]] = []
     multi_track: list[dict[str, Any]] = []
     unknown_track: list[dict[str, Any]] = []
@@ -305,9 +359,13 @@ def classify_labels(open_issues: Sequence[dict[str, Any]]) -> dict[str, Any]:
         number = int(issue["number"])
         labels = extract_label_names(issue)
         summary = issue_summary(issue)
+        is_deferred = number in deferred
 
         if NEED_TO_TRIAGE in labels:
-            need_to_triage.append(summary)
+            if is_deferred:
+                deferred_allowed.append(number)
+            else:
+                need_to_triage.append(summary)
 
         if number in TRACKING_ISSUES:
             tracking_excluded.append(number)
@@ -323,7 +381,10 @@ def classify_labels(open_issues: Sequence[dict[str, Any]]) -> dict[str, Any]:
         if bad_tracks:
             unknown_track.append({**summary, "unknown_tracks": bad_tracks})
         if len(known_tracks) == 0:
-            missing_track.append(summary)
+            if is_deferred:
+                deferred_allowed.append(number)
+            else:
+                missing_track.append(summary)
         elif len(known_tracks) > 1:
             multi_track.append({**summary, "tracks": known_tracks})
 
@@ -333,6 +394,7 @@ def classify_labels(open_issues: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "open_total": len(sorted_issues),
         "open_non_tracking": len(sorted_issues) - len(tracking_excluded),
         "tracking_excluded": tracking_excluded,
+        "deferred_allowed": sorted(set(deferred_allowed)),
         "track_counts": track_counts,
         "missing_track": missing_track,
         "multi_track": multi_track,
@@ -349,6 +411,7 @@ def build_inventory(
     open_prs: Sequence[dict[str, Any]],
     merged_prs: Sequence[dict[str, Any]],
     since: str | None,
+    truncated: Sequence[str] = (),
     snapshot_utc: str | None = None,
 ) -> dict[str, Any]:
     """Build the deterministic inventory payload."""
@@ -400,6 +463,7 @@ def build_inventory(
         "repo": repo,
         "snapshot_utc": snapshot_utc or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "since": since,
+        "truncated": list(truncated),
         "counts": {
             "open_total": label_report["open_total"],
             "open_non_tracking": label_report["open_non_tracking"],
@@ -570,10 +634,14 @@ def format_inventory_md(report: dict[str, Any]) -> str:
             f"{counts['multi_track']} multi-track)"
         ),
         f"- **Open PRs:** {counts['open_prs']}",
-        "",
-        "## Track counts (open non-tracking)",
-        "",
     ]
+    if report.get("truncated"):
+        joined = ", ".join(report["truncated"])
+        lines.append(
+            f"- **Truncated queries (reached `--limit`):** `{joined}` "
+            "(pass `--since YYYY-MM-DD` or a higher `--limit`)"
+        )
+    lines.extend(["", "## Track counts (open non-tracking)", ""])
     for label in TRACK_LABELS:
         lines.append(f"- `{label}`: {report['track_counts'][label]}")
 
@@ -650,6 +718,8 @@ def format_check_labels_text(report: dict[str, Any]) -> str:
         "Track counts: "
         + ", ".join(f"{label}={report['track_counts'][label]}" for label in TRACK_LABELS),
     ]
+    if report.get("deferred_allowed"):
+        lines.append(f"Deferred untriaged allowed: {report['deferred_allowed']}")
     for title, key in (
         ("Missing track-* label", "missing_track"),
         ("Multiple track-* labels", "multi_track"),
@@ -691,12 +761,39 @@ def format_check_roadmap_text(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def parse_deferred_numbers(raw_values: Sequence[str] | None) -> frozenset[int]:
+    """Parse ``--defer`` values (repeatable or comma-separated issue numbers)."""
+    numbers: set[int] = set()
+    for raw in raw_values or ():
+        for part in raw.split(","):
+            token = part.strip().lstrip("#")
+            if not token:
+                continue
+            try:
+                num = int(token)
+            except ValueError as exc:
+                raise TriageError(f"invalid --defer issue number {part!r}") from exc
+            if num < 1:
+                raise TriageError(f"invalid --defer issue number {part!r}: must be >= 1")
+            numbers.add(num)
+    return frozenset(numbers)
+
+
 def inventory_command(args: argparse.Namespace) -> int:
     repo = validate_repo(args.repo)
     open_issues = fetch_open_issues(repo, args.limit, args.open_issues_json)
-    closed_issues = fetch_closed_issues(repo, args.limit, args.closed_issues_json)
-    open_prs = fetch_prs(repo, "open", args.limit, args.open_prs_json)
-    merged_prs = fetch_prs(repo, "merged", args.limit, args.merged_prs_json)
+    closed_issues, closed_trunc = fetch_closed_issues(
+        repo, args.limit, args.closed_issues_json, since=args.since
+    )
+    open_prs, _ = fetch_prs(repo, "open", args.limit, args.open_prs_json)
+    merged_prs, merged_trunc = fetch_prs(
+        repo, "merged", args.limit, args.merged_prs_json, since=args.since
+    )
+    truncated: list[str] = []
+    if closed_trunc:
+        truncated.append("closed_issues")
+    if merged_trunc:
+        truncated.append("merged_prs")
     report = build_inventory(
         repo=repo,
         open_issues=open_issues,
@@ -704,9 +801,10 @@ def inventory_command(args: argparse.Namespace) -> int:
         open_prs=open_prs,
         merged_prs=merged_prs,
         since=args.since,
+        truncated=truncated,
     )
     if args.format == "json":
-        sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
     else:
         sys.stdout.write(format_inventory_md(report))
     return 0
@@ -714,10 +812,11 @@ def inventory_command(args: argparse.Namespace) -> int:
 
 def check_labels_command(args: argparse.Namespace) -> int:
     repo = validate_repo(args.repo)
+    deferred = parse_deferred_numbers(args.defer)
     open_issues = fetch_open_issues(repo, args.limit, args.issues_json)
-    report = classify_labels(open_issues)
+    report = classify_labels(open_issues, deferred=deferred)
     if args.format == "json":
-        sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
     else:
         sys.stdout.write(format_check_labels_text(report))
     return 0 if report["passed"] else 1
@@ -733,7 +832,7 @@ def check_roadmap_command(args: argparse.Namespace) -> int:
         open_limit=args.limit,
     )
     if args.format == "json":
-        sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        sys.stdout.write(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
     else:
         sys.stdout.write(format_check_roadmap_text(report))
     return 0 if report["passed"] else 1
@@ -794,6 +893,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum open issues to fetch (default: %(default)s)",
     )
     labels.add_argument("--issues-json", type=Path, help="fixture JSON for issues")
+    labels.add_argument(
+        "--defer",
+        action="append",
+        metavar="NUMS",
+        help="issue number(s) deferred by a bounded batch (repeatable or comma-separated)",
+    )
     labels.add_argument(
         "--format",
         choices=("text", "json"),

@@ -97,8 +97,11 @@ uv run --locked python dev/issue-triage.py check-labels
 uv run --locked python dev/issue-triage.py check-roadmap
 ```
 
-Pass `--format json` when you want machine-readable output. The inventory
-identifies:
+At baseline (before any triage updates are applied), `check-labels` is expected
+to exit `1` whenever untriaged issues exist — confirm its offenders match the
+inventory's untriaged list — and `check-roadmap` exits `1` whenever recently
+closed issues still appear in `#2`'s active lane lists. Pass `--format json`
+when you want machine-readable output. The inventory identifies:
 
 - untriaged open non-tracking issues (no `track-*` label, excluding tracking
   issues `#2, #3, #4, #69, #409, #800`) and any open issue carrying
@@ -148,8 +151,8 @@ Every open issue except the six tracking issues (`#2` roadmap, `#3` lessons,
 ### Other labels
 
 - `need-to-triage` — temporary intake marker; every triaged issue has it
-  removed after triage (and `check-labels` requires zero open issues carrying
-  it once triage updates are applied).
+  removed after triage (and `check-labels` expects zero non-deferred open
+  issues carrying it once triage updates are applied).
 - `operator-run` — marks issues the operator must run or drive (Lane 4).
 - `evidence-run` — ride-along evidence collectors that close after 3–5 ordinary
   runs; they gate nothing.
@@ -318,9 +321,17 @@ challenge classifications, model tiers, lane placements, operator-involvement
 audits, and owner recommendations before anything is applied on GitHub.
 
 1. **Re-run the helper independently.** Run `dev/issue-triage.py inventory
-   --since <YYYY-MM-DD>`, `check-labels`, and `check-roadmap --body-file
-   <candidate.md>` against the candidate `#2` edit. Verify counts, batch
-   completeness, zero closed issues in active lane lists, and zero duplicates.
+   --since <YYYY-MM-DD>` and `check-labels`. Because no labels have been
+   applied before merge, `check-labels` is expected to exit `1` whenever
+   untriaged issues exist; confirm its offenders match the report's inventory
+   (triaged batch plus any listed deferred issues). To verify the proposed
+   `#2` edit without relying on the implementer's temporary directory, rebuild
+   the candidate body locally with `dev/edit-shared-body.py plan --repo
+   RoboNater/robomate --number 2 --old-file <old.md> --new-file <new.md>
+   --max-changed-lines <N>` using the report's exact anchored old/new blocks,
+   then run `dev/issue-triage.py check-roadmap --body-file <plan-dir>/body.md`
+   on the `body.md` inside the directory `plan` printed. Confirm exit `0`
+   (zero closed issues and zero duplicates in active lane lists).
 2. **Spot-check claims on `origin/main`.** Independently verify factual code,
    test, and doc claims for at least half the batch — and every claim that an
    issue is already fixed, superseded, or duplicated.
@@ -346,7 +357,8 @@ audits, and owner recommendations before anything is applied on GitHub.
    in the PR body, and no local paths, private repo names, or private
    dispatch-board URLs/IDs appear anywhere in the diff or PR.
 8. **Validation.** For a docs-only triage PR, run:
-   - `uv run --locked python dev/issue-triage.py check-roadmap --body-file <candidate.md>`
+   - `uv run --locked python dev/issue-triage.py check-roadmap --body-file <plan-dir>/body.md`
+     (rebuilt via `dev/edit-shared-body.py plan` from the report's old/new blocks)
    - `uv run --locked ruff check .`
    - `uv run --locked ruff format --check .`
    - `uv run --locked mypy`
@@ -374,8 +386,12 @@ In a short interactive session, the owner:
    close/reopen calls, new step issues, external PRs).
 2. Applies the approved labels, triage/schedule-update comments, and `#2` edit
    (via `dev/edit-shared-body.py`).
-3. Runs `dev/issue-triage.py check-labels` and `dev/issue-triage.py
-   check-roadmap` to verify both exit `0`.
+3. Runs `dev/issue-triage.py check-roadmap` (must exit `0`) and
+   `dev/issue-triage.py check-labels` (passing `--defer <N,M,...>` for any
+   issues explicitly deferred by a bounded batch). If no issues were deferred
+   and none arrived after the snapshot, `check-labels` exits `0`; otherwise,
+   confirm the only remaining offenders are the listed deferred issues and any
+   post-snapshot arrivals.
 4. Refreshes any optional private dispatch board or local queue file outside
    this repository.
 
@@ -401,9 +417,13 @@ the reviewed, non-destructive mutations:
    issue if needed). If `apply` refuses a stale snapshot because `#2` changed
    mid-run, stop and report the conflict in `CloseoutResult` rather than
    force-writing.
-5. **Verify invariants.** Run `dev/issue-triage.py check-labels` and
-   `dev/issue-triage.py check-roadmap` and include their summaries in
-   `CloseoutResult`.
+5. **Verify post-close-out checks.** Run `dev/issue-triage.py check-roadmap`
+   (must exit `0`) and `dev/issue-triage.py check-labels` (passing
+   `--defer <N,M,...>` for any issues explicitly deferred by a bounded batch).
+   When all untriaged issues were covered and none arrived mid-run,
+   `check-labels` exits `0`; otherwise, confirm the only remaining offenders
+   are the listed deferred issues and post-snapshot arrivals, and include the
+   outputs and any post-snapshot arrivals in `CloseoutResult`.
 6. **Leave owner items untouched.** Never close or reopen issues, open
    unrequested issues, edit other issue bodies, or touch any optional private
    dispatch board; leave those for the owner's follow-up session.
