@@ -37,10 +37,12 @@ or inspect, and execution mode).
 ### Phase 1 and Phase 2
 
 - **Phase 1 (initial default):** the run delivers a docs-only proposal PR
-  (writing or updating the structured triage report named in the work file)
-  with **zero GitHub mutations** before merge — no label changes, no issue
-  comments, and no `#2` edits. After the PR merges, the owner works from the
-  reviewer-vetted report and decision table to apply approved GitHub changes.
+  (writing or updating the structured triage report named in the work file).
+  Opening and updating the run's own docs-only proposal PR is allowed; live
+  triage mutations are prohibited before merge — no label changes, no issue
+  comments, no live `#2` edits, and no external PR comments. After the PR
+  merges, the owner works from the reviewer-vetted report and decision table
+  to apply approved GitHub changes.
 - **Phase 2 (opt-in once trials prove clean):** explicitly enabled in the work
   file (`Mode: phase-2`) with an explicit carve-out to [#408][i408] for `#2`.
   During CLOSE-OUT after merge, Alice executes only pre-authorized,
@@ -99,17 +101,32 @@ uv run --locked python dev/issue-triage.py check-roadmap
 
 At baseline (before any triage updates are applied), `check-labels` is expected
 to exit `1` whenever untriaged issues exist — confirm its offenders match the
-inventory's untriaged list — and `check-roadmap` exits `1` whenever recently
-closed issues still appear in `#2`'s active lane lists. Pass `--format json`
-when you want machine-readable output. The inventory identifies:
+inventory's untriaged list. `check-labels` reports `missing_track` and
+`need_to_triage` as separate, overlapping lists, so the union of their issue
+numbers is what matches `inventory`'s `untriaged` count (an issue in both
+appears in both lists but counts once in `untriaged`). `check-roadmap` exits
+`1` whenever any closed issues still appear in `#2`'s active lane lists: it
+checks every active-lane entry regardless of when it closed (including
+closures from before the `--since` window), not only issues in `closed_since`.
+Pass `--format json` when you want machine-readable output. The inventory
+identifies:
 
 - untriaged open non-tracking issues (no `track-*` label, excluding tracking
   issues `#2, #3, #4, #69, #409, #800`) and any open issue carrying
   `need-to-triage`;
 - open issues carrying multiple `track-*` labels;
 - open issues updated since `--since`;
-- recently closed issues and merged PRs since `--since`;
+- any closed issues and merged PRs since `--since`;
 - all open PRs (including drafts and contributor PRs).
+
+`--since <YYYY-MM-DD>` filters only the recent-activity lists
+(`updated_since`, `closed_since`, `merged_prs_since`) so triage does not
+re-read full repository history; it never filters the untriaged backlog
+(`untriaged`), because issues deferred from an earlier capped batch or opened
+before the cutoff must remain eligible on the next run. Select a bounded
+batch from `untriaged` by sorting by `createdAt` ascending (`oldest N`) or
+descending (`newest N`), taking the first `N`, and listing the remainder as
+deferred.
 
 For every issue in the selected batch:
 
@@ -239,6 +256,11 @@ Include `**Also covers:**` whenever the issue absorbs related scope, nits, or
 follow-up findings so close-out and future triage can trace coverage
 ([#827][i827]).
 
+In Phase 1, drafted triage and schedule-update comments keep `<Attribution
+line>` as a placeholder rather than hard-coding the drafting implementer's
+name; fill it with the posting agent's attribution line at posting time
+(post-merge or Phase 2 close-out).
+
 ## 3. Roadmap #2 updates
 
 Roadmap [#2][i2] is the live dispatch summary for active work:
@@ -246,13 +268,18 @@ Roadmap [#2][i2] is the live dispatch summary for active work:
 - **Structure:** `## Tracks and lanes` (one bullet per track plus `- **Lanes**`
   ending with `Order on 1: ... On 2: ... On 3: ... On 4, ...: ... Out of the
   lanes: ...`), `## Reservations`, and active milestone sections.
-- **Conciseness (~12–14k characters).** Keep `#2` focused on open work. Remove
+- **Conciseness ceiling.** Keep `#2` focused on open work, concise and under
+  ~14k characters (~9–14k is normal once completed history is trimmed). Remove
   closed issues promptly; completed per-PR history belongs in closed issues and
   git history, not `#2`.
 - **Guarded edits only.** Always prepare and apply `#2` edits via
   [`dev/edit-shared-body.py`](../../dev/edit-shared-body.py) following
   [`editing-shared-bodies.md`](editing-shared-bodies.md) — never rebuild `#2`
   from memory or pipe through shell redirection.
+- **One spanning replacement.** `dev/edit-shared-body.py plan` takes one
+  contiguous unique replacement, so disjoint `#2` updates use a single
+  spanning block from the first to the last changed text (with any unchanged
+  text between them included verbatim).
 - **Verify candidate body before submitting.** Write the candidate `#2` body to
   a temporary file and run:
 
@@ -281,11 +308,14 @@ Include the following sections in order:
    findings on `origin/main`, proposed track and auxiliary labels, lane and
    model tier, dependencies/overlaps, operator-involvement audit result,
    `**Also covers:**` line (when applicable), and exact drafted comment text.
-3. **Schedule, closed-issue, and PR updates:** recently closed issues to remove
+3. **Schedule, closed-issue, and PR updates:** closed issues to remove
    from `#2`, updated issues whose placement or dependencies changed (with
    drafted schedule-update comments), and open PRs inspected.
 4. **Proposed `#2` roadmap diff:** exact anchored old/new blocks ready for
-   `dev/edit-shared-body.py`, candidate character count, and confirmation that
+   `dev/edit-shared-body.py` (a single spanning block when the updates are
+   disjoint, per §3), the exact line-ending and EOF newline convention
+   matching live `#2` (so the reviewer can recreate the candidate
+   byte-for-byte), candidate character count, and confirmation that
    `dev/issue-triage.py check-roadmap --body-file <candidate.md>` exited `0`.
 5. **Ranked Owner Decisions table:** every ask-first decision (design
    trade-offs, close/reopen candidates, unrequested new issues, external PR
@@ -324,7 +354,10 @@ audits, and owner recommendations before anything is applied on GitHub.
    --since <YYYY-MM-DD>` and `check-labels`. Because no labels have been
    applied before merge, `check-labels` is expected to exit `1` whenever
    untriaged issues exist; confirm its offenders match the report's inventory
-   (triaged batch plus any listed deferred issues). To verify the proposed
+   (triaged batch plus any listed deferred issues). `check-labels` reports
+   `missing_track` and `need_to_triage` as separate, overlapping lists, so
+   compare the union of their issue numbers against `inventory`'s `untriaged`
+   count. To verify the proposed
    `#2` edit without relying on the implementer's temporary directory, rebuild
    the candidate body locally with `dev/edit-shared-body.py plan --repo
    RoboNater/robomate --number 2 --old-file <old.md> --new-file <new.md>
@@ -339,24 +372,32 @@ audits, and owner recommendations before anything is applied on GitHub.
    placement: confirm it is truly fully specified with concrete acceptance
    commands and zero hidden design judgment. Challenge borderline Tier 2 vs.
    Tier 3 placements and check alignment with the work file's priorities.
-4. **Audit Lanes 1–3 for hidden operator steps.** Hunt for native Windows host
+4. **Check lane ordering by hand.** A passing `check-roadmap` proves lane
+   entries are open and unique, not that their order matches the run's stated
+   priorities. Check the ordering by hand against the work file's
+   `Near-term priorities`, including that no lower-priority item sits ahead
+   of a prerequisite needed by a priority item (prerequisites come before the
+   priority items that depend on them).
+5. **Audit Lanes 1–3 for hidden operator steps.** Hunt for native Windows host
    checks, interactive OAuth/doctor runs, `gitlab-box.local` requirements, or
    live external harness tests hiding in unattended lanes. Confirm blocking
    Lane 4 items appear first with `(holds #...)` annotations.
-5. **Check duplicates, overlaps, and `**Also covers:**`.** Verify open issues
+6. **Check duplicates, overlaps, and `**Also covers:**`.** Verify open issues
    and open PRs were checked, shared-file overlaps are noted, cross-lane waits
    on `#2` match the drafted comments, and `**Also covers:**` lines
    ([#827][i827]) are accurate.
-6. **Check `#2` diff and conciseness.** Confirm the candidate `#2` edit
-   removes closed issues, keeps `#2` concise (~12–14k chars, no completed
+7. **Check `#2` diff and conciseness.** Confirm the candidate `#2` edit
+   removes closed issues, keeps `#2` concise and under the ~14k-character
+   ceiling (~9–14k is normal once completed history is trimmed; no completed
    history), and uses exact anchored edits suitable for
    `dev/edit-shared-body.py`.
-7. **Check boundaries, security, and privacy.** Confirm zero GitHub writes
-   happened before merge, zero ask-first mutations leaked into a Phase 2
-   close-out plan, no closing keyword appears before `#2` or any triaged issue
-   in the PR body, and no local paths, private repo names, or private
+8. **Check boundaries, security, and privacy.** Confirm no live triage
+   mutations happened before merge (apart from opening/updating the run's own
+   proposal PR), zero ask-first mutations leaked into a Phase 2 close-out
+   plan, no closing keyword appears before `#2` or any triaged issue in the
+   PR body, and no local paths, private repo names, or private
    dispatch-board URLs/IDs appear anywhere in the diff or PR.
-8. **Validation.** For a docs-only triage PR, run:
+9. **Validation.** For a docs-only triage PR, run:
    - `uv run --locked python dev/issue-triage.py check-roadmap --body-file <plan-dir>/body.md`
      (rebuilt via `dev/edit-shared-body.py plan` from the report's old/new blocks)
    - `uv run --locked ruff check .`
@@ -437,7 +478,8 @@ only the per-run inputs below:
 Perform issue triage per `docs/development/issue-triage.md`
 (https://github.com/RoboNater/robomate/blob/main/docs/development/issue-triage.md).
 
-- **Mode:** phase-1 (docs-only proposal PR; zero GitHub mutations during the run)
+- **Mode:** phase-1 (docs-only proposal PR; no live triage mutations before
+  merge — opening/updating the run's own proposal PR is allowed)
   <!-- For opt-in Phase 2 once trials prove clean, change to:
        phase-2 (explicit #408 carve-out: Alice may apply reviewed track/auxiliary
        labels, remove need-to-triage, post reviewed triage comments, and update
