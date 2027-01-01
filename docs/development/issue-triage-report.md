@@ -75,7 +75,7 @@ overlapping hub files after #1059 and coordinate replacement admission with
 ```text
 <Attribution line>
 
-**Triage: Track 1, Lane 3, strong (tier 3) model with a large-model reviewer.** The operator's terminal-task replacement uses the same assignment guard as Alice. Evaluate the guards by actor and operation with unattended store/RPC fixtures, preserving the authorized operator path and the existing Alice safeguards pending any explicit owner decision. Work after #1059 in the shared hub files and coordinate replacement policy with #1044 and #1158.
+**Triage: Track 1, Lane 3, strong (tier 3) model with a large-model reviewer.** The operator's terminal-task replacement uses the same assignment guard as Alice. Evaluate the guards by actor and operation with unattended store/RPC fixtures, preserving the authorized operator path and the existing Alice safeguards pending any explicit owner decision. Work after #1059 in the shared hub files. If #1044 and this work overlap in replace_agent, the later PR rebases. Keep #1158 behind #1044.
 ```
 
 ### #1153 — Redeemed join-session revocation
@@ -111,7 +111,7 @@ claim its version on #409 before writing it.
 ```text
 <Attribution line>
 
-**Triage: Track 1, Lane 2, medium (tier 2) model with a large-model reviewer.** The redemption handler lacks failed-attempt throttling, unknown-grant refusals omit the existing audit write, and scope refusals expose field-specific detail. Add bounded defensive throttling and auditing with a uniform refusal, covered by isolated frozen-clock tests. Sequence the shared redemption code before #1153.
+**Triage: Track 1, Lane 2, medium (tier 2) model with a large-model reviewer.** The redemption handler lacks failed-attempt throttling, unknown-grant refusals omit the existing audit write, and scope refusals expose field-specific detail. Add bounded defensive throttling and auditing with a uniform refusal, covered by isolated frozen-clock tests. Sequence the shared redemption code before #1153. If pickup requires a DB migration, claim its version on #409 before writing it.
 ```
 
 ### #1156 — Live proof of a home for checks removed by triage
@@ -214,17 +214,18 @@ older-report compatibility. Prefer typed observations when available for
 that subject and retain legacy evidence for older reports without
 duplicating a warning. Exercise both submit paths and detection with
 fixtures, older payloads and the latency probe from the issue. No live
-forge mutation or operator session is needed. The change to the typed
-wire body needs a #409 wire version claim at pickup under MVP spec §3.
-Confirm storage compatibility at pickup. #1059 touches tool descriptions.
-#1093, #1102 and #1107 go first in the shared guides. Rebase against
+forge mutation or operator session is needed. At pickup, verify wire and
+storage compatibility. MVP spec §7.3 kept the wire version at 1 for an
+additive closeout body. If the implementation needs a change to the wire
+version under §3, claim it on #409 before writing it. #1059 touches tool
+descriptions. #1093, #1102 and #1107 go first in the shared guides. Rebase against
 contributor PR #1162 if it lands first in the same report and test files.
 Its finding-disposition issue stays separate.
 
 ```text
 <Attribution line>
 
-**Triage: Track 1, priority Lane 2, medium (tier 2) model with a large-model reviewer.** Submit attributed typed forge observations and compare the same subject against peer evidence and recorded transitions, with compatibility and retry coverage for old reports. Claim the wire version on #409 at pickup. Sequence after #1059's tool changes and #1093, #1102 and #1107's guide edits. Exercise comparisons and submission paths unattended, and coordinate report-file changes if PR #1162 lands.
+**Triage: Track 1, priority Lane 2, medium (tier 2) model with a large-model reviewer.** Submit attributed typed forge observations and compare the same subject against peer evidence and recorded transitions, with compatibility and retry coverage for old reports. Check wire compatibility at pickup and claim a version on #409 only if the wire version must change. Sequence after #1059's tool changes and #1093, #1102 and #1107's guide edits. Exercise comparisons and submission paths unattended, and coordinate report-file changes if PR #1162 lands.
 **Also covers:** #1155
 ```
 
@@ -351,7 +352,7 @@ Codex pytest scratch investigation stays in #1165.
 ```text
 <Attribution line>
 
-**Schedule update (2027-01-01):** Keep the CI-REPAIR steering regression at the front of Lane 2 after #1059 and #1160, ahead of unrelated test hygiene. Use the named regression cases and retain the real wait/confirm warning. This precedes the queued #1107 closeout-stall work.
+**Schedule update (2027-01-01):** Keep the CI-REPAIR steering regression at the front of Lane 2 after #1059 and #1160, ahead of unrelated test hygiene. Use the named regression cases and retain the real wait/confirm warning. If the change also edits shared guide text, the later PR rebases.
 ```
 
 #### #1107
@@ -359,7 +360,7 @@ Codex pytest scratch investigation stays in #1165.
 ```text
 <Attribution line>
 
-**Schedule update (2027-01-01):** Keep first on Lane 3 after #1093 and #1102 on Lane 1 and the queued #1168 check on Lane 2. Land the point-of-use final-ack guidance and unattended fixture before #1175 edits the closeout guides. Carry that guidance into #1091's later changes.
+**Schedule update (2027-01-01):** Keep first on Lane 3 after #1093 and #1102 on Lane 1. Land the point-of-use final-ack guidance and unattended fixture before #1175 edits the closeout guides. Carry that guidance into #1091's later changes.
 ```
 
 #### #1091
@@ -383,7 +384,7 @@ Codex pytest scratch investigation stays in #1165.
 ```text
 <Attribution line>
 
-**Schedule update (2027-01-01):** Keep the completed-task replacement refusal on Lane 2. Sequence after #1143 if it changes replacement admission and ahead of #1158. Preserve the independent check that a completed task is never re-admitted by default.
+**Schedule update (2027-01-01):** Keep the completed-task replacement refusal on Lane 2. Keep it ahead of #1158. If #1143 also edits replace_agent, the later PR rebases against the first. Preserve the independent check that a completed task is never re-admitted by default.
 ```
 
 #### #1071
@@ -410,7 +411,7 @@ Codex pytest scratch investigation stays in #1165.
 | #1162 | Open at `809358653209cf0106f141c152f8eb334dc4d8dc`, the same head as the 2026-12-30 changes-requested review, with no later fix commits or review replies. GitHub marks both threads unresolved. **Both P1s remain**: [per-finding disposition / unknown IDs](https://github.com/RoboNater/robomate/pull/1162#discussion_r5093956456) and [negated or conditional decisions](https://github.com/RoboNater/robomate/pull/1162#discussion_r5093956466). The diff still applies a single answer-level disposition to all matched IDs. All four required checks were green on that head. Leave #1159 with the contributor outside the lanes. This trial posted no comment. |
 | #1182 | Open Dependabot MSYS2 setup bump. Installer workflow only, with no proposed lane change. |
 | #1183 | Open Dependabot setup-uv bump in CI and installer tests. If it merges first, rebase the CI workflow changes for #1172, #1071 and #1176 as needed. |
-| #1184 | Open Dependabot upload-artifact bump. Installer and release workflows, with no overlap with the changed-test step. |
+| #1184 | Open Dependabot upload-artifact bump at `74c3ad4`. The required [Windows job](https://github.com/RoboNater/robomate/actions/runs/53089186011/job/164396514349) failed in `tests/test_agent_launcher.py::test_doctor_shares_opencode_login_and_removes_the_private_copy[False]` when Windows PowerShell timed out checking the private OpenCode login directory ACL. The diff only bumps the action in installer and release workflows. The failure appears unrelated, with causality unconfirmed. Searches by test name and error returned no issue. See Owner Decisions. |
 | #908, #1079 | Open, owner-handled and excluded from dispatch. Issue #911 is also owner-handled. |
 
 ## Proposed #2 roadmap diff
@@ -420,7 +421,7 @@ line, inclusive. Copy the bytes inside each fence as UTF-8 without a BOM,
 with LF between lines and **no newline after the last line** of either
 block. The live body has LF line endings and **no terminal newline**.
 The newline before `## Reservations` is outside the replacement and
-stays in place. There are **10,606 characters** in the candidate (9,376
+stays in place. There are **10,644 characters** in the candidate (9,376
 before) and **8 changed lines** (four removed and four added).
 
 ```sh
@@ -447,13 +448,13 @@ duplicate active entries and counts of 14, 36, 18 and 19 in Lanes 1–4.
 ### New
 
 ```markdown
-- **Track 1: runs complete correctly** ([`track-1-runs`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-1-runs)): Lane 1: #1093 (branch verification), #1102 (outstanding findings), #1171 (guide retry/stop rule), #1099 (modern-layout ACL repair docs), #1070 and #1036. Lane 2: #1160 (recoverable fast exits), #1168 (CI-repair steering), #1175 (structured closeout claims; claim wire version on #409 at pickup), #1154 (grant redemption hardening), #689 (option 1), #684 (PowerShell recipe), #300, #1075, #1046 and #981. Lane 3: #1107 (final ack stall; guide fix first), #1143 (escalated operator recovery; owner decides any Alice-side policy change), #1153 (grant session revocation), #1139 (bridge vs. turn liveness), #1114 (Git identity; owner confirmed scope 2026-12-31), #1091 (validation and shared-body rules; owner decided 2026-12-31), #1082 (GitLab branch evidence; owner decided read-only start 2026-12-31), #1098 (orchestrator telemetry; investigation-needed), #1100 (post-run permissions), #1164 (sandbox policy; investigation-needed), #1089 (detached tools), #1010 (interactive Claude Code waits) and #851 (Proactor accept; investigation-needed). Lane 4: #1035 (live GitLab forge probe), #1092 (native Windows logs and evidence), #1101 (wait-profile status), #1097 (live accounting), #1156 (triage-removed checks), #1157 (live validation after #1091), #1138 (Cline idle wait) and #1125 (Devin CLI hold). #1159 is contributor-owned while PR #1162 is under review. #286 is held aside. #939, #730 and #797 are post-MVP. #202 and #203 are unscheduled. #99 stays open.
+- **Track 1: runs complete correctly** ([`track-1-runs`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-1-runs)): Lane 1: #1093 (branch verification), #1102 (outstanding findings), #1171 (guide retry/stop rule), #1099 (modern-layout ACL repair docs), #1070 and #1036. Lane 2: #1160 (recoverable fast exits), #1168 (CI-repair steering), #1175 (structured closeout claims; check wire version at pickup and claim on #409 if needed), #1154 (grant redemption hardening; claim DB version on #409 if a migration is needed), #689 (option 1), #684 (PowerShell recipe), #300, #1075, #1046 and #981. Lane 3: #1107 (final ack stall; guide fix first), #1143 (escalated operator recovery; owner decides any Alice-side policy change), #1153 (grant session revocation), #1139 (bridge vs. turn liveness), #1114 (Git identity; owner confirmed scope 2026-12-31), #1091 (validation and shared-body rules; owner decided 2026-12-31), #1082 (GitLab branch evidence; owner decided read-only start 2026-12-31), #1098 (orchestrator telemetry; investigation-needed), #1100 (post-run permissions), #1164 (sandbox policy; investigation-needed), #1089 (detached tools), #1010 (interactive Claude Code waits) and #851 (Proactor accept; investigation-needed). Lane 4: #1035 (live GitLab forge probe), #1092 (native Windows logs and evidence), #1101 (wait-profile status), #1097 (live accounting), #1156 (triage-removed checks), #1157 (live validation after #1091), #1138 (Cline idle wait) and #1125 (Devin CLI hold). #1159 is contributor-owned while PR #1162 is under review. #286 is held aside. #939, #730 and #797 are post-MVP. #202 and #203 are unscheduled. #99 stays open.
 - **Track 2: MVP** ([`track-2-mvp`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-2-mvp)): M2 and M3 acceptance are complete. Lane 2 starts #1059 (M6 Step 5; baseline available; finishes parent #22). Lane 4 starts #454 (M4 acceptance), then #1062 (GitHub) and #1063 (GitLab, with #69 readiness) once Step 5 and M4 acceptance finish. #465 stays open outside the lanes for the owner's `ask` decision.
 - **Track 3: easier to run** ([`track-3-operator`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-3-operator)): #802 is the post-run review parent; the MVP spec now includes post-run review. Lane 1: #944 and #1074. Lane 2: #1141 (certifier cleanup), #1151 (hub list filters), #1161 (Denise launch script), #1045, #1044, #941, #1007 and #745 (option a). Lane 3: #1108 (Denise permissions; owner decided read-only start 2026-12-31), #1158 (replacement relaunch; after #1044), #1047 and #1072. Lane 4: #1015 (doctor credentials), #1140 (portable Cline identity) and #783. #842, #524 and #529 are post-MVP. #298, #194, #185 and #186 are unscheduled.
 - **Track 4: faster development** ([`track-4-dev-speed`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-4-dev-speed)): Required checks are `test`, `windows`, `probe` and `probe-100`. Lane 1: #1118 (step-log fallback), #1040, #1073, #943, #1028 and #1038. Lane 2: #1113 (test registry isolation), #1095 (Windows call-log flake), #1096 (replay DB latency), #1166 (Windows ACL-test flake), #1172 (Windows typing), #1173 (stable stdin exemptions), #1177 (directory-mode guard), #1050, #1071, #1176 (pwsh changed-test step), #751, #992, #733, #757, #899 (after #757), #774 (sandboxed Claude Code on Linux) and #506 last. Lane 3: #1167 (intermittent tests). Lane 4: #1165 (native Windows Codex scratch ACL) and #1142 (native Windows replay lock reproduction). #921 and #700 are post-MVP. #576 is investigation-needed and #895 is on hold.
 - **Track 5: everything else** ([`track-5-other`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-5-other)): #1086 (Git object-format investigation) is post-MVP; use Lane 3 when scheduled. #176 goes with recovery work. #389 is the owner's call (triage recommends post-MVP). #304, #404, #501 and #596 are post-MVP. #698, #336, #303 and #80 are unscheduled. Lane 4 evidence runs #359, #631 and #346 gate nothing; #182, #205 and #358 also ride along. #800 collects evidence during post-run reviews and gates nothing.
 - **Track 6: rbm-bench** ([`track-6-rbm-bench`](https://github.com/RoboNater/robomate/issues?q=is%3Aopen+label%3Atrack-6-rbm-bench)): #337, #338 and #538 (post-MVP). Not scheduled.
-- **Lanes**: Lanes 1–3 run unattended on Linux or WSL using small, medium, and strong models respectively, each with a large-model reviewer. Lane 4 takes native Windows, operator-driven runs, and special host setup. Finish the MVP alongside Lane 1–2 fixes that unblock runs or reduce stalls and noise. Use experimental harnesses cautiously until rbm-bench ranks candidates. Investigation-needed items keep their place but wait for the label to be removed. Waits across lanes: #1062 and #1063 (4) after #1059 (2) and #454 (4), with #69 readiness for #1063. #1107 (3) after #1093 and #1102 (1) and the queued #1168 (2) steering check. #1175 (2) follows #1107 (3) for served guide edits and #1059 (2) for tool descriptions. #1091 (3) follows #1175 (2) where the guides overlap; #1157 (4) waits for #1091 (3) to merge. #1143 (3) follows #1059 (2) where hub code overlaps. #1153 (3) follows #1154 (2) for the grant code. #1044 (2) follows #1143 (3) if it changes replacement admission; #1158 (3) follows #1044 (2). #1176 (2) follows #1118 and #1038 (1) for the log recipe; use any #1165 (4) ACL findings available at pickup. Sequence shared files: #1093 and #1102 before #1107 and #1175 in the closeout guides; serialize #1036 and #1075 with those guide edits. Sequence #1160 (2) before #1089 (3) in launcher supervision. #1082 and #1100 (3) serialize with #1108 (3) where they touch launcher permissions; review #1108 alongside #1164 (3). Sequence #1172, #1071 and #1176 in CI and #1173 before #1177 in test hygiene. Coordinate #1096 and #1142 if both edit the replay fixtures. Rebase #1175 and PR #1162 if both change run-report files. Order on 1: #1093; #1102; #1171; #1099; #1118; #1070; #1036; #1040; #1073; #943; #944; #1074; #1028; #1038. On 2: #1059; #1160; #1168; #1175; #1154; #1113; #1095; #1096; #1141; #1151; #1161; #1166; #1172; #1173; #1177; #1050; #1071; #1176; #751; #992; #1045; #1044; #941; #1007; #745; #733; #757; #899; #774; #689; #684; #300; #1075; #1046; #981; #506. On 3: #1107; #1143; #1153; #1139; #1114; #1091; #1082; #1098; #1108; #1100; #1164; #1158; #1089; #1167; #1047; #1072; #1010; #851. On 4, the items that hold other work first: #454 (holds #1062, #1063); #1062; #1063; #1035; #1015; #1092; #1165; #1142; #1101; #1097; #1156; #1138; #1140; #1125; #783; #1157; #359; #631; #346. Out of the lanes: #22, #286, #465, #576, #802, #895, #1086, #1159.
+- **Lanes**: Lanes 1–3 run unattended on Linux or WSL using small, medium, and strong models respectively, each with a large-model reviewer. Lane 4 takes native Windows, operator-driven runs, and special host setup. Finish the MVP alongside Lane 1–2 fixes that unblock runs or reduce stalls and noise. Use experimental harnesses cautiously until rbm-bench ranks candidates. Investigation-needed items keep their place but wait for the label to be removed. Waits across lanes: #1062 and #1063 (4) after #1059 (2) and #454 (4), with #69 readiness for #1063. #1107 (3) after #1093 and #1102 (1). #1175 (2) follows #1107 (3) for served guide edits and #1059 (2) for tool descriptions. #1091 (3) follows #1175 (2) where the guides overlap; #1157 (4) waits for #1091 (3) to merge. #1143 (3) follows #1059 (2) where hub code overlaps. #1153 (3) follows #1154 (2) for the grant code. #1158 (3) follows #1044 (2). #1176 (2) follows #1118 and #1038 (1) for the log recipe; use any #1165 (4) ACL findings available at pickup. Sequence shared files: #1093 and #1102 before #1107 and #1175 in the closeout guides; serialize #1036 and #1075 with those guide edits. Sequence #1160 (2) before #1089 (3) in launcher supervision. #1082 and #1100 (3) serialize with #1108 (3) where they touch launcher permissions; review #1108 alongside #1164 (3). Sequence #1172, #1071 and #1176 in CI and #1173 before #1177 in test hygiene. Coordinate #1096 and #1142 if both edit the replay fixtures. Rebase #1175 and PR #1162 if both change run-report files. Rebase the later of #1044 and #1143 if both edit replacement admission. Order on 1: #1093; #1102; #1171; #1099; #1118; #1070; #1036; #1040; #1073; #943; #944; #1074; #1028; #1038. On 2: #1059; #1160; #1168; #1175; #1154; #1113; #1095; #1096; #1141; #1151; #1161; #1166; #1172; #1173; #1177; #1050; #1071; #1176; #751; #992; #1045; #1044; #941; #1007; #745; #733; #757; #899; #774; #689; #684; #300; #1075; #1046; #981; #506. On 3: #1107; #1143; #1153; #1139; #1114; #1091; #1082; #1098; #1108; #1100; #1164; #1158; #1089; #1167; #1047; #1072; #1010; #851. On 4, the items that hold other work first: #454 (holds #1062, #1063); #1062; #1063; #1035; #1015; #1092; #1165; #1142; #1101; #1097; #1156; #1138; #1140; #1125; #783; #1157; #359; #631; #346. Out of the lanes: #22, #286, #465, #576, #802, #895, #1086, #1159.
 ```
 
 ## Ranked Owner Decisions
@@ -464,10 +465,11 @@ duplicate active entries and counts of 14, 36, 18 and 19 in Lanes 1–4.
 | 2 | #1175 | Confirm typed observation rollout and old-report behavior. | Use optional typed fields with subject-level precedence and a documented legacy fallback. Preserve both new and historical report readability, attributed live evidence and verified transitions. | Unblocks a bounded priority implementation and its compatibility checks. |
 | 3 | #1142 | Dispatch a separate code repair if native reproduction identifies one? | Reproduce first. File a scoped unattended repair only when logs and a test isolate the cause. | Avoids guessing at the fix or consuming an MVP host slot. |
 | 4 | PR #1162 / #1159 | When should the owner revisit contributor handoff? | Keep contributor ownership while both findings are outstanding. Consider handoff only if the contributor stops work. | Avoids a competing PR in shared report files. |
-| 5 | #1158 | Decide foreground or background relaunch before changing the default. | Keep operator-visible control of the launcher and settle the foreground/background behavior during design after #1044. | Avoids another recovery handoff that leaves a replacement unlaunched. |
-| 6 | #1164 / #1108 | Approve any permissions beyond the agreed narrow read-only start? | Preserve the current investigation hold on #1164 and require explicit consent for interventions. | Keeps sandbox and consultation changes within the approved scope. |
-| 7 | #465 | Whether to pursue the remaining cross-harness `ask` request. | Keep outside the lanes with the supported per-launch tool-disable investigation as the next decision. Retain the existing refusal where there is no supported switch. | Keeps completed M3 acceptance and M4 pickup independent of this decision. |
-| 8 | PR #1020 | Revisit the hold if a focused planning proposal returns? | Keep the hold and settle scope, the planning role and review before considering a clean issue-linked PR. | Keeps an undefined planning change off the MVP path. |
+| 5 | PR #1184 / #1166 | Track the Windows OpenCode login ACL timeout? | Compare the failure with #1166's different ACL test and reproduce under the original Windows suite load. Add the evidence to #1166 if it shares the cause or file a scoped follow-up if it is distinct. | Gives the reported CI failure a home once attributed and keeps the dependency bump review scoped. |
+| 6 | #1158 | Decide foreground or background relaunch before changing the default. | Keep operator-visible control of the launcher and settle the foreground/background behavior during design after #1044. | Avoids another recovery handoff that leaves a replacement unlaunched. |
+| 7 | #1164 / #1108 | Approve any permissions beyond the agreed narrow read-only start? | Preserve the current investigation hold on #1164 and require explicit consent for interventions. | Keeps sandbox and consultation changes within the approved scope. |
+| 8 | #465 | Whether to pursue the remaining cross-harness `ask` request. | Keep outside the lanes with the supported per-launch tool-disable investigation as the next decision. Retain the existing refusal where there is no supported switch. | Keeps completed M3 acceptance and M4 pickup independent of this decision. |
+| 9 | PR #1020 | Revisit the hold if a focused planning proposal returns? | Keep the hold and settle scope, the planning role and review before considering a clean issue-linked PR. | Keeps an undefined planning change off the MVP path. |
 
 PR #1020's existing hold carries forward. The current batch proposes no
 new milestone step issues and no reopening. The prior post-MVP and
@@ -499,25 +501,24 @@ Coordinate later overlapping guide edits with #1036, #1075 and #1091.
 prerequisites and #1059's overlapping tool edits finish. Keep #1154
 ahead of #1153's grant work, #1173 ahead of #1177's hygiene guard, and
 #1172 then #1071 ahead of #1176's workflow port. Keep #1096's replay
-fixture edits separate from any fix based on #1142. Sequence #1044
-with #1143 if both change replacement admission.
+fixture edits separate from any fix based on #1142. #1044 can keep its
+place. If it shares `replace_agent` edits with #1143, the later PR rebases.
 
 **Lane 3 (strong + large reviewer).** #1107, #1143, #1153, #1139,
 #1114, #1091, #1082, #1098, #1108, #1100, #1164, #1158, #1089,
-#1167, #1047, #1072, #1010, #851. Start #1107 when Lanes 1 and 2
-finish its prerequisites. Wait for #1059 before #1143 in shared hub
-files and for #1154 before #1153 in shared grant code. #1091 follows
+#1167, #1047, #1072, #1010, #851. Start #1107 after #1093 and #1102
+on Lane 1. Wait for #1059 before #1143 in shared hub files and for #1154
+before #1153 in shared grant code. #1091 follows
 #1175 where guides overlap, #1158 waits for #1044, and #1089 waits
 for #1160 in launcher supervision. Condition any #1143 authority
 change on the owner decision. Keep investigation-needed items in
 place until their labels are removed.
 
 Checked the lane order by hand against the stated priorities. #454
-and #1059 are the first eligible picks in their lanes. The Lane 1
-guide prerequisites and Lane 2 steering fix precede #1107, and that
-guide edit precedes #1175. Lower-priority work can use an idle lane
-during those waits if it does not contend for the priority work's
-files. The two remaining M6 live runs follow the blocking MVP work,
+and #1059 are the first eligible picks in their lanes. Lane 1 guide
+fixes #1093 and #1102 precede #1107, and that guide edit precedes #1175.
+Lower-priority work can use an idle lane during those waits if it does
+not contend for the priority work's files. The two remaining M6 live runs follow the blocking MVP work,
 and no operator evidence is required for the new Lane 1–3 work.
 
 ## Trial 2 notes
