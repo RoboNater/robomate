@@ -1302,7 +1302,7 @@ def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
             # then, while still checking both outputs for the refusal.
             "unknown flag",
             "v2.97.0",
-            "2> \"$D/gh.err\"",
+            '2> "$D/gh.err"',
             "productionresultssa",
             "##[group]Run changed_tests_file=",
             "##[endgroup]",
