@@ -1307,6 +1307,9 @@ def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
             # generic fragments above also occur in prose / the other shell).
             "&& gh api repos/RoboNater/robomate/actions/jobs/$JOB/logs",
             '[ "$rc" -eq 0 ] && ! grep -q',
+            # #1188 r1-1: the POSIX recipe prints gh.err on any guard failure,
+            # not only when gh exited nonzero.
+            '|| { cat "$D/gh.err" >&2; false; }',
             "if ($rc -ne 0 -and (Select-String -Quiet -Pattern 'unknown flag'",
             'if ($rc -ne 0 -or $refused -or (Get-Item -LiteralPath "$D/windows.log").Length -eq 0)',
             '2> "$D/gh.err"',

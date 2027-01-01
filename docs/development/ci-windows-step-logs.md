@@ -66,14 +66,15 @@ gh api --allow-escape-sequences repos/RoboNater/robomate/actions/jobs/$JOB/logs 
   || { grep -q 'unknown flag' "$D/gh.err" \
        && gh api repos/RoboNater/robomate/actions/jobs/$JOB/logs > "$D/windows.log" 2> "$D/gh.err"; }
 rc=$?
-[ "$rc" -eq 0 ] || cat "$D/gh.err" >&2
 # Passes (exit 0, prints nothing) only when windows.log holds the log: it
 # requires the last gh exit status to be 0 (rejecting an HTTP error body in
 # windows.log, a non-empty file with no refusal text), and fails if either
 # output carries the newer-gh refusal above — exit 1 with the refusal on
 # stderr, or exit 0 with the refusal written into windows.log — or if
-# windows.log is empty. Do not extract below when it fails.
-[ "$rc" -eq 0 ] && ! grep -q 'the response contains terminal escape sequences' "$D/windows.log" "$D/gh.err" && test -s "$D/windows.log"
+# windows.log is empty. On failure it prints the captured stderr; do not
+# extract below when it fails.
+[ "$rc" -eq 0 ] && ! grep -q 'the response contains terminal escape sequences' "$D/windows.log" "$D/gh.err" && test -s "$D/windows.log" \
+  || { cat "$D/gh.err" >&2; false; }
 sed 's/\x1b\[[0-9;]*m//g' "$D/windows.log" \
   | awk '/##\[group\]Run changed_tests_file=/{hdr=1;next} hdr && /##\[endgroup\]/{hdr=0;on=1;next} on && /##\[group\]/{exit} on' \
   > "$D/step.txt"
