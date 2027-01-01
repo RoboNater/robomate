@@ -51,7 +51,7 @@ jobs:
           & $makensis /WX "/DROBOMATE_REF=$env:ROBOMATE_SHA" "/DROBOMATE_VERSION=$version" robomate-setup.nsi
 
       - name: Upload test artifact
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: robomate-setup-${{ steps.release.outputs.sha }}
           path: installer/robomate-setup-*.exe
