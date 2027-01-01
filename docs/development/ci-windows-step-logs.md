@@ -46,10 +46,12 @@ stripping below applies. Do not retry without the flag for any other error.
 Write the log to a uniquely named file in your own temporary directory
 (`mktemp -d`), never a fixed shared path — other agents may work on the same
 machine. The endpoint redirects to Azure blob storage
-(`productionresultssa<N>.blob.core.windows.net`, where `N` changes between
-runs): a sandboxed agent must allow that host for the fetch, and a
-`*.blob.core.windows.net` wildcard may be refused by the harness's auto-mode
-classifier, so allow the specific host the redirect names for that run.
+(`productionresultssa<N>.blob.core.windows.net`), and different jobs in the
+same CI run can redirect to different `productionresultssa<N>` hosts (for
+example `sa14`/`sa13` in PR #996 and `sa15`/`sa13` in PR #1031), so allow the
+specific host the redirect names for each job's download: a sandboxed agent
+must allow that host for the fetch, and a `*.blob.core.windows.net` wildcard
+may be refused by the harness's auto-mode classifier.
 
 Use the head SHA that CI ran on — the pull request's head (`gh pr view
 <number-or-url> --json headRefOid`), not the squash-merge commit — because the
@@ -64,14 +66,15 @@ gh api --allow-escape-sequences repos/RoboNater/robomate/actions/jobs/$JOB/logs 
   || { grep -q 'unknown flag' "$D/gh.err" \
        && gh api repos/RoboNater/robomate/actions/jobs/$JOB/logs > "$D/windows.log" 2> "$D/gh.err"; }
 rc=$?
-[ "$rc" -eq 0 ] || cat "$D/gh.err" >&2
 # Passes (exit 0, prints nothing) only when windows.log holds the log: it
 # requires the last gh exit status to be 0 (rejecting an HTTP error body in
 # windows.log, a non-empty file with no refusal text), and fails if either
 # output carries the newer-gh refusal above — exit 1 with the refusal on
 # stderr, or exit 0 with the refusal written into windows.log — or if
-# windows.log is empty. Do not extract below when it fails.
-[ "$rc" -eq 0 ] && ! grep -q 'the response contains terminal escape sequences' "$D/windows.log" "$D/gh.err" && test -s "$D/windows.log"
+# windows.log is empty. On failure it prints the captured stderr; do not
+# extract below when it fails.
+[ "$rc" -eq 0 ] && ! grep -q 'the response contains terminal escape sequences' "$D/windows.log" "$D/gh.err" && test -s "$D/windows.log" \
+  || { cat "$D/gh.err" >&2; false; }
 sed 's/\x1b\[[0-9;]*m//g' "$D/windows.log" \
   | awk '/##\[group\]Run changed_tests_file=/{hdr=1;next} hdr && /##\[endgroup\]/{hdr=0;on=1;next} on && /##\[group\]/{exit} on' \
   > "$D/step.txt"
@@ -147,6 +150,11 @@ this PR; an unlisted `conftest.py` or other helper is still uncertain, because
 pytest reports a skip at the line that raised it and an unchanged helper can
 hide a changed test's skip — use the native evidence described below. A skip
 in a changed file is one the criteria above must account for.
+
+**Per-file pass attribution is not required (owner decision, #1038).** On
+2026-12-20 the owner accepted the triage recommendation that the aggregate
+pass count plus this per-file skip attribution is sufficient, and that the
+changed-test step does not emit per-test outcomes.
 
 The subset also changes order. `-n auto` over only the changed files can
 expose a pre-existing ordering bug in an untouched **test** (PR #935): that
@@ -236,5 +244,6 @@ foreach ($line in $step) {
 }
 $skips.GetEnumerator() | Sort-Object Name | ForEach-Object { '{0,4} {1}' -f $_.Value, $_.Key }
 $prChanged = @(gh pr diff $pr --repo RoboNater/robomate --name-only) -replace '\\', '/'
-$skips.Keys | Where-Object { $_ -notin $prChanged }
+'skipped files not changed by this PR:'
+$skips.Keys | Where-Object { $_ -notin $prChanged } | Sort-Object
 ```
