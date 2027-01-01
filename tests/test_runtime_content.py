@@ -1297,6 +1297,12 @@ def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
         (
             "--allow-escape-sequences",
             "the response contains terminal escape sequences",
+            # #1118: older gh rejects the flag as an unknown flag (first
+            # shipped in v2.97.0) and the recipe must retry without it only
+            # then, while still checking both outputs for the refusal.
+            "unknown flag",
+            "v2.97.0",
+            "2> \"$D/gh.err\"",
             "productionresultssa",
             "##[group]Run changed_tests_file=",
             "##[endgroup]",

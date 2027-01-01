@@ -19,10 +19,23 @@ Check the job's `status` and `conclusion` first and fetch the log only once
 ## 2. Fetch the log and strip ANSI codes
 
 `gh api` refuses to print a body containing terminal escape sequences: without
-a flag it writes `the response contains terminal escape sequences; pass
---allow-escape-sequences to output it anyway` into the output file and exits 0,
-so the file holds an error message rather than the log. Pass
-`--allow-escape-sequences` and strip the codes afterwards.
+`--allow-escape-sequences`, one observed behaviour writes `the response
+contains terminal escape sequences; pass --allow-escape-sequences to output it
+anyway` into the output file and exits 0, so the file holds an error message
+rather than the log, while newer `gh` (verified on 2.97.0 and 2.108.0) writes
+the same refusal to stderr and exits 1, leaving the output file empty — so do
+not trust the exit code alone, and check both outputs either way. Pass
+`--allow-escape-sequences` and strip the codes afterwards, and — whichever
+attempt fetched the log — verify that neither the output file nor the captured
+stderr holds that refusal text before extracting anything (the check in the
+recipe below); if it matches, or the output file is empty, it does not hold
+the log: stop and fix the fetch instead of extracting a summary from it.
+
+The flag is not in older `gh`: it first shipped in `gh` v2.97.0, and earlier
+releases reject it as an `unknown flag` (exit 1, usage on stderr) before
+fetching anything. On that specific error only, rerun the fetch without the
+flag: older `gh` prints the raw log body, escape codes included, and the same
+stripping below applies. Do not retry without the flag for any other error.
 
 Write the log to a uniquely named file in your own temporary directory
 (`mktemp -d`), never a fixed shared path — other agents may work on the same
@@ -41,7 +54,14 @@ D=$(mktemp -d)
 RUN=$(gh run list --repo RoboNater/robomate --commit <head-sha> --workflow ci.yml --json databaseId -q '.[0].databaseId')
 JOB=$(gh api repos/RoboNater/robomate/actions/runs/$RUN/jobs -q '.jobs[] | select(.name=="windows") | .id')
 gh api repos/RoboNater/robomate/actions/jobs/$JOB -q '.status + " " + (.conclusion // "-")'   # must be "completed ..."
-gh api --allow-escape-sequences repos/RoboNater/robomate/actions/jobs/$JOB/logs > "$D/windows.log"
+gh api --allow-escape-sequences repos/RoboNater/robomate/actions/jobs/$JOB/logs > "$D/windows.log" 2> "$D/gh.err" \
+  || { grep -q 'unknown flag' "$D/gh.err" \
+       && gh api repos/RoboNater/robomate/actions/jobs/$JOB/logs > "$D/windows.log" 2> "$D/gh.err"; }
+# Passes (exit 0, prints nothing) only when windows.log holds the log: it
+# fails if either output carries the newer-gh refusal above — exit 1 with the
+# refusal on stderr, or exit 0 with the refusal written into windows.log —
+# or if windows.log is empty. Do not extract below when it fails.
+! grep -q 'the response contains terminal escape sequences' "$D/windows.log" "$D/gh.err" && test -s "$D/windows.log"
 sed 's/\x1b\[[0-9;]*m//g' "$D/windows.log" \
   | awk '/##\[group\]Run changed_tests_file=/{hdr=1;next} hdr && /##\[endgroup\]/{hdr=0;on=1;next} on && /##\[group\]/{exit} on' \
   > "$D/step.txt"
@@ -167,7 +187,16 @@ $job = gh api "repos/RoboNater/robomate/actions/runs/$run/jobs" -q '.jobs[] | se
 gh api "repos/RoboNater/robomate/actions/jobs/$job" -q '.status + " " + (.conclusion // "-")'   # must be "completed ..."
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $esc = [char]27
-gh api --allow-escape-sequences "repos/RoboNater/robomate/actions/jobs/$job/logs" > "$D/windows.log"
+gh api --allow-escape-sequences "repos/RoboNater/robomate/actions/jobs/$job/logs" > "$D/windows.log" 2> "$D/gh.err"
+if ($LASTEXITCODE -ne 0 -and (Select-String -Quiet -Pattern 'unknown flag' -Path "$D/gh.err")) {
+  gh api "repos/RoboNater/robomate/actions/jobs/$job/logs" > "$D/windows.log" 2> "$D/gh.err"
+}
+# Fail unless windows.log holds the log: newer gh can refuse with exit 1 and
+# the refusal on stderr (leaving windows.log empty), or exit 0 with the
+# refusal written into windows.log itself, so check both outputs, not the
+# exit code alone. Do not extract below when this throws.
+$refused = Select-String -Quiet -Pattern 'the response contains terminal escape sequences' -Path @("$D/windows.log", "$D/gh.err")
+if ($refused -or (Get-Item -LiteralPath "$D/windows.log").Length -eq 0) { throw "windows.log does not hold the job log (gh refusal or empty fetch); see gh.err" }
 $clean = (Get-Content "$D/windows.log" -Raw) -replace "$esc\[[0-9;]*m", ''
 $inScript = $false; $collect = $false; $step = @()
 foreach ($line in ($clean -split "`r?`n")) {
