@@ -46,10 +46,12 @@ stripping below applies. Do not retry without the flag for any other error.
 Write the log to a uniquely named file in your own temporary directory
 (`mktemp -d`), never a fixed shared path — other agents may work on the same
 machine. The endpoint redirects to Azure blob storage
-(`productionresultssa<N>.blob.core.windows.net`, where `N` changes between
-runs): a sandboxed agent must allow that host for the fetch, and a
-`*.blob.core.windows.net` wildcard may be refused by the harness's auto-mode
-classifier, so allow the specific host the redirect names for that run.
+(`productionresultssa<N>.blob.core.windows.net`), and different jobs in the
+same CI run can redirect to different `productionresultssa<N>` hosts (for
+example `sa14`/`sa13` in PR #996 and `sa15`/`sa13` in PR #1031), so allow the
+specific host the redirect names for each job's download: a sandboxed agent
+must allow that host for the fetch, and a `*.blob.core.windows.net` wildcard
+may be refused by the harness's auto-mode classifier.
 
 Use the head SHA that CI ran on — the pull request's head (`gh pr view
 <number-or-url> --json headRefOid`), not the squash-merge commit — because the
@@ -148,6 +150,11 @@ pytest reports a skip at the line that raised it and an unchanged helper can
 hide a changed test's skip — use the native evidence described below. A skip
 in a changed file is one the criteria above must account for.
 
+**Per-file pass attribution is not required (owner decision, #1038).** On
+2026-12-20 the owner accepted the triage recommendation that the aggregate
+pass count plus this per-file skip attribution is sufficient, and that the
+changed-test step does not emit per-test outcomes.
+
 The subset also changes order. `-n auto` over only the changed files can
 expose a pre-existing ordering bug in an untouched **test** (PR #935): that
 run's failure was in `tests/test_agent_launcher.py`, a file the PR changed.
@@ -236,5 +243,6 @@ foreach ($line in $step) {
 }
 $skips.GetEnumerator() | Sort-Object Name | ForEach-Object { '{0,4} {1}' -f $_.Value, $_.Key }
 $prChanged = @(gh pr diff $pr --repo RoboNater/robomate --name-only) -replace '\\', '/'
-$skips.Keys | Where-Object { $_ -notin $prChanged }
+'skipped files not changed by this PR:'
+$skips.Keys | Where-Object { $_ -notin $prChanged } | Sort-Object
 ```
