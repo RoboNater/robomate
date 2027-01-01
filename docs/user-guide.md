@@ -75,15 +75,15 @@ With uv's tool bin directory on `PATH` (`uv tool update-shell`), run
 The tool includes the CLI, its runtime packages, the role guides and the skills
 and can run after you remove any temporary checkout.
 
-### Windows installer preview
-
-Download `robomate-setup-<version>.exe` from the intended version's **Assets**
-on [GitHub Releases](https://github.com/RoboNater/robomate/releases). The
-`v0.2.0` release predates wizard publishing. A version ending in `-rc.N` is
-a release candidate. The **Build Installer** workflow also produces a
-seven-day test artifact for a selected commit, branch, or tag. The wizard
-displays the resolved commit and uses the supported installer and optional
-source checkout at that commit.
+ ### Windows installer preview
+ 
+ Download `robomate-setup-<version>.exe` from the intended version's **Assets**
+ on [GitHub Releases](https://github.com/RoboNater/robomate/releases). The
+ `v0.2.0` release predates wizard publishing. A version ending in `-rc.N` is
+ a release candidate. The **Build Installer** workflow also produces a
+ seven-day test artifact for a selected commit, branch, or tag. The wizard
+ displays the resolved commit and uses the supported installer and optional
+ source checkout at that commit.
 
 The wizard is unsigned. Windows SmartScreen may display **Windows protected
 your PC** when you open the download. Check that the file came from the

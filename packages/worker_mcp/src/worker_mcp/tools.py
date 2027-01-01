@@ -50,18 +50,74 @@ def create_worker_mcp(
         *,
         task_id: str | None = None,
     ) -> T:
+        # Mid-Task Circuit Breaker check
+        if resolved.circuit_breaker_tripped and tool not in (
+            "get_operator_answer",
+            "whoami",
+            "join",
+        ):
+            raise RuntimeError(
+                f"Circuit breaker tripped for {resolved.settings.agent_name}: "
+                f"{resolved.circuit_breaker_reason}. Bridge paused for operator approval."
+            )
+
         call_id, started = resolved.telemetry.start_tool(tool, task_id=task_id)
         http = HttpIO()
         token = current_http_io.set(http)
         try:
             result = await call
         except BaseException as exc:
+            resolved.consecutive_tool_failures += 1
+            if resolved.consecutive_tool_failures >= resolved.max_consecutive_failures:
+                resolved.circuit_breaker_tripped = True
+                resolved.circuit_breaker_reason = (
+                    f"Exceeded {resolved.max_consecutive_failures} consecutive tool failures "
+                    f"(last error on '{tool}': {type(exc).__name__})"
+                )
             resolved.telemetry.finish_tool(
                 tool, call_id, started, error=exc, task_id=task_id, arguments=arguments, http=http
             )
             raise
         finally:
             current_http_io.reset(token)
+
+        # Successful tool call execution
+        if isinstance(result, dict) and result.get("outcome") in ("failed", "error"):
+            resolved.consecutive_tool_failures += 1
+            if resolved.consecutive_tool_failures >= resolved.max_consecutive_failures:
+                resolved.circuit_breaker_tripped = True
+                resolved.circuit_breaker_reason = (
+                    f"Exceeded {resolved.max_consecutive_failures} consecutive tool failures"
+                )
+        else:
+            resolved.consecutive_tool_failures = 0
+
+        # Accumulated budget tracking
+        if tool == "await_assignment":
+            resolved.accumulated_task_credits = 0.0
+            resolved.consecutive_tool_failures = 0
+            resolved.circuit_breaker_tripped = False
+        else:
+            turn_tokens = (http.request_bytes + http.response_bytes) // 4
+            from agent_hub_common.cost_accounting import compute_credits
+
+            turn_credits = compute_credits(
+                input_tokens=0,
+                output_tokens=turn_tokens,
+                model_name=resolved.settings.profile.model,
+            )
+            resolved.accumulated_task_credits += turn_credits
+            if (
+                resolved.task_credit_cap
+                and resolved.accumulated_task_credits > resolved.task_credit_cap * 1.5
+            ):
+                resolved.circuit_breaker_tripped = True
+                consumed = resolved.accumulated_task_credits
+                resolved.circuit_breaker_reason = (
+                    f"Task {task_id or 'current'} consumed {consumed:.2f} credits "
+                    f"(exceeding 150% of cap {resolved.task_credit_cap:.2f})"
+                )
+
         resolved.telemetry.finish_tool(
             tool, call_id, started, result=result, task_id=task_id, arguments=arguments, http=http
         )
