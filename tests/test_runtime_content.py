@@ -1297,6 +1297,19 @@ def test_windows_step_log_doc_reaches_the_green_job_check() -> None:
         (
             "--allow-escape-sequences",
             "the response contains terminal escape sequences",
+            # #1118: older gh rejects the flag as an unknown flag (first
+            # shipped in v2.97.0) and the recipe must retry without it only
+            # then, while still checking both outputs for the refusal.
+            "unknown flag",
+            "v2.97.0",
+            # r1-2: pin one distinctive line from each recipe's retry and
+            # check, so removing any one of them fails this test (the
+            # generic fragments above also occur in prose / the other shell).
+            "&& gh api repos/RoboNater/robomate/actions/jobs/$JOB/logs",
+            '[ "$rc" -eq 0 ] && ! grep -q',
+            "if ($rc -ne 0 -and (Select-String -Quiet -Pattern 'unknown flag'",
+            'if ($rc -ne 0 -or $refused -or (Get-Item -LiteralPath "$D/windows.log").Length -eq 0)',
+            '2> "$D/gh.err"',
             "productionresultssa",
             "##[group]Run changed_tests_file=",
             "##[endgroup]",
