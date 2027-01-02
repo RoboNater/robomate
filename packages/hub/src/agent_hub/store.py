@@ -2144,7 +2144,7 @@ class HubStore:
             worker_returns = [dict(row) for row in questions if row["worker_rejoined_at"]]
             notices = (
                 []
-                if workflow is None
+                if workflow is None or workflow["status"] not in LIVE_STATUS_VALUES
                 else [
                     _operator_notice(row)
                     for row in connection.execute(
@@ -3434,15 +3434,20 @@ class HubStore:
         return {"cleared": bool(notice_ids), "notice_ids": notice_ids, "cleared_at": now}
 
     def open_operator_notices(self, workflow_id: str | None = None) -> list[dict[str, Any]]:
-        """Active operator notices, oldest first (#1160)."""
+        """Active operator notices for the live workflow, oldest first (#1160)."""
 
-        query = "SELECT * FROM operator_notice WHERE cleared IS NULL"
+        query = (
+            "SELECT operator_notice.* FROM operator_notice"
+            " JOIN workflow ON workflow.id = operator_notice.workflow_id"
+            " WHERE operator_notice.cleared IS NULL"
+            f" AND workflow.status IN ({_LIVE_STATUS_SQL})"
+        )
         args: tuple[Any, ...] = ()
         if workflow_id is not None:
-            query += " AND workflow_id = ?"
+            query += " AND operator_notice.workflow_id = ?"
             args = (workflow_id,)
         with database(self.path) as connection:
-            rows = connection.execute(query + " ORDER BY id", args).fetchall()
+            rows = connection.execute(query + " ORDER BY operator_notice.id", args).fetchall()
         return [_operator_notice(row) for row in rows]
 
     def record_rpc_audit(

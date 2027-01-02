@@ -1172,6 +1172,14 @@ The hub refuses answers to terminal-run questions. Run-scoped work events from
 terminal runs stay in history. The run-scoped `workflow_abandoned` control event
 wakes Alice to reconcile the queue and cannot source an assignment.
 
+Launchers also raise informational operator notices (#1160), for example one
+fast-exit loop notice with the agent, exit code, last harness error, attempts
+and next retry time. `robomate status` and `robomate inbox` show active notices
+for the live run; a notice never pauses or escalates the workflow, clears when
+the agent recovers (a resumed run outlives the fast-exit threshold or makes
+hub-visible progress), and clears when its launcher stops. `inbox --json` keeps
+printing the open-question list; `status --json` carries `operator_notices`.
+
 For a question solely about waiting for, canceling or reassigning an unfinished
 task, `ask_user` may carry `waiting_on_task_id`. For a recovery question settled
 by a lost worker returning, it may instead carry `waiting_on_agent`. The hub
@@ -1373,7 +1381,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `check_merge_gate` | orchestrator | forge-dispatched by the hub's forge in `hub.json` (§10): `gitlab` → `GitLabGate`, anything else → GitHub; persists a CI watch for an open change request with pending, cancelled or no-checks CI, or unknown mergeability (#621, #810); same report shape; refused (-32002) while `escalated`, naming the open question ids (#132) |
 | `ask_user(question, options?, waiting_on_task_id?, waiting_on_agent?)` | orchestrator | Holds the question, sets `escalated` with an attributed decision row, and returns `question_id`. An optional binding allows withdrawal after task completion (#171) or a lost worker's return to the same workspace (#502). |
 | `withdraw_question(question_id, reason, event_id)` | orchestrator | Closes the asking session's bound question on a later matching completion or check-in event. The hub records the withdrawal without granting operator authority. Resume remains explicit. |
-| `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` |
+| `robomate inbox [--json]` | operator (CLI, not MCP) | **new** (#130): lists open questions (id, time, asking actor, question, options) from `hub.questions` and active launcher operator notices for the live run (#1160); `--json` stays the open-question list |
 | `robomate answer <id> <text>` / `--option N` | operator (CLI, not MCP) | **new** (#130): answers one question through `hub.answer` with the operator credential and prints a confirmation; `robomate status` shows the open-question count |
 | `robomate agent replace <agent> --model <id> [--harness <h>] [--hub <name>]` | operator (CLI only) | `hub.replace_agent` fences a worker's session and reserves its live-run task for a fresh join from its worktree (#907). |
 
@@ -1454,7 +1462,11 @@ questions), `hub.operator_answer(question_id)` (the question, its answer and ans
 `unanswered`; not found is -32001) and `hub.get_statement(sha256)` (the statement text verbatim;
 unknown SHA is -32001; M2 Step 4) need only the bearer token (#129), as does `hub.snapshot`,
 the operator's before-snapshot for a manual resume (#146: hub ID, workflow, current session,
-open tasks, unacknowledged deliveries; it accepts no session and leases nothing). Operator-only methods,
+open tasks, unacknowledged deliveries; it accepts no session and leases nothing). Bearer-only
+launcher notice methods `hub.raise_operator_notice(workflow_id, agent, kind, exit_code,
+last_harness_error, attempts, next_retry_at)` and `hub.clear_operator_notice(workflow_id, agent,
+kind)` maintain one active `operator_notice` per live workflow/agent/kind without changing
+workflow status (#1160); both leave an `rpc_audit` row. Operator-only methods,
 `hub.shutdown` first, also need `X-Robomate-Operator` with the operator token that `robomate up`
 creates beside the machine registry (#128). `hub.answer(question_id, answer)` is one (#130): it
 records the answer, its time and actor `operator`, and queues `user_answered`; an unknown id is

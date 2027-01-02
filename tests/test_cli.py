@@ -5430,6 +5430,9 @@ def test_status_and_inbox_show_one_operator_notice_until_recovery(
     assert "Operator notices:" in inbox
     assert "bob fast-exit loop" in inbox and "exit code 1" in inbox
     assert "last harness error: You've hit your session limit" in inbox
+    # r1-5: --json keeps the stable open-question list shape with a notice active.
+    cli._inbox(True, None)
+    assert json.loads(capsys.readouterr().out) == []
 
     hub_store.raise_operator_notice(
         workflow_id,

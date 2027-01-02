@@ -1845,6 +1845,28 @@ async def test_operator_notice_rpc_upserts_and_clears_without_changing_workflow(
     assert error_of(bad_clear)[0] == INVALID_PARAMS
 
 
+async def test_hub_questions_hides_notices_from_finished_runs(
+    app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    """#1160 r1-2: inbox notices belong to the current live workflow only."""
+
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    hub_store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="limit",
+        attempts=2,
+        next_retry_at="2026-09-11T12:30:00+00:00",
+    )
+    active = (await bare_call(app, "hub.questions"))["result"]
+    assert [notice["agent"] for notice in active["notices"]] == ["bob"]
+    with database(hub_store.path) as connection:
+        connection.execute("UPDATE workflow SET status = 'done' WHERE id = ?", (workflow_id,))
+    assert (await bare_call(app, "hub.questions"))["result"] == {"questions": []}
+
+
 async def test_operator_question_reads_refuse_bad_params_and_unknown_ids(
     app: FastAPI, client: httpx.AsyncClient
 ) -> None:

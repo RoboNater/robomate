@@ -1154,15 +1154,17 @@ uv run --project /absolute/path/to/robomate robomate answer 4 --option 2
 
 `inbox` lists each open question with its id, when it was asked, the asking
 actor, the question, and any numbered options (`--json` prints the same list as
-JSON, or `{"questions": ..., "notices": ...}` when operator notices are
-active). `answer` takes either the answer text, quoted, or `--option N` to send
+JSON). `answer` takes either the answer text, quoted, or `--option N` to send
 option N's text, and prints `Answered question <id>: <answer>`. The commands are
 the same in PowerShell; quote the answer with `"..."` or `'...'`.
 
 `robomate status` and `robomate inbox` also show active launcher operator
-notices, such as a fast-exit loop warning, with the agent, exit code, last
-harness error, attempts and next retry time. A notice never pauses or escalates
-the workflow, and it clears when the agent recovers.
+notices for the live run, such as a fast-exit loop warning, with the agent, exit
+code, last harness error, attempts and next retry time. A notice never pauses
+or escalates the workflow, and it clears when the agent recovers (a resumed run
+outliving the fast-exit threshold or making hub-visible progress) or when its
+launcher stops. `robomate status --json` carries `operator_notices`; `inbox
+--json` keeps its open-question list shape.
 
 A question takes one answer: a second `answer` to it is refused, because Alice
 may already have acted on the first. Answering sends `hub.answer` with the operator token `robomate

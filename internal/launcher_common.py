@@ -64,6 +64,10 @@ DEFAULT_WARN_FAST_EXITS = 2
 DEFAULT_MAX_FAST_EXITS = 0
 #: The hub notice kind the launcher raises and clears for a fast-exit loop.
 FAST_EXIT_NOTICE_KIND = "fast_exit"
+#: How often a running child is checked for recovery while a notice is active.
+NOTICE_WATCH_POLL_S = 0.25
+#: How often the launcher checks the hub for progress while a notice is active.
+NOTICE_PROGRESS_POLL_S = 1.0
 DEFAULT_READ_RETRIES = 5
 #: ``workspace_setup``'s sentinel: prepare a uv project, do nothing elsewhere (#603).
 WORKSPACE_SETUP_AUTO = "auto"
@@ -693,6 +697,8 @@ class Launcher:
         """The last relayed harness output line, cleaned (#1069)."""
         self.stop_noted = False
         self.fast_exit_notice_active = False
+        self.launch_progress_before: str | None = None
+        self._notice_progress_check_at: float | None = None
 
     def resume_name(self) -> str:
         raise NotImplementedError
@@ -876,7 +882,7 @@ class Launcher:
             and notice.get("agent") == self.agent
             and notice.get("kind") == FAST_EXIT_NOTICE_KIND
             and notice.get("workflow_id", self.workflow_id) == self.workflow_id
-            for notice in self.reader.last_notices
+            for notice in (getattr(self.reader, "last_notices", None) or ())
         )
 
     def raise_fast_exit_notice(self, exit_code: int, attempts: int, next_retry_at: str) -> None:
@@ -927,19 +933,62 @@ class Launcher:
             self.log("fast_exit_notice_clear_failed", error=type(exc).__name__)
             return
         self.fast_exit_notice_active = False
-        self.reader.last_notices = [
-            notice
-            for notice in self.reader.last_notices
-            if not (
-                isinstance(notice, dict)
-                and notice.get("agent") == self.agent
-                and notice.get("kind") == FAST_EXIT_NOTICE_KIND
-                and notice.get("workflow_id", self.workflow_id) == self.workflow_id
-            )
-        ]
+        notices = getattr(self.reader, "last_notices", None)
+        if isinstance(notices, list):
+            self.reader.last_notices = [
+                notice
+                for notice in notices
+                if not (
+                    isinstance(notice, dict)
+                    and notice.get("agent") == self.agent
+                    and notice.get("kind") == FAST_EXIT_NOTICE_KIND
+                    and notice.get("workflow_id", self.workflow_id) == self.workflow_id
+                )
+            ]
         if isinstance(result, dict) and result.get("cleared"):
             self.log("fast_exit_recovered")
             say("the fast-exit loop recovered; cleared the operator notice")
+
+    def hub_progress_since(self, progress_before: str) -> bool:
+        """Best-effort pinned status read: True when the hub progress advanced (#1160)."""
+
+        try:
+            hub_id, workflow = self.reader.read()
+        except (OSError, urllib.error.URLError, ValueError):
+            return False
+        if self.hub_id is not None and hub_id != self.hub_id:
+            return False
+        if self.workflow_id is not None and (
+            workflow is None or workflow["id"] != self.workflow_id
+        ):
+            return False
+        return self.hub_progress_fingerprint() != progress_before
+
+    def watch_running_recovery(self, run_started: float, progress_before: str) -> bool:
+        """Clear an active fast-exit notice once the running child recovers (#1160).
+
+        A resumed run longer than ``fast_exit_max_s`` is no longer a fast exit,
+        and hub-visible progress also proves recovery. Returns whether the
+        notice is still being watched.
+        """
+
+        if not (self.fast_exit_notice_active or self.hub_has_fast_exit_notice()):
+            return False
+        fast_exit_max_s = float(getattr(self.args, "fast_exit_max_s", DEFAULT_FAST_EXIT_MAX_S))
+        if fast_exit_max_s > 0 and time.monotonic() - run_started >= fast_exit_max_s:
+            self.clear_fast_exit_notice_if_present()
+            return self.fast_exit_notice_active or self.hub_has_fast_exit_notice()
+        now = time.monotonic()
+        if (
+            self._notice_progress_check_at is not None
+            and now - self._notice_progress_check_at < NOTICE_PROGRESS_POLL_S
+        ):
+            return True
+        self._notice_progress_check_at = now
+        if self.hub_progress_since(progress_before):
+            self.clear_fast_exit_notice_if_present()
+            return self.fast_exit_notice_active or self.hub_has_fast_exit_notice()
+        return True
 
     def sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -986,6 +1035,9 @@ class Launcher:
         if self.interrupted:
             raise Stop(EXIT_INTERRUPTED, "interrupted", "interrupted")
 
+        run_started = time.monotonic()
+        progress_before = self.launch_progress_before
+        self._notice_progress_check_at = None
         launch_id = uuid.uuid4().hex
         self.resumes = resumes
         cwd = Path(getattr(self.args, "cwd", None) or Path.cwd()).resolve()
@@ -1080,6 +1132,9 @@ class Launcher:
             target=self.relay, args=(self.child.stdout, observation), daemon=True
         )
         relay.start()
+        watch_notice = False
+        if isinstance(progress_before, str):
+            watch_notice = self.fast_exit_notice_active or self.hub_has_fast_exit_notice()
         if self.harness == "opencode" and trace is not None:
             from agent_hub_common.launcher_observations import ObservationPublisher
 
@@ -1123,10 +1178,11 @@ class Launcher:
                             say(f"permission trace unavailable: {type(exc).__name__}")
                         trace_failed = True
                     try:
-                        code = self.child.wait(timeout=0.2)
+                        code = self.child.wait(timeout=NOTICE_WATCH_POLL_S if watch_notice else 0.2)
                         break
                     except subprocess.TimeoutExpired:
-                        pass
+                        if watch_notice and isinstance(progress_before, str):
+                            watch_notice = self.watch_running_recovery(run_started, progress_before)
             finally:
                 try:
                     if previous:
@@ -1137,8 +1193,19 @@ class Launcher:
                         trace_path.unlink(missing_ok=True)
                     except OSError:
                         say("permission trace cleanup failed")
+        elif watch_notice and isinstance(progress_before, str):
+            while True:
+                try:
+                    code = self.child.wait(timeout=NOTICE_WATCH_POLL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    watch_notice = self.watch_running_recovery(run_started, progress_before)
         else:
             code = wait_for_harness(self.child)
+        if isinstance(progress_before, str) and (
+            self.fast_exit_notice_active or self.hub_has_fast_exit_notice()
+        ):
+            self.watch_running_recovery(run_started, progress_before)
         self.child_exit_at = datetime.now(UTC).isoformat(timespec="seconds")
         self.last_exit_code = code
         self.finish_child()
@@ -1427,6 +1494,7 @@ class Launcher:
             )
         status = workflow["status"]
         if terminal_for_launcher(workflow):
+            self.clear_fast_exit_notice_if_present()
             self.log(
                 "stop",
                 reason=status,
@@ -1511,6 +1579,14 @@ class Launcher:
             say(note)
 
     def run(self) -> int:
+        try:
+            return self._run()
+        finally:
+            # Every launcher exit, including a Stop for a cap, spent budget or
+            # interruption, clears an active fast-exit notice (#1160 r1-2).
+            self.clear_fast_exit_notice_if_present()
+
+    def _run(self) -> int:
         if self.args.recover:
             from agent_recovery import prepare
 
@@ -1537,6 +1613,7 @@ class Launcher:
                 )
             if terminal_for_launcher(workflow):
                 status = workflow["status"]
+                self.clear_fast_exit_notice_if_present()
                 self.log("stop", reason=status, workflow_status=status, resumes=0)
                 say(f"the workflow is already {status}; nothing to resume")
                 self.announce_stop(status, workflow)
@@ -1584,6 +1661,7 @@ class Launcher:
             if not self.before_launch(resumes):
                 return EXIT_DONE
             progress_before = self.hub_progress_fingerprint()
+            self.launch_progress_before = progress_before
             run_start = time.monotonic()
             exit_code = self.run_child(launch, action, resumes)
             run_duration = time.monotonic() - run_start
@@ -1599,9 +1677,7 @@ class Launcher:
             )
             if self.interrupted:
                 raise Stop(EXIT_INTERRUPTED, "interrupted", "interrupted")
-            outcome = self.resumable(exit_code, resumes)
-            if outcome == "done":
-                self.clear_fast_exit_notice_if_present()
+            if self.resumable(exit_code, resumes) == "done":
                 return EXIT_DONE
             long_run = run_duration >= self.args.resume_series_reset_s
             if long_run and exit_code != 0:
@@ -1812,7 +1888,6 @@ class Launcher:
             # The workflow may have been paused or finished during the delay,
             # or the hub replaced: decide again just before launching.
             if self.resumable(exit_code, resumes - 1) == "done":
-                self.clear_fast_exit_notice_if_present()
                 return EXIT_DONE
             assert self.conversation is not None
             launch = resume_launch(self.harness, self.base, self.conversation, self.continue_prompt)

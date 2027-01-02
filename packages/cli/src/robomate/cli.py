@@ -2598,10 +2598,9 @@ def _inbox(as_json: bool, selector: str | None) -> None:
     endpoint, _ = _connect(selector)
     questions, notices = _inbox_contents(endpoint.url, endpoint.token)
     if as_json:
-        if notices:
-            print(json.dumps({"questions": questions, "notices": notices}))
-        else:
-            print(json.dumps(questions))
+        # Stable shape: --json always prints the open-question list; status
+        # --json carries operator_notices (#1160 r1-5).
+        print(json.dumps(questions))
         return
     for line in _inbox_lines(questions, notices):
         print(line)

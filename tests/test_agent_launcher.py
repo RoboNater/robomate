@@ -4525,6 +4525,244 @@ def test_fast_exit_operator_notice_is_one_and_clears_on_recovery(
     assert [row["event"] for row in log].count("fast_exit_recovered") == 1
 
 
+@pytest.mark.parametrize("mode", ["progress", "outlived"])
+def test_fast_exit_notice_clears_while_a_recovered_run_is_still_up(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    """#1160 r1-1/r1-3: recovery clears the notice while the resumed child runs."""
+
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:1", "hang"]))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_OUTPUT_LINE", "session limit reached")
+    monkeypatch.setattr(LAUNCHER, "NOTICE_WATCH_POLL_S", 0.05)
+    monkeypatch.setattr(LAUNCHER, "NOTICE_PROGRESS_POLL_S", 0.05)
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    progress = {
+        "workflow": workflow(),
+        "agents": [
+            agent_row(
+                last_progress_at="2026-11-09T00:00:01Z",
+                latest_note="resumed work",
+            )
+        ],
+    }
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    third = progress if mode == "progress" else active
+    hub = FakeHub(after_launches(area, active, active, active, third, released))
+    clock = _LauncherClock()
+    monkeypatch.setattr(LAUNCHER, "time", clock)
+    monkeypatch.setattr(WORKER, "time", clock)
+    monkeypatch.setattr(CLI, "time", clock)
+    helper_errors: list[BaseException] = []
+
+    def observe_and_release() -> None:
+        try:
+            wait_until_sync(
+                lambda: len(launches(area)) == 3 and (area["harness_dir"] / "pid").exists(),
+                "the third launch hangs",
+            )
+            wait_until_sync(
+                lambda: bool(hub.notice_updates),
+                "the notice is raised after the two fast exits",
+            )
+            # The notice is now active and the third child is still running.
+            if mode == "outlived":
+                assert hub.notices
+                clock.now += 2 * 60 * 60
+            wait_until_sync(
+                lambda: not hub.notices and bool(hub.notice_clears),
+                "recovery clears the notice while the child is still running",
+            )
+            assert len(launches(area)) == 3
+            assert [row["event"] for row in rows(area)].count("exit") == 2
+            assert [row["event"] for row in rows(area)].count("stop") == 0
+            assert hub.notice_updates[-1]["attempts"] == 2
+            assert hub.notice_clears[-1]["cleared"] is True
+        except BaseException as exc:
+            helper_errors.append(exc)
+        finally:
+            pid_file = area["harness_dir"] / "pid"
+            if pid_file.exists():
+                with suppress(ValueError):
+                    os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGTERM)
+
+    observer = threading.Thread(target=observe_and_release, daemon=True)
+    observer.start()
+    code = invoke(
+        start_words(
+            area,
+            "bob",
+            "implementer",
+            "claude-code",
+            "--max-resumes",
+            "20",
+        ),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+    observer.join(LIVENESS_S)
+    assert not observer.is_alive()
+    assert not helper_errors
+    assert code == 0
+    log = rows(area)
+    assert log[-1]["event"] == "stop" and log[-1]["reason"] == "released"
+    assert [row["event"] for row in log].count("exit") == 4
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected_code", "expected_reason"),
+    [
+        (
+            ("--max-fast-exits", "4", "--warn-fast-exits", "2"),
+            LAUNCHER.EXIT_FAST_EXITS_SPENT,
+            "fast_exits_spent",
+        ),
+        (
+            ("--max-resumes", "3"),
+            LAUNCHER.EXIT_RESUMES_SPENT,
+            "resumes_spent",
+        ),
+        (
+            (
+                "--max-resumes",
+                "20",
+                "--resume-delay-s",
+                "5",
+                "--resume-total-s",
+                "60",
+            ),
+            LAUNCHER.EXIT_RESUMES_SPENT,
+            "time_budget_spent",
+        ),
+    ],
+    ids=["cap", "max-resumes", "time-budget"],
+)
+def test_fast_exit_notice_clears_when_the_launcher_stops(
+    area: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    extra: tuple[str, ...],
+    expected_code: int,
+    expected_reason: str,
+) -> None:
+    """#1160 r1-2: every stop path clears the notice instead of advertising a retry."""
+
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1"] * 6))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_OUTPUT_LINE", "session limit reached")
+    clock = _LauncherClock()
+    monkeypatch.setattr(LAUNCHER, "time", clock)
+    monkeypatch.setattr(WORKER, "time", clock)
+    monkeypatch.setattr(CLI, "time", clock)
+    hub = FakeHub(after_launches(area, *fast_exit_phases("bob", "implementer")))
+
+    code = invoke(
+        start_words(area, "bob", "implementer", "claude-code", *extra),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == expected_code
+    log = rows(area)
+    assert log[-1]["event"] == "stop" and log[-1]["reason"] == expected_reason
+    assert hub.notice_updates, "the warning threshold should have raised a notice"
+    assert hub.notices == {}
+    assert hub.notice_clears and hub.notice_clears[-1]["cleared"] is True
+    events = [row["event"] for row in log]
+    assert events.index("fast_exit_recovered") == len(events) - 2
+
+
+def test_fast_exit_notice_from_a_predecessor_clears_on_recovery(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1160 r1-4: a restarted launcher clears a notice named by the hub status."""
+
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:0", "exit:0"]))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+    base = after_launches(area, active, active, released)
+    hub: Any = None
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.info":
+            return {"hub_id": HUB}
+        phase = base(method)
+        if method == "hub.status" and hub.notices:
+            return phase | {"operator_notices": list(hub.notices.values())}
+        return phase
+
+    hub = FakeHub(answer)
+    hub.notices[(WORKFLOW, "bob", "fast_exit")] = {
+        "id": 7,
+        "workflow_id": WORKFLOW,
+        "agent": "bob",
+        "kind": "fast_exit",
+        "exit_code": 1,
+        "last_harness_error": "session limit reached",
+        "attempts": 2,
+        "next_retry_at": "2026-11-09T00:00:00Z",
+        "raised_at": "2026-11-09T00:00:00Z",
+        "updated_at": "2026-11-09T00:00:00Z",
+        "cleared": None,
+        "cleared_reason": None,
+    }
+
+    code = invoke(
+        start_words(area, "bob", "implementer", "claude-code", "--max-resumes", "20"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 0
+    assert hub.notice_updates == []
+    assert [clear["cleared"] for clear in hub.notice_clears] == [True]
+    assert hub.notices == {}
+    assert [row["event"] for row in rows(area)].count("fast_exit_recovered") == 1
+
+
+def test_fast_exit_notice_clears_when_the_workflow_ends_during_backoff(
+    area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1160 r1-4: the post-sleep done check clears an active notice."""
+
+    monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:1", "exit:0"]))
+    monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
+    monkeypatch.setenv("FAKE_OUTPUT_LINE", "session limit reached")
+    active = {"workflow": workflow(), "agents": [agent_row()]}
+    released = {"workflow": workflow(), "agents": [agent_row("released", context="c2")]}
+
+    def answer(method: str) -> dict[str, Any]:
+        if method == "hub.info":
+            return {"hub_id": HUB}
+        try:
+            log = rows(area)
+        except FileNotFoundError:
+            log = []
+        waits = sum(1 for row in log if row["event"] == "wait")
+        return released if waits >= 2 else active
+
+    hub = FakeHub(answer)
+    code = invoke(
+        start_words(area, "bob", "implementer", "claude-code", "--max-resumes", "20"),
+        programs=programs(area),
+        reader=hub,
+        workspace=workspace_of(area),
+    )
+
+    assert code == 0
+    assert len(launches(area)) == 2
+    assert hub.notice_updates and [n["attempts"] for n in hub.notice_updates] == [2]
+    assert [clear["cleared"] for clear in hub.notice_clears] == [True]
+    assert hub.notices == {}
+    log = rows(area)
+    assert log[-1]["event"] == "stop" and log[-1]["reason"] == "released"
+
+
 def test_fast_exit_cap_is_configurable_and_warn_can_be_disabled(
     area: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

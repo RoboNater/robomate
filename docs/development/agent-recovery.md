@@ -138,9 +138,11 @@ existing backoff and resume time budget); when enabled it stops automatic
 resumes after that many. After the warning threshold the launcher raises one
 hub operator notice, visible in `robomate status` and `robomate inbox` with
 the agent, exit code, last harness error, attempts and next retry time. It
-never pauses or escalates the workflow, and it clears when the agent
-recovers; a clean exit, a slower run, or hub-visible progress also clears the
-fast-exit count. With the cap enabled the stop exits the launcher (9, and 8
+never pauses or escalates the workflow, and it clears when the agent recovers
+(a resumed run outlives `--fast-exit-max-s` or makes hub-visible progress) or
+when its launcher stops; a clean exit, a slower run, or hub-visible progress
+also clears the fast-exit count. With the cap enabled the stop exits the
+launcher (9, and 8
 for #169) with the manual-resume instructions below, instead of backing off
 silently until the resume time budget is spent; 0 disables a guard's warning
 or cap. `start-run.py` exposes the fast-exit `warn_fast_exits` and

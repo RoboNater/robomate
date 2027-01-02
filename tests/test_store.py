@@ -3638,6 +3638,28 @@ def test_operator_notice_refuses_a_non_live_workflow(store: HubStore) -> None:
         )
 
 
+def test_open_operator_notices_only_returns_the_live_workflow(store: HubStore) -> None:
+    """#1160 r1-2: a finished run's notice never lingers into status or inbox."""
+
+    workflow_id = store.get_state()["workflow"]["id"]
+    raised = store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="limit",
+        attempts=2,
+        next_retry_at="2026-09-11T12:30:00+00:00",
+    )
+    assert [notice["id"] for notice in store.open_operator_notices()] == [raised["id"]]
+    assert [notice["id"] for notice in store.open_operator_notices(workflow_id)] == [raised["id"]]
+    with database(store.path) as connection:
+        connection.execute("UPDATE workflow SET status = 'done' WHERE id = ?", (workflow_id,))
+    assert store.open_operator_notices() == []
+    assert store.open_operator_notices(workflow_id) == []
+    assert store.status_summary()["operator_notices"] == []
+
+
 def test_agent_released_record_from_release_agent(store: HubStore) -> None:
     """Exactly one run-attributed recorded row per changed agent; none twice."""
 
