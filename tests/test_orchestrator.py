@@ -530,6 +530,7 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "The build is not failing, and wait for Windows CI.",
         "This is not urgent, wait for Windows CI.",
         "Do not change unrelated files, then check and wait for CI.",
+        "Do not change unrelated files, then fix and wait for CI.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
@@ -588,6 +589,7 @@ async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
         "Don't wait for CI.",
         "There is no need to wait for CI.",
         "You do not need to ever wait for CI.",
+        "You do not really need to wait for CI.",
         "Tell the reviewer to confirm CI at the next head.",
         "The project's reviewer confirms CI evidence.",
         "Also, the reviewer confirms CI evidence.",
