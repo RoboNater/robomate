@@ -230,7 +230,7 @@ def _negates_matched_verb(
             verb.endswith("ing")
             and 1 <= len(middle) <= 2
             and not middle[0].endswith("ing")
-            and not any(token in {"before", "prior", "until", "without"} for token in middle)
+            and not any(token in {"before", "until", "without"} for token in middle)
         ):
             return True
         # An infinitive complement only reaches from the negation's own
