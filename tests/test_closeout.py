@@ -423,6 +423,164 @@ def test_release_and_done_follow_final_report_without_a_wait(store: HubStore) ->
     assert bob["status"] == "released"
 
 
+@pytest.mark.hub_settings(
+    max_wait_s=1800.0, guides_dir=Path(__file__).resolve().parents[1] / "guides"
+)
+async def test_final_worker_closeout_event_resolves_via_zero_timeout_ack_without_hold(
+    app: FastAPI,
+    hub_store: HubStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1107: final worker closeout task_completed resolves via timeout_s=0 ack -> report -> done.
+
+    Replays the run-20261222_bb1f7cbf end state through the real orchestrator
+    and worker MCP bridges with a 1800 s default hold profile, verifying no
+    long/default wait occurs when acknowledging the final closeout completion.
+    """
+
+    async with app.router.lifespan_context(app):
+        monkeypatch.setenv("HUB_HARNESS", "opencode")
+        monkeypatch.setenv("HUB_HARNESS_MODE", "headless")
+        monkeypatch.setenv("HUB_MCP_TIMEOUT_S", "1900")
+        bridge = bridge_for(app)
+        alice = create_orchestrator_mcp(bridge)
+        http = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=BASE_URL,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        worker = WorkerHubClient(
+            WorkerSettings(hub_url=BASE_URL, token=TOKEN, agent_name="bob"), http
+        )
+        bob = create_worker_mcp(worker)
+        idle_wait: asyncio.Task[dict[str, Any]] | None = None
+        try:
+            joined = await call(alice, "join", name="alice", role="orchestrator")
+            assert joined["wait_profile"]["default_wait_s"] == 1800.0
+            await call(bob, "join", name="bob", role="implementer")
+            app.state.rpc.ops.gate = DeliveredForge()
+            run_id = seed_delivery(hub_store, closeout=False)
+            impl = hub_store.assign_task("bob", "implementer", "Build", "Implement #1107")
+            assert (await call(bob, "await_assignment", timeout_s=0))["task_id"] == impl.id
+            hub_store.submit_result(impl.id, "bob", TaskState.COMPLETED, "Implemented")
+
+            await call(alice, "request_closeout_reports", run_id=run_id, timeout_s=WINDOW_S)
+            assert (await call(bob, "await_assignment", timeout_s=0))["closeout_requested"] is True
+            await call(bob, "submit_closeout_report", run_id=run_id, report=report("Bob report."))
+            reports = await call(alice, "get_closeout_reports", run_id=run_id)
+            assert reports["missing"] == [
+                {"author": "alice", "reason": "awaiting_orchestrator_report"}
+            ]
+
+            # Drain earlier events and retain the last task_completed event ID to source CLOSE-OUT.
+            source_event_id: int | None = None
+            while (prior := hub_store.lease_next_event()) is not None:
+                if prior.kind == EventKind.TASK_COMPLETED:
+                    source_event_id = prior.id
+                hub_store.ack_event(prior.delivery_id)
+            assert source_event_id is not None
+
+            closeout_task = await call(
+                alice,
+                "assign_task",
+                agent="bob",
+                role="closeout",
+                title="CLOSE-OUT for 2222222",
+                instructions="Complete post-merge close-out.",
+                event_id=source_event_id,
+            )
+            assignment = await call(bob, "await_assignment", timeout_s=0)
+            assert assignment["task_id"] == closeout_task["id"]
+            assert assignment["role"] == "closeout"
+            await call(
+                bob,
+                "submit_result",
+                task_id=closeout_task["id"],
+                result={
+                    "outcome": "completed",
+                    "summary": "Close-out complete.",
+                    "items": [],
+                    "steps": [],
+                },
+            )
+            # Worker is now idle in await_assignment, matching the #1107 incident state.
+            idle_wait = asyncio.create_task(call(bob, "await_assignment", timeout_s=LIVENESS_S))
+            await wait_until(lambda: holding(hub_store, "bob"), "bob's idle hold is parked")
+
+            # Alice receives the worker closeout task_completed as the last event.
+            final_event = (await call(alice, "wait_for_event", timeout_s=0))["event"]
+            assert final_event is not None
+            assert final_event["kind"] == EventKind.TASK_COMPLETED
+            assert final_event["payload"]["task_id"] == closeout_task["id"]
+            assert final_event["payload"]["result"]["outcome"] == "completed"
+            delivery_id = final_event["delivery_id"]
+
+            # Preconditions: no open tasks, no open questions, no queued events,
+            # and no worker awaiting_report.
+            pre_state = await call(alice, "get_state")
+            assert not [t for t in pre_state["tasks"] if t["state"] in {"pending", "assigned"}]
+            assert pre_state["queued_events"] == 0
+            assert hub_store.open_operator_questions() == []
+            assert (await call(alice, "get_closeout_reports", run_id=run_id))["missing"] == [
+                {"author": "alice", "reason": "awaiting_orchestrator_report"}
+            ]
+
+            # Record every post-closeout wait_for_event call to prove no long/default wait occurs.
+            observed_waits: list[tuple[str | None, float]] = []
+            real_wait = HubStore.wait_for_event
+
+            async def spy_wait(
+                self: HubStore,
+                timeout_s: float,
+                ack: str | None = None,
+                lease_s: float | None = None,
+            ) -> Any:
+                observed_waits.append((ack, timeout_s))
+                assert timeout_s == 0, f"unexpected blocking wait after closeout: {timeout_s}s"
+                return await real_wait(self, timeout_s=timeout_s, ack=ack, lease_s=lease_s)
+
+            monkeypatch.setattr(HubStore, "wait_for_event", spy_wait)
+
+            # Guide sequence: timeout_s=0 ack -> Alice's own report -> done.
+            ack_reply = await call(alice, "wait_for_event", ack=delivery_id, timeout_s=0)
+            assert ack_reply == {"event": None}
+            assert observed_waits == [(delivery_id, 0.0)]
+
+            await call(
+                alice,
+                "submit_closeout_report",
+                run_id=run_id,
+                report=report("Orchestrated to merge."),
+            )
+            await call(
+                alice,
+                "set_workflow_status",
+                status="done",
+                summary="Completed #1107 closeout.",
+                run_id=run_id,
+            )
+
+            release_reply = await asyncio.wait_for(idle_wait, timeout=LIVENESS_S)
+            assert release_reply == {"release": True}
+
+            final_state = await call(alice, "get_state")
+            assert final_state["workflow"]["status"] == "done"
+            assert final_state["unacked_delivered"] == []
+            assert final_state["queued_events"] == 0
+            with database(hub_store.path) as connection:
+                row = connection.execute(
+                    "SELECT state FROM event WHERE id = ?", (final_event["id"],)
+                ).fetchone()
+            assert row is not None and row[0] == "acked"
+        finally:
+            if idle_wait is not None and not idle_wait.done():
+                idle_wait.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await idle_wait
+            await http.aclose()
+            await bridge.close()
+
+
 def test_pause_expiry_restart_and_missing(store: HubStore) -> None:
     run_id = prepare(store, 10)
     first = store.get_closeout_reports(run_id)

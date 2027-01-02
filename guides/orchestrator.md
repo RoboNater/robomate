@@ -319,7 +319,11 @@ Once nothing remains for which a further event could arrive — close-out done,
 your own `submit_closeout_report` submitted, no open task and no open question —
 request `done` with the run ID before waiting for another event.
 If a final event still needs acknowledgement, use
-`wait_for_event(ack=<delivery_id>, timeout_s=0)`. The hub excludes historical
+`wait_for_event(ack=<delivery_id>, timeout_s=0)`. Independent of phase, any
+`wait_for_event` whose only purpose is to acknowledge a delivery must pass
+`timeout_s=0` (`wait_for_event(ack=<delivery_id>, timeout_s=0)`): an ack-only
+wait with no timeout is a known failure mode that holds for the full default
+wait when nothing can arrive. The hub excludes historical
 work events from redelivery when their run ends and preserves their delivery state.
 
 <!-- Headless turn end: #115. -->
@@ -1105,7 +1109,16 @@ typed results (reviewer `nonblocking_findings` minus later implementer
 results), then compare the returned context and correct any
 mismatch. A worker retrospective's `outstanding_items` is not finding state; do
 not restate it as the context. The worker returns `CloseoutResult`; inspect
-failed or blocked outcomes and route correction.
+failed or blocked outcomes and route correction. Otherwise, the worker's
+closeout `task_completed` is normally the final work event of the run: no
+further event can arrive once no correction, task, question, or open
+collection remains. After any reservation check below, proceed directly to your
+own `submit_closeout_report(run_id, report)` and then
+`set_workflow_status(status="done", run_id=...)`. If you acknowledge that
+closeout `task_completed` delivery, pass `timeout_s=0`
+(`wait_for_event(ack=<delivery_id>, timeout_s=0)`) — never call an ack-only
+`wait_for_event(ack=<delivery_id>)` with no timeout, which holds for the full
+default wait when nothing can arrive.
 Retrospective reports are observations and do not replace this task.
 
 Only when the run used a counter and its PR merged, include in the CLOSE-OUT task the instruction to
