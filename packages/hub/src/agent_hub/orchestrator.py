@@ -92,7 +92,7 @@ _IMPLEMENTER_WAIT_RE = re.compile(
 _IMPLEMENTER_NONWAIT_RE = re.compile(
     r"\b(?:confirm|verify|check|provide|supply|return|report|bring|include|attach)\w*\b[^.;:]{0,80}?\bCI\b"
     r"|\b(?:confirm|verify|check|provide|supply|return|report|bring|include|attach)\w*\b[^.;:]{0,80}?\bwindows\b[^.;:]{0,60}?\b(?:evidence|step|job|checks?|CI)\b"
-    r"|\bsubmit\s+with\b[^.;:]{0,60}?\bCI\b[^.;:]{0,60}?\bevidence\b",
+    r"|\bsubmit\s+with\s+(?:the\s+)?(?:windows\s+)?CI\s+evidence\b",
     re.IGNORECASE,
 )
 IMPLEMENTER_STEERING_RE = re.compile(
@@ -146,11 +146,22 @@ def _clause_words_before(text: str, pos: int) -> list[str]:
     return [word.lower() for word in re.findall(r"[A-Za-z']+", _clause_before(text, pos))]
 
 
+def _clause_segments_before(text: str, pos: int) -> list[list[str]]:
+    """Comma-delimited segments of the clause before `pos`, lower-cased words."""
+
+    return [
+        [word.lower() for word in re.findall(r"[A-Za-z']+", part)]
+        for part in _clause_before(text, pos).split(",")
+    ]
+
+
 _NEGATION_ADVERBS = {"also", "even", "ever", "just", "normally", "really", "still"}
 _LIGHT_AFTER_NEGATION = {"to"}
 
 
-def _negates_matched_verb(words: list[str], verb: str) -> bool:
+def _negates_matched_verb(
+    words: list[str], verb: str, segments: list[list[str]] | None = None
+) -> bool:
     """Whether a negation in `words` governs the matched verb (#1168).
 
     The negation must reach this verb: directly ("do not wait", "never
@@ -168,6 +179,24 @@ def _negates_matched_verb(words: list[str], verb: str) -> bool:
     then wait for Windows CI." still warns) (#1168 r1-1, r1-3).
     """
 
+    # A comma list headed by a negated wait carries that negation to a
+    # later bare list item ("do not wait for CI, confirm CI results, or
+    # return CI evidence") (#1168 r3-1).
+    if segments and len(segments) > 1 and not segments[-1]:
+        first = segments[0]
+        for index in range(len(first) - 1, -1, -1):
+            word = first[index]
+            is_no_need = word == "no" and first[index + 1 : index + 3] == ["need", "to"]
+            if word not in {"not", "never"} and not word.endswith("n't") and not is_no_need:
+                continue
+            rest = first[index + 1 :]
+            while rest and rest[0] in _NEGATION_ADVERBS:
+                rest = rest[1:]
+            if rest[:2] in (["need", "to"], ["have", "to"]):
+                rest = rest[2:]
+            if rest and rest[0].startswith("wait"):
+                return True
+            break
     for index in range(len(words) - 1, -1, -1):
         word = words[index]
         is_no_need = word == "no" and words[index + 1 : index + 3] == ["need", "to"]
@@ -188,36 +217,16 @@ def _negates_matched_verb(words: list[str], verb: str) -> bool:
             return True
         if middle[-1] == "and" and len(middle) == 2 and not middle[0].endswith("ing"):
             return True
-        if verb.endswith("ing") and (
-            len(middle) == 1 or (len(middle) == 2 and middle[0] in {"spend", "waste"})
-        ):
+        if verb.endswith("ing") and 1 <= len(middle) <= 2 and not middle[0].endswith("ing"):
             return True
-        if (
-            len(middle) == 2
-            and middle[1] == "to"
-            and (
-                middle[0]
-                in {
-                    "attempt",
-                    "choose",
-                    "decide",
-                    "expect",
-                    "hope",
-                    "intend",
-                    "like",
-                    "plan",
-                    "try",
-                    "want",
-                }
-                or middle[0].endswith("ed")
-                or middle[0] == "ready"
-            )
-        ):
+        if len(middle) > 1 and middle[-1] == "to":
             return True
     return False
 
 
-def _reviewer_is_matched_subject(words: list[str], verb: str) -> bool:
+def _reviewer_is_matched_subject(
+    words: list[str], verb: str, segments: list[list[str]] | None = None
+) -> bool:
     """Whether the reviewer is the subject of the verb after `words`.
 
     "The reviewer confirms...", "the reviewer will confirm...",
@@ -239,8 +248,15 @@ def _reviewer_is_matched_subject(words: list[str], verb: str) -> bool:
     if after == ["to"]:
         return True
     # The reviewer's own sub-clause starts after the last coordinating
-    # boundary before it ("push the fix and the reviewer will...").
+    # boundary before it ("push the fix and the reviewer will..."), or at
+    # the last comma before it ("submit with CI pending, the reviewer
+    # confirms...") (#1168 r3-1).
     prefix = words[:index]
+    if segments:
+        for part in reversed(segments):
+            if "reviewer" in part:
+                prefix = part[: len(part) - 1 - part[::-1].index("reviewer")]
+                break
     boundary = max(
         (i for i, token in enumerate(prefix) if token in {"and", "or", "so", "then"}),
         default=-1,
@@ -298,18 +314,21 @@ def _reviewer_is_matched_subject(words: list[str], verb: str) -> bool:
             break
     adverbs = {*_NEGATION_ADVERBS, "now", "then", "themselves"}
     arbitrary = [
-        token
-        for token in tokens
+        (i, token)
+        for i, token in enumerate(tokens)
         if token not in auxiliaries and token not in adverbs and not token.endswith("ly")
     ]
     if len(arbitrary) > 1:
         return False
     if arbitrary:
-        token = arbitrary[0]
-        if token in {"and", "or"}:
+        position, token = arbitrary[0]
+        # A name sits immediately after "reviewer" ("reviewer charlie
+        # confirms..."); a later stray token belongs to a clause of its
+        # own ("the reviewer is done, now wait...") (#1168 r3-3).
+        if token in {"and", "or"} or position != 0 or token.endswith("ing"):
             return False
-        # One name token ("reviewer charlie confirms...") needs a finite
-        # verb form or an auxiliary to agree with it.
+        # One name token needs a finite verb form or an auxiliary to agree
+        # with it.
         if not (verb.endswith("s") or any(token in auxiliaries for token in tokens)):
             return False
     return True
@@ -342,7 +361,9 @@ def _asks_for_passing_result(match: re.Match[str], instructions: str) -> bool:
     The search covers the matched span itself ("check ... now passes in
     windows CI") plus the rest of its comma-delimited sub-clause, and
     nothing beyond: a passing word in a later sub-clause ("...and submit
-    when the local suite passes") is not part of this check.
+    when the local suite passes") is not part of this check, and neither
+    is one inside a later "once"/"when" condition in the same sub-clause
+    ("...and push once the local tests pass", #1168 r3-1).
     """
 
     rest = instructions[match.end() :]
@@ -351,15 +372,15 @@ def _asks_for_passing_result(match: re.Match[str], instructions: str) -> bool:
         index = rest.find(delimiter)
         if index != -1:
             cut = min(cut, index)
-    window = f"{match.group(0)} {rest[:cut]}"
-    return (
-        re.search(
-            r"\b(?:passes|passing|pass|green|succeeded|succeeds|successful|successfully)\b",
-            window,
-            re.IGNORECASE,
-        )
-        is not None
-    )
+    pattern = r"\b(?:passes|passing|pass|green|succeeded|succeeds|successful|successfully)\b"
+    if re.search(pattern, match.group(0), re.IGNORECASE):
+        return True
+    following = [word.lower() for word in re.findall(r"[A-Za-z']+", rest[:cut])]
+    for index, token in enumerate(following):
+        if token in {"once", "when"}:
+            following = following[:index]
+            break
+    return re.search(pattern, " ".join(following), re.IGNORECASE) is not None
 
 
 def _matched_verb(match: re.Match[str]) -> str:
@@ -377,20 +398,22 @@ def implementer_steering_warning(role: str, instructions: str) -> str | None:
     # hide it. A negated or reviewer-assigned wait is prescribed wording.
     for match in _IMPLEMENTER_WAIT_RE.finditer(instructions):
         words = _clause_words_before(instructions, match.start())
-        if _negates_matched_verb(words, _matched_verb(match)):
+        segments = _clause_segments_before(instructions, match.start())
+        if _negates_matched_verb(words, _matched_verb(match), segments):
             continue
-        if _reviewer_is_matched_subject(words, _matched_verb(match)):
+        if _reviewer_is_matched_subject(words, _matched_verb(match), segments):
             continue
         return IMPLEMENTER_STEERING_WARNING
     for match in _IMPLEMENTER_NONWAIT_RE.finditer(instructions):
         words = _clause_words_before(instructions, match.start())
+        segments = _clause_segments_before(instructions, match.start())
         verb = _matched_verb(match)
         # A negated verb is the prescribed wording, not steering, but the
         # negation must govern this verb (#1168 r1-3).
-        if _negates_matched_verb(words, verb):
+        if _negates_matched_verb(words, verb, segments):
             continue
         # "The reviewer confirms..." assigns the confirmation elsewhere.
-        if _reviewer_is_matched_subject(words, verb):
+        if _reviewer_is_matched_subject(words, verb, segments):
             continue
         # Naming the failed check to diagnose is a CI-REPAIR assignment's
         # job, not steering -- but only for `check`, and only when the

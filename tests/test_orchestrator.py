@@ -537,6 +537,12 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "Do not change unrelated files, fix the cause and wait for CI.",
         "Check that the previously failing test now passes in windows CI.",
         "Check that the failed windows job is green in CI.",
+        "The reviewer is done, now wait for Windows CI.",
+        "The reviewer is waiting, verify the windows job.",
+        "The reviewer charlie confirm CI evidence.",
+        "The reviewer and waits for Windows CI.",
+        "The reviewer waiting confirms CI evidence.",
+        "Submit with the CI evidence.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
@@ -611,6 +617,16 @@ async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
         "You are not required to wait for CI.",
         "You are not expected to confirm CI.",
         "Do not try to confirm CI results.",
+        "Submit with CI pending and let the reviewer confirm CI evidence.",
+        "Submit with CI pending, the reviewer confirms CI evidence.",
+        "Check the failed windows CI step and push once the local tests pass.",
+        "Check the failed windows CI step and push when the local tests pass.",
+        "Do not stop to wait for CI.",
+        "Do not hold the submission to wait for CI.",
+        "Do not sit idle waiting for CI.",
+        "Do not wait for CI, confirm CI results, or return CI evidence.",
+        "The reviewer will independently confirm CI evidence.",
+        "You are not ready to wait for CI.",
     ],
 )
 async def test_assign_task_does_not_warn_without_implementer_steering(
