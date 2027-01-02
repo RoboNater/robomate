@@ -1465,8 +1465,8 @@ the operator's before-snapshot for a manual resume (#146: hub ID, workflow, curr
 open tasks, unacknowledged deliveries; it accepts no session and leases nothing). Bearer-only
 launcher notice methods `hub.raise_operator_notice(workflow_id, agent, kind, exit_code,
 last_harness_error, attempts, next_retry_at)` and `hub.clear_operator_notice(workflow_id, agent,
-kind)` maintain one active `operator_notice` per live workflow/agent/kind without changing
-workflow status (#1160); both leave an `rpc_audit` row. Operator-only methods,
+kind, reason?)` maintain one active `operator_notice` per live workflow/agent/kind without
+changing workflow status (#1160); both leave an `rpc_audit` row. Operator-only methods,
 `hub.shutdown` first, also need `X-Robomate-Operator` with the operator token that `robomate up`
 creates beside the machine registry (#128). `hub.answer(question_id, answer)` is one (#130): it
 records the answer, its time and actor `operator`, and queues `user_answered`; an unknown id is

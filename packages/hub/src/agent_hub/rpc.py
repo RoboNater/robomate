@@ -559,21 +559,27 @@ class RpcDispatcher:
             )
         if method == "hub.clear_operator_notice":
             params = payload.get("params")
+            required = {"workflow_id", "agent", "kind"}
             if (
                 not isinstance(params, dict)
-                or set(params) != {"workflow_id", "agent", "kind"}
-                or any(not isinstance(params[key], str) for key in ("workflow_id", "agent", "kind"))
+                or not required <= params.keys()
+                or params.keys() - (required | {"reason"})
+                or any(not isinstance(params[key], str) for key in required)
+                or ("reason" in params and not isinstance(params["reason"], str))
             ):
                 raise RpcError(
                     INVALID_PARAMS,
-                    "hub.clear_operator_notice takes workflow_id, agent and kind",
+                    "hub.clear_operator_notice takes workflow_id, agent, kind and optional reason",
                 )
             try:
                 agent = validate_agent_name(params["agent"])
             except ValueError as exc:
                 raise RpcError(INVALID_PARAMS, str(exc)) from exc
             return self.ops.store.clear_operator_notice(
-                params["workflow_id"], agent, params["kind"]
+                params["workflow_id"],
+                agent,
+                params["kind"],
+                params.get("reason", "recovered"),
             )
         if method == "hub.operator_answer":
             params = payload.get("params")

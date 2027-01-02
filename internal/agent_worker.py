@@ -67,7 +67,7 @@ class WorkerLauncher(common.Launcher):
             reason = workflow["status"]
         if reason:
             code = exit_code if exit_code is not None else self.last_exit_code
-            self.clear_fast_exit_notice_if_present()
+            self.clear_fast_exit_notice_if_present(reason=common.FAST_EXIT_CLEAR_STOPPED)
             self.log("stop", reason=reason, resumes=resumes, **self.terminal_harness_fields(code))
             self.announce_stop(
                 reason, workflow, harness_exit_code=code, harness_reason=self.harness_reason(code)

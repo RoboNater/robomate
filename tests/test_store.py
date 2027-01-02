@@ -3617,6 +3617,12 @@ def test_operator_notice_upserts_one_and_clears_without_touching_workflow(
 
     cleared = store.clear_operator_notice(workflow_id, "bob", "fast_exit")
     assert cleared["cleared"] is True and cleared["notice_ids"] == [first["id"]]
+    with database(store.path) as connection:
+        row = connection.execute(
+            "SELECT cleared, cleared_reason FROM operator_notice WHERE id = ?",
+            (first["id"],),
+        ).fetchone()
+    assert row["cleared"] is not None and row["cleared_reason"] == "recovered"
     assert store.status_summary()["operator_notices"] == []
     assert store.get_state()["workflow"]["status"] == "active"
     assert store.clear_operator_notice(workflow_id, "bob", "fast_exit")["cleared"] is False

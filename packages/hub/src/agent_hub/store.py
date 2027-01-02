@@ -3414,8 +3414,8 @@ class HubStore:
     ) -> dict[str, Any]:
         """Clear an active notice without touching workflow state (#1160)."""
 
-        if not reason.strip():
-            raise ValueError("clear reason must not be empty")
+        if not reason.strip() or len(reason) > 64:
+            raise ValueError("clear reason must be 1 to 64 non-empty characters")
         now = self._now_iso()
         with database(self.path) as connection:
             connection.execute("BEGIN IMMEDIATE")

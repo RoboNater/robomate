@@ -4520,6 +4520,7 @@ def test_fast_exit_operator_notice_is_one_and_clears_on_recovery(
     assert hub.max_active_notices == 1
     assert hub.notices == {}
     assert [clear["cleared"] for clear in hub.notice_clears] == [True]
+    assert hub.notice_clears[-1]["reason"] == "recovered"
     log = rows(area, "bob")
     assert [row["event"] for row in log].count("fast_exit_notice") == 1
     assert [row["event"] for row in log].count("fast_exit_recovered") == 1
@@ -4531,13 +4532,13 @@ def test_fast_exit_notice_clears_while_a_recovered_run_is_still_up(
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
 ) -> None:
-    """#1160 r1-1/r1-3: recovery clears the notice while the resumed child runs."""
+    """#1160 r1-1/r1-3/r2-2: recovery clears the notice while the child runs."""
 
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1", "exit:1", "hang"]))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
     monkeypatch.setenv("FAKE_OUTPUT_LINE", "session limit reached")
     monkeypatch.setattr(LAUNCHER, "NOTICE_WATCH_POLL_S", 0.05)
-    monkeypatch.setattr(LAUNCHER, "NOTICE_PROGRESS_POLL_S", 0.05)
+    monkeypatch.setattr(LAUNCHER, "NOTICE_PROGRESS_POLL_S", 0.0)
     active = {"workflow": workflow(), "agents": [agent_row()]}
     progress = {
         "workflow": workflow(),
@@ -4580,6 +4581,7 @@ def test_fast_exit_notice_clears_while_a_recovered_run_is_still_up(
             assert [row["event"] for row in rows(area)].count("stop") == 0
             assert hub.notice_updates[-1]["attempts"] == 2
             assert hub.notice_clears[-1]["cleared"] is True
+            assert hub.notice_clears[-1]["reason"] == "recovered"
         except BaseException as exc:
             helper_errors.append(exc)
         finally:
@@ -4643,11 +4645,12 @@ def test_fast_exit_notice_clears_while_a_recovered_run_is_still_up(
 def test_fast_exit_notice_clears_when_the_launcher_stops(
     area: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     extra: tuple[str, ...],
     expected_code: int,
     expected_reason: str,
 ) -> None:
-    """#1160 r1-2: every stop path clears the notice instead of advertising a retry."""
+    """#1160 r1-2/r2-1: every stop path clears the notice without reporting recovery."""
 
     monkeypatch.setenv("FAKE_PLAN", json.dumps(["exit:1"] * 6))
     monkeypatch.setenv("FAKE_BRIDGE_JOIN", "success")
@@ -4671,8 +4674,13 @@ def test_fast_exit_notice_clears_when_the_launcher_stops(
     assert hub.notice_updates, "the warning threshold should have raised a notice"
     assert hub.notices == {}
     assert hub.notice_clears and hub.notice_clears[-1]["cleared"] is True
+    assert hub.notice_clears[-1]["reason"] == "launcher_stopped"
     events = [row["event"] for row in log]
-    assert events.index("fast_exit_recovered") == len(events) - 2
+    assert "fast_exit_recovered" not in events
+    assert events.index("fast_exit_stopped") == len(events) - 2
+    err = capsys.readouterr().err
+    assert "the fast-exit loop recovered" not in err
+    assert "launcher stopped; cleared the fast-exit operator notice" in err
 
 
 def test_fast_exit_notice_from_a_predecessor_clears_on_recovery(
@@ -4721,6 +4729,7 @@ def test_fast_exit_notice_from_a_predecessor_clears_on_recovery(
     assert code == 0
     assert hub.notice_updates == []
     assert [clear["cleared"] for clear in hub.notice_clears] == [True]
+    assert hub.notice_clears[-1]["reason"] == "recovered"
     assert hub.notices == {}
     assert [row["event"] for row in rows(area)].count("fast_exit_recovered") == 1
 
@@ -4758,9 +4767,61 @@ def test_fast_exit_notice_clears_when_the_workflow_ends_during_backoff(
     assert len(launches(area)) == 2
     assert hub.notice_updates and [n["attempts"] for n in hub.notice_updates] == [2]
     assert [clear["cleared"] for clear in hub.notice_clears] == [True]
+    assert hub.notice_clears[-1]["reason"] == "launcher_stopped"
     assert hub.notices == {}
     log = rows(area)
+    assert "fast_exit_recovered" not in [row["event"] for row in log]
+    assert "fast_exit_stopped" in [row["event"] for row in log]
     assert log[-1]["event"] == "stop" and log[-1]["reason"] == "released"
+
+
+def test_fast_exit_clear_failure_is_rate_limited_after_the_threshold(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#1160 r2-3: a failing clear retries at the retry interval, not every poll."""
+
+    clock = _LauncherClock()
+    monkeypatch.setattr(LAUNCHER, "time", clock)
+    logged: list[tuple[str, dict[str, Any]]] = []
+
+    class FailingHub(LAUNCHER.HubReader):  # type: ignore[misc,name-defined]
+        last_notices = [
+            {
+                "workflow_id": WORKFLOW,
+                "agent": "bob",
+                "kind": "fast_exit",
+            }
+        ]
+
+        def __init__(self) -> None:
+            super().__init__("http://127.0.0.1:9", Path("unused"))
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        def call(self, method: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+            self.calls.append((method, dict(params or {})))
+            raise ConnectionRefusedError("hub down")
+
+    reader = FailingHub()
+    launcher = LAUNCHER.Launcher.__new__(LAUNCHER.Launcher)
+    launcher.args = argparse.Namespace(fast_exit_max_s=30.0)
+    launcher.agent = "bob"
+    launcher.hub_id = HUB
+    launcher.workflow_id = WORKFLOW
+    launcher.reader = reader
+    launcher.fast_exit_notice_active = True
+    launcher._notice_progress_check_at = None
+    launcher._notice_clear_attempt_at = None
+    launcher.log = lambda event, **fields: logged.append((event, fields))
+    clock.now = 1031.0
+    for _ in range(6):
+        assert launcher.watch_running_recovery(1000.0, "before") is True
+    assert len(reader.calls) == 1
+    assert [event for event, _ in logged] == ["fast_exit_notice_clear_failed"]
+    clock.now += float(LAUNCHER.NOTICE_CLEAR_RETRY_S)
+    assert launcher.watch_running_recovery(1000.0, "before") is True
+    assert len(reader.calls) == 2
+    assert [event for event, _ in logged] == ["fast_exit_notice_clear_failed"] * 2
+    capsys.readouterr()
 
 
 def test_fast_exit_cap_is_configurable_and_warn_can_be_disabled(

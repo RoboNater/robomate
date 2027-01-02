@@ -1835,14 +1835,27 @@ async def test_operator_notice_rpc_upserts_and_clears_without_changing_workflow(
             workflow_id=workflow_id,
             agent="bob",
             kind="fast_exit",
+            reason="launcher_stopped",
         )
     )["result"]
     assert cleared["cleared"] is True
+    with database(hub_store.path) as connection:
+        row = connection.execute(
+            "SELECT cleared_reason FROM operator_notice WHERE id = ?", (raised["id"],)
+        ).fetchone()
+    assert row["cleared_reason"] == "launcher_stopped"
     assert hub_store.status_summary()["workflow"]["status"] == "active"
     assert (await bare_call(app, "hub.questions"))["result"] == {"questions": []}
     assert hub_store.status_summary()["operator_notices"] == []
-    bad_clear = await bare_call(app, "hub.clear_operator_notice", workflow_id=workflow_id)
-    assert error_of(bad_clear)[0] == INVALID_PARAMS
+    for bad_clear in (
+        {"workflow_id": workflow_id},
+        {"workflow_id": workflow_id, "agent": "bob", "kind": "fast_exit", "reason": 1},
+        {"workflow_id": workflow_id, "agent": "bob", "kind": "fast_exit", "extra": 1},
+    ):
+        assert (
+            error_of(await bare_call(app, "hub.clear_operator_notice", **bad_clear))[0]
+            == INVALID_PARAMS
+        )
 
 
 async def test_hub_questions_hides_notices_from_finished_runs(
