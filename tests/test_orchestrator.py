@@ -544,6 +544,7 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "The reviewer waiting confirms CI evidence.",
         "Submit with the CI evidence.",
         "Do not edit guides, make sure to wait for CI.",
+        "Do not edit, make sure to wait for CI.",
         "Don't forget to wait for CI.",
         "Do not fail to wait for CI.",
         "Do not edit guides and make sure to wait for CI.",
