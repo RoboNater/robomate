@@ -2180,10 +2180,10 @@ def test_served_worker_guide_checks_finding_state_before_retrospective(forge: st
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in (
-        "Before listing a finding as outstanding or resolved in `outstanding_items`",
-        *_FINDING_STATE_AND_DESCRIPTION_FRAGMENTS[1:],
-        "change-request description read",
-        "`gh pr view <pr_url> --json body`",
+        "Before listing a finding as outstanding or resolved",
+        "check its state in the hub's `closeout_context`, not review memory",
+        "Re-read a PR/MR description with the appendix's description read before restating it",
+        "give the read time",
     ):
         assert fragment in section, f"worker/{forge} closeout paragraph missing {fragment!r}"
 
@@ -2244,7 +2244,10 @@ def test_forge_appendices_name_the_description_read(
     """#1102: each appendix says how a report re-reads a stale PR/MR description."""
 
     raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
-    if appendix in ("github.md", "gitlab.md"):
+    if appendix == "github.md":
+        text = raw.split("Read a change request's current state", 1)[1].split("Create ", 1)[0]
+        assert "For the description, re-read" in text
+    elif appendix == "gitlab.md":
         text = raw.split("Read a change request's description", 1)[1].split("Create ", 1)[0]
         assert "before a report restates the description" in text
     elif appendix == "orchestrator-github.md":
