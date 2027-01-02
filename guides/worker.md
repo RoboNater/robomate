@@ -35,10 +35,11 @@ owns orchestration; you own only the task currently assigned to you.
    maxima. The negotiated `join.wait_profile.max_hold_s` caps both omitted and
    explicit timeouts. Interactive Claude backgrounds calls at 120 s. Print mode
    must stay below its 1800 s idle abort.
-   A `{closeout_requested: true, run_id, deadline, instructions}` response is
-   an explicit retrospective request, not a task or release. Follow its fresh
-   instructions and call `submit_closeout_report(run_id, report)` before the
-   deadline, then await again. Before you write `outstanding_items`, or make
+   A `{closeout_requested: true, run_id, deadline, instructions,
+   closeout_context}` response is an explicit retrospective request, not a task
+   or release. Follow its fresh instructions and call
+   `submit_closeout_report(run_id, report)` before the deadline, then await
+   again. Before you write `outstanding_items`, or make
    any claim about the change request (that it is open, merged, or has checks
    pending) or any other forge state — whether a remote branch exists, whether
    a follow-up issue has been filed and at what URL, or what state any other
@@ -56,8 +57,8 @@ owns orchestration; you own only the task currently assigned to you.
    unverified where you make it and do not assert it as fact, and report what
    that read shows, with the time of the read. Before listing a finding as
    outstanding or resolved, check its state in the hub's `closeout_context`, not
-   review memory. Re-read a PR/MR description with the appendix's description
-   read before restating it; give the read time. Include `summary`,
+   memory. Re-read a PR/MR description with the appendix's description read
+   before restating it; give the read time. Include `summary`,
    `outstanding_items` (each needs summary and HTTPS issue/comment URL or
    reason, optional finding_id), `lessons`, and `claims` (text, verification
    verified/unverified, evidence

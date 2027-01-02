@@ -29,8 +29,9 @@ turn those observations into required findings or automatically file issues.
 Choose an explicit pre-release collection step. After review/merge, Alice
 requests worker reports, while their bridges and sessions are alive. With no
 open work task, `await_assignment` may return
-`{closeout_requested: true, run_id, deadline}` instead of a task; the worker
-submits its report and returns to its normal assignment wait. Requests persist
+`{closeout_requested: true, run_id, deadline, instructions, closeout_context}`
+instead of a task; the worker submits its report and returns to its normal
+assignment wait. `closeout_context` carries the pending-findings snapshot. Requests persist
 across hub/bridge restarts, wake existing waits, and repeated delivery is safe.
 An open task takes precedence; collection is not a new task role. The implementer
 can still receive the §7.3 closeout task after its retrospective is submitted.

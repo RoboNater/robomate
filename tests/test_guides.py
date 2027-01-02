@@ -1876,7 +1876,8 @@ def test_served_worker_guide_rereads_the_change_request_before_closeout(forge: s
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in (
@@ -2099,7 +2100,8 @@ def test_served_worker_guide_verifies_every_forge_state_claim_live(forge: str) -
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in _FORGE_STATE_FRAGMENTS:
@@ -2175,12 +2177,13 @@ def test_served_worker_guide_checks_finding_state_before_retrospective(forge: st
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in (
         "Before listing a finding as outstanding or resolved",
-        "check its state in the hub's `closeout_context`, not review memory",
+        "check its state in the hub's `closeout_context`, not memory",
         "Re-read a PR/MR description with the appendix's description read before restating it",
         "give the read time",
     ):
@@ -2209,10 +2212,14 @@ def test_served_orchestrator_guide_uses_closeout_context_for_findings(forge: str
     for fragment in (
         "State the findings summary in the CLOSE-OUT assignment from the closeout context, "
         "not from memory",
-        "the hub appends that context to the assignment",
-        "authoritative for what remains pending",
+        "appends the closeout context to the assignment instructions",
+        "refer to the attached context as the findings summary instead of asserting your own "
+        "pending or resolved summary",
+        "If you name a finding, derive its state from the typed results",
+        "reviewer `nonblocking_findings` minus later implementer `resolved_finding_ids`",
+        "compare the returned context and correct any mismatch",
         "A worker retrospective's `outstanding_items` is not finding state",
-        "check any finding against the closeout context before naming it in the assignment",
+        "do not restate it as the context",
     ):
         assert fragment in assignment, (
             f"orchestrator/{forge} CLOSE-OUT paragraph missing {fragment!r}"
@@ -2243,27 +2250,40 @@ def test_forge_appendices_name_the_description_read(
 
     raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
     if appendix == "github.md":
-        text = raw.split("Read a change request's current state", 1)[1].split("Create ", 1)[0]
-        assert "For the description, re-read" in text
+        slice_start = "For the description, re-read"
+        text = raw.split(slice_start, 1)
+        assert len(text) == 2, f"{appendix} missing {slice_start!r}"
+        description = text[1]
+        read_time = "give the read time"
     elif appendix == "gitlab.md":
-        text = raw.split("Read a change request's description", 1)[1].split("Create ", 1)[0]
-        assert "before a report restates the description" in text
+        slice_start = "Read a change request's description"
+        text = raw.split(slice_start, 1)
+        assert len(text) == 2, f"{appendix} missing {slice_start!r}"
+        description = text[1].split("Create ", 1)[0]
+        assert "before a report restates the description" in description
+        read_time = "give the time of the read"
     elif appendix == "orchestrator-github.md":
-        text = raw.split("Before a report states whether the change request is open or merged", 1)[
-            1
-        ].split("When the final merge gate invariant holds", 1)[0]
-        assert "Before a report restates the change request's description" in text
-        assert "re-read it with" in text
+        report = raw.split(
+            "Before a report states whether the change request is open or merged", 1
+        )[1].split("When the final merge gate invariant holds", 1)[0]
+        slice_start = "Before a report restates the change request's description"
+        assert slice_start in report, f"{appendix} missing {slice_start!r}"
+        description = report.split(slice_start, 1)[1]
+        assert "re-read it with" in description
+        read_time = "give the time of the read"
     else:
-        text = raw.split("Before a report states whether the change request is open or merged", 1)[
-            1
-        ]
-        assert "Before a report restates the change request's description" in text
-        assert "re-read `.description`" in text
-    assert command in text, f"{appendix} missing {command!r}"
-    assert "give the time of the read" in text, f"{appendix} missing the read time"
+        report = raw.split(
+            "Before a report states whether the change request is open or merged", 1
+        )[1]
+        slice_start = "Before a report restates the change request's description"
+        assert slice_start in report, f"{appendix} missing {slice_start!r}"
+        description = report.split(slice_start, 1)[1]
+        assert "re-read `.description`" in description
+        read_time = "give the time of the read"
+    assert command in description, f"{appendix} description read missing {command!r}"
+    assert read_time in description, f"{appendix} description read missing {read_time!r}"
     if field is not None:
-        assert field in text, f"{appendix} missing {field!r}"
+        assert field in description, f"{appendix} description read missing {field!r}"
 
 
 _BRANCH_THREE_OUTCOME_FRAGMENTS = (
@@ -2301,7 +2321,8 @@ def test_served_worker_closeout_paragraph_states_the_branch_three_way_rule(forge
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:

@@ -184,8 +184,8 @@ def create_worker_mcp(
         """Poll the hub for the next task assignment.
 
         Returns {task_id, role, title, instructions}, {release: true}, {timeout: true},
-        or {closeout_requested: true, run_id, deadline, instructions}. On a
-        closeout request submit_closeout_report, then await again; do not exit.
+        or {closeout_requested: true, run_id, deadline, instructions, closeout_context}.
+        On a closeout request submit_closeout_report, then await again; do not exit.
         A closeout assignment carries closeout_context, the stored obligations and settings.
         A review or rebase assignment also carries pr_head_sha, the head it is bound to.
         An implementer assignment carries branch (`robomate/<hub>/<agent>/<label>`)

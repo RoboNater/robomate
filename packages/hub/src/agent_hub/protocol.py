@@ -1247,18 +1247,21 @@ class A2AProtocol:
             return
         if isinstance(outcome, dict):
             note_a2a(outcome="closeout_requested")
+            closeout_metadata: dict[str, Any] = {
+                MetaKeys.KIND: "closeout_requested",
+                MetaKeys.CLOSEOUT_REQUESTED: True,
+                MetaKeys.RUN_ID: outcome["run_id"],
+                MetaKeys.CLOSEOUT_DEADLINE: outcome["deadline"],
+            }
+            if isinstance(outcome.get("closeout_context"), dict):
+                closeout_metadata[MetaKeys.CLOSEOUT_CONTEXT] = outcome["closeout_context"]
             yield _sse(
                 _success_body(
                     request_id,
                     _agent_message(
                         outcome["instructions"],
                         context_id=agent.context_id,
-                        metadata={
-                            MetaKeys.KIND: "closeout_requested",
-                            MetaKeys.CLOSEOUT_REQUESTED: True,
-                            MetaKeys.RUN_ID: outcome["run_id"],
-                            MetaKeys.CLOSEOUT_DEADLINE: outcome["deadline"],
-                        },
+                        metadata=closeout_metadata,
                     ),
                 )
             )

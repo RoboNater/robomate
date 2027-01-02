@@ -130,6 +130,7 @@ async def test_isolated_collection_scenario(
             )
             delivery = await pending
             assert delivery["closeout_requested"] is True and delivery["run_id"] == run_id
+            assert delivery["closeout_context"]["pending_findings"] == []
             assert "submit_closeout_report" in delivery["instructions"]
             assert "re-read its current state from the forge" in delivery["instructions"]
             assert "with the time of the read" in delivery["instructions"]
@@ -153,10 +154,11 @@ async def test_isolated_collection_scenario(
                 "report that state, not your memory of the review",
                 "If an item concerns the PR/MR description",
                 "re-read the description",
-                "gh pr view <pr_url> --json body",
+                "change-request description read",
                 "give the time of the read",
             ):
                 assert fragment in delivery["instructions"], fragment
+            assert "gh pr view" not in delivery["instructions"]
             assert (
                 "each item needs summary, optional finding_id, and a url or a reason"
                 in delivery["instructions"]
