@@ -2543,7 +2543,8 @@ def test_served_orchestrator_guide_pins_closeout_final_ack_and_general_rule(
         "the worker's closeout `task_completed` is normally the final work event of the run",
         "no further event can arrive once no correction, task, question, or open collection "
         "remains",
-        "Proceed directly to your own `submit_closeout_report(run_id, report)` and then "
+        "After any reservation check below, proceed directly to your own "
+        "`submit_closeout_report(run_id, report)` and then "
         '`set_workflow_status(status="done", run_id=...)`',
         "If you acknowledge that closeout `task_completed` delivery, pass `timeout_s=0` "
         "(`wait_for_event(ack=<delivery_id>, timeout_s=0)`)",

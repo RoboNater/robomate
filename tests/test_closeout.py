@@ -439,8 +439,10 @@ async def test_final_worker_closeout_event_resolves_via_zero_timeout_ack_without
     """
 
     async with app.router.lifespan_context(app):
+        monkeypatch.setenv("HUB_HARNESS", "opencode")
+        monkeypatch.setenv("HUB_HARNESS_MODE", "headless")
+        monkeypatch.setenv("HUB_MCP_TIMEOUT_S", "1900")
         bridge = bridge_for(app)
-        bridge.default_wait_s = 1800.0
         alice = create_orchestrator_mcp(bridge)
         http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -453,6 +455,8 @@ async def test_final_worker_closeout_event_resolves_via_zero_timeout_ack_without
         bob = create_worker_mcp(worker)
         idle_wait: asyncio.Task[dict[str, Any]] | None = None
         try:
+            joined = await call(alice, "join", name="alice", role="orchestrator")
+            assert joined["wait_profile"]["default_wait_s"] == 1800.0
             await call(bob, "join", name="bob", role="implementer")
             app.state.rpc.ops.gate = DeliveredForge()
             run_id = seed_delivery(hub_store, closeout=False)
