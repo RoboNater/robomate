@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from .database import database
 from .signals import EVENT_KEY, context_key
-from .store import ConflictError, NotFoundError, PayloadTooLargeError
+from .store import ConflictError, NotFoundError, PayloadTooLargeError, closeout_pending_findings
 
 if TYPE_CHECKING:
     from .store import HubStore
@@ -493,38 +493,46 @@ def pending(store: HubStore, connection: Connection, author: str) -> dict[str, A
     _expire(connection, row["workflow_id"], store._now_iso())
     if row["paused_at"] is None and store._now_iso() >= row["deadline"]:
         return None
+    instructions = (
+        "Submit one AgentCloseoutReport with submit_closeout_report before release. "
+        "Before writing outstanding_items or making any claim about the change request "
+        "(that it is open, merged, or has checks pending) or any other forge state "
+        "(whether a remote branch exists, whether a follow-up issue has been filed and "
+        "at what URL, or what state any other issue is in), verify that claim live at "
+        "write time rather than inferring it from a remembered guide rule or an earlier "
+        "read: re-read its current state from the forge with your forge appendix's "
+        "change-request state read (for a branch, the appendix's branch-existence read; "
+        "for an issue, the appendix's issue read), and record where the claim is made "
+        "how you verified it (the read, what it showed, and the time of the read). For a "
+        "remote branch, report exactly one of three outcomes: present, absent only on "
+        "confirmed absence, or unverified when the lookup fails; a failed lookup is "
+        "unverified, never absent or deleted. Do not discard stderr when relying on an "
+        "exit code. If a "
+        "forge-state claim cannot be verified live, mark it unverified where you make "
+        "it and do not assert it as fact. Report what that read shows, with the time of "
+        "the read. Before listing a finding as outstanding or resolved, check its state "
+        "in the hub's closeout context and report that state, not your memory of the "
+        "review. If an item concerns the PR/MR description, re-read the description "
+        "with your forge appendix's change-request description read before restating "
+        "it, and give the time of the read. "
+        "Include summary, outstanding_items (each item needs summary, optional "
+        "finding_id, and a url or a reason; a url must be an absolute HTTPS issue or "
+        "comment reference), lessons (a list of strings), and claims "
+        "(verified requires evidence). "
+        "A finding_id must be recorded in a typed review result; cite findings added "
+        "later only as PR comments by URL. Omit credentials and transcripts. This worker"
+        " retrospective is "
+        "collected_before_closeout; the later CloseoutResult is authoritative. "
+        "Then await_assignment again."
+    )
     return {
         "closeout_requested": True,
         "run_id": row["run_id"],
         "deadline": row["deadline"],
-        "instructions": (
-            "Submit one AgentCloseoutReport with submit_closeout_report before release. "
-            "Before writing outstanding_items or making any claim about the change request "
-            "(that it is open, merged, or has checks pending) or any other forge state "
-            "(whether a remote branch exists, whether a follow-up issue has been filed and "
-            "at what URL, or what state any other issue is in), verify that claim live at "
-            "write time rather than inferring it from a remembered guide rule or an earlier "
-            "read: re-read its current state from the forge with your forge appendix's "
-            "change-request state read (for a branch, the appendix's branch-existence read; "
-            "for an issue, the appendix's issue read), and record where the claim is made "
-            "how you verified it (the read, what it showed, and the time of the read). For a "
-            "remote branch, report exactly one of three outcomes: present, absent only on "
-            "confirmed absence, or unverified when the lookup fails; a failed lookup is "
-            "unverified, never absent or deleted. Do not discard stderr when relying on an "
-            "exit code. If a "
-            "forge-state claim cannot be verified live, mark it unverified where you make "
-            "it and do not assert it as fact. Report what that read shows, with the time of "
-            "the read. "
-            "Include summary, outstanding_items (each item needs summary, optional "
-            "finding_id, and a url or a reason; a url must be an absolute HTTPS issue or "
-            "comment reference), lessons (a list of strings), and claims "
-            "(verified requires evidence). "
-            "A finding_id must be recorded in a typed review result; cite findings added "
-            "later only as PR comments by URL. Omit credentials and transcripts. This worker"
-            " retrospective is "
-            "collected_before_closeout; the later CloseoutResult is authoritative. "
-            "Then await_assignment again."
-        ),
+        "instructions": instructions,
+        "closeout_context": {
+            "pending_findings": closeout_pending_findings(connection, str(row["workflow_id"]))
+        },
     }
 
 

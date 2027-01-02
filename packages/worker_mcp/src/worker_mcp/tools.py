@@ -184,8 +184,8 @@ def create_worker_mcp(
         """Poll the hub for the next task assignment.
 
         Returns {task_id, role, title, instructions}, {release: true}, {timeout: true},
-        or {closeout_requested: true, run_id, deadline, instructions}. On a
-        closeout request submit_closeout_report, then await again; do not exit.
+        or {closeout_requested: true, run_id, deadline, instructions, closeout_context}.
+        On a closeout request submit_closeout_report, then await again; do not exit.
         A closeout assignment carries closeout_context, the stored obligations and settings.
         A review or rebase assignment also carries pr_head_sha, the head it is bound to.
         An implementer assignment carries branch (`robomate/<hub>/<agent>/<label>`)
@@ -220,7 +220,10 @@ def create_worker_mcp(
         (change-request state, remote-branch existence, follow-up issue
         existence/URLs) must be verified live at write time with the forge
         appendix's read for that state, recording the method and time where
-        the claim is made; unverifiable claims stay unverified. A finding_id must be recorded
+        the claim is made; unverifiable claims stay unverified. Findings listed
+        as outstanding or resolved must match the hub's closeout context, not
+        memory of the review; re-read a PR/MR description before restating it,
+        with the time of the read. A finding_id must be recorded
         in a typed review result; cite findings added later only as PR comments by
         URL. Empty lists are explicit.
         Omit credentials and transcripts. Maximum 32 KiB; identical retries

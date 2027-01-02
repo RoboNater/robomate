@@ -35,10 +35,11 @@ owns orchestration; you own only the task currently assigned to you.
    maxima. The negotiated `join.wait_profile.max_hold_s` caps both omitted and
    explicit timeouts. Interactive Claude backgrounds calls at 120 s. Print mode
    must stay below its 1800 s idle abort.
-   A `{closeout_requested: true, run_id, deadline, instructions}` response is
-   an explicit retrospective request, not a task or release. Follow its fresh
-   instructions and call `submit_closeout_report(run_id, report)` before the
-   deadline, then await again. Before you write `outstanding_items`, or make
+   A `{closeout_requested: true, run_id, deadline, instructions,
+   closeout_context}` response is an explicit retrospective request, not a task
+   or release. Follow its fresh instructions and call
+   `submit_closeout_report(run_id, report)` before the deadline, then await
+   again. Before you write `outstanding_items`, or make
    any claim about the change request (that it is open, merged, or has checks
    pending) or any other forge state — whether a remote branch exists, whether
    a follow-up issue has been filed and at what URL, or what state any other

@@ -1058,7 +1058,12 @@ present, absent only on confirmed absence, or unverified when the lookup
 fails; a failed lookup is unverified, never absent or deleted. Do not discard
 stderr when relying on an exit code. If a forge-state claim cannot be verified
 live, mark it unverified where you make it and do not assert it as fact, and
-report what that read shows, with the time of the read. After
+report what that read shows, with the time of the read. Before listing a
+finding as outstanding or resolved in your report's `outstanding_items`, check
+its state in the hub's `closeout_context` and report that state, not your
+memory of the review. If an item concerns the PR/MR description, re-read the
+description with your forge appendix's change-request description read before
+restating it, and give the time of the read. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,
@@ -1083,8 +1088,16 @@ the plan. After verified delivery, assign the implementer agent a typed `closeou
 task (`role="closeout"`, never `implementer`) even when no findings or steps
 are pending, unless this run's policy explicitly sets `closeout: false`.
 The hub snapshots pending findings,
-indexed steps and effective repository settings into the assignment. The worker
-returns `CloseoutResult`; inspect failed or blocked outcomes and route correction.
+indexed steps and effective repository settings into the assignment and appends
+the closeout context to the assignment instructions. State the findings summary
+in the CLOSE-OUT assignment from the closeout context, not from memory: refer to
+the attached context as the findings summary instead of asserting your own
+pending or resolved summary. If you name a finding, derive its state from the
+typed results (reviewer `nonblocking_findings` minus later implementer
+`resolved_finding_ids`), then compare the returned context and correct any
+mismatch. A worker retrospective's `outstanding_items` is not finding state; do
+not restate it as the context. The worker returns `CloseoutResult`; inspect
+failed or blocked outcomes and route correction.
 Retrospective reports are observations and do not replace this task.
 
 Only when the run used a counter and its PR merged, include in the CLOSE-OUT task the instruction to

@@ -1876,7 +1876,8 @@ def test_served_worker_guide_rereads_the_change_request_before_closeout(forge: s
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in (
@@ -2099,7 +2100,8 @@ def test_served_worker_guide_verifies_every_forge_state_claim_live(forge: str) -
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in _FORGE_STATE_FRAGMENTS:
@@ -2141,6 +2143,123 @@ def test_served_closeout_guide_verifies_every_forge_state_claim_live(forge: str)
         assert fragment in section, f"closeout/{forge} missing {fragment!r}"
 
 
+_FINDING_STATE_AND_DESCRIPTION_FRAGMENTS = (
+    "Before listing a finding as outstanding or resolved",
+    "check its state in the hub's `closeout_context`",
+    "report that state, not your memory of the review",
+    "If an item concerns the PR/MR description",
+    "re-read the description",
+    "give the time of the read",
+)
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_closeout_guide_checks_finding_state_and_rereads_description(forge: str) -> None:
+    """#1102: closeout items use the hub's finding state and a fresh description read."""
+
+    guide = served_guide("closeout", forge)
+    section = guide.split("Complete the assigned run's close-out", 1)[1].split(
+        "For every pending finding", 1
+    )[0]
+    for fragment in _FINDING_STATE_AND_DESCRIPTION_FRAGMENTS:
+        assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+    for fragment in (
+        "`pending_findings` lists what is still pending",
+        "a finding absent from it is not pending",
+        "change-request description read",
+    ):
+        assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_uses_closeout_context_for_findings(forge: str) -> None:
+    """#1102: Alice's report and CLOSE-OUT assignment use the hub's closeout context."""
+
+    wrap_up = served_guide("orchestrator", forge, "WRAP-UP")
+    report = wrap_up.split(
+        "Workers' one final report is labelled `collected_before_closeout`",
+        1,
+    )[1].split("Ordinary runs require no roadmap decision", 1)[0]
+    for fragment in (
+        "Before listing a finding as outstanding or resolved in your report's `outstanding_items`",
+        *_FINDING_STATE_AND_DESCRIPTION_FRAGMENTS[1:],
+        "change-request description read",
+    ):
+        assert fragment in report, f"orchestrator/{forge} report paragraph missing {fragment!r}"
+
+    assignment = wrap_up.split("Ordinary runs require no roadmap decision", 1)[1].split(
+        "Only when the run used a counter", 1
+    )[0]
+    for fragment in (
+        "State the findings summary in the CLOSE-OUT assignment from the closeout context, "
+        "not from memory",
+        "appends the closeout context to the assignment instructions",
+        "refer to the attached context as the findings summary instead of asserting your own "
+        "pending or resolved summary",
+        "If you name a finding, derive its state from the typed results",
+        "reviewer `nonblocking_findings` minus later implementer `resolved_finding_ids`",
+        "compare the returned context and correct any mismatch",
+        "A worker retrospective's `outstanding_items` is not finding state",
+        "do not restate it as the context",
+    ):
+        assert fragment in assignment, (
+            f"orchestrator/{forge} CLOSE-OUT paragraph missing {fragment!r}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("appendix", "command", "field"),
+    [
+        ("github.md", "gh pr view <number> --json state,mergedAt,statusCheckRollup,body", None),
+        (
+            "gitlab.md",
+            "glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>",
+            ".description",
+        ),
+        ("orchestrator-github.md", "gh pr view <pr_url> --json body", None),
+        (
+            "orchestrator-gitlab.md",
+            "glab api --hostname <host> projects/<group%2Fproject>/merge_requests/<iid>",
+            ".description",
+        ),
+    ],
+)
+def test_forge_appendices_name_the_description_read(
+    appendix: str, command: str, field: str | None
+) -> None:
+    """#1102: each appendix says how a report re-reads a stale PR/MR description."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    if appendix in ("github.md", "gitlab.md"):
+        slice_start = "Read a change request's current state"
+        assert slice_start in raw, f"{appendix} missing {slice_start!r}"
+        description = raw.split(slice_start, 1)[1].split("The same", 1)[0]
+        assert "restates its description" in description
+        read_time = "give the time of the read"
+    elif appendix == "orchestrator-github.md":
+        report = raw.split(
+            "Before a report states whether the change request is open or merged", 1
+        )[1].split("When the final merge gate invariant holds", 1)[0]
+        slice_start = "Before a report restates the change request's description"
+        assert slice_start in report, f"{appendix} missing {slice_start!r}"
+        description = report.split(slice_start, 1)[1]
+        assert "re-read it with" in description
+        read_time = "give the time of the read"
+    else:
+        report = raw.split(
+            "Before a report states whether the change request is open or merged", 1
+        )[1]
+        slice_start = "Before a report restates the change request's description"
+        assert slice_start in report, f"{appendix} missing {slice_start!r}"
+        description = report.split(slice_start, 1)[1]
+        assert "re-read `.description`" in description
+        read_time = "give the time of the read"
+    assert command in description, f"{appendix} description read missing {command!r}"
+    assert read_time in description, f"{appendix} description read missing {read_time!r}"
+    if field is not None:
+        assert field in description, f"{appendix} description read missing {field!r}"
+
+
 _BRANCH_THREE_OUTCOME_FRAGMENTS = (
     "exactly one of three outcomes: present, absent only on confirmed absence, "
     "or unverified when the lookup fails",
@@ -2176,7 +2295,8 @@ def test_served_worker_closeout_paragraph_states_the_branch_three_way_rule(forge
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:

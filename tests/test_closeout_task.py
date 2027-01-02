@@ -192,6 +192,49 @@ def test_disputed_and_later_resolved_findings(hub_store: HubStore) -> None:
     assert hub_store.submit_result(close.id, "bob", _result([], [])).state is TaskState.COMPLETED
 
 
+async def test_retrospective_request_carries_pending_finding_state(hub_store: HubStore) -> None:
+    from agent_hub_common import ImplementerOutcome, ImplementerResult
+
+    _seed_findings(hub_store, "r1-1", "r1-2")
+    bob = hub_store.register_worker("bob", worker_instance_id="instance")
+    task = hub_store.assign_task("bob", "implementer", "Address", "Address")
+    hub_store.submit_result(
+        task.id,
+        "bob",
+        ImplementerResult(
+            outcome=ImplementerOutcome.COMPLETED,
+            pr_url="https://example.test/pull/1",
+            head_sha="b" * 40,
+            resolved_finding_ids=["r1-1"],
+            summary="Fixed r1-1",
+        ),
+    )
+    run_id = hub_store.get_state()["workflow"]["run_id"]
+    hub_store.request_closeout_reports(run_id, "alice", "alice-session")
+    delivery = await hub_store.await_assignment(bob.context_id, 0)
+    assert isinstance(delivery, dict) and delivery["closeout_requested"] is True
+    assert set(delivery["closeout_context"]) == {"pending_findings"}
+    pending_ids = [finding["id"] for finding in delivery["closeout_context"]["pending_findings"]]
+    assert "r1-1" not in pending_ids
+    assert pending_ids == ["r1-2"]
+
+
+async def test_retrospective_request_ignores_invalid_config(hub_store: HubStore) -> None:
+    _seed_finding(hub_store)
+    bob = hub_store.register_worker("bob", worker_instance_id="instance")
+    task = hub_store.assign_task("bob", "implementer", "Work", "Work")
+    hub_store.submit_result(task.id, "bob", TaskState.COMPLETED, "Done")
+    run_id = hub_store.get_state()["workflow"]["run_id"]
+    hub_store.request_closeout_reports(run_id, "alice", "alice-session")
+    config = hub_store._state_dir() / "config.toml"
+    config.write_text("not = [valid toml", encoding="utf-8")
+    delivery = await hub_store.await_assignment(bob.context_id, 0)
+    assert isinstance(delivery, dict) and delivery["closeout_requested"] is True
+    assert set(delivery["closeout_context"]) == {"pending_findings"}
+    pending_ids = [finding["id"] for finding in delivery["closeout_context"]["pending_findings"]]
+    assert pending_ids == ["r1-1"]
+
+
 def test_source_event_replay_and_takeover(hub_store: HubStore) -> None:
     hub_store.register_worker("bob", worker_instance_id="one", standing_role="implementer")
     source = hub_store.lease_next_event()

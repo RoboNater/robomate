@@ -128,4 +128,8 @@ guide rule or an earlier read, and record the read and the time of the read
 where the claim is made; a claim that cannot be verified live is reported
 unverified, not as fact. For a remote branch, report exactly one of three
 outcomes: present, absent only on confirmed absence, or unverified when the
-lookup fails; a failed lookup is unverified, never absent or deleted.
+lookup fails; a failed lookup is unverified, never absent or deleted. Before a
+report restates the change request's description (for example a stale
+Validation line or summary), re-read `.description` through
+`glab api --hostname <host> projects/<group%2Fproject>/merge_requests/<iid>`
+and give the time of the read.

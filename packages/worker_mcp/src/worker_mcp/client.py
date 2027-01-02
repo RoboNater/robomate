@@ -1723,12 +1723,16 @@ class WorkerHubClient:
             return {"timeout": True}
         metadata = result.get("metadata") or {}
         if metadata.get(MetaKeys.CLOSEOUT_REQUESTED) is True:
-            return {
+            closeout_request: dict[str, Any] = {
                 "closeout_requested": True,
                 "run_id": metadata[MetaKeys.RUN_ID],
                 "deadline": metadata[MetaKeys.CLOSEOUT_DEADLINE],
                 "instructions": "".join(part.get("text", "") for part in result.get("parts", [])),
             }
+            context = metadata.get(MetaKeys.CLOSEOUT_CONTEXT)
+            if isinstance(context, dict):
+                closeout_request["closeout_context"] = context
+            return closeout_request
         if metadata.get(MetaKeys.RELEASE) is True:
             # #1068: stop the process-level timer now. An interactive
             # terminal (and this MCP process) may stay open long after
