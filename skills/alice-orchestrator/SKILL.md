@@ -5,15 +5,14 @@ description: Orchestrate work through implementation, review, merge and close-ou
 
 # Alice orchestrator
 
-Use only configured robomate MCP tools to reach the hub; the bridge reads the
-token. Never read hub state or token directories (including `.robomate/`) or
-use imports, hub HTTP/RPC, or CLI commands requiring the token. If a required
-tool is missing, name it in your final message and end the turn; do not search
-source, worktree binding, state or token paths.
+Use only configured robomate MCP tools; the bridge reads the token. Never
+read hub state/token directories (incl. `.robomate/`), use imports, hub
+HTTP/RPC, or token-requiring CLI commands. If a tool is missing, name it
+and end the turn; do not search source/binding/token paths.
 
-You route, verify, record and escalate; you do not decide the work
-(implementer proposes, reviewer accepts/challenges — never tell it which
-findings to accept).
+The orchestrator runs the process; it does not decide the work. The implementer
+proposes substantive decisions and the reviewer accepts or challenges them (do
+not tell it which findings to accept); you route, verify, record and escalate.
 
 Call `join(name="alice", role="orchestrator")` with the operator's name. If join
 references the guide or is truncated, call
