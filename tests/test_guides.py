@@ -2224,14 +2224,53 @@ def test_served_worker_and_reviewer_branch_checks_keep_stderr(forge: str) -> Non
     ],
 )
 def test_forge_appendices_state_the_branch_three_way_rule(appendix: str, forge: str) -> None:
-    """#1093: each appendix recommends its branch read and states the three outcomes."""
+    """#1093: each appendix copy recommends its branch read and states the three outcomes.
+
+    Each copy is pinned in its own slice (#888) so mutating one copy on its
+    own fails, even when another copy of the rule still satisfies the file.
+    """
 
     raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
-    assert _BRANCH_READ_COMMANDS[forge] in raw, f"{appendix} missing its branch read"
-    for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:
-        assert fragment in raw, f"{appendix} missing {fragment!r}"
-    assert "known-good" in raw, f"{appendix} missing the access-confirmed read"
-    assert "same-credentials" in raw, f"{appendix} missing the access-confirmed read"
+    command = _BRANCH_READ_COMMANDS[forge]
+
+    def between(start: str, end: str) -> str:
+        return raw.split(start, 1)[1].split(end, 1)[0]
+
+    def assert_rule(slice_name: str, text: str) -> None:
+        assert command in text, f"{appendix} {slice_name} missing its branch read"
+        for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:
+            assert fragment in text, f"{appendix} {slice_name} missing {fragment!r}"
+        assert "known-good" in text, f"{appendix} {slice_name} missing the known-good read"
+        assert "same-credentials" in text, (
+            f"{appendix} {slice_name} missing the access-confirmed read"
+        )
+
+    if appendix in ("github.md", "gitlab.md"):
+        assert_rule(
+            "branch read", between("Check whether a remote branch exists", "Follow-up issues")
+        )
+    elif appendix == "orchestrator-github.md":
+        report = between("claim her report makes:", "When the final merge gate invariant holds")
+        assert command in report, "orchestrator-github.md report paragraph missing its branch read"
+        assert "reported unverified, not as fact" in report
+        assert_rule("deletion verify", between("Verify the exact ref", "Log the reviewed SHA"))
+    else:
+        assert_rule(
+            "deletion verify",
+            between(
+                "asks GitLab to delete the source branch on merge", "After the merged read-back"
+            ),
+        )
+        # The report paragraph carries the command, the stderr clause and the
+        # three outcomes; the access-confirmed wording lives in its deletion
+        # slice above and in the worker appendix.
+        report = raw.split("same live-verification rule covers every other forge-state", 1)[1]
+        assert command in report, "orchestrator-gitlab.md report paragraph missing its branch read"
+        assert "do not discard stderr when relying on an exit code" in report
+        for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS[:2]:
+            assert fragment in report, (
+                f"orchestrator-gitlab.md report paragraph missing {fragment!r}"
+            )
 
 
 @pytest.mark.parametrize(
