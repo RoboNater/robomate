@@ -626,12 +626,20 @@ def _task(row: Row) -> TaskRecord:
 
 
 # Outcome fields kept for a terminal task in compact `get_state` (#1059):
-# verdict/outcome, blocker, and the review URL. Dropped, because a routine
-# read already carries them elsewhere or `full=True` restores them: stored
-# result lists (tests, commits, findings, items), `pr_url` (also
-# `workflow.pr_url`), a typed result's `summary` (already in the acked
-# task_completed event payload), and a head SHA equal to `pr_head_sha`.
-_COMPACT_RESULT_KEYS = ("outcome", "verdict", "status", "review_url", "blocker")
+# verdict/outcome, head SHAs, blocker, and the review URL. Dropped, because
+# a routine read already carries them elsewhere or `full=True` restores
+# them: stored result lists (tests, commits, findings, items), `pr_url`
+# (also `workflow.pr_url`), and a typed result's `summary` (already in the
+# acked task_completed event payload).
+_COMPACT_RESULT_KEYS = (
+    "outcome",
+    "verdict",
+    "status",
+    "head_sha",
+    "reviewed_head_sha",
+    "review_url",
+    "blocker",
+)
 
 
 def _compact_task_summary(summary: dict[str, Any]) -> dict[str, Any]:
@@ -650,9 +658,6 @@ def _compact_task_summary(summary: dict[str, Any]) -> dict[str, Any]:
         # in the task_completed event Alice already acked.
         if "outcome" not in result and "verdict" not in result and result.get("summary"):
             compact_result["summary"] = result["summary"]
-        for key in ("head_sha", "reviewed_head_sha"):
-            if result.get(key) is not None and result[key] != summary["pr_head_sha"]:
-                compact_result[key] = result[key]
     return {
         "id": summary["id"],
         "assignee": summary["assignee"],

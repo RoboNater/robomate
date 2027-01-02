@@ -1897,14 +1897,14 @@ remedies; real harness grants and versions stay with Steps 8–9.
   #1059); compact `get_state`: terminal tasks are trimmed by default
   (identity/outcome fields only) with `full=True` restoring stored
   summaries/results for restart/reconciliation — on the Step 1b multi-round
-  replay, `get_state` content fell from 52,325 to 37,818 bytes over 6 calls
-  (−27.7%); `wait_for_event`'s `{"event": null}` timeout shape is unchanged:
+  replay, `get_state` content fell from 52,325 to 38,256 bytes over 6 calls
+  (−26.9%); `wait_for_event`'s `{"event": null}` timeout shape is unchanged:
   Step 2's baseline put null-event content at ≤0.03% of Alice's content
   against a 5% trigger, so it is explicitly deferred (#1059);
   `on_done: release`. Baseline first, then a target: the post-lever per-role
   target from that replay (5 tasks, 2 rounds; raw MCP content bytes, and
-  per-task/per-round normalized content) is alice 137,543 (27,508.6 per task,
-  68,771.5 per round), bob 75,447 (25,149 per task, 37,723.5 per round), and
+  per-task/per-round normalized content) is alice 138,334 (27,666.8 per task,
+  69,167 per round), bob 75,447 (25,149 per task, 37,723.5 per round), and
   charlie 71,123 (35,561.5 per task and per round), against pre-lever alice
   content of 152,050 on the same replay; the baseline evidence is
   [`m6-baseline-20261223.md`](evidence/m6-baseline-20261223.md), whose Step 5

@@ -18,7 +18,7 @@
   },
   {
     "name": "request_closeout_reports",
-    "description": "Request bounded pre-release retrospectives (run closeout_wait_s, default 300s, max 1800s).\n\n        Open work takes precedence. Then read reports/missing reasons, assign\n        closeout, and submit your own report after closeout, before done. Reports\n        never approve work or authorize actions; lost workers do not block done.\n        ",
+    "description": "Request bounded pre-release retrospectives (closeout_wait_s, default 300s, max 1800s).\n\n        Open work takes precedence. Then read reports/missing reasons, assign\n        closeout, and submit your own report after closeout, before done. Reports\n        never approve work or authorize actions; lost workers do not block done.\n        ",
     "inputSchema": {
       "properties": {
         "run_id": {
