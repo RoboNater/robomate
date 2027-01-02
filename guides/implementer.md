@@ -58,7 +58,9 @@ change request, or merge it.
    Re-read after a stale snapshot; never reuse an in-flight value.
 4. Make the smallest change that satisfies the issue. Do not add scope or mix
    unrelated cleanup into the change request. Commit coherent increments as
-   you go.
+   you go. Before limiting or stopping existing behaviour, read why it exists
+   (the issue or history that introduced it) and test its original intended
+   case alongside the new failure case.
 5. During iteration, run the affected test files. For each regression test the
    change adds, show it fails with the fix removed or reverted and passes with
    it, using the project's documented method for a temporary copy of the
