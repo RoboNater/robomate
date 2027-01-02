@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,8 @@ class WorkerReader(common.HubReader):
         super().__init__(url, token_file)
         self.agent = agent
 
-    def call(self, method: str) -> dict[str, Any]:
-        result = super().call(method)
+    def call(self, method: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        result = super().call(method, params)
         if method == "hub.status":
             agents = result.get("agents")
             if not isinstance(agents, list):

@@ -55,12 +55,15 @@ DEFAULT_WARN_SERIES_RESETS = 3
 DEFAULT_MAX_SERIES_RESETS = 6
 #: A run that exits non-zero within ``DEFAULT_FAST_EXIT_MAX_S`` with no
 #: hub-visible progress is a fast exit (#1043). Warn after
-#: ``DEFAULT_WARN_FAST_EXITS`` in a row and stop after
-#: ``DEFAULT_MAX_FAST_EXITS``; a clean exit, a slower run, or hub-visible
-#: progress clears the count.
+#: ``DEFAULT_WARN_FAST_EXITS`` in a row and, when enabled, stop after
+#: ``DEFAULT_MAX_FAST_EXITS``; 0 (the default) keeps retrying within the
+#: existing backoff and resume time budget (#1160). A clean exit, a slower
+#: run, or hub-visible progress clears the count and any operator notice.
 DEFAULT_FAST_EXIT_MAX_S = 30.0
 DEFAULT_WARN_FAST_EXITS = 2
-DEFAULT_MAX_FAST_EXITS = 4
+DEFAULT_MAX_FAST_EXITS = 0
+#: The hub notice kind the launcher raises and clears for a fast-exit loop.
+FAST_EXIT_NOTICE_KIND = "fast_exit"
 DEFAULT_READ_RETRIES = 5
 #: ``workspace_setup``'s sentinel: prepare a uv project, do nothing elsewhere (#603).
 WORKSPACE_SETUP_AUTO = "auto"
@@ -586,12 +589,16 @@ class HubReader:
         self.last_workflow: dict[str, Any] | None = None
         #: The open tasks the last successful read named (#1043 fingerprint).
         self.last_tasks: list[dict[str, Any]] = []
+        #: Active operator notices the last status read named (#1160).
+        self.last_notices: list[dict[str, Any]] = []
 
-    def call(self, method: str) -> dict[str, Any]:
+    def call(self, method: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         token = self.token_file.read_text(encoding="utf-8").strip()
         request = urllib.request.Request(
             f"{self.url}/rpc",
-            data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}).encode(),
+            data=json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": method, "params": dict(params or {})}
+            ).encode(),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=HUB_TIMEOUT_S) as response:
@@ -617,6 +624,10 @@ class HubReader:
         tasks = status.get("tasks")
         self.last_tasks = (
             [t for t in tasks if isinstance(t, dict)] if isinstance(tasks, list) else []
+        )
+        notices = status.get("operator_notices")
+        self.last_notices = (
+            [n for n in notices if isinstance(n, dict)] if isinstance(notices, list) else []
         )
         workflow = status.get("workflow")
         if workflow is None:
@@ -681,6 +692,7 @@ class Launcher:
         self.last_harness_output: str | None = None
         """The last relayed harness output line, cleaned (#1069)."""
         self.stop_noted = False
+        self.fast_exit_notice_active = False
 
     def resume_name(self) -> str:
         raise NotImplementedError
@@ -855,6 +867,79 @@ class Launcher:
             sort_keys=True,
             default=str,
         )
+
+    def hub_has_fast_exit_notice(self) -> bool:
+        """Whether the last hub status read named an active fast-exit notice here."""
+
+        return any(
+            isinstance(notice, dict)
+            and notice.get("agent") == self.agent
+            and notice.get("kind") == FAST_EXIT_NOTICE_KIND
+            and notice.get("workflow_id", self.workflow_id) == self.workflow_id
+            for notice in self.reader.last_notices
+        )
+
+    def raise_fast_exit_notice(self, exit_code: int, attempts: int, next_retry_at: str) -> None:
+        """Raise or update the one hub operator notice for a fast-exit loop (#1160)."""
+
+        if self.workflow_id is None:
+            return
+        reason = self.harness_reason(exit_code)
+        params = {
+            "workflow_id": self.workflow_id,
+            "agent": self.agent,
+            "kind": FAST_EXIT_NOTICE_KIND,
+            "exit_code": exit_code,
+            "last_harness_error": reason,
+            "attempts": attempts,
+            "next_retry_at": next_retry_at,
+        }
+        try:
+            self.reader.call("hub.raise_operator_notice", params)
+        except (OSError, urllib.error.URLError, ValueError) as exc:
+            self.log("fast_exit_notice_failed", error=type(exc).__name__)
+            say(f"could not raise the fast-exit operator notice on the hub: {exc}")
+            return
+        self.fast_exit_notice_active = True
+        self.log(
+            "fast_exit_notice",
+            exit_code=exit_code,
+            attempts=attempts,
+            next_retry_at=next_retry_at,
+            last_harness_error=reason,
+        )
+
+    def clear_fast_exit_notice_if_present(self) -> None:
+        """Clear this agent's active fast-exit notice on recovery or a terminal run."""
+
+        if self.workflow_id is None:
+            return
+        if not (self.fast_exit_notice_active or self.hub_has_fast_exit_notice()):
+            return
+        params = {
+            "workflow_id": self.workflow_id,
+            "agent": self.agent,
+            "kind": FAST_EXIT_NOTICE_KIND,
+        }
+        try:
+            result = self.reader.call("hub.clear_operator_notice", params)
+        except (OSError, urllib.error.URLError, ValueError) as exc:
+            self.log("fast_exit_notice_clear_failed", error=type(exc).__name__)
+            return
+        self.fast_exit_notice_active = False
+        self.reader.last_notices = [
+            notice
+            for notice in self.reader.last_notices
+            if not (
+                isinstance(notice, dict)
+                and notice.get("agent") == self.agent
+                and notice.get("kind") == FAST_EXIT_NOTICE_KIND
+                and notice.get("workflow_id", self.workflow_id) == self.workflow_id
+            )
+        ]
+        if isinstance(result, dict) and result.get("cleared"):
+            self.log("fast_exit_recovered")
+            say("the fast-exit loop recovered; cleared the operator notice")
 
     def sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -1514,7 +1599,9 @@ class Launcher:
             )
             if self.interrupted:
                 raise Stop(EXIT_INTERRUPTED, "interrupted", "interrupted")
-            if self.resumable(exit_code, resumes) == "done":
+            outcome = self.resumable(exit_code, resumes)
+            if outcome == "done":
+                self.clear_fast_exit_notice_if_present()
                 return EXIT_DONE
             long_run = run_duration >= self.args.resume_series_reset_s
             if long_run and exit_code != 0:
@@ -1595,15 +1682,17 @@ class Launcher:
                 getattr(self.args, "warn_fast_exits", DEFAULT_WARN_FAST_EXITS) or 0
             )
             max_fast_exits = int(getattr(self.args, "max_fast_exits", DEFAULT_MAX_FAST_EXITS) or 0)
-            if (
+            fast_exit = (
                 exit_code != 0
                 and fast_exit_max_s > 0
                 and run_duration < fast_exit_max_s
                 and self.hub_progress_fingerprint() == progress_before
-            ):
+            )
+            if fast_exit:
                 consecutive_fast_exits += 1
             else:
                 consecutive_fast_exits = 0
+                self.clear_fast_exit_notice_if_present()
             if max_fast_exits and consecutive_fast_exits >= max_fast_exits:
                 self.log(
                     "fast_exit_cap",
@@ -1700,6 +1789,8 @@ class Launcher:
             resumes += 1
             failures_in_series += 1
             attempt_at = retry_at_iso(delay)
+            if warn_fast_exits and consecutive_fast_exits >= warn_fast_exits:
+                self.raise_fast_exit_notice(exit_code, consecutive_fast_exits, attempt_at)
             self.log(
                 "wait",
                 resumes=resumes,
@@ -1721,6 +1812,7 @@ class Launcher:
             # The workflow may have been paused or finished during the delay,
             # or the hub replaced: decide again just before launching.
             if self.resumable(exit_code, resumes - 1) == "done":
+                self.clear_fast_exit_notice_if_present()
                 return EXIT_DONE
             assert self.conversation is not None
             launch = resume_launch(self.harness, self.base, self.conversation, self.continue_prompt)

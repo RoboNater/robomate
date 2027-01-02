@@ -464,6 +464,9 @@ def test_starting_requires_the_run_inputs_and_refuses_unsafe_ones(tmp_path: Path
         (["--forge", "bitbucket"], "forge must be"),
         (["--max-resumes", "-2"], "max_resumes"),
         (["--resume-delay-s", "-1"], "resume_delay_s"),
+        (["--warn-fast-exits", "-1"], "warn_fast_exits"),
+        (["--max-fast-exits", "-1"], "max_fast_exits"),
+        (["--warn-fast-exits", "5", "--max-fast-exits", "5"], "warn_fast_exits"),
         (["--pytest-workers", "-1"], "pytest_workers"),
     ],
 )
@@ -897,6 +900,27 @@ def test_each_agent_starts_headless_with_its_harness_model_effort_and_bounds(
             run.logs_dir / f"{agent}.log"
         )
         assert run.logs_dir.is_dir()
+
+
+def test_fast_exit_toml_keys_reach_the_launcher(tmp_path: Path) -> None:
+    """#1160: warn_fast_exits and max_fast_exits load from run TOML and reach the launcher."""
+
+    config = write(tmp_path / "run.toml", "warn_fast_exits = 3\nmax_fast_exits = 7\n")
+    values, policy = settings("--config", str(config))
+    assert values["warn_fast_exits"] == 3
+    assert values["max_fast_exits"] == 7
+    run_dir = Path(values["run_dir"])
+    run = START.Run(values, policy, run_dir, run_dir / "run", "run")
+    run.versions = {"claude-code": "2.1.999", "codex": "0.999.0"}
+    words = START.launch_words(run, "bob", interactive=False)
+    assert words[words.index("--warn-fast-exits") + 1] == "3"
+    assert words[words.index("--max-fast-exits") + 1] == "7"
+
+    defaults, _ = settings()
+    assert defaults["warn_fast_exits"] == START.launcher_defaults.DEFAULT_WARN_FAST_EXITS == 2
+    assert defaults["max_fast_exits"] == START.launcher_defaults.DEFAULT_MAX_FAST_EXITS == 0
+    overridden, _ = settings("--warn-fast-exits", "4", "--max-fast-exits", "9")
+    assert overridden["warn_fast_exits"] == 4 and overridden["max_fast_exits"] == 9
 
 
 def test_workspace_setup_defaults_to_auto_and_none_disables(tmp_path: Path) -> None:

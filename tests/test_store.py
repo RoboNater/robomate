@@ -3577,6 +3577,67 @@ def test_source_event_attribution_rejects_other_run_and_recorded(store: HubStore
         store.assign_task("bob", "implementer", "Build", "Do work", source_event_id=recorded.id)
 
 
+def test_operator_notice_upserts_one_and_clears_without_touching_workflow(
+    store: HubStore,
+) -> None:
+    """#1160: warning notices update one row, stay off the workflow, and clear."""
+
+    workflow_id = store.get_state()["workflow"]["id"]
+    first = store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="You've hit your session limit",
+        attempts=2,
+        next_retry_at="2026-09-11T12:30:00+00:00",
+    )
+    assert first["agent"] == "bob" and first["exit_code"] == 1
+    assert first["last_harness_error"] == "You've hit your session limit"
+    assert first["attempts"] == 2 and first["next_retry_at"] == "2026-09-11T12:30:00+00:00"
+    assert store.get_state()["workflow"]["status"] == "active"
+    assert store.open_operator_questions() == []
+    summary = store.status_summary()
+    assert summary["workflow"]["status"] == "active"
+    assert [notice["id"] for notice in summary["operator_notices"]] == [first["id"]]
+    assert [notice["id"] for notice in store.open_operator_notices()] == [first["id"]]
+
+    updated = store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="still limited",
+        attempts=3,
+        next_retry_at="2026-09-11T12:35:00+00:00",
+    )
+    assert updated["id"] == first["id"] and updated["attempts"] == 3
+    assert updated["last_harness_error"] == "still limited"
+    assert len(store.status_summary()["operator_notices"]) == 1
+
+    cleared = store.clear_operator_notice(workflow_id, "bob", "fast_exit")
+    assert cleared["cleared"] is True and cleared["notice_ids"] == [first["id"]]
+    assert store.status_summary()["operator_notices"] == []
+    assert store.get_state()["workflow"]["status"] == "active"
+    assert store.clear_operator_notice(workflow_id, "bob", "fast_exit")["cleared"] is False
+
+
+def test_operator_notice_refuses_a_non_live_workflow(store: HubStore) -> None:
+    workflow_id = store.get_state()["workflow"]["id"]
+    with database(store.path) as connection:
+        connection.execute("UPDATE workflow SET status = 'done' WHERE id = ?", (workflow_id,))
+    with pytest.raises(ConflictError, match="is not live"):
+        store.raise_operator_notice(
+            workflow_id,
+            "bob",
+            "fast_exit",
+            exit_code=1,
+            last_harness_error="limit",
+            attempts=2,
+            next_retry_at="2026-09-11T12:30:00+00:00",
+        )
+
+
 def test_agent_released_record_from_release_agent(store: HubStore) -> None:
     """Exactly one run-attributed recorded row per changed agent; none twice."""
 

@@ -859,15 +859,23 @@ policy model before anything starts. Rules that compare two fields, such as
 `stall_action_after_min` above `stall_after_min`, are left to `submit`, because
 a layer may set the other field. The launcher's resume bounds are top-level
 keys: `max_resumes` (-1, the default, is unlimited), `resume_delay_s`,
-`resume_max_delay_s`, `resume_total_s` and `resume_series_reset_s`. The #169
+`resume_max_delay_s`, `resume_total_s`, `resume_series_reset_s`, and the
+fast-exit warning and cap `warn_fast_exits` (default 2) and `max_fast_exits`
+(default 0, opt-in). The #169
 warning and cap keep their defaults (3 and 6 consecutive long failing runs); to
 change them, add `--warn-series-resets` or `--max-series-resets` on the launcher command line (0 disables either).
-The fast-exit warning and cap (#1043) likewise keep their defaults (warn after
-2 and stop after 4 consecutive runs that exit non-zero in under
-`--fast-exit-max-s`, 30 s by default, with no hub-visible progress; the launcher
-then exits 9 and resumes nothing until an operator resumes it by hand); to
-change them, add `--warn-fast-exits` or `--max-fast-exits` on the launcher
-command line (0 disables either).
+The fast-exit warning (#1043/#1160) fires after `warn_fast_exits` consecutive
+runs that exit non-zero in under `--fast-exit-max-s`, 30 s by default, with no
+hub-visible progress. The default has no cap: the launcher keeps retrying with
+its backoff and `resume_total_s` budget, so a model session limit that resets
+within the budget recovers automatically. After the warning threshold it
+raises one operator notice on the hub, visible in `robomate status` and
+`robomate inbox` with the agent, exit code, last harness error, attempts and
+next retry time; the workflow stays active, and recovery clears the notice.
+Setting `max_fast_exits` (or `--max-fast-exits`) above 0 opts into the cap:
+after that many consecutive fast exits with no hub-visible progress the
+launcher exits 9 and resumes nothing until an operator resumes it by hand.
+0 disables the warning or cap.
 
 The hub collects agent retrospectives before release and exports them to
 `<state>/runs/<run_id>/closeout/`. The command prints that path. Put per-run
@@ -1146,9 +1154,15 @@ uv run --project /absolute/path/to/robomate robomate answer 4 --option 2
 
 `inbox` lists each open question with its id, when it was asked, the asking
 actor, the question, and any numbered options (`--json` prints the same list as
-JSON). `answer` takes either the answer text, quoted, or `--option N` to send
+JSON, or `{"questions": ..., "notices": ...}` when operator notices are
+active). `answer` takes either the answer text, quoted, or `--option N` to send
 option N's text, and prints `Answered question <id>: <answer>`. The commands are
 the same in PowerShell; quote the answer with `"..."` or `'...'`.
+
+`robomate status` and `robomate inbox` also show active launcher operator
+notices, such as a fast-exit loop warning, with the agent, exit code, last
+harness error, attempts and next retry time. A notice never pauses or escalates
+the workflow, and it clears when the agent recovers.
 
 A question takes one answer: a second `answer` to it is refused, because Alice
 may already have acted on the first. Answering sends `hub.answer` with the operator token `robomate

@@ -507,7 +507,74 @@ class RpcDispatcher:
             params = payload.get("params", {})
             if not isinstance(params, dict) or params:
                 raise RpcError(INVALID_PARAMS, "hub.questions takes no params")
-            return {"questions": self.ops.store.open_operator_questions()}
+            questions: dict[str, Any] = {"questions": self.ops.store.open_operator_questions()}
+            notices = self.ops.store.open_operator_notices()
+            if notices:
+                questions["notices"] = notices
+            return questions
+        # Launcher notices (#1160): bearer-only so a launcher can raise and
+        # clear one without owning an orchestrator session. They display in
+        # status and inbox and never change workflow state.
+        if method == "hub.raise_operator_notice":
+            params = payload.get("params")
+            required = {
+                "workflow_id",
+                "agent",
+                "kind",
+                "exit_code",
+                "attempts",
+                "next_retry_at",
+            }
+            if (
+                not isinstance(params, dict)
+                or not required <= params.keys()
+                or params.keys() - (required | {"last_harness_error"})
+                or any(
+                    not isinstance(params[key], str)
+                    for key in ("workflow_id", "agent", "kind", "next_retry_at")
+                )
+                or any(type(params[key]) is not int for key in ("exit_code", "attempts"))
+                or (
+                    params.get("last_harness_error") is not None
+                    and not isinstance(params.get("last_harness_error"), str)
+                )
+            ):
+                raise RpcError(
+                    INVALID_PARAMS,
+                    "hub.raise_operator_notice takes workflow_id, agent, kind, exit_code,"
+                    " last_harness_error, attempts and next_retry_at",
+                )
+            try:
+                agent = validate_agent_name(params["agent"])
+            except ValueError as exc:
+                raise RpcError(INVALID_PARAMS, str(exc)) from exc
+            return self.ops.store.raise_operator_notice(
+                params["workflow_id"],
+                agent,
+                params["kind"],
+                exit_code=params["exit_code"],
+                last_harness_error=params.get("last_harness_error"),
+                attempts=params["attempts"],
+                next_retry_at=params["next_retry_at"],
+            )
+        if method == "hub.clear_operator_notice":
+            params = payload.get("params")
+            if (
+                not isinstance(params, dict)
+                or set(params) != {"workflow_id", "agent", "kind"}
+                or any(not isinstance(params[key], str) for key in ("workflow_id", "agent", "kind"))
+            ):
+                raise RpcError(
+                    INVALID_PARAMS,
+                    "hub.clear_operator_notice takes workflow_id, agent and kind",
+                )
+            try:
+                agent = validate_agent_name(params["agent"])
+            except ValueError as exc:
+                raise RpcError(INVALID_PARAMS, str(exc)) from exc
+            return self.ops.store.clear_operator_notice(
+                params["workflow_id"], agent, params["kind"]
+            )
         if method == "hub.operator_answer":
             params = payload.get("params")
             question_id = params.get("question_id") if isinstance(params, dict) else None

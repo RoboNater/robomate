@@ -24,6 +24,7 @@ from agent_hub_common import (
 )
 from agent_hub_common.startup import stage
 
+# v41 is #1160's operator_notice table for launcher fast-exit warnings.
 # v40 adds join_grant and grant_session tables, agent.join_route,
 # agent.start_from, task.start_from, and widens agent.workspace_kind for
 # 'adopted' (#809).
@@ -68,7 +69,7 @@ from agent_hub_common.startup import stage
 # `uv run python dev/dump-schema.py` writes tests/fixtures/schema_v<N>.sql,
 # which is what the migration tests replay instead of a fixture written from
 # memory (#54).
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 
 class DatabaseVersionError(RuntimeError):
@@ -383,6 +384,19 @@ CREATE TABLE IF NOT EXISTS stall_episode (
     FOREIGN KEY (workflow_id) REFERENCES workflow(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS operator_notice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL,
+    cleared TEXT,
+    cleared_reason TEXT,
+    FOREIGN KEY (workflow_id) REFERENCES workflow(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS closeout_collection (
     workflow_id TEXT PRIMARY KEY REFERENCES workflow(id) ON DELETE CASCADE,
     requested_at TEXT NOT NULL,
@@ -455,6 +469,8 @@ CREATE INDEX IF NOT EXISTS idx_decision_workflow ON decision(workflow_id);
 CREATE INDEX IF NOT EXISTS idx_call_log_actor ON call_log(actor, tool);
 CREATE INDEX IF NOT EXISTS idx_call_log_workflow_started ON call_log(workflow_id, started);
 CREATE INDEX IF NOT EXISTS idx_stall_episode_open ON stall_episode(cleared, role, actor);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_operator_notice_active
+    ON operator_notice(workflow_id, agent, kind) WHERE cleared IS NULL;
 CREATE INDEX IF NOT EXISTS idx_join_grant_agent ON join_grant(agent_name, created_at);
 CREATE INDEX IF NOT EXISTS idx_join_grant_active ON join_grant(redeemed_at, revoked_at, expires_at);
 """
@@ -557,6 +573,7 @@ def initialize_database(path: Path, state_dir: Path | None = None) -> None:
         _migrate_operator_question(connection)
         _migrate_question_resumed_by(connection)
         _migrate_stall_episode(connection)
+        _migrate_operator_notice(connection)
         if "escalation_question_id" not in _columns(connection, "stall_episode"):
             connection.execute(
                 "ALTER TABLE stall_episode ADD COLUMN escalation_question_id INTEGER"
@@ -1123,6 +1140,19 @@ def _migrate_stall_episode(connection: sqlite3.Connection) -> None:
     connection.execute(_canonical_tables()["stall_episode"])
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_stall_episode_open ON stall_episode(cleared, role, actor)"
+    )
+
+
+def _migrate_operator_notice(connection: sqlite3.Connection) -> None:
+    """Add the operator notices table (#1160, v41).
+
+    No notice existed before v41, so the table starts empty.
+    """
+
+    connection.execute(_canonical_tables()["operator_notice"])
+    connection.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_operator_notice_active"
+        " ON operator_notice(workflow_id, agent, kind) WHERE cleared IS NULL"
     )
 
 

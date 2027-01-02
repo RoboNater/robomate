@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1887,6 +1887,11 @@ def _headline_lines(
     else:
         # Absent from a hub older than #130, which may still be running.
         lines.append(_status_field("Questions", "not reported by this hub"))
+    notices = status.get("operator_notices")
+    if isinstance(notices, list):
+        for notice in notices:
+            if isinstance(notice, dict):
+                lines.append(_status_field("Notice", _notice_line(notice)))
     if not project_run:
         # An older hub that predates the #653 projection.
         lines.append(_status_field("Step", "not reported by this hub"))
@@ -2134,9 +2139,12 @@ def _status(
         status, activity=activity, live=live_reading, live_error=live_error
     ):
         print(line)
-    if inbox and questions:
-        endpoint_questions = _open_questions(url, endpoint.token)
-        for line in _inbox_lines(endpoint_questions):
+    status_notices = status.get("operator_notices")
+    if not isinstance(status_notices, list):
+        status_notices = []
+    if inbox and (questions or status_notices):
+        endpoint_questions = _open_questions(url, endpoint.token) if questions else []
+        for line in _inbox_lines(endpoint_questions, status_notices):
             print(line)
     if brief:
         return
@@ -2318,10 +2326,21 @@ def _printable(text: str) -> str:
 
 
 def _open_questions(url: str, token: str) -> list[dict[str, Any]]:
-    questions = _rpc(url, token, "hub.questions").get("questions")
+    questions = _inbox_contents(url, token)[0]
+    return questions
+
+
+def _inbox_contents(url: str, token: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    result = _rpc(url, token, "hub.questions")
+    questions = result.get("questions")
     if not isinstance(questions, list):
         raise RuntimeError("invalid hub.questions response")
-    return questions
+    notices = result.get("notices", [])
+    if notices is None:
+        notices = []
+    if not isinstance(notices, list) or any(not isinstance(notice, dict) for notice in notices):
+        raise RuntimeError("invalid hub.questions response")
+    return questions, notices
 
 
 def _worker_return_notice(question: dict[str, Any]) -> str | None:
@@ -2331,13 +2350,38 @@ def _worker_return_notice(question: dict[str, Any]) -> str | None:
     return None
 
 
-def _inbox_lines(questions: list[dict[str, Any]]) -> list[str]:
-    """Render open questions exactly as `robomate inbox` does."""
+def _notice_line(notice: dict[str, Any]) -> str:
+    """One operator notice with its agent, exit code, error, attempts and retry (#1160)."""
 
-    if not questions:
-        return ["No open questions."]
-    now = datetime.now(UTC)
+    agent = _printable(str(notice.get("agent") or "-"))
+    kind = notice.get("kind")
+    label = "fast-exit loop" if kind == "fast_exit" else _printable(str(kind or "notice"))
+    error = notice.get("last_harness_error")
+    error_text = (
+        _printable(error) if isinstance(error, str) and error else "(no harness error captured)"
+    )
+    return (
+        f"{agent} {label} — exit code {notice.get('exit_code', '-')}, "
+        f"attempts {notice.get('attempts', '-')}, "
+        f"next retry at {_printable(str(notice.get('next_retry_at') or '-'))}, "
+        f"last harness error: {error_text}"
+    )
+
+
+def _inbox_lines(
+    questions: list[dict[str, Any]], notices: Sequence[dict[str, Any]] = ()
+) -> list[str]:
+    """Render open questions and operator notices as `robomate inbox` does."""
+
     lines: list[str] = []
+    if notices:
+        lines.append("Operator notices:")
+        for item in notices:
+            lines.append(f"  Notice: {_notice_line(item)}")
+    if not questions:
+        lines.append("No open questions.")
+        return lines
+    now = datetime.now(UTC)
     for question in questions:
         asked = datetime.fromisoformat(question["asked"])
         lines.append(
@@ -2552,11 +2596,14 @@ def _inbox(as_json: bool, selector: str | None) -> None:
 
     escape_unencodable_output()
     endpoint, _ = _connect(selector)
-    questions = _open_questions(endpoint.url, endpoint.token)
+    questions, notices = _inbox_contents(endpoint.url, endpoint.token)
     if as_json:
-        print(json.dumps(questions))
+        if notices:
+            print(json.dumps({"questions": questions, "notices": notices}))
+        else:
+            print(json.dumps(questions))
         return
-    for line in _inbox_lines(questions):
+    for line in _inbox_lines(questions, notices):
         print(line)
 
 
