@@ -9,6 +9,16 @@ Use your judgment for dispositions; the hub checks coverage, not truth. Call
 returns the full guide when the earlier copy is no longer in your context
 (for example after compaction).
 
+Before listing a finding as outstanding or resolved in any field of the
+`CloseoutResult` — `items`, `summary`, a step's `note`, or `blocker` — check its
+state in the hub's `closeout_context` and report that state, not your memory of
+the review: `pending_findings` lists what is still pending, so a finding absent
+from it is not pending. If an item concerns the PR/MR description (for example a
+stale Validation line or summary), re-read the description from the forge with
+your forge appendix's change-request description read (for example
+`gh pr view <pr_url> --json body`) before restating it, and give the time of the
+read.
+
 For every pending finding, submit exactly one item with its finding ID as
 `source`, a summary and one action: `issue`, `nit` or `none`. File substantial
 follow-ups with the configured label and reference the PR/MR and finding ID;

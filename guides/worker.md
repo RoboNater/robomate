@@ -54,7 +54,13 @@ owns orchestration; you own only the task currently assigned to you.
    unverified, never absent or deleted. Do not discard stderr when relying on
    an exit code. If a forge-state claim cannot be verified live, mark it
    unverified where you make it and do not assert it as fact, and report what
-   that read shows, with the time of the read. Include `summary`,
+   that read shows, with the time of the read. Before listing a finding as
+   outstanding or resolved in `outstanding_items`, check its state in the hub's
+   `closeout_context` and report that state, not your memory of the review. If
+   an item concerns the PR/MR description, re-read the description with your
+   forge appendix's change-request description read (for example
+   `gh pr view <pr_url> --json body`) before restating it, and give the time of
+   the read. Include `summary`,
    `outstanding_items` (each needs summary and HTTPS issue/comment URL or
    reason, optional finding_id), `lessons`, and `claims` (text, verification
    verified/unverified, evidence

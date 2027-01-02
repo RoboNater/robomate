@@ -42,6 +42,12 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   issue has been filed, its state, or its URL, use the issue-state read below.
   Verify at write time, never infer from a remembered guide rule, and record
   the read and the time of the read where the claim is made.
+- **Read a change request's description** (closeout report):
+  ```sh
+  gh pr view <number> --json body
+  ```
+  Use this read before a report restates the description (for example a stale
+  Validation line or summary), and give the time of the read.
 - **Create pull request** (implementer):
   ```sh
   gh pr create --head <branch> --base <base_branch> --title "..." --body-file <file>

@@ -31,7 +31,9 @@ been filed, its state, or its URL, read it with
 `gh issue view <number> --json state,url,title`. Verify at write time, never
 infer from a remembered guide rule or an earlier read, and record the read
 and the time of the read where the claim is made; a claim that cannot be
-verified live is reported unverified, not as fact.
+verified live is reported unverified, not as fact. Before a report restates the
+change request's description (for example a stale Validation line or summary),
+re-read it with `gh pr view <pr_url> --json body` and give the time of the read.
 
 When the final merge gate invariant holds, checkpoint the event/action and run:
 

@@ -98,7 +98,10 @@ class OrchestratorTools:
         Outstanding items need URL or reason; verified claims need evidence.
         Forge-state claims (change-request state, remote-branch existence,
         follow-up issue existence/URLs) are verified live at write time with
-        the method and time recorded where the claim is made.
+        the method and time recorded where the claim is made. Findings listed
+        as outstanding or resolved must match the hub's closeout context, not
+        memory of the review; re-read a PR/MR description before restating it,
+        with the time of the read.
         Omit credentials/transcripts. One immutable report per author, 32 KiB;
         identical retries return the receipt. Caller determines author.
         """

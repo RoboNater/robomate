@@ -148,6 +148,13 @@ async def test_isolated_collection_scenario(
                 "absence, or unverified when the lookup fails",
                 "a failed lookup is unverified, never absent or deleted",
                 "Do not discard stderr when relying on an exit code",
+                "Before listing a finding as outstanding or resolved",
+                "check its state in the hub's closeout context",
+                "report that state, not your memory of the review",
+                "If an item concerns the PR/MR description",
+                "re-read the description",
+                "gh pr view <pr_url> --json body",
+                "give the time of the read",
             ):
                 assert fragment in delivery["instructions"], fragment
             assert (

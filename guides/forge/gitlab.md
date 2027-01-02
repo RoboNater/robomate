@@ -55,6 +55,13 @@ both POSIX shells and PowerShell.
   issue has been filed, its state, or its URL, use the issue-state read below.
   Verify at write time, never infer from a remembered guide rule, and record
   the read and the time of the read where the claim is made.
+- **Read a change request's description** (closeout report):
+  ```sh
+  glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>
+  ```
+  Read `.description` from the response. Use this read before a report
+  restates the description (for example a stale Validation line or summary),
+  and give the time of the read.
 - **Create merge request** (implementer; `glab mr create --help` on the
   minimum 1.36.0 has no description-from-file flag, which was added in
   1.131.0, so create through the REST API with the same `@file` form the
