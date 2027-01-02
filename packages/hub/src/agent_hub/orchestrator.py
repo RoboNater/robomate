@@ -76,17 +76,27 @@ REVIEW_STEERING_WARNING = (
 # wait ("do not wait for CI") and the guide's neutral wording ("Submit with
 # CI pending; the reviewer confirms CI evidence.") do not warn.
 # #1168: a CI-REPAIR assignment has to name the failed check it is to
-# diagnose, so a non-wait match that describes a failed check ("Check the
+# diagnose, so a `check` match that describes a failed check ("Check the
 # failed windows CI step...") does not warn, and a bare noun label such as
 # "CI failure evidence: run 123..." is not steering on its own: the
 # CI-evidence pattern is governed by a confirm/provide/return-style verb.
-# A wait match always warns on its own terms ("Fix the failure, then wait
+# Wait steering is evaluated in its own pass (#1168 r1-1), so an excluded
+# non-wait match that spans a later "wait for CI" cannot hide it, and a
+# wait match always warns on its own terms ("Fix the failure, then wait
 # for Windows CI"), failed wording notwithstanding.
-IMPLEMENTER_STEERING_RE = re.compile(
+_IMPLEMENTER_WAIT_RE = re.compile(
     r"\bwait(?:s|ing|ed)?\b[^.;:]{0,60}?\bCI\b"
-    r"|\bwait(?:s|ing|ed)?\b[^.;:]{0,60}?\bchecks?\b"
-    r"|\b(?:confirm|verify|check|provide|supply|return|report|bring)\w*\b[^.;:]{0,80}?\bCI\b"
-    r"|\b(?:confirm|verify|check|provide|supply|return|report|bring)\w*\b[^.;:]{0,80}?\bwindows\b[^.;:]{0,60}?\b(?:evidence|step|job|checks?|CI)\b",
+    r"|\bwait(?:s|ing|ed)?\b[^.;:]{0,60}?\bchecks?\b",
+    re.IGNORECASE,
+)
+_IMPLEMENTER_NONWAIT_RE = re.compile(
+    r"\b(?:confirm|verify|check|provide|supply|return|report|bring|include|attach)\w*\b[^.;:]{0,80}?\bCI\b"
+    r"|\b(?:confirm|verify|check|provide|supply|return|report|bring|include|attach)\w*\b[^.;:]{0,80}?\bwindows\b[^.;:]{0,60}?\b(?:evidence|step|job|checks?|CI)\b"
+    r"|\bsubmit\s+with\b[^.;:]{0,60}?\bCI\b[^.;:]{0,60}?\bevidence\b",
+    re.IGNORECASE,
+)
+IMPLEMENTER_STEERING_RE = re.compile(
+    _IMPLEMENTER_WAIT_RE.pattern + "|" + _IMPLEMENTER_NONWAIT_RE.pattern,
     re.IGNORECASE,
 )
 IMPLEMENTER_STEERING_WARNING = (
@@ -126,78 +136,102 @@ def review_steering_warning(role: str, instructions: str) -> str | None:
     return None
 
 
-def _words_before(text: str, pos: int) -> list[str]:
-    """Words in the same sub-clause before `pos`, lower-cased.
+def _clause_words_before(text: str, pos: int) -> list[str]:
+    """Words in the same clause before `pos`, lower-cased.
 
-    A sub-clause ends at a comma as well as at the `.`/`;`/`:`/newline
-    clause boundaries, so only wording aimed at the matched verb sits in
-    the returned words (#1168).
+    The clause ends at `.`/`;`/`:`/newline (commas stay inside it, so a
+    coordinated verb after a comma is in scope) (#1168 r1-3).
     """
 
-    start = max(
-        text.rfind(".", 0, pos),
-        text.rfind(";", 0, pos),
-        text.rfind(":", 0, pos),
-        text.rfind(",", 0, pos),
-        text.rfind("\n", 0, pos),
-    )
-    return [word.lower() for word in re.findall(r"[A-Za-z']+", text[start + 1 : pos])]
+    return [word.lower() for word in re.findall(r"[A-Za-z']+", _clause_before(text, pos))]
 
 
-def _negates_matched_verb(words: list[str]) -> bool:
-    """Whether `words` end by negating the verb that follows them (#1168).
+_NEGATION_ADVERBS = {"also", "even", "ever", "just", "normally", "really", "still"}
+_LIGHT_AFTER_NEGATION = {"to"}
 
-    Only a negation immediately governing that verb counts ("do not wait",
-    "no need to wait", "never confirm"): an unrelated "not" earlier in the
-    clause, negating something else, does not suppress the warning.
+
+def _negates_matched_verb(words: list[str], verb: str) -> bool:
+    """Whether a negation in `words` governs the matched verb (#1168).
+
+    The negation must reach this verb: directly ("do not wait", "never
+    confirm", "don't wait"), through a light verb ("not to wait", "do not
+    ever wait"), through "need to"/"have to" ("you don't need to wait",
+    "you do not have to wait"), through a coordinated verb ("do not poll
+    or wait", "do not wait for CI, or confirm CI results"), or through a
+    complement verb before a gerund ("do not block waiting"). A "then"
+    between the negation and this verb starts a new sequential
+    instruction outside the negation ("Do not change unrelated files,
+    then wait for Windows CI." still warns) (#1168 r1-1, r1-3).
     """
 
-    if not words:
-        return False
-    if words[-3:] in (["no", "need", "to"], ["not", "need", "to"], ["never", "need", "to"]):
-        return True
-    tail = words[:-1] if words[-1] == "ever" and len(words) > 1 else words
-    if len(tail) > 1 and tail[-1] == "to":
-        tail = tail[:-1]
-    return tail[-1] in {"not", "never"} or tail[-1].endswith("n't")
+    for index in range(len(words) - 1, -1, -1):
+        word = words[index]
+        is_no_need = word == "no" and words[index + 1 : index + 3] == ["need", "to"]
+        if word not in {"not", "never"} and not word.endswith("n't") and not is_no_need:
+            continue
+        middle = words[index + 1 :]
+        while middle and middle[0] in _NEGATION_ADVERBS:
+            middle = middle[1:]
+        if middle[:2] in (["need", "to"], ["have", "to"]):
+            middle = middle[2:]
+        while middle and middle[0] in _NEGATION_ADVERBS:
+            middle = middle[1:]
+        if "then" in middle:
+            continue
+        if not middle or all(token in _LIGHT_AFTER_NEGATION for token in middle):
+            return True
+        if middle[-1] in {"and", "or"} and len(middle) > 1 and not middle[0].endswith("ing"):
+            return True
+        if len(middle) == 1 and verb.endswith("ing"):
+            return True
+    return False
 
 
 def _reviewer_is_matched_subject(words: list[str]) -> bool:
     """Whether the reviewer is the subject of the verb after `words`.
 
-    "The reviewer confirms..." / "the reviewer will confirm..." assign the
-    confirmation elsewhere; a reviewer merely mentioned earlier in the
-    clause ("ask the reviewer, then confirm...") does not (#1168).
+    "The reviewer confirms...", "the reviewer will confirm...",
+    "the reviewer independently confirms...", "Reviewer charlie
+    confirms..." and "The reviewer, not you, confirms..." assign the
+    confirmation elsewhere, as does "the reviewer to confirm...". A
+    reviewer merely mentioned as the object of an earlier verb ("ask the
+    reviewer, then confirm...") does not (#1168 r1-6).
     """
 
     if "reviewer" not in words:
         return False
     index = len(words) - 1 - words[::-1].index("reviewer")
     after = words[index + 1 :]
-    auxiliaries = {
-        "also",
-        "are",
-        "can",
-        "is",
-        "may",
-        "must",
-        "now",
-        "shall",
-        "should",
-        "themselves",
-        "to",
-        "will",
-        "would",
+    if after == ["to"]:
+        return True
+    prefix = words[:index]
+    modifiers = {
+        "a",
+        "an",
+        "her",
+        "his",
+        "my",
+        "our",
+        "that",
+        "the",
+        "their",
+        "these",
+        "this",
+        "those",
+        "your",
+        *_NEGATION_ADVERBS,
     }
-    return len(after) <= 3 and all(word in auxiliaries for word in after)
+    return all(token in modifiers or token.endswith("'s") for token in prefix)
 
 
 def _describes_failed_check(match: re.Match[str], instructions: str) -> bool:
-    """Whether a non-wait match names a failed check to diagnose (#1168).
+    """Whether a `check` match names a failed check to diagnose (#1168).
 
     The failed/failure wording must sit in the matched span or in the
     next few words of the same sub-clause, tied to the named check: the
     matched "Check the failed windows CI..." or "check CI failure...".
+    Only `check` gets this exclusion: asking to confirm or verify that a
+    previously failed check now passes is the #1041 steering (#1168 r1-2).
     """
 
     rest = instructions[match.end() :]
@@ -211,25 +245,63 @@ def _describes_failed_check(match: re.Match[str], instructions: str) -> bool:
     return re.search(r"\b(?:failed|failure|failing)\b", window, re.IGNORECASE) is not None
 
 
+def _asks_for_passing_result(match: re.Match[str], instructions: str) -> bool:
+    """Whether the clause after `match` asks for a passing result (#1168 r1-2)."""
+
+    rest = instructions[match.end() :]
+    cut = len(rest)
+    for delimiter in ".;:\n":
+        index = rest.find(delimiter)
+        if index != -1:
+            cut = min(cut, index)
+    return (
+        re.search(
+            r"\b(?:passes|passing|pass|green|succeeded|succeeds|successful|successfully)\b",
+            rest[:cut],
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _matched_verb(match: re.Match[str]) -> str:
+    verb_match = re.match(r"[A-Za-z']+", match.group(0))
+    return verb_match.group(0).lower() if verb_match else ""
+
+
 def implementer_steering_warning(role: str, instructions: str) -> str | None:
     """The warning for an implementer assignment that steers toward CI, or None."""
 
     if role != "implementer":
         return None
-    for match in IMPLEMENTER_STEERING_RE.finditer(instructions):
-        words = _words_before(instructions, match.start())
-        # A negated wait is the prescribed wording, not steering, but the
-        # negation must govern this verb (#1168).
-        if _negates_matched_verb(words):
+    # Wait steering is evaluated independently first (#1168 r1-1): a
+    # non-wait match excluded below can span a later "wait", and must not
+    # hide it. A negated or reviewer-assigned wait is prescribed wording.
+    for match in _IMPLEMENTER_WAIT_RE.finditer(instructions):
+        words = _clause_words_before(instructions, match.start())
+        if _negates_matched_verb(words, _matched_verb(match)):
+            continue
+        if _reviewer_is_matched_subject(words):
+            continue
+        return IMPLEMENTER_STEERING_WARNING
+    for match in _IMPLEMENTER_NONWAIT_RE.finditer(instructions):
+        words = _clause_words_before(instructions, match.start())
+        verb = _matched_verb(match)
+        # A negated verb is the prescribed wording, not steering, but the
+        # negation must govern this verb (#1168 r1-3).
+        if _negates_matched_verb(words, verb):
             continue
         # "The reviewer confirms..." assigns the confirmation elsewhere.
         if _reviewer_is_matched_subject(words):
             continue
         # Naming the failed check to diagnose is a CI-REPAIR assignment's
-        # job, not steering; a wait instruction still warns (#1168).
-        verb_match = re.match(r"[A-Za-z']+", match.group(0))
-        verb = verb_match.group(0).lower() if verb_match else ""
-        if not verb.startswith("wait") and _describes_failed_check(match, instructions):
+        # job, not steering -- but only for `check`, and only when the
+        # text does not ask for a passing result (#1168 r1-2).
+        if (
+            verb.startswith("check")
+            and _describes_failed_check(match, instructions)
+            and not _asks_for_passing_result(match, instructions)
+        ):
             continue
         return IMPLEMENTER_STEERING_WARNING
     return None
