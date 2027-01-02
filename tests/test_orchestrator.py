@@ -511,7 +511,9 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "Provide Windows changed-test evidence with your result.",
         "Return CI evidence at the next head.",
         "Fix the failure, then wait for Windows CI",
+        "Wait for Windows CI after the failure clears, then submit.",
         "Do not change unrelated files, then wait for Windows CI.",
+        "Ask the reviewer, then confirm CI at the next head.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
