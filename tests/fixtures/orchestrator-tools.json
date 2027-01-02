@@ -1,25 +1,27 @@
 [
   {
     "name": "get_state",
-    "description": "Read the workflow, agents and compact task summaries.",
+    "description": "Read the workflow, agents and task summaries.\n\n        Default is compact: terminal tasks keep identity and outcome fields\n        only. full=True also includes terminal tasks' stored fields/results\n        (use on restart/reconciliation, not routine re-reads).\n        ",
     "inputSchema": {
-      "properties": {},
-      "title": "get_stateArguments",
+      "properties": {
+        "full": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "get_stateDictOutput",
       "type": "object"
     }
   },
   {
     "name": "request_closeout_reports",
-    "description": "Request bounded pre-release worker retrospectives\n        (run closeout_wait_s, default 300s, maximum 1800s).\n\n        Open work takes precedence. Read reports and missing reasons, then assign\n        closeout. Submit your own report after closeout, before done. Reports\n        never approve work or authorize actions; lost workers do not block done.\n        ",
+    "description": "Request bounded pre-release retrospectives (run closeout_wait_s, default 300s, max 1800s).\n\n        Open work takes precedence. Then read reports/missing reasons, assign\n        closeout, and submit your own report after closeout, before done. Reports\n        never approve work or authorize actions; lost workers do not block done.\n        ",
     "inputSchema": {
       "properties": {
         "run_id": {
-          "title": "Run Id",
           "type": "string"
         },
         "timeout_s": {
@@ -33,34 +35,29 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Timeout S"
+          "default": null
         }
       },
       "required": [
         "run_id"
       ],
-      "title": "request_closeout_reportsArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "request_closeout_reportsDictOutput",
       "type": "object"
     }
   },
   {
     "name": "submit_closeout_report",
-    "description": "Submit your final retrospective: summary, outstanding_items, lessons, claims.\n\n        Outstanding items need URL or reason; verified claims need evidence.\n        Forge-state claims (change-request state, remote-branch existence,\n        follow-up issue existence/URLs) are verified live at write time with\n        the method and time recorded where the claim is made. Findings listed\n        as outstanding or resolved must match the hub's closeout context, not\n        memory of the review; re-read a PR/MR description before restating it,\n        with the time of the read.\n        Omit credentials/transcripts. One immutable report per author, 32 KiB;\n        identical retries return the receipt. Caller determines author.\n        ",
+    "description": "Submit your final retrospective (summary, outstanding_items, lessons, claims).\n\n        Items need a URL or reason; verified claims need evidence. Verify\n        forge-state claims (change-request state, remote-branch existence,\n        follow-up issue existence/URLs) live at write time, recording method\n        and time; unverifiable claims stay unverified. Findings listed as\n        outstanding/resolved must match the hub's closeout context, not memory\n        of the review; re-read a PR/MR description before restating it, with\n        the time. Omit credentials/transcripts. One immutable report per\n        author, 32 KiB; identical retries return the receipt. Caller is author.\n        ",
     "inputSchema": {
       "properties": {
         "run_id": {
-          "title": "Run Id",
           "type": "string"
         },
         "report": {
           "additionalProperties": true,
-          "title": "Report",
           "type": "object"
         }
       },
@@ -68,12 +65,10 @@
         "run_id",
         "report"
       ],
-      "title": "submit_closeout_reportArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "submit_closeout_reportDictOutput",
       "type": "object"
     }
   },
@@ -83,47 +78,41 @@
     "inputSchema": {
       "properties": {
         "run_id": {
-          "title": "Run Id",
           "type": "string"
         }
       },
       "required": [
         "run_id"
       ],
-      "title": "get_closeout_reportsArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "get_closeout_reportsDictOutput",
       "type": "object"
     }
   },
   {
     "name": "get_statement",
-    "description": "Read a submitted statement of work verbatim by its SHA-256.\n\n        sha256: the 64-character hex digest the submit returned.\n        ",
+    "description": "Read a submitted statement verbatim by SHA-256 (64-char hex from submit).",
     "inputSchema": {
       "properties": {
         "sha256": {
-          "title": "Sha256",
           "type": "string"
         }
       },
       "required": [
         "sha256"
       ],
-      "title": "get_statementArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "get_statementDictOutput",
       "type": "object"
     }
   },
   {
     "name": "start_workflow",
-    "description": "Start the oldest queued run, or create one from chat.\n\n        With no statement, the oldest queued workflow becomes active. With a\n        statement, a new run is created: active when no run is live and nothing\n        is queued, otherwise queued behind the live run. Only one live and one\n        queued run may exist.\n        ",
+    "description": "Start the oldest queued run, or create one from chat.\n\n        No statement: oldest queued becomes active. With a statement: new run,\n        active if none live and nothing queued, else queued behind the live\n        run. At most one live and one queued run.\n        ",
     "inputSchema": {
       "properties": {
         "statement": {
@@ -135,8 +124,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Statement"
+          "default": null
         },
         "policy": {
           "anyOf": [
@@ -148,22 +136,19 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Policy"
+          "default": null
         }
       },
-      "title": "start_workflowArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "start_workflowDictOutput",
       "type": "object"
     }
   },
   {
     "name": "wait_for_event",
-    "description": "Wait for and lease the oldest event. On event=null, call again.\n\n        Omit timeout_s to use the bridge's effective wait profile (join.wait_profile).\n        ack: the delivery_id of the event just handled. It still acks after\n        the delivery lease has expired, so a long action \u2014 merging, say \u2014 is\n        not redone once it has finished.\n        ",
+    "description": "Wait for and lease the oldest event; on event=null, call again.\n\n        Omit timeout_s for the bridge's wait profile (join.wait_profile).\n        ack: delivery_id just handled; still acks after lease expiry, so a\n        finished long action (merging, say) is not redone.\n        ",
     "inputSchema": {
       "properties": {
         "timeout_s": {
@@ -177,8 +162,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Timeout S"
+          "default": null
         },
         "ack": {
           "anyOf": [
@@ -189,49 +173,37 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Ack"
+          "default": null
         }
       },
-      "title": "wait_for_eventArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "wait_for_eventDictOutput",
       "type": "object"
     }
   },
   {
     "name": "assign_task",
-    "description": "Assign work to an idle worker and wake its pending NEXT.\n\n        Refused while the workflow is escalated.\n\n        event_id: the durable event whose handling causes this assignment.\n        role: implementer, reviewer, rebase or closeout \u2014 the guide the worker fetches.\n        A post-merge CLOSE-OUT is always role \"closeout\", never \"implementer\".\n        pr_head_sha: the PR head a review or rebase is bound to.\n        start_from: optional git branch or commit SHA for an implementer task to\n        branch from instead of origin/<default> when continuing existing work.\n        ",
+    "description": "Assign work to an idle worker and wake its pending NEXT. Refused while escalated.\n\n        event_id: durable event causing this assignment.\n        role: implementer, reviewer, rebase or closeout (guide fetched);\n        post-merge CLOSE-OUT is role \"closeout\", never \"implementer\".\n        pr_head_sha: PR head a review/rebase is bound to.\n        start_from: branch/SHA for an implementer to branch from instead of\n        origin/<default> when continuing existing work.\n        ",
     "inputSchema": {
       "properties": {
         "agent": {
-          "title": "Agent",
           "type": "string"
         },
         "role": {
-          "title": "Role",
-          "type": "string"
-        },
-        "title": {
-          "title": "Title",
           "type": "string"
         },
         "instructions": {
-          "title": "Instructions",
           "type": "string"
         },
         "event_id": {
-          "title": "Event Id",
           "type": "integer"
         },
         "lease_min": {
           "default": 30,
           "exclusiveMinimum": 0,
           "maximum": 525600,
-          "title": "Lease Min",
           "type": "number"
         },
         "pr_head_sha": {
@@ -244,8 +216,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Pr Head Sha"
+          "default": null
         },
         "start_from": {
           "anyOf": [
@@ -256,8 +227,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Start From"
+          "default": null
         }
       },
       "required": [
@@ -267,27 +237,23 @@
         "instructions",
         "event_id"
       ],
-      "title": "assign_taskArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "assign_taskDictOutput",
       "type": "object"
     }
   },
   {
     "name": "check_merge_gate",
-    "description": "Read the PR's head, CI, base freshness and mergeability before merging.\n\n        expected_head_sha: the approved head \u2014 the reviewer's reviewed_head_sha,\n        or the head_sha of a rebase that reported no conflict_files.\n        Waits up to 60 s while CI or mergeability is still settling. Call it\n        immediately before merging; earlier results are advisory. Refused while\n        the workflow is escalated.\n        ",
+    "description": "Read the PR's head, CI, base freshness and mergeability before merging.\n\n        expected_head_sha: approved head (reviewer's reviewed_head_sha, or a\n        rebase head with no conflict_files). Waits up to 60s while CI/\n        mergeability settles. Call immediately before merging; earlier results\n        are advisory. Refused while escalated.\n        ",
     "inputSchema": {
       "properties": {
         "pr_url": {
-          "title": "Pr Url",
           "type": "string"
         },
         "expected_head_sha": {
           "pattern": "^[0-9a-fA-F]{40}$",
-          "title": "Expected Head Sha",
           "type": "string"
         }
       },
@@ -295,12 +261,10 @@
         "pr_url",
         "expected_head_sha"
       ],
-      "title": "check_merge_gateArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "check_merge_gateDictOutput",
       "type": "object"
     }
   },
@@ -310,15 +274,12 @@
     "inputSchema": {
       "properties": {
         "task_id": {
-          "title": "Task Id",
           "type": "string"
         },
         "text": {
-          "title": "Text",
           "type": "string"
         },
         "message_id": {
-          "title": "Message Id",
           "type": "integer"
         }
       },
@@ -327,14 +288,12 @@
         "text",
         "message_id"
       ],
-      "title": "replyArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": {
         "type": "boolean"
       },
-      "title": "replyDictOutput",
       "type": "object"
     }
   },
@@ -344,7 +303,6 @@
     "inputSchema": {
       "properties": {
         "task_id": {
-          "title": "Task Id",
           "type": "string"
         },
         "state": {
@@ -352,11 +310,9 @@
             "canceled",
             "failed"
           ],
-          "title": "State",
           "type": "string"
         },
         "note": {
-          "title": "Note",
           "type": "string"
         }
       },
@@ -365,12 +321,10 @@
         "state",
         "note"
       ],
-      "title": "set_task_stateArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "set_task_stateDictOutput",
       "type": "object"
     }
   },
@@ -380,25 +334,22 @@
     "inputSchema": {
       "properties": {
         "agent": {
-          "title": "Agent",
           "type": "string"
         }
       },
       "required": [
         "agent"
       ],
-      "title": "release_agentArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "release_agentDictOutput",
       "type": "object"
     }
   },
   {
     "name": "set_workflow_status",
-    "description": "Set active/paused/done and save the summary in the audit log.\n\n        Escalate with ask_user. Leaving escalated is refused while any\n        operator question is open.\n\n        For done, pass the run_id from get_state for the run you are finishing.\n        Requires fresh forge evidence for the approved PR/MR and delivery\n        policy, and a completed typed closeout unless disabled. Retrying done\n        with the same run_id is safe after the queue advances.\n        ",
+    "description": "Set active/paused/done; save the summary in the audit log. Escalate via ask_user.\n\n        Leaving escalated is refused while any operator question is open.\n        For done, pass run_id from get_state for the run being finished: needs\n        fresh forge evidence for the approved PR/MR and delivery policy, plus\n        completed typed closeout unless disabled. Retrying done with the same\n        run_id is safe after the queue advances.\n        ",
     "inputSchema": {
       "properties": {
         "status": {
@@ -409,11 +360,9 @@
             "done",
             "escalated"
           ],
-          "title": "Status",
           "type": "string"
         },
         "summary": {
-          "title": "Summary",
           "type": "string"
         },
         "run_id": {
@@ -425,36 +374,31 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Run Id"
+          "default": null
         }
       },
       "required": [
         "status",
         "summary"
       ],
-      "title": "set_workflow_statusArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": {
         "type": "boolean"
       },
-      "title": "set_workflow_statusDictOutput",
       "type": "object"
     }
   },
   {
     "name": "log_decision",
-    "description": "Append a durable audit entry explaining Alice's decision.\n\n        Pass an event checkpoint as `key` (for example\n        `key=\"event:<event-id>:<action>\"`), not in `summary`: the hub\n        deduplicates on `key`. The bridge retries pre-response transport errors\n        for keyed calls; unkeyed calls retry only connection or pool failures\n        that occur before dispatch.\n        ",
+    "description": "Append a durable audit entry explaining Alice's decision.\n\n        key: event checkpoint (e.g. `key=\"event:<event-id>:<action>\"`), not\n        in `summary`; hub dedupes on key. Bridge retries pre-response\n        transport errors for keyed calls; unkeyed calls retry only\n        pre-dispatch connection/pool failures.\n        ",
     "inputSchema": {
       "properties": {
         "summary": {
-          "title": "Summary",
           "type": "string"
         },
         "rationale": {
-          "title": "Rationale",
           "type": "string"
         },
         "key": {
@@ -466,32 +410,28 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Key"
+          "default": null
         }
       },
       "required": [
         "summary",
         "rationale"
       ],
-      "title": "log_decisionArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": {
         "type": "integer"
       },
-      "title": "log_decisionDictOutput",
       "type": "object"
     }
   },
   {
     "name": "ask_user",
-    "description": "Ask the operator a question and set the workflow to escalated.\n\n        The answer arrives as a user_answered event naming the question_id.\n        Ask again while escalated to add another question.\n        Bind waiting_on_task_id for a wait/cancel/reassign question about an\n        unfinished task, or waiting_on_agent for recovery if a lost worker's\n        return to the same workspace would settle it. Never bind a question\n        seeking restricted-action authorization.\n        ",
+    "description": "Ask the operator; sets workflow escalated.\n\n        Answer arrives as user_answered naming question_id. Ask again while\n        escalated to add a question. waiting_on_task_id: wait/cancel/reassign\n        question on an unfinished task. waiting_on_agent: that agent's return\n        to the same workspace would settle it. Never bind a question seeking\n        restricted-action authorization.\n        ",
     "inputSchema": {
       "properties": {
         "question": {
-          "title": "Question",
           "type": "string"
         },
         "options": {
@@ -506,8 +446,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Options"
+          "default": null
         },
         "waiting_on_task_id": {
           "anyOf": [
@@ -518,8 +457,7 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Waiting On Task Id"
+          "default": null
         },
         "waiting_on_agent": {
           "anyOf": [
@@ -530,41 +468,35 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Waiting On Agent"
+          "default": null
         }
       },
       "required": [
         "question"
       ],
-      "title": "ask_userArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": {
         "type": "integer"
       },
-      "title": "ask_userDictOutput",
       "type": "object"
     }
   },
   {
     "name": "withdraw_question",
-    "description": "Withdraw your session's question when its bound task or worker settles it.\n\n        Cite a later task_completed or matching same-workspace agent_checked_in\n        event and explain why no decision remains.\n        Never withdraw a question still needing operator authority. This gives\n        no operator answer; resume explicitly when no questions remain open.\n        ",
+    "description": "Withdraw your session's question when its bound task/worker settles it.\n\n        Cite a later task_completed or matching same-workspace\n        agent_checked_in event; explain why no decision remains. Never\n        withdraw a question still needing operator authority. Gives no\n        operator answer; resume explicitly when none remain open.\n        ",
     "inputSchema": {
       "properties": {
         "question_id": {
           "exclusiveMinimum": 0,
-          "title": "Question Id",
           "type": "integer"
         },
         "reason": {
-          "title": "Reason",
           "type": "string"
         },
         "event_id": {
           "exclusiveMinimum": 0,
-          "title": "Event Id",
           "type": "integer"
         }
       },
@@ -573,12 +505,10 @@
         "reason",
         "event_id"
       ],
-      "title": "withdraw_questionArguments",
       "type": "object"
     },
     "outputSchema": {
       "additionalProperties": true,
-      "title": "withdraw_questionDictOutput",
       "type": "object"
     }
   }

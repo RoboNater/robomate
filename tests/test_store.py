@@ -2986,7 +2986,8 @@ def test_pre_change_short_commits_still_read_back(store: HubStore) -> None:
     task = store.get_task(task_id)
     assert task is not None and task.result is not None
     assert task.result["commits"] == ["a29763c"]
-    state = store.get_state()
+    # Compact get_state drops stored result lists (#1059); full=True is verbatim.
+    state = store.get_state(full=True)
     assert state["tasks"][0]["result"]["commits"] == ["a29763c"]
 
 
@@ -3016,8 +3017,68 @@ def test_pre_change_duplicate_findings_still_read_back(store: HubStore) -> None:
     task = store.get_task(task_id)
     assert task is not None and task.result is not None
     assert task.result["blocking_findings"] == dup_result["blocking_findings"]
-    state = store.get_state()
+    # Compact get_state drops stored result lists (#1059); full=True is verbatim.
+    state = store.get_state(full=True)
     assert state["tasks"][0]["result"]["blocking_findings"] == dup_result["blocking_findings"]
+
+
+def test_get_state_compact_completed_tasks_match_full(store: HubStore) -> None:
+    """#1059: compact get_state trims terminal tasks; full restores them.
+
+    Equivalence: every non-task field and every open task is identical, a
+    terminal task keeps its identity and outcome fields, and full=True
+    returns the stored task summary verbatim.
+    """
+    store.register_worker("bob")
+    done_id = assign(store)
+    store.submit_result(
+        done_id,
+        "bob",
+        {
+            "outcome": "completed",
+            "pr_url": "https://github.com/org/repo/pull/1",
+            "head_sha": HEAD,
+            "commits": [HEAD],
+            "tests": [{"command": "pytest tests/test_store.py", "status": "passed"}],
+            "summary": "Implemented it.",
+        },
+    )
+    open_id = assign(store)
+    compact = store.get_state()
+    full = store.get_state(full=True)
+    for key in ("workflow", "agents", "queue", "previous_run", "run_id"):
+        assert compact[key] == full[key]
+    by_id = {task["id"]: task for task in full["tasks"]}
+    compact_by_id = {task["id"]: task for task in compact["tasks"]}
+    # Open tasks are never trimmed.
+    assert compact_by_id[open_id] == by_id[open_id]
+    trimmed = compact_by_id[done_id]
+    assert trimmed["state"] == "completed"
+    assert trimmed["assignee"] == "bob"
+    assert trimmed["role"] == "implementer"
+    assert trimmed["result"]["outcome"] == "completed"
+    assert trimmed["result"]["head_sha"] == HEAD
+    for dropped in (
+        "title",
+        "workflow_id",
+        "lease_expires",
+        "lease_duration_s",
+        "created",
+        "updated",
+        "run_id",
+        "statement_sha256",
+        "branch",
+        "start_from",
+        "closeout_context",
+    ):
+        assert dropped not in trimmed
+    # Stored lists, pr_url (workflow.pr_url carries it) and the typed summary
+    # (in the acked task_completed event) are full-only.
+    for dropped in ("commits", "tests", "pr_url", "summary"):
+        assert dropped not in trimmed["result"]
+    assert by_id[done_id]["result"]["commits"] == [HEAD]
+    assert by_id[done_id]["result"]["tests"][0]["command"] == "pytest tests/test_store.py"
+    assert "instructions" not in trimmed and "instructions" not in by_id[done_id]
 
 
 @pytest.mark.parametrize("finish", ["result", "loss"])

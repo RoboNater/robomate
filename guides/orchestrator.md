@@ -64,7 +64,12 @@ including the forge appendix, before acting. Paged fetches validate the
 bridge's session copy on page 1; `force=True` re-reads after compaction.
 Then call `get_state`. Resume the live run if present. With no live run, call
 `start_workflow()` without a statement if work is queued. Reconcile terminal
-state as described under Operator abandonment.
+state as described under Operator abandonment. The default read is compact:
+a terminal task keeps identity and outcome fields only (its stored result
+lists, `pr_url` and typed summary live in the event you acked, or in
+`workflow`). On restart/reconciliation, when a completed task's full stored
+result is needed, call `get_state(full=True)` instead; routine re-reads use
+the compact default (#1059).
 
 The response supplies a reference to this guide and `guide_sha256`, the hub identity and forge,
 compact state and unacknowledged deliveries. A rejoin in the same bridge session

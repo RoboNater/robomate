@@ -62,6 +62,36 @@ async def test_combined_mcp_registers_every_tool_once(
     assert "Tool already exists" not in caplog.text
 
 
+async def test_combined_catalog_has_no_generated_schema_titles() -> None:
+    """#1059: generated `title` annotations are stripped from the catalog.
+
+    Titles are annotation-only, so no parameter/type/required/constraint is
+    lost; validation still runs off the argument model (covered by the
+    dispatch tests above).
+    """
+
+    def titles(schema: Any) -> list[Any]:
+        if isinstance(schema, dict):
+            found: list[Any] = []
+            for key, value in schema.items():
+                if key == "title":
+                    found.append(value)
+                found.extend(titles(value))
+            return found
+        if isinstance(schema, list):
+            return [item for value in schema for item in titles(value)]
+        return []
+
+    client = WorkerHubClient(WorkerSettings.unjoined(environ={}))
+    server = create_worker_mcp(client, include_orchestrator=True)
+    for tool in await server.list_tools():
+        assert titles(tool.inputSchema) == [], tool.name
+        assert titles(tool.outputSchema) == [], tool.name
+    get_state = next(tool for tool in await server.list_tools() if tool.name == "get_state")
+    assert get_state.inputSchema["properties"]["full"] == {"default": False, "type": "boolean"}
+    assert "full" not in get_state.inputSchema.get("required", [])
+
+
 @pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
 async def test_combined_mcp_get_statement_for_orchestrator_and_worker(
     app: FastAPI, tmp_path: Path

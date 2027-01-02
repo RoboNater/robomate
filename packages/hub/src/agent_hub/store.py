@@ -625,6 +625,45 @@ def _task(row: Row) -> TaskRecord:
     )
 
 
+# Outcome fields kept for a terminal task in compact `get_state` (#1059):
+# verdict/outcome, blocker, and the review URL. Dropped, because a routine
+# read already carries them elsewhere or `full=True` restores them: stored
+# result lists (tests, commits, findings, items), `pr_url` (also
+# `workflow.pr_url`), a typed result's `summary` (already in the acked
+# task_completed event payload), and a head SHA equal to `pr_head_sha`.
+_COMPACT_RESULT_KEYS = ("outcome", "verdict", "status", "review_url", "blocker")
+
+
+def _compact_task_summary(summary: dict[str, Any]) -> dict[str, Any]:
+    """Trim a terminal task summary for the default `get_state` read (#1059)."""
+
+    if summary["state"] not in TERMINAL_STATES:
+        return summary
+    result = summary.get("result")
+    compact_result: Any = result
+    if isinstance(result, dict):
+        compact_result = {
+            key: result[key] for key in _COMPACT_RESULT_KEYS if result.get(key) is not None
+        }
+        # A synthetic failed/canceled result carries only status+summary;
+        # its summary is the note, so keep it. Typed results repeat theirs
+        # in the task_completed event Alice already acked.
+        if "outcome" not in result and "verdict" not in result and result.get("summary"):
+            compact_result["summary"] = result["summary"]
+        for key in ("head_sha", "reviewed_head_sha"):
+            if result.get(key) is not None and result[key] != summary["pr_head_sha"]:
+                compact_result[key] = result[key]
+    return {
+        "id": summary["id"],
+        "assignee": summary["assignee"],
+        "role": summary["role"],
+        "state": summary["state"],
+        "result": compact_result,
+        "pr_head_sha": summary["pr_head_sha"],
+        "source_event_id": summary["source_event_id"],
+    }
+
+
 _LEGACY_KEY_MAP: dict[str, str] = {
     "kind": MetaKeys.KIND.value,
     "agent": MetaKeys.AGENT.value,
@@ -1724,8 +1763,15 @@ class HubStore:
             raise
         return runs_dir / "manifest.json"
 
-    def get_state(self) -> dict[str, Any]:
-        """Return compact state without task instructions or transcripts."""
+    def get_state(self, full: bool = False) -> dict[str, Any]:
+        """Return state without task instructions or transcripts.
+
+        By default a terminal (`completed`/`failed`/`canceled`) task is
+        compact: identity fields plus the outcome fields of its stored
+        result. `full=True` returns every task summary verbatim, for
+        restart/reconciliation reads that need a completed task's stored
+        result. Open tasks are never trimmed (#22 Step 5 / #1059).
+        """
         now = self._now()
         with database(self.path) as connection:
             # SELECT alone does not start a transaction in sqlite3's legacy mode.
@@ -1751,6 +1797,8 @@ class HubStore:
                     summary.pop("instructions")
                     # Transient redelivery marker (#326): never persisted.
                     summary.pop("already_held", None)
+                    if not full:
+                        summary = _compact_task_summary(summary)
                     tasks.append(summary)
                 previous_run = self._previous_run_summary(connection)
             elif queue:
@@ -1785,6 +1833,8 @@ class HubStore:
                         summary.pop("instructions")
                         # Transient redelivery marker (#326): never persisted.
                         summary.pop("already_held", None)
+                        if not full:
+                            summary = _compact_task_summary(summary)
                         tasks.append(summary)
                     previous_run = self._previous_run_summary(
                         connection, exclude_id=str(recent["id"])

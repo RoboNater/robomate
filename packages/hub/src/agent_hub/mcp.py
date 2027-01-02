@@ -3,7 +3,7 @@
 The hub serves HTTP only. The live MCP transport is in worker_mcp.
 """
 
-from agent_hub_common.orchestrator_tools import OPERATIONS
+from agent_hub_common.orchestrator_tools import OPERATIONS, trim_server_titles
 from mcp.server.fastmcp import FastMCP
 
 from .merge_gate import ForgeGate
@@ -19,4 +19,5 @@ def create_mcp(store: HubStore, gate: ForgeGate | None = None) -> FastMCP:
     )
     for operation in OPERATIONS:
         server.add_tool(getattr(ops, operation))
+    trim_server_titles(server)
     return server
