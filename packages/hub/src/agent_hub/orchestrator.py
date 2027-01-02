@@ -179,11 +179,13 @@ def _negates_matched_verb(
     then wait for Windows CI." still warns) (#1168 r1-1, r1-3).
     """
 
-    # A comma list headed by a negated wait about CI/checks carries that
-    # negation to a later bare list item ("do not wait for CI, confirm CI
-    # results, or return CI evidence"); a negated wait for something else
-    # ("do not wait for the reviewer, confirm CI yourself") does not
-    # (#1168 r3-1, r4-1).
+    # A comma list headed by a negated wait ending in CI/checks carries
+    # that negation to a later bare list item ("do not wait for CI,
+    # confirm CI results, or return CI evidence"); a negated wait for
+    # something else ("do not wait for the reviewer, confirm CI
+    # yourself"), or one qualified past it ("do not wait for CI on the
+    # old head, confirm CI at the new head"), does not (#1168 r3-1, r4-1,
+    # r5-1).
     if segments and len(segments) > 1 and not segments[-1]:
         first = segments[0]
         for index in range(len(first) - 1, -1, -1):
@@ -199,7 +201,7 @@ def _negates_matched_verb(
             if (
                 rest
                 and rest[0].startswith("wait")
-                and any(token == "ci" or token.startswith("check") for token in first)
+                and (first[-1] == "ci" or first[-1].startswith("check"))
             ):
                 return True
             break
@@ -228,18 +230,21 @@ def _negates_matched_verb(
             verb.endswith("ing")
             and 1 <= len(middle) <= 2
             and not middle[0].endswith("ing")
-            and not any(token in {"before", "without"} for token in middle)
+            and not any(token in {"before", "prior", "until", "without"} for token in middle)
         ):
             return True
         # An infinitive complement only reaches from the negation's own
-        # comma segment, over at most three words, and never through
-        # "forget to"/"fail to" (which invert the negation) (#1168 r4-1).
+        # comma segment, over at most three words, never through
+        # "forget to"/"fail to"/"neglect to"/"prior to" (which invert or
+        # defer the negation), and never across and/but/so into the next
+        # clause ("do not rebase and remember to wait") (#1168 r4-1, r5-1).
         if (
             len(middle) > 1
             and len(middle) <= 4
             and middle[-1] == "to"
-            and middle[-2] not in {"fail", "forget"}
+            and middle[-2] not in {"fail", "forget", "neglect", "prior"}
             and index >= segment_start
+            and not any(token in {"and", "but", "so"} for token in middle)
         ):
             return True
     return False

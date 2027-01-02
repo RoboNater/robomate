@@ -557,6 +557,13 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "Submit with your result and CI evidence.",
         "Check the failed windows CI step and confirm when it passes.",
         "The build is not failing, waiting for CI is bad.",
+        "Do not rebase and remember to wait for CI.",
+        "This is not urgent but remember to wait for CI.",
+        "The fix is not done so remember to confirm CI.",
+        "Do not submit until confirming CI.",
+        "Do not submit prior to confirming CI.",
+        "Do not neglect to confirm CI.",
+        "Do not wait for CI on the old head, confirm CI at the new head.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
