@@ -510,6 +510,8 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "Verify the Windows changed-test step at the next head.",
         "Provide Windows changed-test evidence with your result.",
         "Return CI evidence at the next head.",
+        "Fix the failure, then wait for Windows CI",
+        "Do not change unrelated files, then wait for Windows CI.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
@@ -548,12 +550,14 @@ async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
             "step in CI at the new head."
         ),
         "Fix the findings, confirm the change-request head SHA from the forge, and submit.",
+        "Check the failed windows CI step and fix the cause.",
+        "CI failure evidence: run 123, job windows, test_x failed.",
     ],
 )
 async def test_assign_task_does_not_warn_without_implementer_steering(
     store: HubStore, instructions: str
 ) -> None:
-    """#1041: negated and reviewer-confirming wording stays warning-free."""
+    """#1041/#1168: negated, reviewer and failed-check diagnosis wording is warning-free."""
 
     event_id = checked_in(store, "bob")
     ops = OrchestratorOps(store, StubGate(), caller=Caller("alice", SESSION))
