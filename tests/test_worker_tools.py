@@ -96,7 +96,9 @@ async def test_combined_catalog_has_no_generated_schema_titles() -> None:
         assert annotation_titles(tool.outputSchema) == [], tool.name
         properties = tool.inputSchema.get("properties") or {}
         assert set(tool.inputSchema.get("required", [])) <= set(properties), tool.name
-        argument_model = server._tool_manager.get_tool(tool.name).fn_metadata.arg_model
+        registered = server._tool_manager.get_tool(tool.name)
+        assert registered is not None, tool.name
+        argument_model = registered.fn_metadata.arg_model
         assert set(properties) == set(argument_model.model_fields), tool.name
     get_state = next(tool for tool in await server.list_tools() if tool.name == "get_state")
     assert get_state.inputSchema["properties"]["full"] == {"default": False, "type": "boolean"}
