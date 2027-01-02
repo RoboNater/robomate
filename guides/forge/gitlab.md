@@ -46,22 +46,16 @@ both POSIX shells and PowerShell.
   ```sh
   glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>
   ```
-  Read `.state`, `.merged_at`, `.sha` and the head pipeline status. Use this
-  read before a report states whether the change request is open or merged, or
-  what its checks show, and give the time of the read. The same
+  Read `.state`, `.merged_at`, `.sha`, `.description` and the head pipeline
+  status. Use this read before a report states whether the change request is
+  open or merged, its checks, or restates its description, and give the time of
+  the read. The same
   live-verification rule covers every other forge-state claim a closeout
   report or disposition makes: before stating whether a remote branch exists,
   use the branch-existence read below; before stating whether a follow-up
   issue has been filed, its state, or its URL, use the issue-state read below.
   Verify at write time, never infer from a remembered guide rule, and record
   the read and the time of the read where the claim is made.
-- **Read a change request's description** (closeout report):
-  ```sh
-  glab api projects/<group%2Fproject>/merge_requests/<iid> --hostname <host>
-  ```
-  Read `.description` from the response. Use this read before a report
-  restates the description (for example a stale Validation line or summary),
-  and give the time of the read.
 - **Create merge request** (implementer; `glab mr create --help` on the
   minimum 1.36.0 has no description-from-file flag, which was added in
   1.131.0, so create through the REST API with the same `@file` form the

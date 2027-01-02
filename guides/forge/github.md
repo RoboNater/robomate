@@ -32,17 +32,17 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   `view` shows the title, body, and discussion; `diff` shows the raw diff.
 - **Read a change request's current state** (closeout report):
   ```sh
-  gh pr view <number> --json state,mergedAt,statusCheckRollup
+  gh pr view <number> --json state,mergedAt,statusCheckRollup,body
   ```
   Use this read before a report states whether the change request is open or
-  merged, or what its checks show, and give the time of the read. The same
+  merged, its checks, or restates its description, and give the time of the
+  read. The same
   live-verification rule covers every other forge-state claim a closeout
   report or disposition makes: before stating whether a remote branch exists,
   use the branch-existence read below; before stating whether a follow-up
   issue has been filed, its state, or its URL, use the issue-state read below.
   Verify at write time, never infer from a remembered guide rule, and record
-  the read and the time of the read where the claim is made. For the
-  description, re-read `gh pr view <number> --json body`; give the read time.
+  the read and the time of the read where the claim is made.
 - **Create pull request** (implementer):
   ```sh
   gh pr create --head <branch> --base <base_branch> --title "..." --body-file <file>

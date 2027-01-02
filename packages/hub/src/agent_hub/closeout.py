@@ -25,7 +25,7 @@ from pydantic import ValidationError
 
 from .database import database
 from .signals import EVENT_KEY, context_key
-from .store import ConflictError, NotFoundError, PayloadTooLargeError, _closeout_context
+from .store import ConflictError, NotFoundError, PayloadTooLargeError, closeout_pending_findings
 
 if TYPE_CHECKING:
     from .store import HubStore
@@ -530,9 +530,9 @@ def pending(store: HubStore, connection: Connection, author: str) -> dict[str, A
         "run_id": row["run_id"],
         "deadline": row["deadline"],
         "instructions": instructions,
-        "closeout_context": _closeout_context(
-            store, connection, str(row["workflow_id"]), instructions
-        ),
+        "closeout_context": {
+            "pending_findings": closeout_pending_findings(connection, str(row["workflow_id"]))
+        },
     }
 
 

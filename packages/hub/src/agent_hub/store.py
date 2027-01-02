@@ -880,13 +880,10 @@ def _recorded_merge(connection: Connection, workflow_id: str, pr_url: str | None
     )
 
 
-def _closeout_context(
-    store: HubStore, connection: Connection, workflow_id: str, instructions: str
-) -> dict[str, Any]:
-    """Capture typed obligations and effective repository settings at assignment."""
-    from agent_hub_common import load_config_layers
-
-    config = load_config_layers(state_dir=store._state_dir(), git_common_dir=store.git_common_dir)
+def _pending_closeout_findings(
+    connection: Connection, workflow_id: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Pending findings and latest PR URL from typed task results."""
     pending: dict[str, dict[str, Any]] = {}
     history: dict[str, dict[str, Any]] = {}
     contradictions: dict[str, list[dict[str, str]]] = {}
@@ -934,11 +931,27 @@ def _closeout_context(
                     pending.pop(finding_id, None)
         elif isinstance(result, RebaseResult) and result.pr_url:
             pr_url = result.pr_url
+    return list(pending.values()), pr_url
+
+
+def closeout_pending_findings(connection: Connection, workflow_id: str) -> list[dict[str, Any]]:
+    """The pending-findings snapshot sent with a retrospective request."""
+    return _pending_closeout_findings(connection, workflow_id)[0]
+
+
+def _closeout_context(
+    store: HubStore, connection: Connection, workflow_id: str, instructions: str
+) -> dict[str, Any]:
+    """Capture typed obligations and effective repository settings at assignment."""
+    from agent_hub_common import load_config_layers
+
+    config = load_config_layers(state_dir=store._state_dir(), git_common_dir=store.git_common_dir)
+    pending_findings, pr_url = _pending_closeout_findings(connection, workflow_id)
     workflow = connection.execute("SELECT * FROM workflow WHERE id = ?", (workflow_id,)).fetchone()
     binding = _delivery_binding(connection, workflow)
     return CloseoutContext.model_validate(
         {
-            "pending_findings": list(pending.values()),
+            "pending_findings": pending_findings,
             "steps": [{"index": i, "text": step} for i, step in enumerate(config.closeout_steps)],
             "nits_issue": config.nits_issue,
             "followup_label": config.followup_label,

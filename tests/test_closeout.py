@@ -130,6 +130,7 @@ async def test_isolated_collection_scenario(
             )
             delivery = await pending
             assert delivery["closeout_requested"] is True and delivery["run_id"] == run_id
+            assert set(delivery["closeout_context"]) == {"pending_findings"}
             assert delivery["closeout_context"]["pending_findings"] == []
             assert "submit_closeout_report" in delivery["instructions"]
             assert "re-read its current state from the forge" in delivery["instructions"]
