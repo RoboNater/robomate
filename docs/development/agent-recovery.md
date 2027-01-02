@@ -544,8 +544,9 @@ shared `.robomate/` layout, where the state directory is the owning checkout's
 `.robomate/` and the token file sits directly inside it
 (`token_file.parent == state_dir`) — because it would strip the token's
 protected private DACL. Tell the two layouts apart by where the token file
-lives: directly inside `state/` for the legacy shared state/token directory, or
-in the separate sibling `token/` directory for the modern layout.
+lives: directly inside the legacy `.robomate/` state directory for the shared
+state/token layout, or in the separate sibling `token/` directory for the modern
+layout.
 
 For automatic reviews, set `post_run_allow_unsandboxed = true` or pass
 `--post-run-allow-unsandboxed` when you intend to use OpenCode or native
