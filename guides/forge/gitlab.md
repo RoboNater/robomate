@@ -97,22 +97,29 @@ both POSIX shells and PowerShell.
   (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
 - **Check whether a remote branch exists**:
   ```sh
-  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>
+  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F> --method GET
   ```
+  Recommend that read (the GitLab equivalent of GitHub's matching-refs
+  check). Do not discard stderr when relying on an exit code (for example
+  `>/dev/null 2>&1`): an exit code alone cannot tell a 404 from an auth or
+  network failure.
   Use this branch-existence read before a closeout report or disposition
   states whether a remote branch exists; record the read, what it showed, and
   the time of the read where the claim is made.
   URL-encode `/` as `%2F` in the branch parameter too: robomate's generated
   branch names contain slashes, so branch `feature/example-branch` is read
   as `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`.
-  A response naming that branch means it exists. A 404-like result does not
-  by itself prove absence (it can reflect missing access): first make the
-  same branch read, with the same credentials, for a branch known to exist
-  (the default branch). Only when that known-good read succeeds and this
-  read reports the branch not found is the branch absent. Remember the
-  version caveat above: a 404 may appear in the response body even when
-  `glab api` exits 0, so check the body before treating the read as a
-  success or as absent. Any other result is unverified, not absent.
+  Report exactly one of three outcomes: present, absent only on confirmed
+  absence, or unverified when the lookup fails; a failed lookup is
+  unverified, never absent or deleted. A response naming that branch means
+  it is present. A 404-like result does not by itself prove absence (it can
+  reflect missing access): first make a same-credentials known-good read
+  (the same branch read for a branch known to exist, the default branch).
+  Only when that known-good read succeeds and this read reports the branch
+  not found is the branch absent (confirmed absence). Remember the version caveat
+  above: a 404 may appear in the response body even when `glab api` exits
+  0, so check the body before treating the read as a success or as absent.
+  Any other result is unverified, not absent.
 
 ## Follow-up issues
 

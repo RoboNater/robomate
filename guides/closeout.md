@@ -32,9 +32,12 @@ it from a remembered guide rule or an earlier read: re-read its current state
 from the forge with your forge appendix's change-request state read (for a
 branch, the appendix's branch-existence read; for an issue, the appendix's
 issue read), and record in that field how you verified it (the read, what it
-showed, and the time of the read). If a forge-state claim cannot be verified
-live, say so in that field and do not assert it as fact, and report what that read
-shows, with the time of the read.
+showed, and the time of the read). For a remote branch, report exactly one of
+three outcomes: present, absent only on confirmed absence, or unverified when
+the lookup fails; a failed lookup is unverified, never absent or deleted. Do
+not discard stderr when relying on an exit code. If a forge-state claim cannot
+be verified live, say so in that field and do not assert it as fact, and report
+what that read shows, with the time of the read.
 
 Submit a `CloseoutResult` with `outcome` (`completed`, `blocked`, or `failed`),
 `items`, `steps`, and `summary`. For blocked or failed work explain the reason

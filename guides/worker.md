@@ -48,12 +48,16 @@ owns orchestration; you own only the task currently assigned to you.
    branch, the appendix's branch-existence read; for an issue, the appendix's
    issue read), and record where the claim is made how you verified it (the
    read, what it showed, and the time of the read; in a verified claim's
-   `evidence`, or in the outstanding item's summary or reason). If a
-   forge-state claim cannot be verified live, mark it unverified where you
-   make it and do not assert it as fact, and report what that read shows, with the
-   time of the read. Include `summary`, `outstanding_items` (each
-   needs summary and HTTPS issue/comment URL or reason, optional finding_id),
-   `lessons`, and `claims` (text, verification verified/unverified, evidence
+   `evidence`, or in the outstanding item's summary or reason). For a remote
+   branch, report exactly one of three outcomes: present, absent only on
+   confirmed absence, or unverified when the lookup fails; a failed lookup is
+   unverified, never absent or deleted. Do not discard stderr when relying on
+   an exit code. If a forge-state claim cannot be verified live, mark it
+   unverified where you make it and do not assert it as fact, and report what
+   that read shows, with the time of the read. Include `summary`,
+   `outstanding_items` (each needs summary and HTTPS issue/comment URL or
+   reason, optional finding_id), `lessons`, and `claims` (text, verification
+   verified/unverified, evidence
    required for verified). A finding_id must be recorded in a typed review result;
    cite findings added later only as PR comments by URL. Empty lists are explicit.
    Omit credentials and raw
@@ -172,7 +176,9 @@ appendix's HTTPS fetch and API branch-check commands (on GitHub, the
 default-branch fetch for initial pickup when no change request exists yet,
 and the `gh api` branch check). A branch API 404 proves absence only after
 a same-credentials known-good branch read succeeds and the target returns
-the branch-specific 404 (see the appendix); otherwise it is unverified.
+the branch-specific 404 (see the appendix); otherwise it is unverified. Do
+not discard stderr when relying on an exit code: a failed lookup is
+unverified, never absent or deleted.
 If no sanctioned in-sandbox route reaches the forge, report `blocked` with
 the failed command instead of bypassing the sandbox.
 

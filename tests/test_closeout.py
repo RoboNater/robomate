@@ -144,6 +144,10 @@ async def test_isolated_collection_scenario(
                 "appendix's issue read",
                 "record where the claim is made how you verified it",
                 "cannot be verified live, mark it unverified",
+                "exactly one of three outcomes: present, absent only on confirmed "
+                "absence, or unverified when the lookup fails",
+                "a failed lookup is unverified, never absent or deleted",
+                "Do not discard stderr when relying on an exit code",
             ):
                 assert fragment in delivery["instructions"], fragment
             assert (

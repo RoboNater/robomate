@@ -1017,13 +1017,17 @@ def test_github_orchestrator_merges_then_deletes_only_the_remote_branch() -> Non
     assert "gh pr merge <pr_url> --<merge_method> --match-head-commit" in appendix
     assert "--match-head-commit <approved head>" in appendix
     delete_command = "gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/<branch>"
-    verify_command = "gh api repos/{owner}/{repo}/git/ref/heads/<branch>"
+    verify_command = "gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET"
     assert delete_command in appendix
     assert verify_command in appendix
     assert appendix.index(
         "check_merge_gate(pr_url, expected_head_sha=<approved head>)"
     ) < appendix.index(delete_command)
-    assert appendix.index(delete_command) < appendix.index(verify_command)
+    # The verify read also appears in the report paragraph above; the deletion
+    # step's own verify command must follow the delete command.
+    assert appendix.index(delete_command) < appendix.index(
+        verify_command, appendix.index(delete_command)
+    )
 
 
 def test_worker_guide_explains_held_task_id_recovery() -> None:
@@ -2135,6 +2139,99 @@ def test_served_closeout_guide_verifies_every_forge_state_claim_live(forge: str)
         "cannot be verified live, say so in that field",
     ):
         assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+
+
+_BRANCH_THREE_OUTCOME_FRAGMENTS = (
+    "exactly one of three outcomes: present, absent only on confirmed absence, "
+    "or unverified when the lookup fails",
+    "a failed lookup is unverified, never absent or deleted",
+    "Do not discard stderr when relying on an exit code",
+)
+
+_BRANCH_READ_COMMANDS = {
+    "github": "gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET",
+    "gitlab": (
+        "glab api --hostname <host> projects/<group%2Fproject>/repository/branches/"
+        "<branch with / encoded as %2F> --method GET"
+    ),
+}
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_closeout_guide_states_the_branch_three_way_rule(forge: str) -> None:
+    """#1093: the closeout forge-state paragraph carries #945's three outcomes."""
+
+    guide = served_guide("closeout", forge)
+    section = guide.split("Do not silently mark unfinished work done", 1)[1].split(
+        "Submit a `CloseoutResult`", 1
+    )[0]
+    for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:
+        assert fragment in section, f"closeout/{forge} missing {fragment!r}"
+    assert _BRANCH_READ_COMMANDS[forge] in guide, f"closeout/{forge} missing its branch read"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_worker_closeout_paragraph_states_the_branch_three_way_rule(forge: str) -> None:
+    """#1093: the worker retrospective paragraph carries the same three outcomes."""
+
+    guide = served_guide("worker", forge)
+    section = guide.split(
+        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        1,
+    )[1].split("3. When assigned", 1)[0]
+    for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:
+        assert fragment in section, f"worker/{forge} closeout paragraph missing {fragment!r}"
+    assert _BRANCH_READ_COMMANDS[forge] in guide, f"worker/{forge} missing its branch read"
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_branch_steps_state_the_three_way_rule(forge: str) -> None:
+    """#1093: Alice's MERGE cleanup step and WRAP-UP report paragraph carry the rule."""
+
+    merge = served_guide("orchestrator", forge, "MERGE")
+    wrap_up = served_guide("orchestrator", forge, "WRAP-UP")
+    report = wrap_up.split(
+        "Workers' one final report is labelled `collected_before_closeout`",
+        1,
+    )[1].split("Ordinary runs require no roadmap decision", 1)[0]
+    for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:
+        assert fragment in merge, f"orchestrator/{forge} MERGE missing {fragment!r}"
+        assert fragment in report, f"orchestrator/{forge} report paragraph missing {fragment!r}"
+    assert _BRANCH_READ_COMMANDS[forge] in served_guide("orchestrator", forge)
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_worker_and_reviewer_branch_checks_keep_stderr(forge: str) -> None:
+    """#1093: the sandbox branch-check copies also refuse an exit-code-only reading."""
+
+    fragment = (
+        "Do not discard stderr when relying on an exit code: a failed lookup is "
+        "unverified, never absent or deleted"
+    )
+    worker = served_guide("worker", forge, "Workspace boundaries and git hygiene")
+    assert fragment in worker, f"worker/{forge} branch check missing {fragment!r}"
+    reviewer = served_guide("reviewer", forge, "Review")
+    assert fragment in reviewer, f"reviewer/{forge} branch check missing {fragment!r}"
+
+
+@pytest.mark.parametrize(
+    ("appendix", "forge"),
+    [
+        ("github.md", "github"),
+        ("gitlab.md", "gitlab"),
+        ("orchestrator-github.md", "github"),
+        ("orchestrator-gitlab.md", "gitlab"),
+    ],
+)
+def test_forge_appendices_state_the_branch_three_way_rule(appendix: str, forge: str) -> None:
+    """#1093: each appendix recommends its branch read and states the three outcomes."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / appendix)
+    assert _BRANCH_READ_COMMANDS[forge] in raw, f"{appendix} missing its branch read"
+    for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:
+        assert fragment in raw, f"{appendix} missing {fragment!r}"
+    assert "known-good" in raw, f"{appendix} missing the access-confirmed read"
+    assert "same-credentials" in raw, f"{appendix} missing the access-confirmed read"
 
 
 @pytest.mark.parametrize(

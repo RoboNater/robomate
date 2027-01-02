@@ -83,19 +83,26 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
 - **Check whether a remote branch exists**:
   ```sh
-  gh api repos/<owner>/<repo>/branches/<branch>
+  gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET
   ```
+  Recommend that matching-refs read. Do not discard stderr when relying on
+  an exit code (for example `>/dev/null 2>&1`): an exit code alone cannot
+  tell a 404 from an auth or network failure.
   Use this branch-existence read before a closeout report or disposition
   states whether a remote branch exists; record the read, what it showed, and
   the time of the read where the claim is made.
-  A response naming that branch means it exists. GitHub also returns 404
-  for an existing resource in a private repository when the credentials lack
-  access, so a 404 alone does not prove absence: first make the same branch
-  read, with the same credentials, for a branch known to exist (the default
-  branch). Only when that known-good read succeeds and this read returns the
-  branch-specific 404 (`"message": "Branch not found"`) is the branch
-  absent. Any other result — including a known-good read that fails or
-  returns 404 — is unverified, not absent.
+  Report exactly one of three outcomes: present, absent only on confirmed
+  absence, or unverified when the lookup fails; a failed lookup is
+  unverified, never absent or deleted. A successful response naming the
+  exact `refs/heads/<branch>` ref means the branch is present. Absence is
+  confirmed only by a successful matching-refs response without that exact
+  ref, or by the branch-specific 404 (`"message": "Branch not found"`) on
+  the branches read (`gh api repos/<owner>/<repo>/branches/<branch>`) after
+  a same-credentials known-good read succeeds for a branch known to exist
+  (the default branch): GitHub also returns 404 for an existing
+  resource in a private repository when the credentials lack access, so a
+  404 alone does not prove absence. Any other result — including a
+  known-good read that fails or returns 404 — is unverified, not absent.
 
 ## Follow-up issues
 
