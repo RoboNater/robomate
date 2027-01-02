@@ -1876,7 +1876,8 @@ def test_served_worker_guide_rereads_the_change_request_before_closeout(forge: s
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in (
@@ -2099,7 +2100,8 @@ def test_served_worker_guide_verifies_every_forge_state_claim_live(forge: str) -
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in _FORGE_STATE_FRAGMENTS:
@@ -2293,7 +2295,8 @@ def test_served_worker_closeout_paragraph_states_the_branch_three_way_rule(forge
 
     guide = served_guide("worker", forge)
     section = guide.split(
-        "A `{closeout_requested: true, run_id, deadline, instructions}` response is",
+        "A `{closeout_requested: true, run_id, deadline, instructions, "
+        "closeout_context}` response is",
         1,
     )[1].split("3. When assigned", 1)[0]
     for fragment in _BRANCH_THREE_OUTCOME_FRAGMENTS:

@@ -48,8 +48,8 @@ both POSIX shells and PowerShell.
   ```
   Read `.state`, `.merged_at`, `.sha`, `.description` and the head pipeline
   status. Use this read before a report states whether the change request is
-  open or merged, its checks, or restates its description, and give the time of
-  the read. The same
+  open or merged, reports its checks, or restates its description, and give
+  the time of the read. The same
   live-verification rule covers every other forge-state claim a closeout
   report or disposition makes: before stating whether a remote branch exists,
   use the branch-existence read below; before stating whether a follow-up

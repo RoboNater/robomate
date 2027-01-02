@@ -942,8 +942,8 @@ Otherwise `await_assignment` wakes with `{closeout_requested: true, run_id,
 deadline, instructions, closeout_context}`. The instructions repeat the report
 obligation and schema, so resume/compaction need not retain the kickoff prompt;
 `closeout_context` carries only the pending-findings snapshot from the same
-calculation the close-out task uses. After submitting, workers return to `await_assignment` and can receive the
-close-out task.
+calculation the close-out task uses. After submitting, workers return to
+`await_assignment` and can receive the close-out task.
 
 Choose **early worker collection, one immutable final report**, for #218 r1-2.
 Stored worker reports carry `timing: collected_before_closeout`; they cannot
