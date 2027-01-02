@@ -63,30 +63,41 @@ async def test_combined_mcp_registers_every_tool_once(
 
 
 async def test_combined_catalog_has_no_generated_schema_titles() -> None:
-    """#1059: generated `title` annotations are stripped from the catalog.
+    """#1059/r1-1: generated `title` annotations are stripped, real ones kept.
 
-    Titles are annotation-only, so no parameter/type/required/constraint is
-    lost; validation still runs off the argument model (covered by the
-    dispatch tests above).
+    A schema annotation `title` (string value on a schema object) is
+    generated noise; a *property* named `title` (assign_task's required
+    argument) is a parameter name inside a `properties` map and must stay.
+    For every tool, advertised `properties` must match the argument model
+    and every `required` name must be advertised.
     """
 
-    def titles(schema: Any) -> list[Any]:
+    def annotation_titles(schema: Any) -> list[Any]:
         if isinstance(schema, dict):
             found: list[Any] = []
             for key, value in schema.items():
-                if key == "title":
+                if key == "properties" and isinstance(value, dict):
+                    # Property names, not annotations: recurse into schemas.
+                    for sub in value.values():
+                        found.extend(annotation_titles(sub))
+                elif key == "title" and isinstance(value, str):
                     found.append(value)
-                found.extend(titles(value))
+                else:
+                    found.extend(annotation_titles(value))
             return found
         if isinstance(schema, list):
-            return [item for value in schema for item in titles(value)]
+            return [item for value in schema for item in annotation_titles(value)]
         return []
 
     client = WorkerHubClient(WorkerSettings.unjoined(environ={}))
     server = create_worker_mcp(client, include_orchestrator=True)
     for tool in await server.list_tools():
-        assert titles(tool.inputSchema) == [], tool.name
-        assert titles(tool.outputSchema) == [], tool.name
+        assert annotation_titles(tool.inputSchema) == [], tool.name
+        assert annotation_titles(tool.outputSchema) == [], tool.name
+        properties = tool.inputSchema.get("properties") or {}
+        assert set(tool.inputSchema.get("required", [])) <= set(properties), tool.name
+        argument_model = server._tool_manager.get_tool(tool.name).fn_metadata.arg_model
+        assert set(properties) == set(argument_model.model_fields), tool.name
     get_state = next(tool for tool in await server.list_tools() if tool.name == "get_state")
     assert get_state.inputSchema["properties"]["full"] == {"default": False, "type": "boolean"}
     assert "full" not in get_state.inputSchema.get("required", [])

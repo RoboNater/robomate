@@ -662,6 +662,9 @@ def _compact_task_summary(summary: dict[str, Any]) -> dict[str, Any]:
         "id": summary["id"],
         "assignee": summary["assignee"],
         "role": summary["role"],
+        # Title stays (r1-2): the orchestrator guide matches and scans
+        # titles before every assign_task.
+        "title": summary["title"],
         "state": summary["state"],
         "result": compact_result,
         "pr_head_sha": summary["pr_head_sha"],

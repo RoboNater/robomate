@@ -277,8 +277,9 @@ def create_worker_mcp(
     async def get_operator_answer(question_id: int) -> dict[str, Any]:
         """Read an operator question and its answer straight from the hub.
 
-        Returns {question_id, question, status, answer, answered}. Only
-        "answered" confirms an operator decision; "withdrawn" grants none.
+        Returns {question_id, question, status, answer, answered}; status is
+        answered, unanswered or withdrawn. Only "answered" confirms an
+        operator decision; "withdrawn" grants none.
         """
         resolved = await resolve()
         require_joined(resolved)

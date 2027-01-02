@@ -1347,7 +1347,7 @@ context for every agent, so keeping the static list needed no live
 providers after turn 1 (a dynamic list invalidates that cache on `join`) and
 behaves identically across MCP clients; `robomate install --check-catalog`
 stays a plain byte-for-byte comparison. The §15 open row is removed; the
-trimmed catalog measures 19,450 bytes (7,529 description bytes) by
+trimmed catalog measures 19,537 bytes (7,589 description bytes) by
 `dev/measure-tool-catalog.py`, down from 24,266 (8,517) at the Step 2
 baseline, by removing generated schema `title` annotations and tightening
 descriptions without dropping any parameter, return field, or constraint.
@@ -1892,19 +1892,19 @@ remedies; real harness grants and versions stay with Steps 8–9.
   pages 2..N from the bridge's session copy after validating its digest on page 1
   (#22 Step 4); smaller tool schemas: generated schema `title` annotations
   removed and descriptions tightened with no parameter, return-field, or
-  constraint loss — `tools/list` fell from 24,266 to 19,450 array bytes
-  (−19.8%; descriptions 8,517 → 7,529, −11.6%; `dev/measure-tool-catalog.py`,
+  constraint loss — `tools/list` fell from 24,266 to 19,537 array bytes
+  (−19.5%; descriptions 8,517 → 7,589, −10.9%; `dev/measure-tool-catalog.py`,
   #1059); compact `get_state`: terminal tasks are trimmed by default
   (identity/outcome fields only) with `full=True` restoring stored
   summaries/results for restart/reconciliation — on the Step 1b multi-round
-  replay, `get_state` content fell from 52,325 to 38,256 bytes over 6 calls
-  (−26.9%); `wait_for_event`'s `{"event": null}` timeout shape is unchanged:
+  replay, `get_state` content fell from 52,325 to 38,808 bytes over 6 calls
+  (−25.8%); `wait_for_event`'s `{"event": null}` timeout shape is unchanged:
   Step 2's baseline put null-event content at ≤0.03% of Alice's content
   against a 5% trigger, so it is explicitly deferred (#1059);
   `on_done: release`. Baseline first, then a target: the post-lever per-role
   target from that replay (5 tasks, 2 rounds; raw MCP content bytes, and
-  per-task/per-round normalized content) is alice 138,334 (27,666.8 per task,
-  69,167 per round), bob 75,447 (25,149 per task, 37,723.5 per round), and
+  per-task/per-round normalized content) is alice 139,051 (27,810.2 per task,
+  69,525.5 per round), bob 75,447 (25,149 per task, 37,723.5 per round), and
   charlie 71,123 (35,561.5 per task and per round), against pre-lever alice
   content of 152,050 on the same replay; the baseline evidence is
   [`m6-baseline-20261223.md`](evidence/m6-baseline-20261223.md), whose Step 5

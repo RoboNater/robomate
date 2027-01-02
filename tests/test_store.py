@@ -3058,8 +3058,10 @@ def test_get_state_compact_completed_tasks_match_full(store: HubStore) -> None:
     assert trimmed["role"] == "implementer"
     assert trimmed["result"]["outcome"] == "completed"
     assert trimmed["result"]["head_sha"] == HEAD
+    # Title stays: the orchestrator guide matches/scans task titles before
+    # every assign_task (r1-2).
+    assert trimmed["title"] == by_id[done_id]["title"]
     for dropped in (
-        "title",
         "workflow_id",
         "lease_expires",
         "lease_duration_s",
@@ -3079,6 +3081,75 @@ def test_get_state_compact_completed_tasks_match_full(store: HubStore) -> None:
     assert by_id[done_id]["result"]["commits"] == [HEAD]
     assert by_id[done_id]["result"]["tests"][0]["command"] == "pytest tests/test_store.py"
     assert "instructions" not in trimmed and "instructions" not in by_id[done_id]
+
+
+def test_get_state_compact_covers_reviewer_blocked_canceled_and_finished_run(
+    store: HubStore,
+) -> None:
+    """#1059 r1-4: compact keeps each result type's outcome fields.
+
+    Removing verdict/reviewed_head_sha/review_url/blocker/status from the
+    compact projection, or disabling compaction for the most recent
+    terminal run, fails this test.
+    """
+    store.register_worker("bob")
+    store.register_worker("charlie")
+    review_id = store.assign_task(
+        "charlie", "reviewer", "Review #1", "Review it", pr_head_sha=HEAD
+    ).id
+    store.submit_result(
+        review_id,
+        "charlie",
+        {
+            "verdict": "changes_requested",
+            "pr_url": "https://github.com/org/repo/pull/1",
+            "review_url": "https://github.com/org/repo/pull/1#pullrequestreview-9",
+            "reviewed_head_sha": HEAD,
+            "blocking_findings": [{"id": "r1-1", "text": "Broken thing"}],
+            "nonblocking_findings": [],
+            "summary": "Needs changes.",
+        },
+    )
+    blocked_id = assign(store)
+    store.submit_result(
+        blocked_id,
+        "bob",
+        {"outcome": "blocked", "blocker": "Waiting on the forge.", "summary": "Blocked."},
+    )
+    canceled_id = assign(store)
+    store.set_task_state(canceled_id, TaskState.CANCELED, "No longer needed.")
+    compact = {task["id"]: task for task in store.get_state()["tasks"]}
+    full = {task["id"]: task for task in store.get_state(full=True)["tasks"]}
+    assert compact[review_id]["result"] == {
+        "verdict": "changes_requested",
+        "reviewed_head_sha": HEAD,
+        "review_url": "https://github.com/org/repo/pull/1#pullrequestreview-9",
+    }
+    assert full[review_id]["result"]["blocking_findings"][0]["text"] == "Broken thing"
+    assert compact[blocked_id]["result"] == {
+        "outcome": "blocked",
+        "blocker": "Waiting on the forge.",
+    }
+    assert compact[canceled_id]["result"] == {
+        "status": "canceled",
+        "summary": "No longer needed.",
+    }
+    for task_id in (review_id, blocked_id, canceled_id):
+        assert compact[task_id]["title"] == full[task_id]["title"]
+        assert "workflow_id" not in compact[task_id]
+
+    # Finished run: get_state falls back to the most recent terminal
+    # workflow, whose tasks are compacted too (full=True restores).
+    finish_run(store, "Done", actor="alice", session=None)
+    finished = {task["id"]: task for task in store.get_state()["tasks"]}
+    finished_full = {task["id"]: task for task in store.get_state(full=True)["tasks"]}
+    assert finished[blocked_id]["result"] == {
+        "outcome": "blocked",
+        "blocker": "Waiting on the forge.",
+    }
+    assert finished[blocked_id]["title"] == finished_full[blocked_id]["title"]
+    assert "workflow_id" not in finished[blocked_id]
+    assert finished_full[blocked_id]["result"]["summary"] == "Blocked."
 
 
 @pytest.mark.parametrize("finish", ["result", "loss"])

@@ -194,6 +194,9 @@
         "role": {
           "type": "string"
         },
+        "title": {
+          "type": "string"
+        },
         "instructions": {
           "type": "string"
         },
@@ -428,7 +431,7 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask the operator; sets workflow escalated.\n\n        Answer arrives as user_answered naming question_id. Ask again while\n        escalated to add a question. waiting_on_task_id: wait/cancel/reassign\n        question on an unfinished task. waiting_on_agent: that agent's return\n        to the same workspace would settle it. Never bind a question seeking\n        restricted-action authorization.\n        ",
+    "description": "Ask the operator; sets workflow escalated.\n\n        Answer arrives as user_answered naming question_id. Ask again while\n        escalated to add a question. waiting_on_task_id: wait/cancel/reassign\n        question on an unfinished task. waiting_on_agent: a lost worker whose\n        return to the same workspace would settle it. Never bind a question\n        seeking restricted-action authorization.\n        ",
     "inputSchema": {
       "properties": {
         "question": {

@@ -22,11 +22,22 @@ def strip_schema_titles(schema: Any) -> Any:
     Pydantic/FastMCP title every property (and the arguments object) with a
     capitalised copy of its name; `title` is annotation-only in JSON Schema,
     so the advertised schema loses bytes without losing any parameter,
-    type, required field or constraint.
+    type, required field or constraint. Only a string-valued `title` on a
+    schema object is an annotation: a *property* named `title` (a key of a
+    `properties` map, whose value is that property's schema) is a parameter
+    name and is kept (r1-1).
     """
 
     if isinstance(schema, dict):
-        return {key: strip_schema_titles(value) for key, value in schema.items() if key != "title"}
+        stripped: dict[str, Any] = {}
+        for key, value in schema.items():
+            if key == "title" and isinstance(value, str):
+                continue
+            if key == "properties" and isinstance(value, dict):
+                stripped[key] = {name: strip_schema_titles(sub) for name, sub in value.items()}
+            else:
+                stripped[key] = strip_schema_titles(value)
+        return stripped
     if isinstance(schema, list):
         return [strip_schema_titles(item) for item in schema]
     return schema
@@ -257,9 +268,9 @@ class OrchestratorTools:
 
         Answer arrives as user_answered naming question_id. Ask again while
         escalated to add a question. waiting_on_task_id: wait/cancel/reassign
-        question on an unfinished task. waiting_on_agent: that agent's return
-        to the same workspace would settle it. Never bind a question seeking
-        restricted-action authorization.
+        question on an unfinished task. waiting_on_agent: a lost worker whose
+        return to the same workspace would settle it. Never bind a question
+        seeking restricted-action authorization.
         """
         raise NotImplementedError
 
