@@ -136,6 +136,16 @@ async def test_worker_mcp_tools_list_and_dispatch() -> None:
         == "Call when the user asks you to join robomate. Use the name, role, and optional "
         "join_grant the user gives."
     )
+    closeout_description = " ".join(
+        (tool_by_name["submit_closeout_report"].description or "").split()
+    )
+    for fragment in (
+        "Findings listed as outstanding or resolved must match the hub's closeout context",
+        "not memory of the review",
+        "re-read a PR/MR description before restating it",
+        "with the time of the read",
+    ):
+        assert fragment in closeout_description, fragment
 
     async def call(tool_name: str, **args: Any) -> Any:
         result = await server.call_tool(tool_name, args)
