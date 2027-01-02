@@ -15,9 +15,8 @@ state in the hub's `closeout_context` and report that state, not your memory of
 the review: `pending_findings` lists what is still pending, so a finding absent
 from it is not pending. If an item concerns the PR/MR description (for example a
 stale Validation line or summary), re-read the description from the forge with
-your forge appendix's change-request description read (for example
-`gh pr view <pr_url> --json body`) before restating it, and give the time of the
-read.
+your forge appendix's change-request description read before restating it, and
+give the time of the read.
 
 For every pending finding, submit exactly one item with its finding ID as
 `source`, a summary and one action: `issue`, `nit` or `none`. File substantial

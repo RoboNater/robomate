@@ -2165,7 +2165,6 @@ def test_served_closeout_guide_checks_finding_state_and_rereads_description(forg
         "`pending_findings` lists what is still pending",
         "a finding absent from it is not pending",
         "change-request description read",
-        "`gh pr view <pr_url> --json body`",
     ):
         assert fragment in section, f"closeout/{forge} missing {fragment!r}"
 
@@ -2201,7 +2200,6 @@ def test_served_orchestrator_guide_uses_closeout_context_for_findings(forge: str
         "Before listing a finding as outstanding or resolved in your report's `outstanding_items`",
         *_FINDING_STATE_AND_DESCRIPTION_FRAGMENTS[1:],
         "change-request description read",
-        "`gh pr view <pr_url> --json body`",
     ):
         assert fragment in report, f"orchestrator/{forge} report paragraph missing {fragment!r}"
 

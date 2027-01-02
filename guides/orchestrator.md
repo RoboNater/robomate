@@ -1062,9 +1062,8 @@ report what that read shows, with the time of the read. Before listing a
 finding as outstanding or resolved in your report's `outstanding_items`, check
 its state in the hub's `closeout_context` and report that state, not your
 memory of the review. If an item concerns the PR/MR description, re-read the
-description with your forge appendix's change-request description read (for
-example `gh pr view <pr_url> --json body`) before restating it, and give the
-time of the read. After
+description with your forge appendix's change-request description read before
+restating it, and give the time of the read. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,
