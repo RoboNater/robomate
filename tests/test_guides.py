@@ -2525,3 +2525,39 @@ def test_served_implementer_guide_checks_original_intent_before_limiting_behavio
     assert step4.index("Commit coherent increments as you go") < step4.index(
         "Before limiting or stopping existing behaviour"
     )
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_orchestrator_guide_pins_closeout_final_ack_and_general_rule(
+    forge: str,
+) -> None:
+    """#1107: point-of-use worker closeout final-ack rule and phase-independent ack rule."""
+
+    wrap_up = served_guide("orchestrator", forge, "WRAP-UP")
+    closeout_handling = wrap_up.split(
+        "The worker returns `CloseoutResult`; inspect failed or blocked outcomes and route "
+        "correction.",
+        1,
+    )[1].split("Retrospective reports are observations and do not replace this task.", 1)[0]
+    for fragment in (
+        "the worker's closeout `task_completed` is normally the final work event of the run",
+        "no further event can arrive once no correction, task, question, or open collection "
+        "remains",
+        "Proceed directly to your own `submit_closeout_report(run_id, report)` and then "
+        '`set_workflow_status(status="done", run_id=...)`',
+        "If you acknowledge that closeout `task_completed` delivery, pass `timeout_s=0` "
+        "(`wait_for_event(ack=<delivery_id>, timeout_s=0)`)",
+        "never call an ack-only `wait_for_event(ack=<delivery_id>)` with no timeout",
+    ):
+        assert fragment in closeout_handling, (
+            f"orchestrator/{forge} closeout-handling point missing {fragment!r}"
+        )
+
+    durable = served_guide("orchestrator", forge, "Durable event loop")
+    for fragment in (
+        "Independent of phase, any `wait_for_event` whose only purpose is to acknowledge a "
+        "delivery must pass `timeout_s=0` (`wait_for_event(ack=<delivery_id>, timeout_s=0)`)",
+        "an ack-only wait with no timeout is a known failure mode that holds for the full "
+        "default wait when nothing can arrive",
+    ):
+        assert fragment in durable, f"orchestrator/{forge} Durable event loop missing {fragment!r}"
