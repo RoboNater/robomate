@@ -99,7 +99,7 @@ both POSIX shells and PowerShell.
   ```sh
   glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F> --method GET
   ```
-  Recommend that read (GitLab's matching-refs equivalent). Do not discard
+  Use that read (GitLab's matching-refs equivalent). Do not discard
   stderr when relying on an exit code.
   URL-encode `/` as `%2F` (`feature/example-branch` reads as
   `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`).

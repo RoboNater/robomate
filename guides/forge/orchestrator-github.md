@@ -61,8 +61,7 @@ Never use `gh pr merge --delete-branch` in a linked worktree: it can try to
 remove another agent’s worktree. Never delete the local branch or its worktree
 during merge; operator-only
 `robomate clean` owns that cleanup. Verify the exact ref through `gh`, whatever
-the delete call reported. Recommend
-`gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET`:
+the delete call reported:
 
 ```sh
 gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET

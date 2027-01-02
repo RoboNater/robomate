@@ -78,14 +78,14 @@ refusal and posts under a different identity (a GitHub App), not the worker's
   git fetch https://github.com/<owner>/<repo>.git <default-branch>
   ```
   `FETCH_HEAD` is then the refreshed starting ref: confirm it equals the
-  `.commit.sha` of the access-confirmed branch read below for
-  `<default-branch>`, then branch from it
-  (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
+  `.commit.sha` from
+  `gh api repos/<owner>/<repo>/branches/<default-branch>`, then branch from
+  it (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
 - **Check whether a remote branch exists**:
   ```sh
   gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET
   ```
-  Recommend that read. Do not discard stderr when relying on an exit code.
+  Use that read. Do not discard stderr when relying on an exit code.
   Use it before stating whether a remote branch exists; record the read,
   what it showed, and the time of the read.
   Report exactly one of three outcomes: present, absent only on confirmed

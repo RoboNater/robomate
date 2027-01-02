@@ -2273,6 +2273,37 @@ def test_forge_appendices_state_the_branch_three_way_rule(appendix: str, forge: 
             )
 
 
+def test_github_default_branch_fetch_names_the_commit_sha_read() -> None:
+    """#1093 r1-1: `.commit.sha` pairs with the branches read, not matching-refs.
+
+    The matching-refs read returns an array, so a fetch bullet that points
+    `.commit.sha` at the read below breaks when that read changes: the
+    fetch bullet names its own read.
+    """
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / "github.md")
+    fetch = raw.split("Fetch the default branch inside a sandbox", 1)[1].split(
+        "Check whether a remote branch exists", 1
+    )[0]
+    assert "`.commit.sha`" in fetch
+    assert "`gh api repos/<owner>/<repo>/branches/<default-branch>`" in fetch
+    assert "matching-refs" not in fetch
+
+
+def test_gitlab_default_branch_fetch_names_the_commit_id_read() -> None:
+    """#1093 r1-1: GitLab's `.commit.id` pairs with its repository-branches read."""
+
+    raw = _normalized_guide_file(CHECKED_IN_GUIDES / "forge" / "gitlab.md")
+    fetch = raw.split("Fetch the default branch inside a sandbox", 1)[1].split(
+        "Check whether a remote branch exists", 1
+    )[0]
+    assert "`.commit.id`" in fetch
+    branch_read = raw.split("Check whether a remote branch exists", 1)[1].split(
+        "Follow-up issues", 1
+    )[0]
+    assert "projects/<group%2Fproject>/repository/branches/" in branch_read
+
+
 @pytest.mark.parametrize(
     ("appendix", "command"),
     [
