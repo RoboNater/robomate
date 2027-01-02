@@ -66,7 +66,11 @@ merge the change request, or rely on the implementer's summary as evidence.
    the original side by side: guards, wrappers, identity updates and error
    mapping. Report a difference the new path should have carried as a finding,
    and ask for a test with two consumers of the shared resource, one exercised
-   while the other stays configured. When the assigned issue's body or comments
+   while the other stays configured. When a change limits, caps, or stops
+   existing behaviour (such as a retry loop), read the issue or history that
+   introduced that behaviour and ask which intended use looks the same as the
+   failure being stopped. Raise a finding if stopping the failure would also
+   stop that intended use. When the assigned issue's body or comments
    name other issues the step takes or covers (an `**Also covers:**` line, or
    "takes #N" in a triage comment), read each of these folded issues with its
    discussion and compare them with the change-request description's

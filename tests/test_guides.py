@@ -2475,3 +2475,53 @@ def test_served_guides_use_generic_live_validation_wording(role: str, forge: str
     text = served_guide(role, forge, headings[role])
     assert "the repository's live-validation issue" in text
     assert "#800" not in guide
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_reviewer_guide_checks_original_intent_before_limiting_behaviour(
+    forge: str,
+) -> None:
+    """#1171: a cap or stop is checked against the behaviour's original intended use."""
+
+    served = bytes(guide_response(CHECKED_IN_GUIDES, "reviewer", forge=forge).body).decode("utf-8")
+    review = " ".join(section(served, "Review").split())
+    step3 = review.split("3. Review the actual diff", 1)[1].split(
+        "4. Run tests for the changed code", 1
+    )[0]
+    for fragment in (
+        "When a change limits, caps, or stops existing behaviour (such as a retry loop)",
+        "read the issue or history that introduced that behaviour",
+        "ask which intended use looks the same as the failure being stopped",
+        "Raise a finding if stopping the failure would also stop that intended use",
+    ):
+        assert fragment in step3, f"reviewer/{forge} step 3 missing {fragment!r}"
+    # Beside the new-branch / inverse-operation rule, not elsewhere in step 3.
+    assert (
+        step3.index("one exercised while the other stays configured")
+        < step3.index("limits, caps, or stops existing behaviour")
+        < step3.index("name other issues the step takes or covers")
+    )
+
+
+@pytest.mark.parametrize("forge", ["github", "gitlab"])
+def test_served_implementer_guide_checks_original_intent_before_limiting_behaviour(
+    forge: str,
+) -> None:
+    """#1171: before limiting behaviour, read why it exists and test its intended case."""
+
+    served = bytes(guide_response(CHECKED_IN_GUIDES, "implementer", forge=forge).body).decode(
+        "utf-8"
+    )
+    implement = " ".join(section(served, "Implement or address").split())
+    step4 = implement.split("4. Make the smallest change that satisfies the issue", 1)[1].split(
+        "5. During iteration", 1
+    )[0]
+    for fragment in (
+        "Before limiting or stopping existing behaviour, read why it exists",
+        "the issue or history that introduced it",
+        "test its original intended case alongside the new failure case",
+    ):
+        assert fragment in step4, f"implementer/{forge} step 4 missing {fragment!r}"
+    assert step4.index("Commit coherent increments as you go") < step4.index(
+        "Before limiting or stopping existing behaviour"
+    )
