@@ -5275,7 +5275,11 @@ def _patch_status_hub(
 
     def rpc(_url: str, _token: str, method: str) -> dict[str, Any]:
         if method == "hub.questions":
-            return {"questions": questions or []}
+            result: dict[str, Any] = {"questions": questions or []}
+            notices = hub_store.open_operator_notices()
+            if notices:
+                result["notices"] = notices
+            return result
         assert method == "hub.status"
         # Re-project on every read so frozen-clock advances show in the output.
         return hub_store.status_summary() | identity
@@ -5390,6 +5394,69 @@ def test_inbox_and_brief_status_show_worker_return(
     assert f"[{question}] {notice}" in capsys.readouterr().out
     cli._inbox(False, None)
     assert f"    {notice}\n" in capsys.readouterr().out
+
+
+def test_status_and_inbox_show_one_operator_notice_until_recovery(
+    tmp_path: Path,
+    frozen_clock: FrozenClock,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#1160: status and inbox show the single fast-exit notice with all its fields."""
+
+    hub_store = _status_hub(tmp_path, frozen_clock)
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    hub_store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="You've hit your session limit",
+        attempts=2,
+        next_retry_at="2026-09-11T12:30:00+00:00",
+    )
+    _patch_status_hub(tmp_path, monkeypatch, hub_store)
+    cli._status(False, None)
+    status = capsys.readouterr().out
+    assert "bob fast-exit loop" in status
+    assert "exit code 1" in status and "attempts 2" in status
+    assert "next retry at 2026-09-11T12:30:00+00:00" in status
+    assert "last harness error: You've hit your session limit" in status
+    assert status.count("fast-exit loop") == 1
+    assert hub_store.get_state()["workflow"]["status"] == "active"
+
+    cli._inbox(False, None)
+    inbox = capsys.readouterr().out
+    assert "Operator notices:" in inbox
+    assert "bob fast-exit loop" in inbox and "exit code 1" in inbox
+    assert "last harness error: You've hit your session limit" in inbox
+    # r1-5: --json keeps the stable open-question list shape with a notice active.
+    cli._inbox(True, None)
+    assert json.loads(capsys.readouterr().out) == []
+
+    hub_store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="still limited",
+        attempts=3,
+        next_retry_at="2026-09-11T12:35:00+00:00",
+    )
+    cli._status(False, None, brief=True)
+    updated = capsys.readouterr().out
+    assert updated.count("fast-exit loop") == 1
+    assert "attempts 3" in updated and "still limited" in updated
+
+    # --inbox prints the notice in the status view too.
+    cli._status(False, None, brief=True, inbox=True)
+    assert "Operator notices:" in capsys.readouterr().out
+
+    hub_store.clear_operator_notice(workflow_id, "bob", "fast_exit")
+    cli._status(False, None)
+    assert "fast-exit loop" not in capsys.readouterr().out
+    cli._inbox(False, None)
+    assert capsys.readouterr().out == "No open questions.\n"
 
 
 def test_status_findings_count_clears_only_specific_fixes_and_dispositions(

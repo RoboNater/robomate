@@ -1776,6 +1776,110 @@ async def test_hub_answer_refuses_bad_params_unknown_ids_and_no_operator_token(
     assert error_of(body)[0] == PAYLOAD_TOO_LARGE
 
 
+async def test_operator_notice_rpc_upserts_and_clears_without_changing_workflow(
+    app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    """#1160: bearer-only raise/clear, one active notice, visible in status/inbox."""
+
+    cast(RpcDispatcher, app.state.rpc).hub_info = {
+        "repo_root": "/repo",
+        "origin": "o",
+        "forge": "github",
+        "url": BASE_URL,
+        "default_branch": "main",
+    }
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    params = {
+        "workflow_id": workflow_id,
+        "agent": "bob",
+        "kind": "fast_exit",
+        "exit_code": 1,
+        "last_harness_error": "You've hit your session limit",
+        "attempts": 2,
+        "next_retry_at": "2026-09-11T12:30:00+00:00",
+    }
+    raised = (await bare_call(app, "hub.raise_operator_notice", **params))["result"]
+    assert raised["id"] > 0 and raised["agent"] == "bob"
+    assert raised["exit_code"] == 1 and raised["attempts"] == 2
+    assert raised["last_harness_error"] == "You've hit your session limit"
+    assert (await bare_call(app, "hub.status"))["result"]["workflow"]["status"] == "active"
+
+    status = (await bare_call(app, "hub.status"))["result"]
+    assert [notice["id"] for notice in status["operator_notices"]] == [raised["id"]]
+    questions = (await bare_call(app, "hub.questions"))["result"]
+    assert questions["questions"] == []
+    assert [notice["id"] for notice in questions["notices"]] == [raised["id"]]
+    assert audit_rows(hub_store)[-1][2] == "hub.raise_operator_notice"
+
+    updated = (await bare_call(app, "hub.raise_operator_notice", **(params | {"attempts": 3})))[
+        "result"
+    ]
+    assert updated["id"] == raised["id"] and updated["attempts"] == 3
+    assert len(hub_store.open_operator_notices()) == 1
+
+    for bad in (
+        params | {"agent": "bad name"},
+        params | {"exit_code": True},
+        params | {"attempts": 0},
+        params | {"extra": 1},
+        {key: value for key, value in params.items() if key != "attempts"},
+        params | {"workflow_id": "missing"},
+    ):
+        body = await bare_call(app, "hub.raise_operator_notice", **bad)
+        assert "result" not in body, bad
+
+    cleared = (
+        await bare_call(
+            app,
+            "hub.clear_operator_notice",
+            workflow_id=workflow_id,
+            agent="bob",
+            kind="fast_exit",
+            reason="launcher_stopped",
+        )
+    )["result"]
+    assert cleared["cleared"] is True
+    with database(hub_store.path) as connection:
+        row = connection.execute(
+            "SELECT cleared_reason FROM operator_notice WHERE id = ?", (raised["id"],)
+        ).fetchone()
+    assert row["cleared_reason"] == "launcher_stopped"
+    assert hub_store.status_summary()["workflow"]["status"] == "active"
+    assert (await bare_call(app, "hub.questions"))["result"] == {"questions": []}
+    assert hub_store.status_summary()["operator_notices"] == []
+    for bad_clear in (
+        {"workflow_id": workflow_id},
+        {"workflow_id": workflow_id, "agent": "bob", "kind": "fast_exit", "reason": 1},
+        {"workflow_id": workflow_id, "agent": "bob", "kind": "fast_exit", "extra": 1},
+    ):
+        assert (
+            error_of(await bare_call(app, "hub.clear_operator_notice", **bad_clear))[0]
+            == INVALID_PARAMS
+        )
+
+
+async def test_hub_questions_hides_notices_from_finished_runs(
+    app: FastAPI, client: httpx.AsyncClient, hub_store: HubStore
+) -> None:
+    """#1160 r1-2: inbox notices belong to the current live workflow only."""
+
+    workflow_id = hub_store.get_state()["workflow"]["id"]
+    hub_store.raise_operator_notice(
+        workflow_id,
+        "bob",
+        "fast_exit",
+        exit_code=1,
+        last_harness_error="limit",
+        attempts=2,
+        next_retry_at="2026-09-11T12:30:00+00:00",
+    )
+    active = (await bare_call(app, "hub.questions"))["result"]
+    assert [notice["agent"] for notice in active["notices"]] == ["bob"]
+    with database(hub_store.path) as connection:
+        connection.execute("UPDATE workflow SET status = 'done' WHERE id = ?", (workflow_id,))
+    assert (await bare_call(app, "hub.questions"))["result"] == {"questions": []}
+
+
 async def test_operator_question_reads_refuse_bad_params_and_unknown_ids(
     app: FastAPI, client: httpx.AsyncClient
 ) -> None:

@@ -2142,6 +2142,18 @@ class HubStore:
                 + " ORDER BY operator_question.id"
             ).fetchall()
             worker_returns = [dict(row) for row in questions if row["worker_rejoined_at"]]
+            notices = (
+                []
+                if workflow is None or workflow["status"] not in LIVE_STATUS_VALUES
+                else [
+                    _operator_notice(row)
+                    for row in connection.execute(
+                        "SELECT * FROM operator_notice WHERE workflow_id = ?"
+                        " AND cleared IS NULL ORDER BY id",
+                        (workflow["id"],),
+                    ).fetchall()
+                ]
+            )
             run = None
             gate = None
             if workflow is not None:
@@ -2240,6 +2252,8 @@ class HubStore:
             "pending_questions": pending_questions,
             # Open `ask_user` questions, which `robomate inbox` lists (#130).
             "operator_questions": len(questions),
+            # Active launcher notices (#1160), shown in status and inbox.
+            "operator_notices": notices,
             **({"operator_question_worker_returns": worker_returns} if worker_returns else {}),
             "stall_after_min": assessment["stall_after_min"],
             "stall_action_after_min": assessment["stall_action_after_min"],
@@ -3316,6 +3330,125 @@ class HubStore:
             )
         self.signals.notify(EVENT_KEY)
         return {"question_id": question_id, "answered": now}
+
+    def raise_operator_notice(
+        self,
+        workflow_id: str,
+        agent: str,
+        kind: str,
+        *,
+        exit_code: int,
+        last_harness_error: str | None,
+        attempts: int,
+        next_retry_at: str,
+    ) -> dict[str, Any]:
+        """Create or update the one active notice for a workflow, agent and kind (#1160).
+
+        A notice is informational: it never pauses or escalates the workflow.
+        Repeated updates reuse the active row so an ongoing fast-exit loop has
+        exactly one notice; recovery clears it.
+        """
+
+        clean_agent = validate_agent_name(agent)
+        if not kind.strip() or len(kind) > 64:
+            raise ValueError("notice kind must be 1 to 64 characters")
+        if type(exit_code) is not int:
+            raise ValueError("notice exit_code must be an integer")
+        if type(attempts) is not int or attempts < 1:
+            raise ValueError("notice attempts must be a positive integer")
+        if not next_retry_at.strip() or len(next_retry_at) > 64:
+            raise ValueError("notice next_retry_at must be a timestamp string")
+        if last_harness_error is not None and (
+            not isinstance(last_harness_error, str)
+            or _json_size_bytes(last_harness_error) > MAX_MESSAGE_PART_BYTES
+        ):
+            raise ValueError("notice last_harness_error must be a bounded string or null")
+        now = self._now_iso()
+        payload = json.dumps(
+            {
+                "agent": clean_agent,
+                "kind": kind,
+                "exit_code": exit_code,
+                "last_harness_error": last_harness_error,
+                "attempts": attempts,
+                "next_retry_at": next_retry_at,
+            },
+            sort_keys=True,
+        )
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            workflow = connection.execute(
+                "SELECT id, status FROM workflow WHERE id = ?", (workflow_id,)
+            ).fetchone()
+            if workflow is None:
+                raise NotFoundError(f"unknown workflow: {workflow_id}")
+            if workflow["status"] not in LIVE_STATUS_VALUES:
+                raise ConflictError(f"workflow {workflow_id} is not live ({workflow['status']})")
+            existing = connection.execute(
+                "SELECT id FROM operator_notice WHERE workflow_id = ? AND agent = ?"
+                " AND kind = ? AND cleared IS NULL",
+                (workflow_id, clean_agent, kind),
+            ).fetchone()
+            if existing is None:
+                cursor = connection.execute(
+                    "INSERT INTO operator_notice"
+                    " (workflow_id, agent, kind, payload_json, created, updated)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (workflow_id, clean_agent, kind, payload, now, now),
+                )
+                notice_id = int(cursor.lastrowid or 0)
+            else:
+                notice_id = int(existing["id"])
+                connection.execute(
+                    "UPDATE operator_notice SET payload_json = ?, updated = ? WHERE id = ?",
+                    (payload, now, notice_id),
+                )
+            row = connection.execute(
+                "SELECT * FROM operator_notice WHERE id = ?", (notice_id,)
+            ).fetchone()
+        assert row is not None
+        return _operator_notice(row)
+
+    def clear_operator_notice(
+        self, workflow_id: str, agent: str, kind: str, reason: str = "recovered"
+    ) -> dict[str, Any]:
+        """Clear an active notice without touching workflow state (#1160)."""
+
+        if not reason.strip() or len(reason) > 64:
+            raise ValueError("clear reason must be 1 to 64 non-empty characters")
+        now = self._now_iso()
+        with database(self.path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT id FROM operator_notice WHERE workflow_id = ? AND agent = ?"
+                " AND kind = ? AND cleared IS NULL",
+                (workflow_id, validate_agent_name(agent), kind),
+            ).fetchall()
+            notice_ids = [int(row["id"]) for row in rows]
+            if notice_ids:
+                connection.execute(
+                    f"UPDATE operator_notice SET cleared = ?, cleared_reason = ?, updated = ?"
+                    f" WHERE id IN ({_placeholders(notice_ids)})",
+                    (now, reason, now, *notice_ids),
+                )
+        return {"cleared": bool(notice_ids), "notice_ids": notice_ids, "cleared_at": now}
+
+    def open_operator_notices(self, workflow_id: str | None = None) -> list[dict[str, Any]]:
+        """Active operator notices for the live workflow, oldest first (#1160)."""
+
+        query = (
+            "SELECT operator_notice.* FROM operator_notice"
+            " JOIN workflow ON workflow.id = operator_notice.workflow_id"
+            " WHERE operator_notice.cleared IS NULL"
+            f" AND workflow.status IN ({_LIVE_STATUS_SQL})"
+        )
+        args: tuple[Any, ...] = ()
+        if workflow_id is not None:
+            query += " AND operator_notice.workflow_id = ?"
+            args = (workflow_id,)
+        with database(self.path) as connection:
+            rows = connection.execute(query + " ORDER BY operator_notice.id", args).fetchall()
+        return [_operator_notice(row) for row in rows]
 
     def record_rpc_audit(
         self, actor: str | None, session: str | None, method: str, outcome: str
@@ -7231,6 +7364,24 @@ def _cleared_reason(row: Row, report: Mapping[str, Any], first_sweep: bool) -> s
         if assessment.get("instance") != row["instance"]:
             return "superseded"
     return "recovered"
+
+
+def _operator_notice(row: Row) -> dict[str, Any]:
+    payload = _json_object(row["payload_json"]) or {}
+    return {
+        "id": row["id"],
+        "workflow_id": row["workflow_id"],
+        "agent": row["agent"],
+        "kind": row["kind"],
+        "exit_code": payload.get("exit_code"),
+        "last_harness_error": payload.get("last_harness_error"),
+        "attempts": payload.get("attempts"),
+        "next_retry_at": payload.get("next_retry_at"),
+        "raised_at": row["created"],
+        "updated_at": row["updated"],
+        "cleared": row["cleared"],
+        "cleared_reason": row["cleared_reason"],
+    }
 
 
 def _stall_episode(row: Row) -> dict[str, Any]:

@@ -128,6 +128,8 @@ DEFAULTS: dict[str, str | int | float | bool | list[str]] = {
     "resume_max_delay_s": launcher_defaults.DEFAULT_RESUME_MAX_DELAY_S,
     "resume_total_s": launcher_defaults.DEFAULT_RESUME_TOTAL_S,
     "resume_series_reset_s": launcher_defaults.DEFAULT_RESUME_SERIES_RESET_S,
+    "warn_fast_exits": launcher_defaults.DEFAULT_WARN_FAST_EXITS,
+    "max_fast_exits": launcher_defaults.DEFAULT_MAX_FAST_EXITS,
     "join_window_s": 120.0,
     "post_run_mode": "off",
     "post_run_agent": "charlie",
@@ -189,6 +191,10 @@ COMMENTS = {
     "workspace_setup": "Shell command to prepare each agent worktree before launch: auto "
     "syncs a uv project, none disables setup.",
     "max_resumes": "Launcher resume bounds; max_resumes = -1 is unlimited.",
+    "warn_fast_exits": "Fast-exit loop warning threshold in consecutive fast nonzero exits "
+    "with no hub-visible progress; 0 disables the warning (default 2).",
+    "max_fast_exits": "Stop automatic resumes after this many consecutive fast nonzero exits "
+    "with no hub-visible progress; 0 (default) keeps retrying.",
     "join_window_s": "Maximum seconds for the team to join before startup fails.",
     "post_run_mode": (
         "off (default), auto (offline review after shutdown) or interactive (review, then its "
@@ -680,6 +686,17 @@ def validate(values: Mapping[str, Any], policy: Mapping[str, Any], *, starting: 
             raise ValueError(str(exc)) from None
     if values["max_resumes"] < -1:
         raise ValueError("max_resumes must be -1 (unlimited) or a count")
+    for key in ("warn_fast_exits", "max_fast_exits"):
+        if values[key] < 0:
+            raise ValueError(f"{key} must not be negative (0 disables it)")
+    if (
+        values["max_fast_exits"] > 0
+        and values["warn_fast_exits"]
+        and values["warn_fast_exits"] >= values["max_fast_exits"]
+    ):
+        raise ValueError(
+            "warn_fast_exits must be less than max_fast_exits (use 0 to disable the warning)"
+        )
     for key in SECONDS_KEYS:
         if not math.isfinite(values[key]) or values[key] < 0:
             raise ValueError(f"{key} must be a finite, non-negative number of seconds")
@@ -1766,6 +1783,8 @@ def launch_words(run: Run, agent: str, *, interactive: bool) -> list[str]:
         words += ["--max-resumes", str(values["max_resumes"])]
     for key in FLOAT_KEYS:
         words += ["--" + key.replace("_", "-"), f"{values[key]:g}"]
+    for key in ("warn_fast_exits", "max_fast_exits"):
+        words += ["--" + key.replace("_", "-"), str(values[key])]
     return words
 
 

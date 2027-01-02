@@ -128,15 +128,25 @@ first sees, and #158 backoff (`--resume-delay-s`, `--resume-max-delay-s`,
 are shared with `start-run.py`). On top of the backoff it carries two loop
 guards. #169: runs that last at least `--resume-series-reset-s` and exit
 non-zero warn every `--warn-series-resets` (3) and stop automatic resumes
-after `--max-series-resets` (6). #1043: runs that exit non-zero within
-`--fast-exit-max-s` (30 s by default) warn every `--warn-fast-exits` (2) and
-stop automatic resumes after `--max-fast-exits` (4) when nothing durable
-changed on the hub across the run — the workflow, its open tasks, or this
-agent's held task and latest progress note, read from the same pinned
-`hub.status` reads either way; a clean exit, a slower run, or such progress
-clears the count. Either stop exits the launcher (8 for #169, 9 for #1043)
-with the manual-resume instructions below, instead of backing off silently
-until the resume time budget is spent; 0 disables a guard's warning or cap.
+after `--max-series-resets` (6). #1043/#1160: runs that exit non-zero within
+`--fast-exit-max-s` (30 s by default) with nothing durable changed on the hub
+across the run — the workflow, its open tasks, or this agent's held task and
+latest progress note, read from the same pinned `hub.status` reads either way
+— are fast exits. They warn every `--warn-fast-exits` (2). The cap is opt-in
+via `--max-fast-exits` (0 by default, meaning keep retrying within the
+existing backoff and resume time budget); when enabled it stops automatic
+resumes after that many. After the warning threshold the launcher raises one
+hub operator notice, visible in `robomate status` and `robomate inbox` with
+the agent, exit code, last harness error, attempts and next retry time. It
+never pauses or escalates the workflow, and it clears when the agent recovers
+(a resumed run outlives `--fast-exit-max-s` or makes hub-visible progress) or
+when its launcher stops; a clean exit, a slower run, or hub-visible progress
+also clears the fast-exit count. With the cap enabled the stop exits the
+launcher (9, and 8
+for #169) with the manual-resume instructions below, instead of backing off
+silently until the resume time budget is spent; 0 disables a guard's warning
+or cap. `start-run.py` exposes the fast-exit `warn_fast_exits` and
+`max_fast_exits` TOML keys beside its resume bounds.
 A run that was already `done` when the launcher started is an earlier run and
 is never pinned; a worker released in an earlier run is not treated as
 released until its new session is.
@@ -155,7 +165,7 @@ a manual resume does. A refused takeover or an unbound bridge
 ends the launcher (exit 4) instead of trying the seat again. The launcher
 stops on `done` or the worker's release (0), spent resumes (1), an unreadable
 or different hub or workflow (3), nothing safe to resume (4), a pause (5), a
-long-run or fast-exit failure loop (8, 9) or
+long-run failure loop (8), an enabled fast-exit loop cap (9), or
 Ctrl-C/SIGINT, SIGHUP or SIGTERM (130), and then names
 `agent-launcher.py resume <agent>`. On POSIX a terminal Ctrl-C runs the same
 handler as SIGTERM, so the loop records the child's `exit` and the bridge's
