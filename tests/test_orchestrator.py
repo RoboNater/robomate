@@ -554,6 +554,7 @@ async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
         "Fix the findings, confirm the change-request head SHA from the forge, and submit.",
         "Check the failed windows CI step and fix the cause.",
         "CI failure evidence: run 123, job windows, test_x failed.",
+        "CI evidence: run 123, job windows, test_x finished.",
     ],
 )
 async def test_assign_task_does_not_warn_without_implementer_steering(
