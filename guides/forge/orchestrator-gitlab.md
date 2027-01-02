@@ -44,6 +44,25 @@ outcome as a `--match-head-commit` refusal: GitLab refused to merge an unverifie
 or unready head, protecting the target branch; route back to the gate or
 RE-REVIEW rather than forcing or bypassing the check.
 
+`--remove-source-branch` asks GitLab to delete the source branch on merge.
+Verify that exact branch through `glab api` (the branch-existence read
+below), whatever the merge call reported:
+
+```sh
+glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F> --method GET
+```
+
+Do not discard stderr when relying on an exit code, and check the response
+body as well as the exit status (see the version caveat above). Report
+exactly one of three outcomes: present, absent only on confirmed absence, or
+unverified when the lookup fails; a failed lookup is unverified, never absent
+or deleted. A response naming that branch means it is present; report an
+outstanding cleanup item. Absence is confirmed only when a same-credentials
+known-good read succeeds for a branch known to exist (the default branch)
+and this read reports the branch not found. Any other result means the lookup failed:
+report cleanup as unverified. Keep the verified merge result in every case;
+do not retry the merge merely to delete a branch.
+
 After the merged read-back succeeds and before WRAP-UP, post the merge-record
 comment the MERGE section requires through the Notes REST API (`glab mr note`
 from 1.131.0 is a command group with experimental subcommands, so the REST
@@ -96,13 +115,17 @@ Before a report states whether the change request is open or merged, or what
 its checks show, read the MR again through that API and give the time of the
 read; `.merged_at` and the head pipeline carry the merge and check state. The
 same live-verification rule covers every other forge-state claim her report
-makes: before stating whether a remote branch exists, read it with
-`glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>`
+makes: before stating whether a remote branch exists, read it with the
+recommended
+`glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F> --method GET`
 (the branch-existence read; check the response body as well as the exit
-status); before stating whether a follow-up issue has been filed, its state,
-or its URL, read it with
+status, and do not discard stderr when relying on an exit code); before
+stating whether a follow-up issue has been filed, its state, or its URL,
+read it with
 `glab api --hostname <host> projects/<group%2Fproject>/issues/<iid>` and read
 `.state` and `.web_url`. Verify at write time, never infer from a remembered
 guide rule or an earlier read, and record the read and the time of the read
 where the claim is made; a claim that cannot be verified live is reported
-unverified, not as fact.
+unverified, not as fact. For a remote branch, report exactly one of three
+outcomes: present, absent only on confirmed absence, or unverified when the
+lookup fails; a failed lookup is unverified, never absent or deleted.

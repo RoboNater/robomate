@@ -24,8 +24,9 @@ its checks show, read it again with
 `gh pr view <pr_url> --json state,mergedAt,statusCheckRollup` and give the time
 of the read. The same live-verification rule covers every other forge-state
 claim her report makes: before stating whether a remote branch exists, read
-it with `gh api repos/<owner>/<repo>/git/ref/heads/<branch>` (the
-branch-existence read below); before stating whether a follow-up issue has
+it with the recommended matching-refs read
+`gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET`
+(the branch-existence read below); before stating whether a follow-up issue has
 been filed, its state, or its URL, read it with
 `gh issue view <number> --json state,url,title`. Verify at write time, never
 infer from a remembered guide rule or an earlier read, and record the read
@@ -63,14 +64,26 @@ during merge; operator-only
 the delete call reported:
 
 ```sh
-gh api repos/{owner}/{repo}/git/ref/heads/<branch>
+gh api repos/<owner>/<repo>/git/matching-refs/heads/<branch> --method GET
 ```
 
-A 404 means the ref is gone: count the branch as already deleted (for example,
-GitHub may have deleted it automatically). A success response means it still
-exists; report an outstanding cleanup item. Any other failure means the lookup
-failed: report cleanup as unverified. Keep the verified merge result in every
-case; do not retry the merge merely to delete a branch.
+Do not discard stderr when relying on an exit code (for example
+`>/dev/null 2>&1`): an exit code alone cannot tell a 404 from an auth or
+network failure. Report exactly one of three outcomes: present, absent only
+on confirmed absence, or unverified when the lookup fails; a failed lookup is
+unverified, never absent or deleted. A successful response naming the exact
+`refs/heads/<branch>` ref means the branch is present; report an outstanding
+cleanup item. Absence is confirmed only by a successful matching-refs
+response without that exact ref, or by the branch-specific 404
+(`"message": "Branch not found"`) on the branches read
+(`gh api repos/<owner>/<repo>/branches/<branch>`) after a same-credentials
+known-good read succeeds for a branch known to exist (the default branch):
+GitHub also returns 404 for an existing private repository when the
+credentials lack access, so a 404 alone does not prove absence; on confirmed
+absence count the branch as already deleted (for example, GitHub may have
+deleted it automatically). Any other result means the lookup failed: report
+cleanup as unverified. Keep the verified merge result in every case; do not
+retry the merge merely to delete a branch.
 Log the reviewed SHA, any rebase head, and merged SHA as full 40-character SHAs, plus the review-comment URL and every check name/bucket. Never merge from a stale or unreadable gate.
 
 After the merged read-back succeeds and before WRAP-UP, post the merge-record

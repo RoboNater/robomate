@@ -777,6 +777,11 @@ escalate before WRAP-UP (also on the already-merged recovery path).
 Log the reviewed SHA, any rebase head, and merged SHA as full 40-character SHAs, plus the review-comment URL and every
 check name/bucket. Never merge from a stale or unreadable gate.
 
+Verify remote-branch cleanup as the appendix directs, with exactly one of
+three outcomes: present, absent only on confirmed absence, or unverified when
+the lookup fails; a failed lookup is unverified, never absent or deleted. Do
+not discard stderr when relying on an exit code.
+
 After the merged read-back succeeds, post one short, agent-identified comment on
 the PR as `Orchestrator agent <name> on behalf of <account>`, saying it is the
 orchestrator's merge record. Take its values from the same stored hub facts the
@@ -1048,9 +1053,12 @@ or an earlier read: re-read its current state from the forge with your forge
 appendix's change-request state read (for a branch, the appendix's
 branch-existence read; for an issue, the appendix's issue read), and record
 where the claim is made how you verified it (the read, what it showed, and the
-time of the read). If a forge-state claim cannot be verified live, mark it
-unverified where you make it and do not assert it as fact, and report what that
-read shows, with the time of the read. After
+time of the read). For a remote branch, report exactly one of three outcomes:
+present, absent only on confirmed absence, or unverified when the lookup
+fails; a failed lookup is unverified, never absent or deleted. Do not discard
+stderr when relying on an exit code. If a forge-state claim cannot be verified
+live, mark it unverified where you make it and do not assert it as fact, and
+report what that read shows, with the time of the read. After
 close-out finishes, submit your own `submit_closeout_report(run_id, report)`
 before `done`, with summary, outstanding_items (summary and URL or reason,
 optional finding_id), lessons, and claims (text, verification verified/unverified,

@@ -97,22 +97,18 @@ both POSIX shells and PowerShell.
   (`git switch --no-track -c <branch> FETCH_HEAD`) or switch detached to it.
 - **Check whether a remote branch exists**:
   ```sh
-  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F>
+  glab api --hostname <host> projects/<group%2Fproject>/repository/branches/<branch with / encoded as %2F> --method GET
   ```
-  Use this branch-existence read before a closeout report or disposition
-  states whether a remote branch exists; record the read, what it showed, and
-  the time of the read where the claim is made.
-  URL-encode `/` as `%2F` in the branch parameter too: robomate's generated
-  branch names contain slashes, so branch `feature/example-branch` is read
-  as `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`.
-  A response naming that branch means it exists. A 404-like result does not
-  by itself prove absence (it can reflect missing access): first make the
-  same branch read, with the same credentials, for a branch known to exist
-  (the default branch). Only when that known-good read succeeds and this
-  read reports the branch not found is the branch absent. Remember the
-  version caveat above: a 404 may appear in the response body even when
-  `glab api` exits 0, so check the body before treating the read as a
-  success or as absent. Any other result is unverified, not absent.
+  Use that read (GitLab's matching-refs equivalent). Do not discard
+  stderr when relying on an exit code.
+  URL-encode `/` as `%2F` (`feature/example-branch` reads as
+  `projects/<group%2Fproject>/repository/branches/feature%2Fexample-branch`).
+  Report exactly one of three outcomes: present, absent only on confirmed
+  absence, or unverified when the lookup fails; a failed lookup is
+  unverified, never absent or deleted. Present: a response naming that
+  branch. Absent: a same-credentials known-good read (the default branch)
+  succeeds and this read reports the branch not found (check the body; see
+  the version caveat above). Any other result is unverified, not absent.
 
 ## Follow-up issues
 

@@ -35,8 +35,10 @@ merge the change request, or rely on the implementer's summary as evidence.
    known-good branch read (for example the default branch) succeeds and the
    target returns the branch-specific 404; GitHub also returns 404 for an
    existing private branch the credentials cannot access, so any other
-   result is unverified, not absent. If no in-sandbox route reaches the
-   forge, submit `blocked` naming the failed command.
+   result is unverified, not absent. Do not discard stderr when relying on
+   an exit code: a failed lookup is unverified, never absent or deleted. If no
+   in-sandbox route reaches the forge, submit `blocked` naming the failed
+   command.
 2. If the forge's current change-request head does not equal the assignment's
    `pr_head_sha`, do not review or approve the stale head. Submit `blocked` with
    both SHAs so Alice can bind a new review task to the newest head.
