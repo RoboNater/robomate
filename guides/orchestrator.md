@@ -64,7 +64,14 @@ including the forge appendix, before acting. Paged fetches validate the
 bridge's session copy on page 1; `force=True` re-reads after compaction.
 Then call `get_state`. Resume the live run if present. With no live run, call
 `start_workflow()` without a statement if work is queued. Reconcile terminal
-state as described under Operator abandonment.
+state as described under Operator abandonment. The default read is compact:
+a terminal task keeps its title and outcome fields only (its stored result
+lists, result `pr_url` and typed summary live in the event you acked; take
+the PR URL from `workflow.pr_url`). Call `get_state(full=True)` on
+restart/reconciliation and for the steps that read stored results: scanning
+stored findings when allocating the next `r<number>-` prefix beyond titles,
+and deriving finding state at close-out. Routine re-reads use the compact
+default (#1059).
 
 The response supplies a reference to this guide and `guide_sha256`, the hub identity and forge,
 compact state and unacknowledged deliveries. A rejoin in the same bridge session
@@ -237,7 +244,7 @@ terminal tasks. Check the selected worker's `bridge_compatibility` in
 procedure before assigning to that worker. Derive the intended title from the
 durable source that caused the assignment, never from arrival order, a delivery
 ID, or a counter allocated after the source event. Match the source-bearing
-title, role, PR URL from the stored result when present, and `pr_head_sha` (including an absent SHA for
+title, role, `workflow.pr_url`, and `pr_head_sha` (including an absent SHA for
 initial implementation). If a matching task exists, route its current
 state/result instead of creating another. If its role, PR, or SHA contradicts
 the intended assignment, escalate rather than treating it as a match.
@@ -1094,7 +1101,8 @@ in the CLOSE-OUT assignment from the closeout context, not from memory: refer to
 the attached context as the findings summary instead of asserting your own
 pending or resolved summary. If you name a finding, derive its state from the
 typed results (reviewer `nonblocking_findings` minus later implementer
-`resolved_finding_ids`), then compare the returned context and correct any
+`resolved_finding_ids`; call `get_state(full=True)` for these stored
+results), then compare the returned context and correct any
 mismatch. A worker retrospective's `outstanding_items` is not finding state; do
 not restate it as the context. The worker returns `CloseoutResult`; inspect
 failed or blocked outcomes and route correction.

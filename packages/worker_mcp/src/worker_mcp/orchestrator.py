@@ -18,7 +18,7 @@ import httpx
 from agent_hub_common import AgentProfile, profile_from_env, validate_agent_name
 from agent_hub_common.accounting import CallRecord
 from agent_hub_common.discovery import HubEndpoint, discover
-from agent_hub_common.orchestrator_tools import OPERATIONS, OrchestratorTools
+from agent_hub_common.orchestrator_tools import OPERATIONS, OrchestratorTools, trim_server_titles
 from agent_hub_common.waits import (
     HARNESS_MODE_HEADER,
     HTTP_MARGIN_S,
@@ -446,6 +446,7 @@ def create_orchestrator_mcp(bridge: OrchestratorBridge) -> FastMCP:
         server.add_tool(_observed(bridge, name, MethodType(forward, bridge)))
     server.add_tool(_observed(bridge, "join", bridge.join))
     server.add_tool(_observed(bridge, "get_role_guide", bridge.get_role_guide))
+    trim_server_titles(server)
     return server
 
 

@@ -1337,8 +1337,20 @@ review treats listed-but-absent evidence as missing, never as empty), and #1064
 ## 8. Tool surface (served by `robomate mcp`)
 
 One static tool list for every session; the hub enforces role. Tool schemas are counted in
-the token budget (§11). M6 #22 owns client accounting and any per-role
-projection via `notifications/tools/list_changed` (§15).
+the token budget (§11). **Settled in M6 Step 5 (#1059, closing #22): keep one
+static catalog, trimmed — no per-role projection via
+`notifications/tools/list_changed`.** Step 2's baseline
+([evidence](evidence/m6-baseline-20261223.md)) did not trigger the projection
+exception: in the ordinary-work run the catalog was below 15% of estimated
+context for every agent, so keeping the static list needed no live
+`list_changed` probe. A single static prefix is prompt-cached by modern
+providers after turn 1 (a dynamic list invalidates that cache on `join`) and
+behaves identically across MCP clients; `robomate install --check-catalog`
+stays a plain byte-for-byte comparison. The §15 open row is removed; the
+trimmed catalog measures 19,537 bytes (7,589 description bytes) by
+`dev/measure-tool-catalog.py`, down from 24,266 (8,517) at the Step 2
+baseline, by removing generated schema `title` annotations and tightening
+descriptions without dropping any parameter, return field, or constraint.
 This surface is for joined agents. Denise (§5.1) has no hub MCP connection; she uses local
 tools and supported operator CLI commands, without consuming events or taking a session.
 
@@ -1353,7 +1365,7 @@ tools and supported operator CLI commands, without consuming events or taking a 
 | `get_operator_answer(question_id)` | worker | **new** (#129): reads `hub.operator_answer`, so a worker can check an operator decision it is told of |
 | `get_statement(sha)` | worker, orchestrator | **new** (#9) |
 | `start_workflow` | orchestrator | Starts a queued workflow or creates one from a statement |
-| `get_state` | orchestrator | adds run summary, queue, close-out status, listening state; compact by default |
+| `get_state` | orchestrator | adds run summary, queue, close-out status, listening state; compact by default: terminal (`completed`/`failed`/`canceled`) tasks keep identity and outcome fields only, and `full=True` restores their stored summaries/results for restart/reconciliation (#1059; open tasks are never trimmed) |
 | `wait_for_event` | orchestrator | new event kinds `work_submitted`, `user_answered` (payload `question_id`, `answer`; #129), `ci_settled` (payload `workflow_id`, `pr_url`, `head_sha`, `ci`, `checks`; #621), `ci_watch_expired` (payload `workflow_id`, `pr_url`, `head_sha`, `deadline`; #621), and `orchestrator_action_due` (#937); waits use the joined session’s hold cap (§9.2) |
 | `assign_task` | orchestrator | adds `statement_sha256` and role `closeout` (hub snapshots and appends pending findings and steps); refuses incompatible standing role (-32602, naming the agent's standing role; #238); refused (-32002) while `escalated`, naming the open question ids (#132) |
 | `reply`, `set_task_state`, `release_agent`, `log_decision` | orchestrator | unchanged |
@@ -1878,8 +1890,27 @@ remedies; real harness grants and versions stay with Steps 8–9.
   already delivered this session (`force=True` re-fetches in full, for example after
   compaction); paged orchestrator guide fetches download the guide once and serve
   pages 2..N from the bridge's session copy after validating its digest on page 1
-  (#22 Step 4); smaller tool schemas;
-  `on_done: release`. Baseline first, then a target.
+  (#22 Step 4); smaller tool schemas: generated schema `title` annotations
+  removed and descriptions tightened with no parameter, return-field, or
+  constraint loss — `tools/list` fell from 24,266 to 19,537 array bytes
+  (−19.5%; descriptions 8,517 → 7,589, −10.9%; `dev/measure-tool-catalog.py`,
+  #1059); compact `get_state`: terminal tasks are trimmed by default
+  (identity/outcome fields only) with `full=True` restoring stored
+  summaries/results for restart/reconciliation — on the Step 1b multi-round
+  replay, `get_state` content fell from 52,325 to 38,808 bytes over 6 calls
+  (−25.8%); `wait_for_event`'s `{"event": null}` timeout shape is unchanged:
+  Step 2's baseline put null-event content at ≤0.03% of Alice's content
+  against a 5% trigger, so it is explicitly deferred (#1059);
+  `on_done: release`. Baseline first, then a target: the post-lever per-role
+  target from that replay (5 tasks, 2 rounds; raw MCP content bytes, and
+  per-task/per-round normalized content) is alice 139,051 (27,810.2 per task,
+  69,525.5 per round), bob 75,447 (25,149 per task, 37,723.5 per round), and
+  charlie 71,123 (35,561.5 per task and per round), against pre-lever alice
+  content of 152,050 on the same replay; the baseline evidence is
+  [`m6-baseline-20261223.md`](evidence/m6-baseline-20261223.md), whose Step 5
+  section records the same target. Acceptance runs report raw and normalized
+  bytes against this target; an unexplained normalized regression over 15%
+  above it is filed as a follow-up finding.
 
 ---
 
@@ -2048,8 +2079,11 @@ remains available while the selected hub is stopped (§5.1).
 
 | Decision | Options | Settle by |
 |---|---|---|
-| Tool surface | M3 keeps the static catalog. The [M3 measurement](development/implementation-plan-mvp-m3.md#tool-catalog) records the static and projected schema sizes. Measure post-M2 client accounting and notification behavior before changing the catalog. | [M6 #22](https://github.com/RoboNater/robomate/issues/22) |
 | Certification bar | cycles / duration / pass rate over N attempts | M3 |
+
+(The tool-surface row was settled in M6 Step 5 (#1059): one static, trimmed
+catalog — see §8. Step 2's baseline did not trigger the per-role
+`notifications/tools/list_changed` projection exception.)
 
 ---
 

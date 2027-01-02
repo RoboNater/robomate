@@ -546,8 +546,8 @@ async def test_typed_result_roundtrip_a2a_to_get_state(
     assert len(task_row.result["tests"]) == 2
     assert task_row.result["tests"][0]["command"] == "pytest tests/test_models.py"
 
-    # 2. Verify in get_state
-    state = hub_store.get_state()
+    # 2. Verify in get_state (full=True: compact reads drop stored result lists, #1059)
+    state = hub_store.get_state(full=True)
     tasks = state.get("tasks", [])
     matching = [t for t in tasks if t["id"] == task.id]
     assert len(matching) == 1

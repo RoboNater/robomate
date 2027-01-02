@@ -62,6 +62,49 @@ async def test_combined_mcp_registers_every_tool_once(
     assert "Tool already exists" not in caplog.text
 
 
+async def test_combined_catalog_has_no_generated_schema_titles() -> None:
+    """#1059/r1-1: generated `title` annotations are stripped, real ones kept.
+
+    A schema annotation `title` (string value on a schema object) is
+    generated noise; a *property* named `title` (assign_task's required
+    argument) is a parameter name inside a `properties` map and must stay.
+    For every tool, advertised `properties` must match the argument model
+    and every `required` name must be advertised.
+    """
+
+    def annotation_titles(schema: Any) -> list[Any]:
+        if isinstance(schema, dict):
+            found: list[Any] = []
+            for key, value in schema.items():
+                if key == "properties" and isinstance(value, dict):
+                    # Property names, not annotations: recurse into schemas.
+                    for sub in value.values():
+                        found.extend(annotation_titles(sub))
+                elif key == "title" and isinstance(value, str):
+                    found.append(value)
+                else:
+                    found.extend(annotation_titles(value))
+            return found
+        if isinstance(schema, list):
+            return [item for value in schema for item in annotation_titles(value)]
+        return []
+
+    client = WorkerHubClient(WorkerSettings.unjoined(environ={}))
+    server = create_worker_mcp(client, include_orchestrator=True)
+    for tool in await server.list_tools():
+        assert annotation_titles(tool.inputSchema) == [], tool.name
+        assert annotation_titles(tool.outputSchema) == [], tool.name
+        properties = tool.inputSchema.get("properties") or {}
+        assert set(tool.inputSchema.get("required", [])) <= set(properties), tool.name
+        registered = server._tool_manager.get_tool(tool.name)
+        assert registered is not None, tool.name
+        argument_model = registered.fn_metadata.arg_model
+        assert set(properties) == set(argument_model.model_fields), tool.name
+    get_state = next(tool for tool in await server.list_tools() if tool.name == "get_state")
+    assert get_state.inputSchema["properties"]["full"] == {"default": False, "type": "boolean"}
+    assert "full" not in get_state.inputSchema.get("required", [])
+
+
 @pytest.mark.hub_settings(guides_dir=Path(__file__).resolve().parents[1] / "guides")
 async def test_combined_mcp_get_statement_for_orchestrator_and_worker(
     app: FastAPI, tmp_path: Path

@@ -16,6 +16,48 @@ from .models import CLOSEOUT_WAIT_MAX_S, WorkflowStatus
 from .waits import MAX_WAIT_S
 
 
+def strip_schema_titles(schema: Any) -> Any:
+    """Remove generated `title` annotations from a JSON schema (#1059).
+
+    Pydantic/FastMCP title every property (and the arguments object) with a
+    capitalised copy of its name; `title` is annotation-only in JSON Schema,
+    so the advertised schema loses bytes without losing any parameter,
+    type, required field or constraint. Only a string-valued `title` on a
+    schema object is an annotation: a *property* named `title` (a key of a
+    `properties` map, whose value is that property's schema) is a parameter
+    name and is kept (r1-1).
+    """
+
+    if isinstance(schema, dict):
+        stripped: dict[str, Any] = {}
+        for key, value in schema.items():
+            if key == "title" and isinstance(value, str):
+                continue
+            if key == "properties" and isinstance(value, dict):
+                stripped[key] = {name: strip_schema_titles(sub) for name, sub in value.items()}
+            else:
+                stripped[key] = strip_schema_titles(value)
+        return stripped
+    if isinstance(schema, list):
+        return [strip_schema_titles(item) for item in schema]
+    return schema
+
+
+def trim_server_titles(server: Any) -> None:
+    """Strip generated titles from every advertised tool schema on `server`.
+
+    FastMCP stores the advertised schema on each tool's `parameters`;
+    argument validation uses the separately built argument model, so this
+    changes only what `tools/list` sends.
+    """
+
+    tools = getattr(getattr(server, "_tool_manager", None), "_tools", {})
+    for tool in tools.values():
+        tool.parameters = strip_schema_titles(tool.parameters)
+        if tool.output_schema is not None:
+            tool.output_schema = strip_schema_titles(tool.output_schema)
+
+
 def _hold_seconds(value: Any) -> Any:
     # Preserve RPC numeric strings while excluding JSON booleans before coercion.
     if isinstance(value, bool):
@@ -83,27 +125,25 @@ class OrchestratorTools:
     async def request_closeout_reports(
         self, run_id: str, timeout_s: CloseoutTimeout | None = None
     ) -> dict[str, Any]:
-        """Request bounded pre-release worker retrospectives
-        (run closeout_wait_s, default 300s, maximum 1800s).
+        """Request bounded pre-release retrospectives (closeout_wait_s, default 300s, max 1800s).
 
-        Open work takes precedence. Read reports and missing reasons, then assign
-        closeout. Submit your own report after closeout, before done. Reports
+        Open work takes precedence. Then read reports/missing reasons, assign
+        closeout, and submit your own report after closeout, before done. Reports
         never approve work or authorize actions; lost workers do not block done.
         """
         raise NotImplementedError
 
     async def submit_closeout_report(self, run_id: str, report: dict[str, Any]) -> dict[str, Any]:
-        """Submit your final retrospective: summary, outstanding_items, lessons, claims.
+        """Submit your final retrospective (summary, outstanding_items, lessons, claims).
 
-        Outstanding items need URL or reason; verified claims need evidence.
-        Forge-state claims (change-request state, remote-branch existence,
-        follow-up issue existence/URLs) are verified live at write time with
-        the method and time recorded where the claim is made. Findings listed
-        as outstanding or resolved must match the hub's closeout context, not
-        memory of the review; re-read a PR/MR description before restating it,
-        with the time of the read.
-        Omit credentials/transcripts. One immutable report per author, 32 KiB;
-        identical retries return the receipt. Caller determines author.
+        Items need a URL or reason; verified claims need evidence. Verify
+        forge-state claims (change-request state, remote-branch existence,
+        follow-up issue existence/URLs) live at write time, recording method
+        and time; unverifiable claims stay unverified. Findings listed as
+        outstanding/resolved must match the hub's closeout context, not memory
+        of the review; re-read a PR/MR description before restating it, with
+        the time. Omit credentials/transcripts. One immutable report per
+        author, 32 KiB; identical retries return the receipt. Caller is author.
         """
         raise NotImplementedError
 
@@ -111,15 +151,17 @@ class OrchestratorTools:
         """Read attributed reports and explicit missing reasons for a run."""
         raise NotImplementedError
 
-    async def get_state(self) -> dict[str, Any]:
-        """Read the workflow, agents and compact task summaries."""
+    async def get_state(self, full: bool = False) -> dict[str, Any]:
+        """Read the workflow, agents and task summaries.
+
+        Default is compact: terminal tasks keep identity and outcome fields
+        only. full=True also includes terminal tasks' stored fields/results
+        (use on restart/reconciliation, not routine re-reads).
+        """
         raise NotImplementedError
 
     async def get_statement(self, sha256: str) -> dict[str, Any]:
-        """Read a submitted statement of work verbatim by its SHA-256.
-
-        sha256: the 64-character hex digest the submit returned.
-        """
+        """Read a submitted statement verbatim by SHA-256 (64-char hex from submit)."""
         raise NotImplementedError
 
     async def start_workflow(
@@ -127,22 +169,20 @@ class OrchestratorTools:
     ) -> dict[str, Any]:
         """Start the oldest queued run, or create one from chat.
 
-        With no statement, the oldest queued workflow becomes active. With a
-        statement, a new run is created: active when no run is live and nothing
-        is queued, otherwise queued behind the live run. Only one live and one
-        queued run may exist.
+        No statement: oldest queued becomes active. With a statement: new run,
+        active if none live and nothing queued, else queued behind the live
+        run. At most one live and one queued run.
         """
         raise NotImplementedError
 
     async def wait_for_event(
         self, timeout_s: Timeout | None = None, ack: str | None = None
     ) -> dict[str, Any]:
-        """Wait for and lease the oldest event. On event=null, call again.
+        """Wait for and lease the oldest event; on event=null, call again.
 
-        Omit timeout_s to use the bridge's effective wait profile (join.wait_profile).
-        ack: the delivery_id of the event just handled. It still acks after
-        the delivery lease has expired, so a long action — merging, say — is
-        not redone once it has finished.
+        Omit timeout_s for the bridge's wait profile (join.wait_profile).
+        ack: delivery_id just handled; still acks after lease expiry, so a
+        finished long action (merging, say) is not redone.
         """
         raise NotImplementedError
 
@@ -157,27 +197,24 @@ class OrchestratorTools:
         pr_head_sha: Sha | None = None,
         start_from: str | None = None,
     ) -> dict[str, Any]:
-        """Assign work to an idle worker and wake its pending NEXT.
+        """Assign work to an idle worker and wake its pending NEXT. Refused while escalated.
 
-        Refused while the workflow is escalated.
-
-        event_id: the durable event whose handling causes this assignment.
-        role: implementer, reviewer, rebase or closeout — the guide the worker fetches.
-        A post-merge CLOSE-OUT is always role "closeout", never "implementer".
-        pr_head_sha: the PR head a review or rebase is bound to.
-        start_from: optional git branch or commit SHA for an implementer task to
-        branch from instead of origin/<default> when continuing existing work.
+        event_id: durable event causing this assignment.
+        role: implementer, reviewer, rebase or closeout (guide fetched);
+        post-merge CLOSE-OUT is role "closeout", never "implementer".
+        pr_head_sha: PR head a review/rebase is bound to.
+        start_from: branch/SHA for an implementer to branch from instead of
+        origin/<default> when continuing existing work.
         """
         raise NotImplementedError
 
     async def check_merge_gate(self, pr_url: str, expected_head_sha: Sha) -> dict[str, Any]:
         """Read the PR's head, CI, base freshness and mergeability before merging.
 
-        expected_head_sha: the approved head — the reviewer's reviewed_head_sha,
-        or the head_sha of a rebase that reported no conflict_files.
-        Waits up to 60 s while CI or mergeability is still settling. Call it
-        immediately before merging; earlier results are advisory. Refused while
-        the workflow is escalated.
+        expected_head_sha: approved head (reviewer's reviewed_head_sha, or a
+        rebase head with no conflict_files). Waits up to 60s while CI/
+        mergeability settles. Call immediately before merging; earlier results
+        are advisory. Refused while escalated.
         """
         raise NotImplementedError
 
@@ -198,15 +235,13 @@ class OrchestratorTools:
     async def set_workflow_status(
         self, status: WorkflowStatusInput, summary: str, run_id: str | None = None
     ) -> dict[str, bool]:
-        """Set active/paused/done and save the summary in the audit log.
+        """Set active/paused/done; save the summary in the audit log. Escalate via ask_user.
 
-        Escalate with ask_user. Leaving escalated is refused while any
-        operator question is open.
-
-        For done, pass the run_id from get_state for the run you are finishing.
-        Requires fresh forge evidence for the approved PR/MR and delivery
-        policy, and a completed typed closeout unless disabled. Retrying done
-        with the same run_id is safe after the queue advances.
+        Leaving escalated is refused while any operator question is open.
+        For done, pass run_id from get_state for the run being finished: needs
+        fresh forge evidence for the approved PR/MR and delivery policy, plus
+        completed typed closeout unless disabled. Retrying done with the same
+        run_id is safe after the queue advances.
         """
         raise NotImplementedError
 
@@ -215,11 +250,10 @@ class OrchestratorTools:
     ) -> dict[str, int]:
         """Append a durable audit entry explaining Alice's decision.
 
-        Pass an event checkpoint as `key` (for example
-        `key="event:<event-id>:<action>"`), not in `summary`: the hub
-        deduplicates on `key`. The bridge retries pre-response transport errors
-        for keyed calls; unkeyed calls retry only connection or pool failures
-        that occur before dispatch.
+        key: event checkpoint (e.g. `key="event:<event-id>:<action>"`), not
+        in `summary`; hub dedupes on key. Bridge retries pre-response
+        transport errors for keyed calls; unkeyed calls retry only
+        pre-dispatch connection/pool failures.
         """
         raise NotImplementedError
 
@@ -230,12 +264,11 @@ class OrchestratorTools:
         waiting_on_task_id: str | None = None,
         waiting_on_agent: str | None = None,
     ) -> dict[str, int]:
-        """Ask the operator a question and set the workflow to escalated.
+        """Ask the operator; sets workflow escalated.
 
-        The answer arrives as a user_answered event naming the question_id.
-        Ask again while escalated to add another question.
-        Bind waiting_on_task_id for a wait/cancel/reassign question about an
-        unfinished task, or waiting_on_agent for recovery if a lost worker's
+        Answer arrives as user_answered naming question_id. Ask again while
+        escalated to add a question. waiting_on_task_id: wait/cancel/reassign
+        question on an unfinished task. waiting_on_agent: a lost worker whose
         return to the same workspace would settle it. Never bind a question
         seeking restricted-action authorization.
         """
@@ -247,11 +280,11 @@ class OrchestratorTools:
         reason: str,
         event_id: PositiveId,
     ) -> dict[str, Any]:
-        """Withdraw your session's question when its bound task or worker settles it.
+        """Withdraw your session's question when its bound task/worker settles it.
 
-        Cite a later task_completed or matching same-workspace agent_checked_in
-        event and explain why no decision remains.
-        Never withdraw a question still needing operator authority. This gives
-        no operator answer; resume explicitly when no questions remain open.
+        Cite a later task_completed or matching same-workspace
+        agent_checked_in event; explain why no decision remains. Never
+        withdraw a question still needing operator authority. Gives no
+        operator answer; resume explicitly when none remain open.
         """
         raise NotImplementedError

@@ -861,7 +861,8 @@ def verify_scenario(
     )
     if first_merge_required and manifest.get("prior_merged_pull_requests"):
         raise ScenarioError("manifest does not describe the sandbox's first merged PR")
-    state = HubStore(hub_db).get_state()
+    # Verification audit: reads terminal tasks' titles and result summaries.
+    state = HubStore(hub_db).get_state(full=True)
     workflow = state.get("workflow") or {}
     policy = workflow.get("policy") or {}
     tasks = state.get("tasks") or []

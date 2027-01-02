@@ -120,7 +120,7 @@ class AliceBackend(Protocol):
 
     async def start_workflow(self, goal: str, policy: dict[str, Any]) -> dict[str, Any]: ...
 
-    async def get_state(self) -> dict[str, Any]: ...
+    async def get_state(self, full: bool = False) -> dict[str, Any]: ...
 
     async def wait_for_event(self, timeout_s: float, ack: str | None = None) -> dict[str, Any]: ...
 
@@ -164,8 +164,8 @@ class DirectStoreBackend:
         workflow = self.store.get_state()["workflow"]
         return {"id": workflow_id, "goal": workflow["goal"], "policy": workflow["policy"]}
 
-    async def get_state(self) -> dict[str, Any]:
-        return self.store.get_state()
+    async def get_state(self, full: bool = False) -> dict[str, Any]:
+        return self.store.get_state(full=full)
 
     async def wait_for_event(self, timeout_s: float, ack: str | None = None) -> dict[str, Any]:
         event = await self.store.wait_for_event(timeout_s=timeout_s, ack=ack)
@@ -235,8 +235,8 @@ class McpBackend:
             self.session, "start_workflow", {"statement": goal, "policy": policy}
         )
 
-    async def get_state(self) -> dict[str, Any]:
-        return await _call_dict(self.session, "get_state")
+    async def get_state(self, full: bool = False) -> dict[str, Any]:
+        return await _call_dict(self.session, "get_state", {"full": True} if full else {})
 
     async def wait_for_event(self, timeout_s: float, ack: str | None = None) -> dict[str, Any]:
         arguments: dict[str, Any] = {"timeout_s": timeout_s}
@@ -377,7 +377,8 @@ async def drive_one_task_with_backend(
     )
     deadline = asyncio.get_running_loop().time() + timeout_s
     last_delivery_id: str | None = None
-    state = await backend.get_state()
+    # Recovery read: a finished task's stored result is the drive's output.
+    state = await backend.get_state(full=True)
     existing_task = _find_task(state, expected_agent)
     known_agent = _find_agent(state, expected_agent)
     agent_name: str | None
@@ -492,7 +493,7 @@ async def drive_one_task_with_backend(
         )
         event = delivered.get("event") if isinstance(delivered, dict) else None
         if not isinstance(event, dict):
-            current = _find_task(await backend.get_state(), expected_agent)
+            current = _find_task(await backend.get_state(full=True), expected_agent)
             if (
                 current is not None
                 and current.get("id") == task_id
@@ -624,7 +625,8 @@ async def reconcile_delivery(
 ) -> dict[str, Any]:
     """Drive the scripted PR-delivery cases over the same tools as mock Alice."""
     crash_after_delivery(crash_at)
-    state = await call("get_state", {})
+    # Restart reconciliation: return the closeout task's stored result verbatim.
+    state = await call("get_state", {"full": True})
     workflow = state["workflow"]
     approved = workflow["approved_sha"]
     pr = await forge.check(workflow["pr_url"], approved)

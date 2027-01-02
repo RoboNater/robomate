@@ -198,8 +198,8 @@ class OrchestratorOps(OrchestratorTools):
     async def get_closeout_reports(self, run_id: str) -> dict[str, Any]:
         return self.store.get_closeout_reports(run_id)
 
-    async def get_state(self) -> dict[str, Any]:
-        return self.store.get_state()
+    async def get_state(self, full: bool = False) -> dict[str, Any]:
+        return self.store.get_state(full=full)
 
     async def get_statement(self, sha256: str) -> dict[str, Any]:
         return self.store.get_statement(sha256)

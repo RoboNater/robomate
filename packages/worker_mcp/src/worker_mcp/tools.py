@@ -8,7 +8,7 @@ from types import MethodType
 from typing import Annotated, Any, TypeVar
 
 from agent_hub_common import StandingRole, TaskResult
-from agent_hub_common.orchestrator_tools import OPERATIONS, OrchestratorTools
+from agent_hub_common.orchestrator_tools import OPERATIONS, OrchestratorTools, trim_server_titles
 from mcp.server.fastmcp import FastMCP
 from pydantic import BeforeValidator, Field
 
@@ -185,21 +185,16 @@ def create_worker_mcp(
 
         Returns {task_id, role, title, instructions}, {release: true}, {timeout: true},
         or {closeout_requested: true, run_id, deadline, instructions, closeout_context}.
-        On a closeout request submit_closeout_report, then await again; do not exit.
-        A closeout assignment carries closeout_context, the stored obligations and settings.
-        A review or rebase assignment also carries pr_head_sha, the head it is bound to.
-        An implementer assignment carries branch (`robomate/<hub>/<agent>/<label>`)
-        named in the run's first implementer assignment and reused afterwards, plus
-        run_id and statement_sha256 for the run's identity and statement (and
-        optional start_from when continuing from an existing branch or commit).
-        A redelivery of a task you already hold carries already_held true: it is not
-        new work, so continue it instead of starting over (#326). Compare its
-        task_id with your local ID. Repeat reminders hold for timeout_s and contain
-        only task_id, title and already_held; the first recovery after a bridge
-        restart includes the full assignment again (#434). Set include_instructions=true
-        to recover the full text and assignment fields again without restarting.
-        On timeout, call again.
-        timeout_s: Optional seconds; omit to use join.wait_profile.default_wait_s.
+        On a closeout request, submit_closeout_report then await again; do not exit.
+        A closeout assignment carries closeout_context (stored obligations/settings).
+        Review/rebase assignments also carry pr_head_sha (bound head). Implementer
+        assignments carry branch (`robomate/<hub>/<agent>/<label>`, reused), run_id,
+        statement_sha256, and optional start_from.
+        Redelivery of a held task carries already_held: continue it (same task_id),
+        do not restart. Repeat reminders hold for timeout_s with only
+        task_id/title/already_held; first recovery after a bridge restart repeats
+        the full assignment. include_instructions=true recovers full text/fields.
+        On timeout, call again. Omit timeout_s for join.wait_profile.default_wait_s.
         """
         resolved = await resolve()
         require_joined(resolved)
@@ -214,21 +209,19 @@ def create_worker_mcp(
     async def submit_closeout_report(run_id: str, report: dict[str, Any]) -> dict[str, Any]:
         """Submit one final AgentCloseoutReport before release, when requested.
 
-        Required fields: summary, outstanding_items (summary and URL or reason,
-        optional finding_id), lessons, claims (text, verification verified or
-        unverified, evidence required for verified). Forge-state claims
-        (change-request state, remote-branch existence, follow-up issue
-        existence/URLs) must be verified live at write time with the forge
-        appendix's read for that state, recording the method and time where
-        the claim is made; unverifiable claims stay unverified. Findings listed
-        as outstanding or resolved must match the hub's closeout context, not
-        memory of the review; re-read a PR/MR description before restating it,
-        with the time of the read. A finding_id must be recorded
-        in a typed review result; cite findings added later only as PR comments by
-        URL. Empty lists are explicit.
-        Omit credentials and transcripts. Maximum 32 KiB; identical retries
-        return the same receipt, conflicting retries are rejected. Author is
-        inferred from your session. Then return to await_assignment.
+        Required: summary; outstanding_items (summary + URL or reason, optional
+        finding_id); lessons; claims (text, verified/unverified, evidence if
+        verified). Verify forge-state claims (change-request state, branch
+        existence, follow-up issue existence/URLs) live at write time via the
+        forge appendix's read, recording method/time where claimed;
+        unverifiable claims stay unverified. Findings listed as outstanding or
+        resolved must match the hub's closeout context, not memory of the
+        review; re-read a PR/MR description before restating it, with the time
+        of the read. A finding_id must be recorded in a typed review result;
+        cite later findings only as PR comments by URL. Empty lists explicit.
+        Omit credentials/transcripts. Max 32 KiB; identical retries return the
+        receipt, conflicting rejected. Author inferred from session. Then
+        return to await_assignment.
         """
         resolved = await resolve()
         if resolved.orchestrator is not None and resolved.orchestrator.joined:
@@ -285,8 +278,8 @@ def create_worker_mcp(
         """Read an operator question and its answer straight from the hub.
 
         Returns {question_id, question, status, answer, answered}; status is
-        answered, unanswered or withdrawn. Only answered confirms an operator
-        decision; withdrawn grants no authority.
+        answered, unanswered or withdrawn. Only "answered" confirms an
+        operator decision; "withdrawn" grants none.
         """
         resolved = await resolve()
         require_joined(resolved)
@@ -299,11 +292,11 @@ def create_worker_mcp(
 
     @server.tool()
     async def get_statement(sha256: str) -> dict[str, Any]:
-        """Read a submitted statement of work verbatim by its SHA-256.
+        """Read a submitted statement verbatim by SHA-256.
 
-        Returns {sha256, statement, size, source, created}; bytes are stored
-        verbatim (CRLF and trailing newline preserved). Unknown SHA is -32001.
-        Assignments carry statement_sha256; call this when you need the text.
+        Returns {sha256, statement, size, source, created} (bytes verbatim,
+        CRLF/newline preserved). Unknown SHA is -32001. Assignments carry
+        statement_sha256.
         """
         resolved = await resolve()
         if resolved.orchestrator is not None and resolved.orchestrator.joined:
@@ -367,4 +360,5 @@ def create_worker_mcp(
             if operation in {"submit_closeout_report", "get_statement"}:
                 continue  # The shared tool above dispatches by the joined role.
             server.add_tool(MethodType(forward_operation(operation), server))
+    trim_server_titles(server)
     return server
