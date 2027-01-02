@@ -531,6 +531,12 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "This is not urgent, wait for Windows CI.",
         "Do not change unrelated files, then check and wait for CI.",
         "Do not change unrelated files, then fix and wait for CI.",
+        "The reviewer requested changes, address them and wait for CI.",
+        "The reviewer found a bug, fix it and confirm CI at the next head.",
+        "The test is not flaky, so fix it and wait for CI.",
+        "Do not change unrelated files, fix the cause and wait for CI.",
+        "Check that the previously failing test now passes in windows CI.",
+        "Check that the failed windows job is green in CI.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
@@ -596,6 +602,15 @@ async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
         "Submit with CI pending.",
         "Do not confirm CI results at the next head.",
         "The reviewer then waits for CI.",
+        "Check the failed windows CI step, fix the cause, and submit when the local suite passes.",
+        "Check the failed CI job log, fix the cause and push once the targeted tests pass.",
+        "Let the reviewer confirm CI evidence.",
+        "Push the fix and the reviewer will confirm CI.",
+        "Do not spend time waiting for CI.",
+        "Do not waste time waiting for CI.",
+        "You are not required to wait for CI.",
+        "You are not expected to confirm CI.",
+        "Do not try to confirm CI results.",
     ],
 )
 async def test_assign_task_does_not_warn_without_implementer_steering(

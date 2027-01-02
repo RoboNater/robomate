@@ -158,8 +158,12 @@ def _negates_matched_verb(words: list[str], verb: str) -> bool:
     ever wait"), through "need to"/"have to" ("you don't need to wait",
     "you do not have to wait"), through a coordinated verb ("do not poll
     or wait", "do not wait for CI, or confirm CI results"), or through a
-    complement verb before a gerund ("do not block waiting"). A "then"
-    between the negation and this verb starts a new sequential
+    complement verb before a gerund ("do not block waiting", "do not
+    spend time waiting"), or an infinitive complement ("you are not
+    required to wait", "do not try to confirm"). Coordination with "and"
+    reaches only a single verb ("do not submit and wait"); the longer
+    reach is kept for "or" ("do not poll or wait") (#1168 r2-2, r2-4).
+    A "then" between the negation and this verb starts a new sequential
     instruction outside the negation ("Do not change unrelated files,
     then wait for Windows CI." still warns) (#1168 r1-1, r1-3).
     """
@@ -180,22 +184,52 @@ def _negates_matched_verb(words: list[str], verb: str) -> bool:
             continue
         if not middle or all(token in _LIGHT_AFTER_NEGATION for token in middle):
             return True
-        if middle[-1] in {"and", "or"} and len(middle) > 1 and not middle[0].endswith("ing"):
+        if middle[-1] == "or" and len(middle) > 1 and not middle[0].endswith("ing"):
             return True
-        if len(middle) == 1 and verb.endswith("ing"):
+        if middle[-1] == "and" and len(middle) == 2 and not middle[0].endswith("ing"):
+            return True
+        if verb.endswith("ing") and (
+            len(middle) == 1 or (len(middle) == 2 and middle[0] in {"spend", "waste"})
+        ):
+            return True
+        if (
+            len(middle) == 2
+            and middle[1] == "to"
+            and (
+                middle[0]
+                in {
+                    "attempt",
+                    "choose",
+                    "decide",
+                    "expect",
+                    "hope",
+                    "intend",
+                    "like",
+                    "plan",
+                    "try",
+                    "want",
+                }
+                or middle[0].endswith("ed")
+                or middle[0] == "ready"
+            )
+        ):
             return True
     return False
 
 
-def _reviewer_is_matched_subject(words: list[str]) -> bool:
+def _reviewer_is_matched_subject(words: list[str], verb: str) -> bool:
     """Whether the reviewer is the subject of the verb after `words`.
 
     "The reviewer confirms...", "the reviewer will confirm...",
     "the reviewer independently confirms...", "Reviewer charlie
     confirms..." and "The reviewer, not you, confirms..." assign the
-    confirmation elsewhere, as does "the reviewer to confirm...". A
-    reviewer merely mentioned as the object of an earlier verb ("ask the
-    reviewer, then confirm...") does not (#1168 r1-6).
+    confirmation elsewhere, as do "let the reviewer confirm...", "push
+    the fix and the reviewer will confirm..." and "the reviewer to
+    confirm...". A reviewer merely mentioned as the object of an earlier
+    verb ("ask the reviewer, then confirm..."), or a reviewer headed
+    clause whose later instruction is aimed at the implementer ("the
+    reviewer requested changes, address them and wait..."), does not
+    (#1168 r1-6, r2-1, r2-4).
     """
 
     if "reviewer" not in words:
@@ -204,8 +238,15 @@ def _reviewer_is_matched_subject(words: list[str]) -> bool:
     after = words[index + 1 :]
     if after == ["to"]:
         return True
+    # The reviewer's own sub-clause starts after the last coordinating
+    # boundary before it ("push the fix and the reviewer will...").
     prefix = words[:index]
-    modifiers = {
+    boundary = max(
+        (i for i, token in enumerate(prefix) if token in {"and", "or", "so", "then"}),
+        default=-1,
+    )
+    segment = prefix[boundary + 1 :]
+    determiners = {
         "a",
         "an",
         "her",
@@ -219,9 +260,59 @@ def _reviewer_is_matched_subject(words: list[str]) -> bool:
         "this",
         "those",
         "your",
-        *_NEGATION_ADVERBS,
     }
-    return all(token in modifiers or token.endswith("'s") for token in prefix)
+    modifiers = {*determiners, *_NEGATION_ADVERBS}
+    let_subject = bool(segment) and (
+        segment[-1] == "let"
+        or (len(segment) > 1 and segment[-2] == "let" and segment[-1] in determiners)
+    )
+    if not let_subject and not all(token in modifiers or token.endswith("'s") for token in segment):
+        return False
+    # Only auxiliaries, adverbs, one name, or a "not you" parenthetical
+    # may sit between the reviewer and its verb (#1168 r2-1).
+    auxiliaries = {
+        "are",
+        "be",
+        "been",
+        "being",
+        "can",
+        "could",
+        "does",
+        "has",
+        "have",
+        "is",
+        "may",
+        "might",
+        "must",
+        "shall",
+        "should",
+        "was",
+        "were",
+        "will",
+        "would",
+    }
+    tokens = list(after)
+    for i in range(len(tokens) - 1):
+        if tokens[i : i + 2] == ["not", "you"]:
+            del tokens[i : i + 2]
+            break
+    adverbs = {*_NEGATION_ADVERBS, "now", "then", "themselves"}
+    arbitrary = [
+        token
+        for token in tokens
+        if token not in auxiliaries and token not in adverbs and not token.endswith("ly")
+    ]
+    if len(arbitrary) > 1:
+        return False
+    if arbitrary:
+        token = arbitrary[0]
+        if token in {"and", "or"}:
+            return False
+        # One name token ("reviewer charlie confirms...") needs a finite
+        # verb form or an auxiliary to agree with it.
+        if not (verb.endswith("s") or any(token in auxiliaries for token in tokens)):
+            return False
+    return True
 
 
 def _describes_failed_check(match: re.Match[str], instructions: str) -> bool:
@@ -246,18 +337,25 @@ def _describes_failed_check(match: re.Match[str], instructions: str) -> bool:
 
 
 def _asks_for_passing_result(match: re.Match[str], instructions: str) -> bool:
-    """Whether the clause after `match` asks for a passing result (#1168 r1-2)."""
+    """Whether the match's sub-clause asks for a passing result (#1168 r2-3).
+
+    The search covers the matched span itself ("check ... now passes in
+    windows CI") plus the rest of its comma-delimited sub-clause, and
+    nothing beyond: a passing word in a later sub-clause ("...and submit
+    when the local suite passes") is not part of this check.
+    """
 
     rest = instructions[match.end() :]
     cut = len(rest)
-    for delimiter in ".;:\n":
+    for delimiter in ".;:,\n":
         index = rest.find(delimiter)
         if index != -1:
             cut = min(cut, index)
+    window = f"{match.group(0)} {rest[:cut]}"
     return (
         re.search(
             r"\b(?:passes|passing|pass|green|succeeded|succeeds|successful|successfully)\b",
-            rest[:cut],
+            window,
             re.IGNORECASE,
         )
         is not None
@@ -281,7 +379,7 @@ def implementer_steering_warning(role: str, instructions: str) -> str | None:
         words = _clause_words_before(instructions, match.start())
         if _negates_matched_verb(words, _matched_verb(match)):
             continue
-        if _reviewer_is_matched_subject(words):
+        if _reviewer_is_matched_subject(words, _matched_verb(match)):
             continue
         return IMPLEMENTER_STEERING_WARNING
     for match in _IMPLEMENTER_NONWAIT_RE.finditer(instructions):
@@ -292,7 +390,7 @@ def implementer_steering_warning(role: str, instructions: str) -> str | None:
         if _negates_matched_verb(words, verb):
             continue
         # "The reviewer confirms..." assigns the confirmation elsewhere.
-        if _reviewer_is_matched_subject(words):
+        if _reviewer_is_matched_subject(words, verb):
             continue
         # Naming the failed check to diagnose is a CI-REPAIR assignment's
         # job, not steering -- but only for `check`, and only when the
