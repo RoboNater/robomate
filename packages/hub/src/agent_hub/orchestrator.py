@@ -92,7 +92,7 @@ _IMPLEMENTER_WAIT_RE = re.compile(
 _IMPLEMENTER_NONWAIT_RE = re.compile(
     r"\b(?:confirm|verify|check|provide|supply|return|report|bring|include|attach)\w*\b[^.;:]{0,80}?\bCI\b"
     r"|\b(?:confirm|verify|check|provide|supply|return|report|bring|include|attach)\w*\b[^.;:]{0,80}?\bwindows\b[^.;:]{0,60}?\b(?:evidence|step|job|checks?|CI)\b"
-    r"|\bsubmit\s+with\s+(?:the\s+)?(?:windows\s+)?CI\s+evidence\b",
+    r"|\bsubmit\s+with\b(?:(?!,|\breviewer\b)[^.;:]){0,60}?\bCI\b(?:(?!,|\breviewer\b)[^.;:]){0,40}?\bevidence\b",
     re.IGNORECASE,
 )
 IMPLEMENTER_STEERING_RE = re.compile(
@@ -179,9 +179,11 @@ def _negates_matched_verb(
     then wait for Windows CI." still warns) (#1168 r1-1, r1-3).
     """
 
-    # A comma list headed by a negated wait carries that negation to a
-    # later bare list item ("do not wait for CI, confirm CI results, or
-    # return CI evidence") (#1168 r3-1).
+    # A comma list headed by a negated wait about CI/checks carries that
+    # negation to a later bare list item ("do not wait for CI, confirm CI
+    # results, or return CI evidence"); a negated wait for something else
+    # ("do not wait for the reviewer, confirm CI yourself") does not
+    # (#1168 r3-1, r4-1).
     if segments and len(segments) > 1 and not segments[-1]:
         first = segments[0]
         for index in range(len(first) - 1, -1, -1):
@@ -194,9 +196,14 @@ def _negates_matched_verb(
                 rest = rest[1:]
             if rest[:2] in (["need", "to"], ["have", "to"]):
                 rest = rest[2:]
-            if rest and rest[0].startswith("wait"):
+            if (
+                rest
+                and rest[0].startswith("wait")
+                and any(token == "ci" or token.startswith("check") for token in first)
+            ):
                 return True
             break
+    segment_start = sum(len(part) for part in segments[:-1]) if segments else 0
     for index in range(len(words) - 1, -1, -1):
         word = words[index]
         is_no_need = word == "no" and words[index + 1 : index + 3] == ["need", "to"]
@@ -217,9 +224,23 @@ def _negates_matched_verb(
             return True
         if middle[-1] == "and" and len(middle) == 2 and not middle[0].endswith("ing"):
             return True
-        if verb.endswith("ing") and 1 <= len(middle) <= 2 and not middle[0].endswith("ing"):
+        if (
+            verb.endswith("ing")
+            and 1 <= len(middle) <= 2
+            and not middle[0].endswith("ing")
+            and not any(token in {"before", "without"} for token in middle)
+        ):
             return True
-        if len(middle) > 1 and middle[-1] == "to":
+        # An infinitive complement only reaches from the negation's own
+        # comma segment, over at most three words, and never through
+        # "forget to"/"fail to" (which invert the negation) (#1168 r4-1).
+        if (
+            len(middle) > 1
+            and len(middle) <= 4
+            and middle[-1] == "to"
+            and middle[-2] not in {"fail", "forget"}
+            and index >= segment_start
+        ):
             return True
     return False
 
@@ -363,7 +384,9 @@ def _asks_for_passing_result(match: re.Match[str], instructions: str) -> bool:
     nothing beyond: a passing word in a later sub-clause ("...and submit
     when the local suite passes") is not part of this check, and neither
     is one inside a later "once"/"when" condition in the same sub-clause
-    ("...and push once the local tests pass", #1168 r3-1).
+    ("...and push once the local tests pass", #1168 r3-1) -- unless the
+    condition is about the check itself ("confirm when it passes",
+    #1168 r4-2).
     """
 
     rest = instructions[match.end() :]
@@ -377,7 +400,9 @@ def _asks_for_passing_result(match: re.Match[str], instructions: str) -> bool:
         return True
     following = [word.lower() for word in re.findall(r"[A-Za-z']+", rest[:cut])]
     for index, token in enumerate(following):
-        if token in {"once", "when"}:
+        if token in {"once", "when"} and not (
+            index + 1 < len(following) and following[index + 1] == "it"
+        ):
             following = following[:index]
             break
     return re.search(pattern, " ".join(following), re.IGNORECASE) is not None

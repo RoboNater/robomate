@@ -543,6 +543,19 @@ async def test_assign_task_does_not_warn_without_review_steering(
         "The reviewer and waits for Windows CI.",
         "The reviewer waiting confirms CI evidence.",
         "Submit with the CI evidence.",
+        "Do not edit guides, make sure to wait for CI.",
+        "Don't forget to wait for CI.",
+        "Do not fail to wait for CI.",
+        "Do not edit guides and make sure to wait for CI.",
+        "Do not submit without confirming CI.",
+        "Do not submit before waiting for CI.",
+        "Do not wait for the reviewer, confirm CI yourself.",
+        "Do not wait, confirm CI at the next head.",
+        "Submit with Windows changed-test CI evidence.",
+        "Submit with passing CI evidence.",
+        "Submit with your result and CI evidence.",
+        "Check the failed windows CI step and confirm when it passes.",
+        "The build is not failing, waiting for CI is bad.",
     ],
 )
 async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
@@ -627,6 +640,8 @@ async def test_assign_task_warns_when_implementer_instructions_steer_toward_ci(
         "Do not wait for CI, confirm CI results, or return CI evidence.",
         "The reviewer will independently confirm CI evidence.",
         "You are not ready to wait for CI.",
+        "Do not need to wait for CI, confirm CI results.",
+        "Submit with CI pending, CI evidence attached.",
     ],
 )
 async def test_assign_task_does_not_warn_without_implementer_steering(
