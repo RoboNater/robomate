@@ -913,6 +913,7 @@ def test_fast_exit_toml_keys_reach_the_launcher(tmp_path: Path) -> None:
     run = START.Run(values, policy, run_dir, run_dir / "run", "run")
     run.versions = {"claude-code": "2.1.999", "codex": "0.999.0"}
     words = START.launch_words(run, "bob", interactive=False)
+    assert "--warn-fast-exits" in words and "--max-fast-exits" in words
     assert words[words.index("--warn-fast-exits") + 1] == "3"
     assert words[words.index("--max-fast-exits") + 1] == "7"
 
